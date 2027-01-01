@@ -14,6 +14,10 @@
 //! - A stop or a refusal without its sentence: what is said of the view and what is said of the newest request stand
 //!   side by side ([`OwnStage::view`], [`OwnStage::asked`]).
 //! - Safe mode with a stage of the solver: it refuses the request.
+//! - A stage of another author without the solver's consent for its text (P7-H2): the request looks at the consents, the check's
+//!   thread at their files and at that of the script, and each poll at them again, so that a stage whose consent ended neither
+//!   comes into the view nor stays there. Whose a text is says the host's own record, as of every other one: a text that
+//!   nobody told it of ([`crate::programs::m6h_program_text`]) is another author's.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::ffi::c_void;
@@ -31,7 +35,9 @@ use c600_render_ffi::StageFunctions;
 
 use c600_display::codes::{STAGE_QUARANTINED, STAGE_WORK_EXCEEDED};
 use c600_kernel::json::{self, Value};
+use c600_overlay::Came;
 
+use crate::overlay::{self, Lean};
 use crate::{utf8, with_host, Failure, Pane, ShellHost, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, OWN};
 
 const VERSION: i64 = 1;
@@ -87,6 +93,8 @@ struct Request {
     source: String,
     /// The kinds that were cleared since it was asked for.
     barred: Vec<StageKind>,
+    /// The text itself where another author wrote it, so that it needs a consent.
+    leans: Vec<Lean>,
 }
 
 /// The newest thing to say about a request, or about the stages in the view.
@@ -269,6 +277,16 @@ fn prepare(request: &Request) -> Result<Ready, Box<Told>> {
     Ok(Ready { kind, ops: stage.declaration().ops, digest: generated.digest, hlsl: generated.hlsl })
 }
 
+/// The name of the stage that `text` is, or why the own view does not take it; `None` for a text without a stage. It asks
+/// for nothing of the program: a stage is a function of a point alone (RPI.68 to RPI.71).
+pub(crate) fn stage_in(text: &str) -> Option<Result<String, String>> {
+    let lowered = c600_syntax::lower(&[c600_syntax::parse(text.as_bytes())]).ok()?;
+    let stage = lowered.program.modules.iter().find(|module| matches!(module.kind, ModuleKind::Stage(_)))?;
+    let (source, barred, leans) = (String::new(), Vec::new(), Vec::new());
+    let request = Request { name: stage.name.clone(), text: text.to_owned(), source, barred, leans };
+    Some(prepare(&request).map(|_| stage.name.clone()).map_err(|told| told.text))
+}
+
 impl ShellHost {
     /// Opens the solver's own view of the live state, with the built-in picture.
     fn open_own(&mut self) -> Result<(), Failure> {
@@ -325,7 +343,10 @@ impl ShellHost {
         // The editor checks a text with plain line ends, whatever its file has: that text is the one that is drawn.
         let text = text.replace("\r\n", "\n");
         let source = c600_digest::sha256_hex(text.as_bytes());
-        let mut request = Request { name: name.to_owned(), text: String::new(), source, barred: Vec::new() };
+        let came = self.bench.whose(&source).0;
+        let leans = if came == Came::Own { Vec::new() } else { vec![Lean::of(name, &source, &came)] };
+        let unagreed = self.bench.permits().refusal(&leans);
+        let mut request = Request { name: name.to_owned(), text: String::new(), source, barred: Vec::new(), leans };
         let refusal = if self.overlay.as_ref().is_some_and(|o| o.is_safe_mode()) {
             Some((State::SafeMode, "Safe mode draws nothing of your own.".to_owned()))
         } else if !self.own.bound {
@@ -333,7 +354,7 @@ impl ShellHost {
         } else if text.len() > TEXT_MAX {
             Some((State::Refused, format!("{name} is longer than {} KB.", TEXT_MAX >> 10)))
         } else {
-            None
+            unagreed.map(|why| (State::Refused, format!("{why}.")))
         };
         if let Some(job) = &mut self.own.job {
             job.dropped = true;
@@ -348,6 +369,26 @@ impl ShellHost {
         self.own.wanted = Some(request);
         self.poll_own();
         Ok(())
+    }
+
+    /// Ends the request and takes the stages out of the view where the consent for one of them holds no longer. Nothing was
+    /// wrong with the stage, so it is drawn again once the solver agrees again.
+    fn end_unagreed(&mut self) {
+        let permits = self.bench.permits();
+        let ended = |request: &Request| Some((request.clone(), permits.refusal(&request.leans)?));
+        let asked = self.own.job.as_ref().filter(|job| !job.dropped).map(|job| &job.request);
+        if let Some((request, why)) = asked.or(self.own.wanted.as_ref()).and_then(ended) {
+            if let Some(job) = &mut self.own.job {
+                job.dropped = true;
+            }
+            self.own.wanted = None;
+            self.own.asked = Some(Told::new(State::Refused, &request, format!("{why}.")));
+        }
+        let ended = self.own.held().find_map(|held| ended(&held.request));
+        if let Some((request, why)) = ended {
+            self.own.view = Some(Told::new(State::Refused, &request, format!("{why}. The built-in picture is back.")));
+            self.take_out();
+        }
     }
 
     /// Takes the own view's stage of one kind out; the other one stays.
@@ -398,11 +439,18 @@ impl ShellHost {
     /// Looks at the reports of the frames, then whether the request that runs has ended, and starts the next one.
     pub(crate) fn poll_own(&mut self) {
         self.read_own_reports();
+        self.end_unagreed();
         loop {
             let Some(Job { request, step, dropped }) = self.own.job.take() else {
                 let Some(request) = self.own.wanted.take() else { return };
                 let asked = request.clone();
-                let Ok(check) = Check::start(move || prepare(&asked)) else {
+                let permits = self.bench.permits();
+                let mut file = overlay::file_of(self, &permits, &request.leans);
+                let check = move || match permits.on_disk(&asked.leans, file.as_mut()) {
+                    Some(why) => Err(Box::new(Told::new(State::Refused, &asked, format!("{why}.")))),
+                    None => prepare(&asked),
+                };
+                let Ok(check) = Check::start(check) else {
                     let text = format!("{} could not be checked: Windows started no thread for it.", request.name);
                     self.own.asked = Some(Told::new(State::Unavailable, &request, text));
                     return;
@@ -718,7 +766,9 @@ pub unsafe extern "C" fn m6h_close_own_view(handle: *mut ShellHost) -> i32 {
 }
 
 /// Asks for the `.6cs` stage `text`, called `name`, in the own view. The call returns at once; [`crate::m6h_pump`]
-/// carries the work on, and [`m6h_own_stage`] says how it stands.
+/// carries the work on, and [`m6h_own_stage`] says how it stands: `refused` too for a text of another author that the solver
+/// has not agreed to, or agrees to no longer. How the text came is what [`crate::programs::m6h_program_text`] was told of it
+/// before; the sheet and the consent are those of an opened script ([`crate::overlay::m6h_overlay_copies`]).
 ///
 /// # Safety
 ///
@@ -783,7 +833,8 @@ mod tests {
             let held = std::sync::Arc::new(());
             let (go, wait) = std::sync::mpsc::channel::<()>();
             let mine = held.clone();
-            let request = Request { name: String::new(), text: String::new(), source: String::new(), barred: Vec::new() };
+            let (name, text, source) = Default::default();
+            let request = Request { name, text, source, barred: Vec::new(), leans: Vec::new() };
             let mut check = Check::start(move || {
                 let _ = wait.recv();
                 let _mine = mine;

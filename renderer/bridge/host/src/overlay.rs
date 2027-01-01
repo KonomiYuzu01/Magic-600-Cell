@@ -63,7 +63,7 @@ use crate::turns::{self, Puzzle};
 use crate::{evidence, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT};
 
 mod copies;
-pub(crate) use copies::{leans, write_ends, Ended, Lean, Permits};
+pub(crate) use copies::{file_of, leans, write_ends, Ended, Lean, Permits};
 
 /// The version field of every JSON object this module answers.
 pub const OVERLAY_VERSION: i64 = 1;
@@ -1698,7 +1698,7 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 /// | `{"do": "remove", "name"}` | removes a file that was set aside, or a version by its digest that no other one and no open script uses, and answers the list |
 /// | `{"do": "restore", "name", "version", "digest"}` | brings a removed version back with its number and its text, and answers the list |
 /// | `{"do": "package", "text"}` | what the file of a package of another author has and asks for: `{"version", "id", "title", "author", "file", "module", "digest", "digest_matches", "capabilities", "entries": [{"name", "kind", "asks"}], "sheet", "consent"}` |
-/// | `{"do": "script", "digest"}` | the same of an open script of another author, with what it asks for as its `capabilities`: `{"version", "module", "digest", "capabilities", "entries", "sheet", "consent"}` |
+/// | `{"do": "script", "digest"}` | the same of an open script of another author, with what it asks for as its `capabilities`: `{"version", "module", "digest", "capabilities", "entries", "sheet", "consent"}`; a stage for the own view has one entry, of the kind `stage`, and asks for nothing |
 /// | `{"do": "agree", "digest", "sheet"}` | writes the solver's consent for what the `sheet` had down; the module of a package is saved first, unless the library has it: `{"version", "module", "number", "digest", "agreed", "told"}`, where `module`, `number` and `digest` name the version in the library and are null without one |
 /// | `{"do": "withdraw", "digest"}` | takes the consent back: `{"version", "digest", "told"}` |
 ///

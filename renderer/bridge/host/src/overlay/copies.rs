@@ -44,6 +44,7 @@ use c600_overlay::{
     Record, Store, Tool, Version,
 };
 use c600_run::provenance::Author;
+use c600_session::documents::DocumentWorker;
 use c600_tools::tool::{checker, contract};
 
 use super::{held, layer, live_tools, refresh, refuse, text, File, Overlay, OVERLAY_VERSION};
@@ -565,6 +566,15 @@ fn opened(shell: &mut ShellHost, digest: &str) -> Option<Opened> {
     let id = scripts.into_iter().nth(at)?.id;
     let (source, documents) = (services.script_text(&id)?, services.beside()?);
     Some(Opened { id, source, digest: digest.to_owned(), came, documents })
+}
+
+/// The open script whose consent what is made of `leans` runs by, if any, with its documents for a thread beside the frame. From
+/// now on that consent ends with a change of its file.
+pub(crate) fn file_of(shell: &mut ShellHost, permits: &Permits, leans: &[Lean]) -> Option<(String, DocumentWorker)> {
+    permits.script(leans)?;
+    let opened = opened(shell, leans.iter().find_map(Lean::own_text)?)?;
+    shell.bench.goes_on(&opened.id, leans);
+    Some((opened.id, opened.documents))
 }
 
 /// What a job has of the program and of the open session, as they were when it was asked for. It looks at neither itself.

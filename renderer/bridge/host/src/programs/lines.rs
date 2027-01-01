@@ -120,7 +120,7 @@ impl Bench {
     }
 
     /// The program of `leans`, whose text came from the open script `id`, is active.
-    pub(super) fn goes_on(&self, id: &str, leans: &[Lean]) {
+    pub(crate) fn goes_on(&self, id: &str, leans: &[Lean]) {
         let mut held = self.lock();
         if let Some(digest) = held.permits.script(leans).map(str::to_owned) {
             held.lines.add(id, &digest);

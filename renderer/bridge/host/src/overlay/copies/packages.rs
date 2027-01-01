@@ -5,7 +5,8 @@
 //!   ([`Manifest`]). [`package`] shows it with what each export really asks for by the language's check ([`asks`]), and changes
 //!   nothing. What asks for more than the package says is refused, and so is whatever no word of a package covers: a file, the
 //!   clock, chance, a change of the solver's records, a call that the check cannot follow, and a module of a library.
-//! - **A script** that the solver opened is shown the same way ([`script`]), with what it asks for by the check as its words.
+//! - **A script** that the solver opened is shown the same way ([`script`]), with what it asks for by the check as its words. A
+//!   stage for the solver's own view asks for none, since it is a function of a point alone ([`crate::own_stage`]).
 //! - **The consent** is for the digest of the text ([`c600_overlay::Archive::agree`]) and names the words of the sheet, which
 //!   [`agree`] takes by the sheet's own digest ([`sheet`]): nothing is written down that the solver was not shown. The text of a
 //!   package is saved as a version of the class `imported` first. Every text of that class in the library needs a consent, also
@@ -15,7 +16,7 @@
 //! - **[`Permits`]** is what the program knows of the consents. A version without one that holds is not there for any import
 //!   ([`Permits::withhold`]), so nothing that is built on it is used either. A program is activated only when each of its texts
 //!   of another author has one and asks for no more than that ([`leans`]); a run looks at the permits when it begins and in every
-//!   frame, and at the file of the consent once more on its own thread ([`Permits::reread`]).
+//!   frame, and at the files of the consent and of the script once more on its own thread ([`Permits::on_disk`]).
 //! - **Its end** stops the text in memory at once ([`Permits::recall`]); the disk follows beside the frame. The solver takes it
 //!   back ([`withdraw`]), or the file of the script has another text than the program knows of ([`outdate`]). Where the disk
 //!   refuses, the text stays stopped until the program ends, and a withdrawal says so.
@@ -27,6 +28,7 @@ use c600_module::fork::Used;
 use c600_overlay::{Consent, Consents};
 
 use super::*;
+use crate::own_stage::stage_in;
 use crate::own_views::is_drawing;
 use crate::programs::{entries, may_hold_word};
 use crate::services::file_changed;
@@ -119,6 +121,11 @@ impl Lean {
         };
         let (called, digest) = (called.to_owned(), digest.to_owned());
         Lean { called, digest, root: true, origin, asks: BTreeSet::new(), needs: true }
+    }
+
+    /// The digest of the program's own text.
+    pub(super) fn own_text(&self) -> Option<&str> {
+        self.root.then_some(&self.digest)
     }
 }
 
@@ -258,7 +265,7 @@ impl Permits {
     }
 
     /// The same by the files of the consents as they are now: another window may have ended one. It reads the disk.
-    pub(crate) fn reread(&self, leans: &[Lean]) -> Option<String> {
+    fn reread(&self, leans: &[Lean]) -> Option<String> {
         let now = |lean: &Lean| {
             let Some(archive) = &self.archive else { return self.refuses(lean) };
             let of = |digest: &String| Some((digest.clone(), archive.consent(digest).transpose()?));
@@ -267,6 +274,21 @@ impl Permits {
             Permits { archive: None, closed: None, consents, foreign, recalled }.refuses(lean)
         };
         leans.iter().filter(|lean| lean.needs).find_map(now)
+    }
+
+    /// Why a program that is made of `leans` may not run now by what is on the disk, for a thread beside the frame: another
+    /// window of the program may have taken a consent back, and `file`, the open script that one is for with its documents, may
+    /// have another text by now.
+    pub(crate) fn on_disk(&self, leans: &[Lean], file: Option<&mut (String, DocumentWorker)>) -> Option<String> {
+        self.reread(leans).or_else(|| {
+            let (id, documents) = file?;
+            let why = match file_changed(documents, id) {
+                Ok(false) => return None,
+                Ok(true) => Ended::Changed.words().to_owned(),
+                Err(why) => why,
+            };
+            Some(format!("{} does not run: {why}", leans.iter().find(|lean| lean.root)?.called))
+        })
     }
 
     /// The text whose consent the program of `leans` runs by, where that is one for an opened script, which ends with a change of
@@ -680,6 +702,11 @@ impl Opened {
             Came::Unknown => return Err(UNKNOWN.to_owned()),
         }
         self.one_text()?;
+        if let Some(stage) = stage_in(&self.source) {
+            let name = stage.map_err(|why| format!("your own view does not take it: {why}"))?;
+            let one = Asks { name: "main".to_owned(), kind: "stage", words: BTreeSet::new() };
+            return Ok((plain(self.digest.clone(), true, &name, BTreeSet::new()), vec![one]));
+        }
         let kept = Kept::own(self.source.as_bytes(), Ingress::Import).map_err(|why| because(why.words))?;
         let shelved = shelve(&kept, &on.open(library)).map_err(|why| because(why.words))?;
         let exports = asks(&shelved.program, &shelved.report, module(&kept))?;

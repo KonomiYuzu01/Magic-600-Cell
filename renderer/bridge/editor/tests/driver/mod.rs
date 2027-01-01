@@ -17,9 +17,11 @@ use std::time::{Duration, Instant};
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_render::FakeCore;
+use c600_render_ffi::StageFunctions;
 use c600_shell_editor::*;
 use c600_shell_host::lifecycle::m6h_lifecycle;
 use c600_shell_host::overlay::{m6h_overlay_copies, m6h_overlay_lay, m6h_overlay_open};
+use c600_shell_host::own_stage::*;
 use c600_shell_host::preload::load_exact;
 use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_state};
 use c600_shell_host::programs::*;
@@ -31,7 +33,7 @@ use c600_shell_host::services::{
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
-use common::{functions, previews, Shim};
+use common::{functions, previews, stages, Shim};
 
 /// What the program ships, for the customisations to lie over.
 pub const PRODUCT: &str = r#"{"format": "magic600-overlay-product", "version": 1, "layouts": [], "keymap": [], "commands": {},
@@ -204,6 +206,57 @@ impl Host {
         let answer = self.answer();
         self.folder.replace(field(&answer, "session").to_owned());
         answer
+    }
+
+    /// Opens the solver's own view, over the stage calls of the core.
+    pub fn open_stages(&self) {
+        // SAFETY: a live handle and the table of the shim that it has.
+        unsafe {
+            self.ok(m6h_bind_stages(self.host, &stages::table(), size_of::<StageFunctions>()), "the stage calls");
+            self.ok(m6h_open_own_view(self.host), "the own view");
+        }
+    }
+
+    /// Asks for the stage `text`, called `name`, in the own view.
+    pub fn ask_stage(&self, name: &str, text: &str) {
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe { m6h_own_stage_check(self.host, name.as_ptr(), name.len(), text.as_ptr(), text.len()) };
+        self.ok(code, "a stage");
+    }
+
+    /// How the own view stands, after one more pump of the host.
+    pub fn stages(&self) -> Value {
+        // SAFETY: a live handle.
+        unsafe {
+            self.ok(m6h_pump(self.host), "pump");
+            self.ok(m6h_own_stage(self.host), "the own stages");
+        }
+        self.answer()
+    }
+
+    /// The same once the newest request is neither checked nor compiled any more.
+    pub fn staged(&self) -> Value {
+        for _ in 0..20_000 {
+            let now = self.stages();
+            let state = now.get("asked").and_then(|asked| asked.get("state")).and_then(Value::as_str);
+            if !matches!(state, Some("checking" | "compiling")) {
+                return now;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("no answer to the stage")
+    }
+
+    /// How many polls of the core each compile takes from now on.
+    pub fn compiles_slowly(&self, polls: u32) {
+        self.fake().stage_waits = polls;
+    }
+
+    /// The stages that the core holds, and those among them that it draws a view with.
+    pub fn drawn_stages(&self) -> (usize, usize) {
+        let drawn =
+            self.fake().view_stages.map_or(0, |set| [set.vertex, set.fragment].iter().filter(|&&one| one != 0).count());
+        (self.fake().stages.len(), drawn)
     }
 
     /// The open document `id` with its contents.

@@ -94,7 +94,7 @@ use c600_tools::tool::{checker, contract};
 use c600_tools::workspace::Reader;
 
 use crate::own_views::{is_drawing, Drawn, Easel, Maker, OwnViews, Pad, Part};
-use crate::services::{file_changed, script_named, script_with};
+use crate::services::{script_named, script_with};
 use crate::turns::{row_id, Turns};
 use crate::{evidence, intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
 
@@ -1977,24 +1977,12 @@ fn launch(
     // The solver agreed to a script, and not to what its file may have by now.
     let file = program.document.clone().filter(|_| consents.script(&leans).is_some());
     let mut file = file.zip(turns.services().beside());
-    let module = program.module.clone();
     let work = move || {
         let mut runtime = runtime;
         let ran = catch_unwind(AssertUnwindSafe(|| {
-            // Another window of the program may have taken a consent back.
-            if let Some(why) = consents.reread(&leans) {
+            // Where the file has another text, the next frame ends the consent.
+            if let Some(why) = consents.on_disk(&leans, file.as_mut()) {
                 return Err(LayerError::new(NOT_GRANTED, why));
-            }
-            if let Some((id, documents)) = &mut file {
-                // Where it is another text, the next frame ends the consent.
-                let why = match file_changed(documents, id) {
-                    Ok(false) => None,
-                    Ok(true) => Some(overlay::Ended::Changed.words().to_owned()),
-                    Err(why) => Some(why),
-                };
-                if let Some(why) = why {
-                    return Err(LayerError::new(NOT_GRANTED, format!("{module} does not run: {why}")));
-                }
             }
             execute(&binding, &run, budget, &copy, &mut runtime, &given, &halt, &outbox, easel.as_ref(), pad)
         }))

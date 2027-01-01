@@ -1574,3 +1574,131 @@ fn a_package_waits_beside_the_frame() {
     assert!(desk.answer_of(asked[2]).is_ok());
     assert!(desk.check(&caller("rings@1")).unwrap_err().contains(TAKEN_BACK));
 }
+
+// A stage of another author in the solver's own view: it is drawn as a program runs, by a consent for its text only.
+
+const STAGE_FILE: &str = "cap_shells.6cs";
+
+impl Desk {
+    /// Asks for the stage `source` and waits for its answer: the state and the sentence of `slot`.
+    fn draws(&self, source: &str, slot: &str) -> (String, String) {
+        self.host.ask_stage(STAGE_FILE, source);
+        said(&self.host.staged(), slot)
+    }
+}
+
+/// What the answer `stages` says in `slot`.
+fn said(stages: &Value, slot: &str) -> (String, String) {
+    let told = stages.get(slot).unwrap_or_else(|| panic!("no {slot}"));
+    assert!(*told != Value::Null, "{}", stages.canonical());
+    (field(told, "state").to_owned(), field(told, "text").to_owned())
+}
+
+/// The state with the sentence for a stage that does not run because of `why`.
+fn stays_undrawn(desk: &Desk, source: &str, why: &str) {
+    let (state, told) = desk.draws(source, "asked");
+    assert_eq!(state, "refused", "{told}");
+    assert!(told.starts_with(&format!("{STAGE_FILE} does not run: {why}")), "{told}");
+    assert_eq!(desk.host.drawn_stages(), (0, 0), "{told}");
+}
+
+#[test]
+fn a_stage_of_another_author_is_drawn_only_while_a_consent_for_it_holds() {
+    let desk = Desk::new("stage-consent");
+    desk.host.open_stages();
+    let id = desk.receives(STAGE);
+    stays_undrawn(&desk, STAGE, NOT_AGREED);
+    desk.trust(STAGE);
+    assert_eq!(desk.draws(STAGE, "view").0, "waiting");
+    assert_eq!(desk.host.drawn_stages(), (1, 1));
+    // A withdrawal takes it out with the next look, and the built-in picture is back.
+    desk.withdraw(STAGE).unwrap();
+    let stages = desk.host.stages();
+    let (state, told) = said(&stages, "view");
+    assert_eq!((state.as_str(), stages.get("vertex")), ("refused", Some(&Value::Null)), "{told}");
+    assert!(told.contains(TAKEN_BACK) && told.ends_with(" The built-in picture is back."), "{told}");
+    assert_eq!(desk.host.drawn_stages(), (0, 0));
+    stays_undrawn(&desk, STAGE, TAKEN_BACK);
+    // It is given again and drawn again: nothing was wrong with the stage.
+    desk.agree(STAGE).unwrap();
+    assert_eq!(desk.draws(STAGE, "view").0, "waiting");
+    // Another text in the script's file ends it too.
+    std::fs::write(desk.file(FILE), format!("{STAGE}\n")).unwrap();
+    desk.host.document_file(&id);
+    desk.host.present();
+    assert!(said(&desk.host.stages(), "view").1.contains(CHANGED));
+    assert_eq!(desk.host.drawn_stages(), (0, 0));
+    stays_undrawn(&desk, STAGE, CHANGED);
+}
+
+/// The consent ends while the stage is compiled, or another window ended it, or the file has another text that nobody has seen
+/// yet: nothing of it comes into the view.
+#[test]
+fn a_consent_that_ends_before_the_stage_is_drawn_ends_the_stage() {
+    let desk = Desk::new("stage-late");
+    desk.host.open_stages();
+    desk.receives(STAGE);
+    desk.trust(STAGE);
+    desk.host.compiles_slowly(1_000);
+    desk.host.ask_stage(STAGE_FILE, STAGE);
+    for _ in 0..20_000 {
+        if said(&desk.host.stages(), "asked").0 == "compiling" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    desk.withdraw(STAGE).unwrap();
+    let (state, told) = said(&desk.host.stages(), "asked");
+    assert!(state == "refused" && told.contains(TAKEN_BACK), "{state}: {told}");
+    desk.host.compiles_slowly(0);
+    for _ in 0..5 {
+        desk.host.stages();
+    }
+    assert_eq!(desk.host.drawn_stages(), (0, 0));
+    desk.agree(STAGE).unwrap();
+    std::fs::write(desk.file(FILE), format!("{STAGE}\n")).unwrap();
+    stays_undrawn(&desk, STAGE, CHANGED);
+}
+
+#[test]
+fn a_stage_whose_consent_another_window_took_back_is_not_drawn() {
+    let desk = Desk::new("stage-window");
+    desk.host.open_stages();
+    desk.receives(STAGE);
+    desk.trust(STAGE);
+    let other = Desk::over("stage-window-2", &desk.user, false);
+    other.withdraw(STAGE).unwrap();
+    stays_undrawn(&desk, STAGE, TAKEN_BACK);
+}
+
+/// A stage that the solver typed or copied by hand is theirs, and is drawn whatever became of the consent for the same bytes.
+#[test]
+fn an_own_stage_needs_no_consent() {
+    let desk = Desk::new("stage-own");
+    desk.host.open_stages();
+    desk.receives(STAGE);
+    desk.trust(STAGE);
+    desk.withdraw(STAGE).unwrap();
+    let mine = desk.gives("");
+    desk.types(&mine, STAGE);
+    assert_eq!(desk.draws(STAGE, "view").0, "waiting");
+    assert_eq!(desk.host.drawn_stages(), (1, 1));
+    let why = desk.sheet(STAGE).unwrap_err();
+    assert_eq!(why, "this script was not looked at: it is your own text, and nobody has to agree to it");
+}
+
+/// The sheet of a stage names it as one, and what the own view does not take nobody can agree to.
+#[test]
+fn the_sheet_of_a_stage_says_what_it_is() {
+    let desk = Desk::new("stage-sheet");
+    let id = desk.receives(STAGE);
+    let sheet = desk.sheet(STAGE).unwrap();
+    assert_eq!((field(&sheet, "module"), rows(&sheet, "capabilities")), ("cap_shells", Vec::new()));
+    let [entry] = &rows(&sheet, "entries")[..] else { panic!("{}", sheet.canonical()) };
+    assert_eq!((field(entry, "name"), field(entry, "kind"), rows(entry, "asks")), ("main", "stage", Vec::new()));
+    desk.closes(&id);
+    let costly = STAGE.replacen("ops 38", "ops 1", 1);
+    desk.receives(&costly);
+    let why = desk.sheet(&costly).unwrap_err();
+    assert!(why.starts_with("this script was not looked at: your own view does not take it: "), "{why}");
+}
