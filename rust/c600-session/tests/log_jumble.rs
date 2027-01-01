@@ -219,6 +219,27 @@ fn a_log_has_each_step_with_jumble_on_and_opens_where_the_solve_stands() {
     }
 }
 
+/// The summary of a log knows the turns of a solve that went back to a mark which stands at an exit: what stands behind the
+/// mark counts with what came after the return.
+#[test]
+fn a_summary_counts_over_a_return_to_an_exit() {
+    let mut f = Game::new();
+    let mut service = service(Some(&f.layer));
+    f.jumble(true);
+    f.twist(1);
+    f.jumble(false);
+    let revision = f.layer.revision().to_json();
+    f.done("session.checkpoint.save", json::object([("name", text("behind")), ("revision", revision)]));
+    f.turn(&[5, 6]);
+    let mark = json::object([("record", text("checkpoint/behind")), ("version", Value::Int(1))]);
+    f.done("session.checkpoint.restore", json::object([("checkpoint", mark), ("confirm", Value::Bool(true))]));
+    f.turn(&[7]);
+    holds(&f, &mut service);
+    assert_eq!(service.counted, 1, "the summary knows them");
+    let says = service.store.summary(FILE).unwrap();
+    assert_eq!((get(&says, "steps"), get(&says, "turns")), (&Value::Int(2), &Value::Int(2)));
+}
+
 fn whole() -> Value {
     json::object([("session", text("solve")), ("confirm", Value::Bool(true))])
 }
@@ -662,5 +683,28 @@ fn a_log_that_is_too_large_keeps_nobody_from_leaving() {
         assert_eq!((get(&exited, "file"), get(&exited, "unwritten")), (&Value::Null, &Value::Null));
         assert_eq!(get(&exited, "no_log.code"), &text(c600_log::code::PERSISTENCE_SIZE));
         assert_eq!(get(&exited, "no_log.file"), &Value::Null);
+    }
+}
+
+/// The size and the time of a log with a whole scramble of the jumbled puzzle, of the usual length and of the longest.
+#[test]
+#[ignore = "a measurement, for a release build"]
+fn measure_a_log_with_a_whole_scramble() {
+    for length in [1_000, 2_000, 4_000, 10_000] {
+        let begun = std::time::Instant::now();
+        let mut f = scrambled(7, length);
+        let (staged, begun) = (begun.elapsed(), std::time::Instant::now());
+        commit_scramble(&mut f);
+        let (pressed, begun) = (begun.elapsed(), std::time::Instant::now());
+        let mut service = service(Some(&f.layer));
+        let (bytes, _) = log(&f);
+        let (written, begun) = (begun.elapsed(), std::time::Instant::now());
+        println!(
+            "{length}: {} bytes, drawn in {staged:?}, pressed in {pressed:?}, written in {written:?}",
+            bytes.len()
+        );
+        let answer = service.check(&bytes);
+        println!("{length}: checked in {:?}", begun.elapsed());
+        assert_eq!(get(&answer, "passed"), &Value::Bool(true));
     }
 }
