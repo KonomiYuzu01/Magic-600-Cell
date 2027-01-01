@@ -16,7 +16,7 @@ use c600_command::{
     draft_args, CheckedFile, CommandLayer, Completion, CompletionKind, Direction, DocumentKind, Documents, Error,
     HeadlessFrames, JobEnd, LogFormat, Provenance, Receipt, RecordValue, RecordWrite, Secret, Shell, Stands, Status,
     Table, Transaction, TransactionKind, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW,
-    LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
+    LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_SAVE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
@@ -263,9 +263,13 @@ fn a_log_holds_what_the_desk_comes_to_and_none_of_its_steps() {
         nodes.collect::<Vec<_>>()
     };
     let names = |nodes: &[(String, Value)]| nodes.iter().map(|(what, _)| what.clone()).collect::<Vec<_>>();
-    let write = |f: &mut Fixture, record: &str, payload: &str| {
-        let args = [("payload", text(payload)), ("provenance", text("block")), ("record", text(record))];
-        let receipt = f.press("workspace.set", json::object(args));
+    let write = |f: &mut Fixture, name: &str, letter: i64| {
+        let args = [
+            ("confirm", Value::Bool(true)),
+            ("name", text(name)),
+            ("word", json::object([("recipe", word(&[letter]))])),
+        ];
+        let receipt = f.press(MACRO_SAVE_ROW, json::object(args));
         assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
     };
     let desk = |f: &mut Fixture, direction: Direction| {
@@ -276,17 +280,18 @@ fn a_log_holds_what_the_desk_comes_to_and_none_of_its_steps() {
     };
 
     f.commit(&[1]);
-    write(&mut f, "one", "first");
-    write(&mut f, "one", "second");
-    write(&mut f, "two", "gone");
+    write(&mut f, "one", 1);
+    write(&mut f, "one", 2);
+    write(&mut f, "two", 3);
     f.commit(&[2, 3]);
     desk(&mut f, Direction::Undo);
     let nodes = kinds(&f);
     assert_eq!(names(&nodes), ["commit", "commit", "workspace"]);
     let records = nodes[2].1.get("records").and_then(Value::as_array).unwrap();
     assert_eq!(records.len(), 1, "the record that was taken back does not stand there: {records:?}");
-    let payload = records[0].get("value").and_then(|value| value.get("payload"));
-    assert_eq!(payload, Some(&text("second")), "{records:?}");
+    let payload = records[0].get("value").and_then(|value| value.get("payload")).unwrap();
+    assert_eq!(payload.get("name"), Some(&text("one")), "{records:?}");
+    assert_eq!(payload.get("letters"), Some(&Value::Array(vec![Value::Int(2)])), "{records:?}");
 
     // A lock and its release: the lock stands in the log while it stands in the solve, and its end leaves no lock.
     let receipt = f.press("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(0)]))]));
@@ -488,18 +493,18 @@ fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
     let mut kept = history.transactions[0].clone();
     kept.kind = TransactionKind::Workspace;
     kept.target = None;
-    kept.records = vec![RecordWrite {
-        name: "overlay/change".into(),
-        value: Some(RecordValue {
-            payload: json::parse(payload.as_bytes()).unwrap(),
-            provenance: "overlay.change".into(),
-        }),
-    }];
-    for (order, row) in [(1000, "work.layout.set"), (1001, "tool.fixture.inspect")] {
-        history.transactions.push(Transaction { order, row: row.into(), ..kept.clone() });
+    let under = |name: &str, [outer, inner]: [&'static str; 2]| {
+        let payload = json::object([(outer, json::object([(inner, json::parse(payload.as_bytes()).unwrap())]))]);
+        vec![RecordWrite { name: name.into(), value: Some(RecordValue { payload, provenance: "block".into() }) }]
+    };
+    let (theme, rules) = (["after", "theme"], ["definition", "rules"]);
+    for (order, row, records, stands) in [
+        (1000, "theme.select", under("overlay/change", theme), None),
+        (1001, "filter.save", under("filter/saved/a", rules), None),
+        (1002, "filter.save", under("filter/saved/b", rules), Some(Stands::Desk)),
+    ] {
+        history.transactions.push(Transaction { order, row: row.into(), records, history: stands, ..kept.clone() });
     }
-    kept.records[0].name = "mine".into();
-    history.transactions.push(Transaction { order: 1002, history: Some(Stands::Desk), ..kept });
     let log = session_log(&common::kernel(), &Table::h08(), &history).unwrap();
     assert_eq!(log.layout_history.len(), 1, "the layout's step stands in its own history");
     let bytes = c600_log::write(&log).unwrap();
@@ -510,13 +515,11 @@ fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
     else {
         panic!("no record")
     };
-    assert_eq!(
-        (node.value.get("row"), desk.value.get("row")),
-        (Some(&text("tool.fixture.inspect")), Some(&Value::Null))
-    );
-    for value in [&step.value, &node.value, &desk.value] {
+    assert_eq!((node.value.get("row"), desk.value.get("row")), (Some(&text("filter.save")), Some(&Value::Null)));
+    for (value, [outer, inner]) in [(&step.value, theme), (&node.value, rules), (&desk.value, rules)] {
         let payload =
             value.get("records").unwrap().as_array().unwrap()[0].get("value").unwrap().get("payload").unwrap();
+        let payload = payload.get(outer).unwrap().get(inner).unwrap();
         assert_eq!(
             payload.canonical(),
             r#"{"far":{"int":"9007199254740993"},"ratio":{"f64":"3fe3333333333333"},"sizes":[{"f64":"3ff4000000000000"},{"f64":"0000000000000000"},3],"wide":{"int":"123456789012345678901234567890"}}"#

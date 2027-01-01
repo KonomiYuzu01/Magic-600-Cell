@@ -37,8 +37,10 @@ pub const APPEND_ROW: &str = "operation.phase.append_twist";
 pub const EDIT_ROW: &str = "operation.phase.edit";
 pub const FROM_PREPARE_ROW: &str = "operation.cleanup.from_prepare";
 
-const TARGET: &str = "solving/target";
+pub(super) const TARGET: &str = "solving/target";
 pub const DRAFT: &str = "solving/draft";
+/// The beginning of the names of the records of the three phases.
+pub(super) const PHASE_PREFIX: &str = "solving/draft/";
 pub(super) const PREPARE: &str = "solving/draft/prepare";
 pub(super) const CORE: &str = "solving/draft/core";
 pub(super) const CLEANUP: &str = "solving/draft/cleanup";
@@ -55,7 +57,7 @@ pub(super) fn row(id: &str) -> bool {
 }
 
 pub(super) fn reserved(name: &str) -> bool {
-    matches!(name, TARGET | DRAFT) || name.starts_with("solving/draft/")
+    matches!(name, TARGET | DRAFT) || name.starts_with(PHASE_PREFIX)
 }
 
 /// The phase whose record `name` is.

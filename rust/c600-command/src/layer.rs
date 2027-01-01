@@ -7642,8 +7642,8 @@ impl<S: Store> CommandLayer<S> {
 struct Owned {
     prefix: &'static str,
     rows: &'static [&'static str],
-    /// Where the solver's own words stand in the payload: the members on the way there, `*` for each one. A new kind has to
-    /// say it here, and none that has such words goes into a log ([`own_words`]).
+    /// Where the solver's own words stand in the payload: the members on the way there, `*` for each one. What a log leaves
+    /// out is counted by them ([`own_words`]); what may pass into a log is the converter's own list.
     words: &'static [&'static str],
 }
 
@@ -7676,9 +7676,55 @@ fn owned(name: &str) -> Option<Owned> {
     OWNERS.into_iter().find(|kind| name.starts_with(kind.prefix))
 }
 
-/// The prefixes of the records that only the rows of their kind write.
-pub fn owned_prefixes() -> impl Iterator<Item = &'static str> {
-    OWNERS.into_iter().map(|kind| kind.prefix)
+/// Whether the row of this name writes a record.
+type Writes = fn(&str) -> bool;
+
+/// The other records whose form a row of the table gives: the name, or its beginning where it ends with `/`, and whether a
+/// row writes them. Some of these names are free, so another row may have written one too, with any value.
+const OTHERS: [(&str, Writes); 17] = [
+    (START_RECORD, lifecycle::commit_row),
+    (solving::TARGET, |row| solving::row(row) || roles::row(row)),
+    (solving::PHASE_PREFIX, |row| solving::row(row) || setups::row(row)),
+    (roles::ORBIT, roles::row),
+    (roles::BUFFERS[0], roles::row),
+    (roles::BUFFERS[1], roles::row),
+    (filter::FILTER_APPLY_RECORD, |row| filter::filter_record_owner_allows(row, filter::FILTER_APPLY_RECORD)),
+    (filter::FILTER_DRAFT_RECORD, |row| filter::filter_record_owner_allows(row, filter::FILTER_DRAFT_RECORD)),
+    (filter::FILTER_SAVED_PREFIX, |row| row == filter::FILTER_SAVE_ROW),
+    (filter::STRUCTURE_LAYER_ROW, |row| row == filter::STRUCTURE_LAYER_ROW),
+    (OVERLAY_RECORD, |row| customisation::CUSTOMISATION_ROWS.contains(&row)),
+    (LAYOUT_RECORD, |row| customisation::CUSTOMISATION_ROWS.contains(&row)),
+    (HAND, |row| row == customisation::LAYOUT_SET_ROW),
+    (JUMBLE_SCRAMBLE_RECORD, |row| row == JUMBLE_SCRAMBLE_ROW),
+    (crate::recording::DRAFT_PREFIX, |row| row == crate::recording::RECORDING_CONVERT_ROW),
+    (crate::recording::SOURCE_PREFIX, |row| row == crate::recording::RECORDING_CONVERT_ROW),
+    (RESEARCH_PREFIX, |row| row.starts_with(RESEARCH_PREFIX)),
+];
+
+/// The record with which a solve begins.
+const START_RECORD: &str = "session/start";
+/// The records of the research runs, which their served rows write.
+const RESEARCH_PREFIX: &str = "research.";
+
+/// Every kind of records whose form a row of the table gives: its name, or the beginning of its names where it ends with `/`
+/// or `.`. All other records have free names, and whoever writes one gives it any value.
+pub fn record_kinds() -> impl Iterator<Item = &'static str> {
+    OWNERS.into_iter().map(|kind| kind.prefix).chain(OTHERS.map(|(kind, _)| kind))
+}
+
+/// Whether `row` is one that gives the record `name` its form ([`record_kinds`]). Another row may have written it while the
+/// name was free, or where it still is.
+pub fn gives_its_form(row: &str, name: &str) -> bool {
+    if row == crate::documents::MACRO_IMPORT_ROW {
+        return name.starts_with(MACRO_PREFIX) || name.starts_with(NOTE_PREFIX);
+    }
+    let other = || OTHERS.iter().find(|(kind, _)| is_of(name, kind)).is_some_and(|(_, writes)| writes(row));
+    owned(name).map_or_else(other, |kind| kind.rows.contains(&row))
+}
+
+/// Whether the record `name` is of the kind `kind` of [`record_kinds`].
+pub fn is_of(name: &str, kind: &str) -> bool {
+    name == kind || (kind.ends_with(['/', '.']) && name.starts_with(kind))
 }
 
 /// How many texts of the solver's own words the record `name` holds, `None` for one of a kind that has none. Such a record
@@ -7833,6 +7879,38 @@ mod tests {
 
     use super::*;
     use crate::{MemoryStore, Shell};
+
+    /// Never: a file of this crate or of the research rows names a kind of records that [`record_kinds`] does not have. A kind
+    /// is named by a constant with its beginning, which ends with `/`, or by one that ends with `RECORD`.
+    #[test]
+    fn every_kind_of_records_is_in_the_list() {
+        // The entry of a saved set, which its completion keeps under `set/`, and what the host grants a claim's pictures as.
+        let others = [crate::sets::SET_SAVE_RECORD, "picture/"];
+        let mut folders: Vec<std::path::PathBuf> = vec!["src".into(), "../c600-research/src".into()];
+        let mut found = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(&folder)).unwrap() {
+                let path = folder.join(entry.unwrap().file_name());
+                if path.extension().is_none() {
+                    folders.push(path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(&path)).unwrap();
+                for line in text.lines() {
+                    let Some((_, constant)) = line.split_once("const ") else { continue };
+                    let Some((name, value)) = constant.split_once(": &str = \"") else { continue };
+                    let Some((value, "")) = value.split_once("\";") else { continue };
+                    if !(value.ends_with('/') || name.ends_with("RECORD")) || others.contains(&value) {
+                        continue;
+                    }
+                    let listed = record_kinds().any(|kind| is_of(value, kind) || kind.starts_with(value));
+                    assert!(listed, "{}: `{value}` is no kind of records in the list", path.display());
+                    found += 1;
+                }
+            }
+        }
+        assert!(found > 20, "{found}");
+    }
 
     const SECRET: [u8; 32] = [7; 32];
     const TOOL: &str = "tool.propose";

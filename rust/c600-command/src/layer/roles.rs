@@ -28,7 +28,7 @@ const UNLOCK_ROW: &str = "protection.orbit.unlock";
 
 pub(super) const ORBIT: &str = "solving/orbit";
 const TARGET: &str = "solving/target";
-const BUFFERS: [&str; 2] = ["solving/buffer/a", "solving/buffer/b"];
+pub(super) const BUFFERS: [&str; 2] = ["solving/buffer/a", "solving/buffer/b"];
 /// The records of a switch. The journal takes the writes of an action in the order of their names, each with a value
 /// ([`Transaction::from_json`]), so a role that was let go is a record whose payload is null.
 const SWITCHED: [&str; 4] = [BUFFERS[0], BUFFERS[1], ORBIT, TARGET];

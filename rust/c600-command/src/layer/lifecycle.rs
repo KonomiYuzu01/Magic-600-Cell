@@ -64,7 +64,7 @@ impl<S: Store> CommandLayer<S> {
         if !matches!(caller, Caller::Shell)
             || !matches!(gate.target, 1 | 2)
             || self.undo.first() != Some(&1)
-            || !matches!(self.changes.get(&1), Some(Change::Record { name, .. }) if name == "session/start")
+            || !matches!(self.changes.get(&1), Some(Change::Record { name, .. }) if name == START_RECORD)
             || (gate.target == 2
                 && (self.undo.get(1) != Some(&2) || !matches!(self.changes.get(&2), Some(Change::Crossing { .. }))))
             || (invocation.row == "session.undo" && of != gate.target)
@@ -320,7 +320,7 @@ impl<S: Store> CommandLayer<S> {
                 ]),
                 provenance: "session".into(),
             };
-            return Ok(self.plan_record(meta, "session/start".into(), value));
+            return Ok(self.plan_record(meta, START_RECORD.into(), value));
         }
         let recipe = self.reset_recipe()?;
         let end = self.turned(&self.current, &recipe, &self.locks())?.free()?;
@@ -378,7 +378,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether the session's first action made it a practice copy.
     pub(super) fn is_practice(&self) -> bool {
-        matches!(self.changes.get(&1), Some(Change::Record { name, after: Some(value), .. }) if name == "session/start"
+        matches!(self.changes.get(&1), Some(Change::Record { name, after: Some(value), .. }) if name == START_RECORD
             && value.payload.get("action").and_then(Value::as_str) == Some("session.practice"))
     }
 
