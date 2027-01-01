@@ -857,6 +857,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/macro_notes.rs", include_bytes!("layer/macro_notes.rs")),
     ("c600-command/src/layer/marks.rs", include_bytes!("layer/marks.rs")),
     ("c600-command/src/layer/names.rs", include_bytes!("layer/names.rs")),
+    ("c600-command/src/layer/next.rs", include_bytes!("layer/next.rs")),
     ("c600-command/src/layer/notes.rs", include_bytes!("layer/notes.rs")),
     ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),
     ("c600-command/src/layer/piece.rs", include_bytes!("layer/piece.rs")),

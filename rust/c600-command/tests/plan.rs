@@ -18,7 +18,6 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use c600_command::layer::kept::{Kept, Plan};
-use c600_command::layer::plan;
 use c600_command::layer::timer::Pulse;
 use c600_command::{
     code, draft_args, solving, Caller, Clock, CommandLayer, Direction, Error, Fate, Genesis, HeadlessFrames, History,
@@ -1406,7 +1405,7 @@ fn a_record_that_another_row_wrote_is_no_plan() {
     assert_eq!((f.told("order"), f.version()), (numbers(&[7]), 2));
     assert_eq!(f.reopened().read(), f.read());
     assert!(Plan::read("plan/0", f.layer.record("plan/0").map(|held| &held.payload).unwrap()).is_ok());
-    assert_eq!(plan::edits_of(&Plan::default()), Vec::<Value>::new());
+    assert_eq!(f.reopened().layer.plan_edits(), [order(&[7])]);
 }
 
 // ----- 8: the words -----
@@ -1419,4 +1418,520 @@ fn nothing_here_says_what_is_good_for_the_solver() {
     for word in ["recommended", "best", "should", "suggest"] {
         assert!(!source.contains(word), "{word}");
     }
+}
+
+// ----- 4: taking the plan over -----
+
+/// What the solver works with: the orbit, the Target as a pair and the two buffers.
+type Hands = (Option<i64>, Option<(i64, i64)>, [Option<i64>; 2]);
+
+impl Solve {
+    fn hands(&self) -> Hands {
+        let roles = self.layer.roles().unwrap();
+        let target = roles.target.map(|target| (target.wanted, target.place.position));
+        (roles.orbit, target, roles.buffers.map(|buffer| buffer.map(|buffer| buffer.position)))
+    }
+
+    /// The arguments that take the plan over as it stands now.
+    fn taking(&self, orbit: i64, tool: bool, buffers: bool) -> Value {
+        let ticks = [("tool", Value::Bool(tool)), ("buffers", Value::Bool(buffers))];
+        let [tool, buffers] = ticks;
+        json::object([("orbit", number(orbit)), ("plan", self.told("plan")), tool, buffers])
+    }
+
+    fn target(&mut self, piece: i64, destination: i64) -> u64 {
+        let args = [("destination", number(destination)), ("piece", number(piece))];
+        self.done("target.current.set", json::object(args))
+    }
+
+    fn buffer(&mut self, role: &str, position: i64) -> u64 {
+        self.done("buffer.assign", json::object([("position", number(position)), ("role", text(role))]))
+    }
+
+    /// The orbit 7 with a Target and both buffers.
+    fn busy(&mut self) {
+        let own = places(7);
+        self.switch(7);
+        self.target(own[10], own[11]);
+        self.buffer("A", own[12]);
+        self.buffer("B", own[13]);
+    }
+
+    /// Everything that a take-over leaves as it is.
+    fn still(&self) -> (Option<u64>, String, String, Vec<usize>, u64, Value) {
+        let now = self.layer.revision();
+        let state = format!("{} {} {} {} {}", now.head, now.state, now.digest, now.protection, now.epoch);
+        let locks = format!("{:?}", self.layer.policy());
+        let preview = self.layer.preview().map(|preview| preview.id);
+        let undo = self.layer.undo_hint(Direction::Undo).map_or(0, |hint| hint.target);
+        (preview, state, locks, self.layer.protected().orbits().to_vec(), undo, self.told("order"))
+    }
+}
+
+fn sure(args: Value) -> Value {
+    let Value::Object(mut args) = args else { unreachable!() };
+    args.insert("confirm".into(), Value::Bool(true));
+    Value::Object(args)
+}
+
+const TAKE: &str = "solve.plan.take";
+const NEXT: [&str; 3] = ["target.next.set", "target.next.clear", "target.next.activate"];
+
+/// Never: a take-over changes something that the solver did not tick, prepares, runs or locks something, or cannot be taken
+/// back in one step. Each of the four ticks, with and without old roles, live and after an opening.
+#[test]
+fn one_press_takes_the_ticked_lines_over_and_one_step_brings_all_back() {
+    let own = places(4);
+    let mut base = Solve::new();
+    base.turn(&star(4));
+    base.save("ring", &star(4));
+    base.done("protection.orbit.set", json::object([("confirm", Value::Bool(true)), ("orbits", numbers(&[9]))]));
+    base.plan(&[
+        order(&[4]),
+        edit("tool", Some(4), macro_tool("ring", 1)),
+        edit("buffers", Some(4), numbers(&[own[3], own[5]])),
+    ]);
+    let mut busy = base.reopened();
+    busy.busy();
+    for (from, old) in [(&base, false), (&busy, true)] {
+        for (tool, buffers) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut f = from.reopened();
+            let (before, still) = (f.hands(), f.still());
+            let args = f.taking(4, tool, buffers);
+            if old {
+                let detail = f.refuses(TAKE, args.clone(), code::CONFIRMATION_REQUIRED);
+                for named in ["Target", "buffer A", "buffer B"] {
+                    assert!(detail.contains(named), "{detail}");
+                }
+                f.done(TAKE, sure(args));
+            } else {
+                f.done(TAKE, args);
+            }
+            let pair = if buffers { [Some(own[3]), Some(own[5])] } else { [None, None] };
+            assert_eq!(f.hands(), (Some(4), None, pair), "{old} {tool} {buffers}");
+            assert_eq!(f.still(), still);
+            let mut g = f.reopened();
+            assert_eq!(g.hands(), f.hands());
+            for f in [&mut f, &mut g] {
+                f.desk_undo();
+                assert_eq!(f.hands(), before);
+                f.desk_redo();
+                assert_eq!(f.hands(), (Some(4), None, pair));
+                f.desk_undo();
+                assert_eq!(f.reopened().hands(), before);
+            }
+        }
+    }
+    // Anybody may press it without the question where nothing is let go, and with it all the same.
+    let mut f = base.reopened();
+    f.done(TAKE, sure(f.taking(4, false, false)));
+    assert_eq!(f.reopened().hands(), (Some(4), None, [None, None]));
+}
+
+/// Never: something is taken over that the plan does not have, another tool stands in for one that is gone, or a refused
+/// press leaves something. What holds first is said first.
+#[test]
+fn a_take_over_is_refused_by_name_and_leaves_everything() {
+    let own = places(4);
+    let mut f = Solve::new();
+    f.turn(&star(4));
+    f.turn(&star(7));
+    f.turn(&star(12));
+    f.busy();
+    // An empty plan has no orbit that is next, also where the solver works on one.
+    let of = |version: i64| json::object([("record", text("plan/0")), ("version", number(version))]);
+    f.refuses(TAKE, f.taking(7, false, false), code::ARGUMENT_FORM);
+    f.refuses(TAKE, args_with(f.taking(7, false, false), "plan", of(1)), code::REVISION_GONE);
+    f.plan(&[order(&[4, 12])]);
+    let older = f.taking(4, false, false);
+    f.plan(&[edit("note", Some(4), text("n"))]);
+    f.refuses(TAKE, older.clone(), code::REVISION_GONE);
+    f.refuses(TAKE, sure(older), code::REVISION_GONE);
+    for orbit in [12, 7, 0] {
+        f.refuses(TAKE, f.taking(orbit, true, true), code::REVISION_GONE);
+    }
+    for orbit in [35, -1] {
+        f.refuses(TAKE, f.taking(orbit, false, false), code::NAMED_OBJECT_INVALID);
+    }
+    // The plan has neither a tool nor buffers.
+    let named = |f: &mut Solve, tool: bool, buffers: bool, word: &str| {
+        // It is refused before the question.
+        let detail = f.refuses(TAKE, f.taking(4, tool, buffers), code::NAMED_OBJECT_INVALID);
+        assert!(detail.contains(word), "{detail}");
+        assert_eq!(f.layer.availability_for(TAKE, &f.taking(4, tool, buffers)).unwrap_err().detail, detail);
+    };
+    named(&mut f, true, false, "tool");
+    named(&mut f, false, true, "buffer A and buffer B");
+    f.plan(&[edit("buffers", Some(4), Value::Array(vec![number(own[0]), Value::Null]))]);
+    named(&mut f, false, true, "buffer B");
+    f.plan(&[edit("buffers", Some(4), Value::Array(vec![Value::Null, number(own[0])]))]);
+    named(&mut f, false, true, "buffer A");
+    f.plan(&[edit("buffers", Some(4), numbers(&own[..2]))]);
+    // A tool that is not there: no such macro, an older and a later version of one, a module that is gone and one of which
+    // nobody can say it.
+    f.plan(&[edit("tool", Some(4), macro_tool("ring", 1))]);
+    named(&mut f, true, true, "ring");
+    f.save("ring", &star(4));
+    f.save("ring", &star(7));
+    named(&mut f, true, true, "ring");
+    f.plan(&[edit("tool", Some(4), macro_tool("ring", 3))]);
+    named(&mut f, true, true, "ring");
+    for module in ["cycles@2", "far"] {
+        f.plan(&[edit("tool", Some(4), json::object([("module", text(module))]))]);
+        named(&mut f, true, true, module);
+    }
+    let args = |change: &dyn Fn(&mut BTreeMap<String, Value>)| {
+        let Value::Object(mut args) = f.taking(4, false, true) else { unreachable!() };
+        change(&mut args);
+        Value::Object(args)
+    };
+    let wrong = [
+        args(&|args| drop(args.remove("tool"))),
+        args(&|args| drop(args.insert("tool".into(), Value::Null))),
+        args(&|args| drop(args.insert("buffers".into(), number(1)))),
+        args(&|args| drop(args.insert("orbit".into(), text("4")))),
+        args(&|args| drop(args.insert("confirm".into(), Value::Null))),
+        args(&|args| drop(args.insert("plan".into(), text("plan/0")))),
+        args(&|args| drop(args.insert("note".into(), Value::Bool(true)))),
+        args(&|args| drop(args.insert("plan".into(), macro_tool("ring", 1)))),
+    ];
+    for wrong in wrong {
+        f.refuses(TAKE, wrong, code::ARGUMENT_FORM);
+    }
+    let stolen =
+        json::object([("record", text("plan/9")), ("version", f.told("plan").get("version").unwrap().clone())]);
+    f.refuses(TAKE, args_with(f.taking(4, false, true), "plan", stolen), code::REVISION_GONE);
+    // A module that is there, by its name and by its version.
+    for module in ["words", "cycles@3"] {
+        f.plan(&[edit("tool", Some(4), json::object([("module", text(module))]))]);
+        f.done(TAKE, sure(f.taking(4, true, true)));
+        assert_eq!(f.reopened().hands(), (Some(4), None, [Some(own[0]), Some(own[1])]));
+        f.desk_undo();
+    }
+    // A write that the disk refuses takes nothing over.
+    let before = f.stands();
+    f.layer.store_mut().inject.push_back(Fate::RolledBack(Error::new(code::READ_ONLY_RECOVERY, "the disk is full")));
+    assert!(!landed(&f.press(TAKE, sure(f.taking(4, true, true)))));
+    assert_eq!(f.stands(), before);
+    // The plan of another solve.
+    let other = f.taking(4, false, false);
+    f.scramble();
+    f.refuses(TAKE, other, code::REVISION_GONE);
+    // Turned back, the orbit is finished and is not next any more.
+    f.undo();
+    let stale = f.taking(4, false, false);
+    f.turn(&back(&star(4)));
+    f.refuses(TAKE, stale, code::REVISION_GONE);
+    f.undo();
+    f.jumble();
+    f.refuses(TAKE, f.taking(4, false, false), code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
+    // No program takes a plan over.
+    let args = f.taking(4, false, false);
+    f.not_for_programs(TAKE, args);
+}
+
+fn args_with(args: Value, name: &str, to: Value) -> Value {
+    let Value::Object(mut args) = args else { unreachable!() };
+    args.insert(name.into(), to);
+    Value::Object(args)
+}
+
+impl Solve {
+    #[track_caller]
+    fn not_for_programs(&mut self, row: &str, args: Value) {
+        let (before, epoch) = (self.stands(), self.layer.revision().epoch);
+        let invocation = Invocation { command: "r".into(), row: row.into(), args, token: None, epoch, budget: None };
+        let receipt = self.layer.invoke(&Caller::Runtime { run: "job-1".into() }, invocation);
+        assert_eq!(refusal(&receipt).code, code::NOT_GRANTED, "{row}");
+        assert_eq!(self.stands(), before);
+    }
+}
+
+/// Where the solver works on the orbit already, only the buffers that change are let go and asked for.
+#[test]
+fn on_the_orbit_that_is_worked_on_only_the_buffers_change() {
+    let own = places(4);
+    let mut f = Solve::new();
+    f.turn(&star(4));
+    f.plan(&[order(&[4]), edit("buffers", Some(4), numbers(&own[..2]))]);
+    f.switch(4);
+    f.target(own[5], own[6]);
+    // Nothing would change.
+    f.refuses(TAKE, f.taking(4, false, false), code::NAMED_OBJECT_INVALID);
+    // No buffer is set, so nothing is let go.
+    f.done(TAKE, f.taking(4, false, true));
+    assert_eq!(f.hands(), (Some(4), Some((own[5], own[6])), [Some(own[0]), Some(own[1])]));
+    f.refuses(TAKE, f.taking(4, false, true), code::NAMED_OBJECT_INVALID);
+    f.plan(&[edit("buffers", Some(4), numbers(&[own[0], own[2]]))]);
+    let detail = f.refuses(TAKE, f.taking(4, false, true), code::CONFIRMATION_REQUIRED);
+    assert!(detail.contains("buffer B") && !detail.contains("buffer A") && !detail.contains("Target"), "{detail}");
+    let before = f.hands();
+    f.done(TAKE, sure(f.taking(4, false, true)));
+    let after = (Some(4), Some((own[5], own[6])), [Some(own[0]), Some(own[2])]);
+    assert_eq!((f.hands(), f.reopened().hands()), (after, after));
+    f.desk_undo();
+    assert_eq!(f.hands(), before);
+    // The two buffers change places: both are let go.
+    f.plan(&[edit("buffers", Some(4), numbers(&[own[1], own[0]]))]);
+    f.done(TAKE, sure(f.taking(4, false, true)));
+    assert_eq!(f.hands().2, [Some(own[1]), Some(own[0])]);
+    // The Target stays, so no buffer goes to its position.
+    f.plan(&[edit("buffers", Some(4), numbers(&[own[1], own[6]]))]);
+    let detail = f.refuses(TAKE, sure(f.taking(4, false, true)), code::NAMED_OBJECT_INVALID);
+    assert!(detail.contains("Target"), "{detail}");
+}
+
+/// Never: a journal with a take-over, or a Next, that no press of the solver makes opens as if nothing was.
+#[test]
+fn a_take_over_that_no_press_makes_stops_the_opening() {
+    let own = places(4);
+    let mut f = Solve::new();
+    f.turn(&star(4));
+    f.save("ring", &star(4));
+    let tool = edit("tool", Some(4), macro_tool("ring", 1));
+    f.plan(&[order(&[4]), tool, edit("buffers", Some(4), numbers(&own[..2]))]);
+    f.busy();
+    f.next_at(4, 5, 6);
+    let kept = f.log().len() - 1;
+    f.done(TAKE, sure(f.taking(4, true, true)));
+    let taken = f.log().len() - 1;
+    f.activate();
+    let activated = f.log().len() - 1;
+    f.next_at(7, 1, 2);
+    f.clear();
+    let cleared = f.log().len() - 1;
+    let opens = |change: &dyn Fn(&mut Vec<Transaction>)| {
+        let mut store = f.layer.store().clone();
+        change(&mut store.log);
+        open_as_it_is(store).recovery().is_none()
+    };
+    assert!(opens(&|_| {}));
+    let payload = |log: &mut Vec<Transaction>, at: usize, name: &str, to: Value| {
+        let write = log[at].records.iter_mut().find(|write| write.name == name).unwrap();
+        let value = write.value.as_mut().unwrap();
+        *value = RecordValue { payload: to, provenance: value.provenance.clone() };
+    };
+    let position = |position: i64| json::object([("position", number(position))]);
+    assert!(!opens(&|log| payload(log, taken, "solving/buffer/a", position(own[2]))), "a buffer that nobody planned");
+    assert!(!opens(&|log| payload(log, taken, "solving/buffer/a", Value::Null)), "one buffer alone");
+    assert!(!opens(&|log| payload(log, taken, "solving/orbit", json::object([("orbit", number(5))]))));
+    assert!(!opens(&|log| payload(log, taken, "solving/target", read(r#"{"piece": 1, "destination": 1}"#))));
+    assert!(!opens(&|log| log[taken].confirm = false), "it let go of roles without the question");
+    let pair =
+        |piece: i64, destination: i64| json::object([("destination", number(destination)), ("piece", number(piece))]);
+    assert!(opens(&|log| {
+        log.truncate(kept + 1);
+        payload(log, kept, "solving/next", pair(own[7], own[6]))
+    }));
+    assert!(!opens(&|log| payload(log, kept, "solving/next", pair(own[5], places(5)[0]))));
+    assert!(!opens(&|log| payload(log, activated, "solving/next", pair(own[5], own[6]))), "it stays Next");
+    assert!(!opens(&|log| payload(log, activated, "solving/target", pair(own[5], own[7]))));
+    for at in [kept, taken, activated, cleared] {
+        assert!(!opens(&|log| log[at].result = Some("0".repeat(64))), "{at}");
+        assert!(!opens(&|log| log[at].caller = Caller::Runtime { run: "job-1".into() }), "{at}");
+        assert!(!opens(&|log| log[at].confirm = !log[at].confirm), "{at}");
+        assert!(!opens(&|log| drop(log[at].records.pop())), "{at}");
+        assert!(!opens(&|log| log[at].row = SWITCH.into()), "{at}");
+    }
+}
+
+// ----- 7: Next, the piece kept for afterwards -----
+
+impl Solve {
+    fn kept(&self) -> Value {
+        self.layer.next_piece().unwrap().unwrap_or(Value::Null)
+    }
+
+    /// Keeps the piece and the position of `orbit` at these two indexes.
+    #[track_caller]
+    fn next_at(&mut self, orbit: i64, piece: usize, destination: usize) -> u64 {
+        let own = places(orbit);
+        let args = [("destination", number(own[destination])), ("piece", number(own[piece]))];
+        self.done(NEXT[0], json::object(args))
+    }
+
+    fn bookmark(&self) -> Value {
+        let version = self.kept().get("version").expect("a Next").clone();
+        json::object([("bookmark", json::object([("record", text("solving/next")), ("version", version)]))])
+    }
+
+    #[track_caller]
+    fn clear(&mut self) -> u64 {
+        self.done(NEXT[1], self.bookmark())
+    }
+
+    #[track_caller]
+    fn activate(&mut self) -> u64 {
+        self.done(NEXT[2], self.bookmark())
+    }
+}
+
+/// Never: Next stands there that the solver did not set, or a step loses it.
+#[test]
+fn next_is_what_the_solver_kept_until_it_is_activated() {
+    let mut f = Solve::new();
+    assert_eq!(f.kept(), Value::Null);
+    let turn = star(4);
+    f.turn(&turn);
+    assert_eq!(f.kept(), Value::Null);
+    let own = places(4);
+    // A piece that the star carried away stands elsewhere than at its number.
+    let labels = f.layer.snapshot().labels().to_vec();
+    let slots = &context().model.slot_piece;
+    let moved = own.iter().copied().find(|&place| {
+        let slot = slots.iter().position(|&of| i64::from(of) == place).unwrap();
+        labels[slot] != slot as i32
+    });
+    let moved = moved.expect("a piece that the star moved");
+    let at = slots.iter().enumerate().find(|(slot, _)| i64::from(slots[labels[*slot] as usize]) == moved).unwrap().1;
+    f.done(NEXT[0], json::object([("destination", number(moved)), ("piece", number(moved))]));
+    let kept = |piece: i64, destination: i64, at: i64, orbit: i64, version: i64| {
+        let fields =
+            [("piece", piece), ("destination", destination), ("at", at), ("orbit", orbit), ("version", version)];
+        json::object(fields.map(|(name, n)| (name, number(n))))
+    };
+    assert_eq!(f.kept(), kept(moved, moved, i64::from(*at), 4, 1));
+    assert_ne!(i64::from(*at), moved);
+    // A commit, a switch, an undo of either and an opening leave it; the piece is then where the turns have carried it.
+    f.turn(&back(&turn));
+    assert_eq!(f.kept(), kept(moved, moved, moved, 4, 1));
+    f.busy();
+    f.undo();
+    f.plan(&[order(&[4])]);
+    f.done(TAKE, sure(f.taking(4, false, false)));
+    assert_eq!(f.kept(), kept(moved, moved, i64::from(*at), 4, 1));
+    assert_eq!(f.reopened().kept(), f.kept());
+    // Another one takes its place, and one step brings the first one back.
+    let first = f.kept();
+    f.next_at(7, 1, 2);
+    let seven = places(7);
+    assert_eq!(f.kept(), kept(seven[1], seven[2], seven[1], 7, 2));
+    f.desk_undo();
+    assert_eq!(args_with(f.kept(), "version", number(1)), first);
+    f.desk_redo();
+    f.clear();
+    assert_eq!((f.kept(), f.reopened().kept()), (Value::Null, Value::Null));
+    f.desk_undo();
+    assert_eq!(f.kept().get("piece"), Some(&number(seven[1])));
+    // A new solve begins without one, and the way back gives it again.
+    f.scramble();
+    assert_eq!((f.kept(), f.reopened().kept()), (Value::Null, Value::Null));
+    f.undo();
+    assert_eq!(f.kept().get("piece"), Some(&number(seven[1])));
+}
+
+/// Never: activating leaves half of it done, asks, prepares or runs something, or cannot be taken back in one step.
+#[test]
+fn activating_is_one_act_and_one_step_back() {
+    let own = places(4);
+    // From another orbit with its roles, from none, and in the same orbit with and without buffers.
+    let starts: [&dyn Fn(&mut Solve); 4] = [
+        &|f| f.busy(),
+        &|_| {},
+        &|f| {
+            f.switch(4);
+            f.target(own[1], own[2]);
+            f.buffer("A", own[3]);
+            f.buffer("B", own[4]);
+        },
+        &|f| assert!(f.switch(4) > 0),
+    ];
+    for (at, start) in starts.iter().enumerate() {
+        let mut f = Solve::new();
+        f.turn(&star(4));
+        start(&mut f);
+        f.next_at(4, 5, 6);
+        let shown = f.preview(draft_args(&word(&star(5))));
+        let (before, kept, still) = (f.hands(), f.kept(), f.still());
+        f.activate();
+        let buffers = if at == 2 { [Some(own[3]), Some(own[4])] } else { [None, None] };
+        let after = (Some(4), Some((own[5], own[6])), buffers);
+        assert_eq!((f.hands(), f.kept(), f.still()), (after, Value::Null, still.clone()), "{at}");
+        assert!(f.layer.current_target().unwrap().current, "it is the Target of this state");
+        let mut g = f.reopened();
+        assert_eq!((g.hands(), g.kept()), (after, Value::Null));
+        for f in [&mut f, &mut g] {
+            f.desk_undo();
+            assert_eq!(f.hands(), before);
+            assert_eq!(args_with(f.kept(), "version", number(0)), args_with(kept.clone(), "version", number(0)));
+            f.desk_redo();
+            assert_eq!((f.hands(), f.kept()), (after, Value::Null));
+        }
+        // The Target is the one that the row of the Target makes.
+        let made = f.layer.record("solving/target").cloned();
+        f.target(own[5], own[6]);
+        assert_eq!(f.layer.record("solving/target").cloned(), made);
+        assert!(landed(&f.press("operation.execute", shown)));
+    }
+}
+
+/// Never: a pair is kept that could not become the Target, an older reading decides, or a program reaches the rows.
+#[test]
+fn next_is_refused_as_the_target_is_and_by_its_version() {
+    let (own, other) = (places(4), places(5));
+    let mut f = Solve::new();
+    f.turn(&star(4));
+    let pair =
+        |piece: i64, destination: i64| json::object([("destination", number(destination)), ("piece", number(piece))]);
+    let centre = places(-1)[0];
+    for (piece, destination) in [(own[0], other[0]), (-1, own[0]), (own[0], PIECES as i64), (centre, places(-1)[1])] {
+        let args = pair(piece, destination);
+        let target = refusal(&f.press("target.current.set", args.clone())).code;
+        f.refuses(NEXT[0], args, target);
+    }
+    f.refuses(NEXT[0], pair(centre, centre), code::NAMED_OBJECT_INVALID);
+    f.refuses(NEXT[0], json::object([("piece", number(own[0]))]), code::ARGUMENT_FORM);
+    f.refuses(NEXT[0], args_with(pair(own[0], own[1]), "piece", text("0")), code::ARGUMENT_FORM);
+    f.refuses(NEXT[0], sure(pair(own[0], own[1])), code::ARGUMENT_FORM);
+    let named = |version: i64| {
+        json::object([("bookmark", json::object([("record", text("solving/next")), ("version", number(version))]))])
+    };
+    for row in &NEXT[1..] {
+        f.refuses(row, named(1), code::REVISION_GONE);
+    }
+    f.next_at(4, 0, 1);
+    let first = f.bookmark();
+    f.refuses(NEXT[0], pair(own[0], own[1]), code::NAMED_OBJECT_INVALID);
+    f.next_at(4, 2, 3);
+    for row in &NEXT[1..] {
+        f.refuses(row, first.clone(), code::REVISION_GONE);
+        f.refuses(row, named(3), code::REVISION_GONE);
+        for wrong in [
+            json::object([]),
+            json::object([("bookmark", text("solving/next"))]),
+            json::object([("bookmark", macro_tool("ring", 2))]),
+            sure(f.bookmark()),
+        ] {
+            f.refuses(row, wrong, code::ARGUMENT_FORM);
+        }
+        assert!(f.layer.availability_for(row, &f.bookmark()).is_ok());
+        assert_eq!(f.layer.availability_for(row, &first).unwrap_err().code, code::REVISION_GONE);
+    }
+    // A buffer that stays stands at the destination.
+    f.switch(4);
+    f.buffer("B", own[3]);
+    let detail = f.refuses(NEXT[2], f.bookmark(), code::NAMED_OBJECT_INVALID);
+    assert!(detail.contains("buffer B"), "{detail}");
+    // From another orbit the same buffer would be let go.
+    f.switch(7);
+    f.activate();
+    f.desk_undo();
+    // Neither a write by another row nor a program reaches it, and a playback waits for the solver's own press.
+    let value = [("payload", Value::Null), ("provenance", text("{}")), ("record", text("solving/next"))];
+    f.refuses(RECORD_ROW, json::object(value), code::ARGUMENT_FORM);
+    let bookmark = f.bookmark();
+    for (row, args) in NEXT.into_iter().zip([pair(own[0], own[1]), bookmark.clone(), bookmark.clone()]) {
+        f.not_for_programs(row, args.clone());
+        let row = f.layer.table().row(row).unwrap();
+        assert!(matches!(c600_command::eligibility(row), c600_command::Eligibility::User(_)), "{}", row.id);
+    }
+    let write = f.stands();
+    f.layer.store_mut().inject.push_back(Fate::RolledBack(Error::new(code::READ_ONLY_RECOVERY, "the disk is full")));
+    assert!(!landed(&f.press(NEXT[2], bookmark.clone())));
+    assert_eq!(f.stands(), write);
+    f.jumble();
+    for (row, args) in NEXT.into_iter().zip([pair(own[0], own[1]), bookmark.clone(), bookmark]) {
+        f.refuses(row, args, code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
+    }
+    assert_eq!((f.kept().get("at"), f.kept().get("piece")), (Some(&Value::Null), Some(&number(own[2]))));
 }

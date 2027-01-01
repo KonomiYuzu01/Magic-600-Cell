@@ -32,7 +32,7 @@ const ROWS: [(&str, &str, bool); 20] = [
     (
         "solve.plan.take",
         r#"{"buffers": false, "orbit": 4, "plan": {"record": "plan/0", "version": 1}, "tool": true}"#,
-        false,
+        true,
     ),
     ("macro.socket.set", r#"{"macro": {"record": "macro/m", "version": 1}, "sockets": []}"#, false),
     ("file.box.set", r#"{"document": "docs/a.c600log", "pinned": true, "shelf": "results"}"#, true),
@@ -50,7 +50,7 @@ const CLAIMS: [&str; 2] = ["research.claim.make", "research.claim.edit"];
 const CHECK: &str = "research.check.run";
 
 /// The rows whose words or numbers no recording keeps. The locks and the steps of the desk history are not among them.
-const UNRECORDED: [&str; 10] = [
+const UNRECORDED: [&str; 11] = [
     "session.branch.open",
     "session.branch.name",
     "session.branch.take",
@@ -60,6 +60,7 @@ const UNRECORDED: [&str; 10] = [
     "solve.goal.end",
     "recording.stretch.set",
     "solve.plan.set",
+    "solve.plan.take",
     "file.box.set",
 ];
 

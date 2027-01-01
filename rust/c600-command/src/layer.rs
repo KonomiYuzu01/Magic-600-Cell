@@ -206,6 +206,7 @@ pub mod look;
 pub mod macro_notes;
 pub mod marks;
 mod names;
+pub mod next;
 pub mod notes;
 mod origins;
 pub mod piece;
@@ -1107,6 +1108,7 @@ fn seated(id: &str) -> bool {
         || branches::row(id)
         || locks::row(id)
         || plan::row(id)
+        || next::row(id)
         || sockets::row(id)
         || matches!(id, BOX_ROW | LOG_SUMMARY_ROW)
 }
@@ -1115,7 +1117,7 @@ fn seated(id: &str) -> bool {
 /// action number means nothing in another solve. A lock is kept, and so are the steps of the desk history, so that a
 /// recording that undoes one plays as it was made.
 fn unrecorded(id: &str) -> bool {
-    goals::row(id) || branches::row(id) || matches!(id, plan::SET | BOX_ROW)
+    goals::row(id) || branches::row(id) || plan::row(id) || id == BOX_ROW
 }
 
 /// The refusal of a row that nothing here carries out.
@@ -1798,6 +1800,7 @@ impl<S: Store> CommandLayer<S> {
         self.replay_solve_note(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_goal(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_plan(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_next(stored).map_err(|detail| unadmitted(&detail))?;
         if !self.timer_valid(stored) {
             return Err(unadmitted("invalid solve timer entry"));
         }
@@ -3218,6 +3221,7 @@ impl<S: Store> CommandLayer<S> {
         self.check_solve_record(&row.id, args)?;
         self.check_goal(&row.id, args)?;
         self.check_plan(&row.id, args)?;
+        self.check_next(&row.id, args)?;
         if row.id == MACRO_SELECT_ROW {
             self.macro_pin(&named["macro"])?;
         }
@@ -3464,6 +3468,7 @@ impl<S: Store> CommandLayer<S> {
             START | STOP | REPORT => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
+            id if next::row(id) => self.next_gate(),
             id if setups::row(id) => self.setups_gate(id),
             // A live job stops with or without a recorder; a playback is the only one that needs it (K2 P1, draft).
             JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),
@@ -3822,6 +3827,7 @@ impl<S: Store> CommandLayer<S> {
             RECORD_ROW => self.write_record(caller, invocation, request),
             id if solving::row(id) => self.write_solving(caller, invocation, request),
             id if roles::row(id) => self.write_role(caller, invocation, request),
+            id if next::row(id) => self.write_next(caller, invocation, request),
             id if setups::row(id) => self.write_setup(caller, invocation, request),
             GRIP_REBIND_ROW => self.rebind_grip(caller, invocation, request),
             MACRO_SAVE_ROW => self.save_macro(caller, invocation, request),
@@ -7558,7 +7564,7 @@ impl<S: Store> CommandLayer<S> {
 }
 
 /// The prefixes of the records that one row writes, or a few of one kind, each with its rows.
-const OWNERS: [(&str, &[&str]); 17] = [
+const OWNERS: [(&str, &[&str]); 18] = [
     (START, &[START]),
     (STOP, &[STOP]),
     (SAVED_SET_PREFIX, &[SET_SAVE_ROW]),
@@ -7572,6 +7578,7 @@ const OWNERS: [(&str, &[&str]); 17] = [
     (locks::PREFIX, &locks::WRITERS),
     (locks::BLOCK_PREFIX, &locks::BLOCK_WRITERS),
     (plan::PREFIX, &plan::WRITERS),
+    (next::RECORD, &next::ROWS),
     (sockets::PREFIX, &sockets::ROWS),
     (crate::recording::STRETCH_PREFIX, &[crate::recording::STRETCH_ROW]),
     (BOX_PREFIX, &[BOX_ROW]),
@@ -7626,7 +7633,8 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
     if filter::is_reserved_filter_record(name) {
         return filter::filter_record_owner_allows(&transaction.row, name);
     }
-    if roles::row(&transaction.row) || roles::reserved(name) {
+    let goes = roles::goes(&transaction.row) && solving::reserved(name);
+    if roles::row(&transaction.row) || roles::reserved(name) || goes {
         return roles::owns(transaction, name);
     }
     if solving::reserved(name) {

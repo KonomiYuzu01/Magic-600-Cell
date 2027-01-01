@@ -369,7 +369,7 @@ impl<S: Store> CommandLayer<S> {
         })
     }
 
-    fn target_value(&self, args: &Value) -> Result<RecordValue, Error> {
+    pub(super) fn target_value(&self, args: &Value) -> Result<RecordValue, Error> {
         if self.state_digest() != self.revision.digest {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "the head no longer matches the picked state"));
         }
