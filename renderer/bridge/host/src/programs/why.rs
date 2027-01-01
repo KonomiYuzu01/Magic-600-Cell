@@ -8,7 +8,10 @@
 use c600_command::{code, Error as LayerError};
 use c600_ir::QTy;
 use c600_jumble::codes::NAMED_OBJECT_INVALID;
-use c600_run::interp::{code::HOST_EXHAUSTED, Host, Limit, Request, RowTariff, Sink};
+use c600_run::interp::{
+    code::{HOST_EXHAUSTED, INCOMPATIBLE_ALPHABET, INVALID_LITERAL},
+    Host, Limit, Request, RowTariff, Sink,
+};
 use c600_run::meter::code::{GENERATOR_EXHAUSTED, KERNEL_COST, MEMORY, NOT_GRANTED, OUTPUT, POINTWISE_FAILED, STEPS};
 use c600_run::meter::{Amounts, Outcome, Position, Summary};
 use c600_run::step::Operation;
@@ -230,6 +233,15 @@ impl End<'_> {
                 "a script may not do this here"
             }
             (code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, "kernel", _) => "this needs a solve with Jumble off",
+            (INVALID_LITERAL, doing, _) if doing.starts_with("turn(") => {
+                "a turn names a cap or menu item outside the allowed range"
+            }
+            (
+                INCOMPATIBLE_ALPHABET,
+                "value" | "trace_key" | "word_key" | "concat" | "inverse" | "conjugate" | "commutator" | "compose"
+                | "kernel" | "read",
+                _,
+            ) => "this turn or word does not belong to this puzzle's menu",
             _ => return None,
         })
     }
@@ -398,6 +410,33 @@ mod tests {
             assert_eq!(told(code, doing, met, other), format!("it failed at line 2 of `other`: {words}"));
         }
         assert_eq!(told(NOT_GRANTED, "kernel", None, Some((b"gone", 0))), "it failed: a script may not do this here");
+    }
+
+    /// What must never happen (point 8): a run stopped with `LG1:syntax.invalid_literal` or
+    /// `LB1:input.incompatible_alphabet` must never fall back to the bare-code neutral sentence.
+    #[test]
+    fn invalid_literal_and_incompatible_alphabet_have_words() {
+        for doing in ["turn(cap=-1)", "turn(item=600)"] {
+            let words = told(c600_run::interp::code::INVALID_LITERAL, doing, None, READ);
+            assert!(!words.contains(NEUTRAL), "{doing}: {words}");
+            assert!(!words.split_once(": ").unwrap().1.contains(|c: char| c.is_ascii_digit()), "{doing}: {words}");
+        }
+        for doing in [
+            "value",
+            "trace_key",
+            "word_key",
+            "concat",
+            "inverse",
+            "conjugate",
+            "commutator",
+            "compose",
+            "kernel",
+            "read",
+        ] {
+            let words = told(c600_run::interp::code::INCOMPATIBLE_ALPHABET, doing, None, READ);
+            assert!(!words.contains(NEUTRAL), "{doing}: {words}");
+            assert!(!words.split_once(": ").unwrap().1.contains(|c: char| c.is_ascii_digit()), "{doing}: {words}");
+        }
     }
 
     /// Every code in every operation, whatever the host met: a number, and the advice to ask for fewer fields, stand

@@ -1,6 +1,9 @@
 //! The document as the language reads it: a script's imports by name have the digest of the text in use
 //! ([`c600_module::fork::Script`]), and every place that is answered is one of the solver's own text.
 
+use std::collections::BTreeMap;
+
+use c600_check::StageLimits;
 use c600_editor::{Document, Envelope, ModuleContext, SourceRange};
 use c600_kernel::json::{self, Value as Json};
 use c600_module::fork::{Kept, Misplaced, Script, Stand, Stands, Used};
@@ -8,6 +11,27 @@ use c600_module::Identity;
 use c600_run::provenance;
 
 use crate::text;
+
+/// The checker limits of a stage in the solver's own view, shared with `own_stage.rs`.
+const OWN_STAGE_LIMITS: &str = include_str!("../../host/src/own_stage_limits.json");
+
+fn own_stage_limits() -> StageLimits {
+    let parsed = json::parse(OWN_STAGE_LIMITS.as_bytes()).expect("own_stage_limits.json");
+    let map = parsed.as_object().expect("limits object");
+    let u64_field = |key: &str| u64::try_from(map[key].as_i64().expect("integer limit")).expect("non-negative limit");
+    let mut weights = BTreeMap::new();
+    for (op, value) in map["weights"].as_object().expect("weights object") {
+        weights.insert(op.clone(), u64::try_from(value.as_i64().expect("weight integer")).expect("non-negative weight"));
+    }
+    StageLimits {
+        tier: u8::try_from(u64_field("tier")).expect("tier"),
+        weights,
+        max_ops: u64_field("max_ops"),
+        max_overdraw: u64_field("max_overdraw"),
+        max_loop_count: u64_field("max_loop_count"),
+        max_loop_depth: u32::try_from(u64_field("max_loop_depth")).expect("max_loop_depth"),
+    }
+}
 
 pub(crate) struct Read {
     pub document: Document,
@@ -22,7 +46,8 @@ pub(crate) struct Read {
 impl Read {
     pub fn of(own: &Document, stands: &Stands) -> Read {
         let (script, wrong) = (Script::read(own.bytes()), Vec::new());
-        let mut read = Read { document: own.clone(), context: ModuleContext::new(), script, wrong };
+        let context = ModuleContext::new().with_stage_limits(own_stage_limits());
+        let mut read = Read { document: own.clone(), context, script, wrong };
         if let Some(script) = &read.script {
             let (text, used) = script.with(stands);
             read.document = Document::open(text, own.units());

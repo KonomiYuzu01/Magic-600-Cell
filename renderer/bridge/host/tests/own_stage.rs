@@ -750,3 +750,154 @@ fn a_stage_that_stays_is_still_named_when_the_other_one_goes() {
     run.frame();
     assert_eq!(run.of("view", "text"), format!("Your view is drawn by {MAP}."));
 }
+
+/// What must never happen (point 1): a quarantine on a held partner stage that drew an over-limit frame must never ban
+/// a new stage that never drew.
+#[test]
+fn a_stop_on_a_held_partner_never_bans_the_stage_coming_in() {
+    let run = Run::new();
+    run.show(MAP);
+    run.fake().stage_waits = 1;
+    run.ask(COLOUR, &example(COLOUR));
+    assert_eq!(run.checked(), "compiling");
+    // Frame with MAP runs over and quarantines MAP in the core while its report is still pending.
+    run.fake().stage_outcome = VIEW_STAGE_OVER;
+    let mut frame = M6hFrame::default();
+    run.ok(unsafe { m6h_frame(run.host, &mut frame) });
+    // COLOUR finishes compiling and tries to attach beside MAP before the frame report completes.
+    run.pump();
+    run.pump();
+    // Now the frame finishes and MAP is stopped; COLOUR never drew, so it must still be accepted.
+    run.fake().stage_outcome = VIEW_STAGE_RAN;
+    run.fake().complete();
+    run.pump();
+    run.show(COLOUR);
+    // MAP drew the over-limit frame, so MAP stays banned (RPI.77).
+    run.ask(MAP, &example(MAP));
+    assert_eq!(run.answered(), "refused");
+    assert_eq!(run.of("asked", "code"), "EV3:input.stage_quarantined");
+}
+
+/// What must never happen (point 2): when one stage is stopped and its partner is taken out with it, the view's stop
+/// sentence must never omit that partner's name, and must never ban the partner that did not draw the stopped frame.
+#[test]
+fn a_stop_names_the_partner_stage_taken_out_with_it() {
+    let run = Run::new();
+    run.show(MAP);
+    // Frame 1 draws MAP alone and will report VIEW_STAGE_OVER when the GPU finishes it.
+    run.fake().stage_outcome = VIEW_STAGE_OVER;
+    let mut frame = M6hFrame::default();
+    run.ok(unsafe { m6h_frame(run.host, &mut frame) });
+    // While frame 1 is still in flight on the GPU, COLOUR attaches beside MAP.
+    run.fake().stopped_stages.clear();
+    run.fake().stage_outcome = VIEW_STAGE_RAN;
+    run.ask(COLOUR, &example(COLOUR));
+    assert_eq!(run.answered(), "waiting", "{}", run.told("text"));
+    assert_eq!((run.held("vertex").as_deref(), run.held("fragment").as_deref()), (Some(MAP), Some(COLOUR)));
+    // Frame 1 finishes: MAP is stopped and COLOUR is taken out with it.
+    run.fake().complete();
+    run.pump();
+    assert_eq!(run.of("view", "state"), "over");
+    assert_eq!((run.held("vertex"), run.held("fragment")), (None, None));
+    let text = run.of("view", "text");
+    assert!(text.contains(MAP) && text.contains(COLOUR), "partner missing from stop sentence: `{text}`");
+    // COLOUR was not in the stopped frame, so it is not banned.
+    run.show(COLOUR);
+}
+
+/// What must never happen (point 3): when stage A is stopped while stage B compiles, landing or drawing stage B must
+/// never erase stage A's stop sentence before the solver can read it.
+#[test]
+fn a_stop_while_another_stage_compiles_stays_readable_after_it_lands() {
+    let run = Run::new();
+    run.show(MAP);
+    run.fake().stage_waits = 3;
+    run.ask(COLOUR, &example(COLOUR));
+    assert_eq!(run.checked(), "compiling");
+    // Stage A stops while stage B is compiling.
+    run.fake().stage_outcome = VIEW_STAGE_OVER;
+    run.frame();
+    run.fake().stage_outcome = VIEW_STAGE_RAN;
+    // Stage B finishes compiling and lands in the view.
+    clock::wait_until("stage B lands", || {
+        run.pump();
+        if run.held("fragment").as_deref() == Some(COLOUR) { Ok(()) } else { Err(run.told("state")) }
+    });
+    assert_eq!(run.of("view", "state"), "over", "stage A's stop was erased when B landed: {}", run.of("view", "text"));
+    assert_eq!(run.of("view", "code"), "EV3:resource_limit.stage_work_exceeded");
+    assert!(run.of("view", "text").contains(MAP), "{}", run.of("view", "text"));
+    assert_eq!(run.of("asked", "state"), "waiting");
+    assert!(run.of("asked", "text").contains(COLOUR), "{}", run.of("asked", "text"));
+    // Drawing stage B still keeps stage A's stop readable.
+    run.frame();
+    assert_eq!(run.of("view", "state"), "over", "stage A's stop was erased when B drew: {}", run.of("view", "text"));
+    assert_eq!(run.of("asked", "state"), "shown");
+    assert!(run.of("asked", "text").contains(COLOUR), "{}", run.of("asked", "text"));
+    // A new stage asked after the stop replaces the view entry normally.
+    run.show(OTHER);
+    assert_eq!(run.of("view", "state"), "shown");
+    assert!(run.of("view", "text").contains(OTHER), "{}", run.of("view", "text"));
+}
+
+/// What must never happen (point 4): taking a stage out while a stop is unread (still in the core or unread in the
+/// view) must never silently discard the stop sentence.
+#[test]
+fn clearing_a_stage_while_a_stop_is_unread_keeps_the_stop_sentence() {
+    for ends_at_set in [false, true] {
+        let run = Run::new();
+        run.show(MAP);
+        run.fake().stage_outcome = VIEW_STAGE_OVER;
+        let mut frame = M6hFrame::default();
+        run.ok(unsafe { m6h_frame(run.host, &mut frame) });
+        if ends_at_set {
+            run.fake().ends_at_set = true;
+        } else {
+            run.fake().complete();
+        }
+        run.ok(unsafe { m6h_own_stage_clear(run.host, 1) });
+        assert_eq!(
+            run.of("view", "state"),
+            "over",
+            "ends_at_set={ends_at_set}: unread stop lost on clear: `{}`",
+            run.of("view", "text")
+        );
+        assert_eq!(run.of("view", "code"), "EV3:resource_limit.stage_work_exceeded");
+        assert!(run.of("view", "text").contains(MAP), "{}", run.of("view", "text"));
+        assert!(run.held("vertex").is_none() && run.fake().stages.is_empty());
+    }
+    // Also when a stop happened while B compiled, B landed, and B is cleared before the solver reads the stop.
+    let run = Run::new();
+    run.show(MAP);
+    run.fake().stage_waits = 3;
+    run.ask(COLOUR, &example(COLOUR));
+    assert_eq!(run.checked(), "compiling");
+    run.fake().stage_outcome = VIEW_STAGE_OVER;
+    let mut frame = M6hFrame::default();
+    run.ok(unsafe { m6h_frame(run.host, &mut frame) });
+    run.fake().complete();
+    run.pump();
+    run.fake().stage_outcome = VIEW_STAGE_RAN;
+    for _ in 0..4 {
+        run.pump();
+    }
+    run.ok(unsafe { m6h_own_stage_clear(run.host, 2) });
+    assert_eq!(run.of("view", "state"), "over", "unread stop lost when clearing partner: `{}`", run.of("view", "text"));
+    assert!(run.of("view", "text").contains(MAP), "{}", run.of("view", "text"));
+}
+
+/// What must never happen (point 7): a vertex stage's declared `ops` must never be ignored when working out the own
+/// view's allowance, either paired with a fragment stage or alone.
+#[test]
+fn a_vertex_stages_operations_reduce_the_views_allowance() {
+    let run = Run::new();
+    run.show(COLOUR);
+    let colour_only = run.fake().view_stages.unwrap().overdraw;
+    run.show(MAP);
+    let both = run.fake().view_stages.unwrap().overdraw;
+    assert!(both < colour_only, "vertex ops were ignored with a colour: {colour_only} then {both}");
+    run.ok(unsafe { m6h_own_stage_clear(run.host, 2) });
+    let map_only = run.fake().view_stages.unwrap().overdraw;
+    run.show("02_cap_shells.6cs");
+    let light_map = run.fake().view_stages.unwrap().overdraw;
+    assert!(map_only < light_map, "vertex ops were ignored alone: {map_only} vs {light_map}");
+}

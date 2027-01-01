@@ -202,16 +202,22 @@ impl ShellEditor {
             let at = span.map_or(Json::Null, |span| self.place(span));
             json::object([("code", text(code)), ("summary", text(summary)), ("at", at)])
         };
-        // What is wrong with an import says more than the services, which only miss its text.
-        let at = |why: &Misplaced| SourceRange::new(&*digest, why.at.start, why.at.end);
-        let wrong = read.wrong.iter().map(|why| told(why.code, &why.words, Some(&at(why))));
-        let found = diagnosis.diagnostics.iter().filter(|d| read.wrong.is_empty() || d.code != DEPENDENCY_MISSING);
-        let diagnostics = wrong.chain(found.map(|d| told(d.code, &d.summary, d.span.as_ref()))).collect();
         // A stage is display only and never a program (RPI.68, RPI.73): the window promises it no candidate.
         let draws = parsed.file.module.as_ref().and_then(|m| m.stage.as_ref()).map(|s| match s.kind.text.as_str() {
             "vertex" => "map",
             _ => "colour",
         });
+        // What is wrong with an import says more than the services, which only miss its text, unless a stage already
+        // refused imports for the own view.
+        let stage_refused =
+            draws.is_some() && diagnosis.diagnostics.iter().any(|d| d.code == c600_check::STAGE_RULE_VIOLATION);
+        let at = |why: &Misplaced| SourceRange::new(&*digest, why.at.start, why.at.end);
+        let wrong = read.wrong.iter().filter(|_| !stage_refused).map(|why| told(why.code, &why.words, Some(&at(why))));
+        let found = diagnosis
+            .diagnostics
+            .iter()
+            .filter(|d| stage_refused || read.wrong.is_empty() || d.code != DEPENDENCY_MISSING);
+        let diagnostics = wrong.chain(found.map(|d| told(d.code, &d.summary, d.span.as_ref()))).collect();
         let (verdict, stage, module) = match &diagnosis.verdict {
             Verdict::Checked(candidate) => ("checked", Json::Null, text(candidate.module.clone())),
             Verdict::Refused => ("refused", Json::Null, Json::Null),

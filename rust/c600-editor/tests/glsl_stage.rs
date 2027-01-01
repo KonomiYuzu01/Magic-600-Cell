@@ -99,3 +99,45 @@ fn the_outline_names_the_functions_of_a_stage_in_glsl() {
     assert_eq!(seen, [("away", "away", false), ("main", "main", true)]);
     assert!(outline.iter().any(|item| item.kind == OutlineKind::Comment));
 }
+
+/// What must never happen (points 5 and 6): under own-view stage limits, a stage with too few declared `ops` or a
+/// stage that imports another stage must be refused by `diagnose` at its place in the text.
+#[test]
+fn own_view_limits_refuse_too_few_ops_and_imported_stages() {
+    let mut weights = std::collections::BTreeMap::new();
+    for op in ["approx_add", "approx_sub", "approx_mul", "approx_div", "approx_neg", "approx_abs", "approx_less", "approx_and", "approx_not", "display_if", "exclude", "index"] {
+        weights.insert(op.to_owned(), 1);
+    }
+    let limits = c600_check::StageLimits {
+        tier: 1,
+        weights,
+        max_ops: 256,
+        max_overdraw: 108,
+        max_loop_count: 8,
+        max_loop_depth: 2,
+    };
+    let too_small = Document::open(
+        format!("edition \"6cs-1\";\nstage vertex s ops 1 overdraw 1 glsl;\n{BODY}").into_bytes(),
+        Units::Utf8,
+    );
+    let d = diagnose(&too_small, too_small.digest(), &ModuleContext::new().with_stage_limits(limits.clone())).unwrap();
+    assert_eq!(d.verdict, Verdict::Refused, "{d:#?}");
+    assert!(d.diagnostics.iter().any(|e| e.code == c600_check::STAGE_RULE_VIOLATION && e.summary.contains("below")));
+
+    let helper = open(BODY);
+    let caller = Document::open(
+        format!(
+            "edition \"6cs-1\";\nstage vertex caller ops 40 overdraw 1;\nimport s \"{}\";\n\n\
+             export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>, t: Approx<P24>)\n    \
+             -> record {{ x: Approx<P24>, y: Approx<P24>, z: Approx<P24> }} effects [] {{\n    \
+             return s.main(x, y, z, w, t);\n}}\n",
+            helper.digest()
+        )
+        .into_bytes(),
+        Units::Utf8,
+    );
+    let ctx = ModuleContext::new().with_dependency(helper.bytes().to_vec(), None).with_stage_limits(limits);
+    let d = diagnose(&caller, caller.digest(), &ctx).unwrap();
+    assert_eq!(d.verdict, Verdict::Refused, "{d:#?}");
+    assert!(d.diagnostics.iter().any(|e| e.code == c600_check::STAGE_RULE_VIOLATION && e.summary.contains("import")));
+}

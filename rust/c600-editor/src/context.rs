@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use c600_check::StageLimits;
 use c600_syntax::{sha256_hex, EDITION};
 
 /// A model identity in KN0.1's field names (FP.11): `puzzle` and `model_id`, and the three jumbling-only fields,
@@ -117,6 +118,9 @@ pub struct ModuleContext {
     /// The draft manifest's supported identities; `None` when the draft has no manifest yet.
     pub supports: Option<Vec<ModelIdentity>>,
     pub obligations: Vec<Obligation>,
+    /// Optional own-view stage admission limits (RPI.70, RPI.71); when set, diagnosing a stage also counts its ops and
+    /// enforces single-file own-view admission.
+    pub stage_limits: Option<StageLimits>,
     dependencies: BTreeMap<String, Dependency>,
 }
 
@@ -134,8 +138,14 @@ impl ModuleContext {
             session: None,
             supports: None,
             obligations: Vec::new(),
+            stage_limits: None,
             dependencies: BTreeMap::new(),
         }
+    }
+
+    pub fn with_stage_limits(mut self, limits: StageLimits) -> Self {
+        self.stage_limits = Some(limits);
+        self
     }
 
     /// Adds dependency bytes, named by their digest, and returns the digest.
@@ -185,6 +195,15 @@ impl ModuleContext {
         obligations.sort();
         for o in obligations {
             text.push_str(&format!("obligation {} {}\n", field(Some(&o.declaration)), o.role.name()));
+        }
+        if let Some(limits) = &self.stage_limits {
+            text.push_str(&format!(
+                "stage_limits {} {} {} {} {}\n",
+                limits.tier, limits.max_ops, limits.max_overdraw, limits.max_loop_count, limits.max_loop_depth
+            ));
+            for (op, weight) in &limits.weights {
+                text.push_str(&format!("weight {} {}\n", field(Some(op)), weight));
+            }
         }
         sha256_hex(text.as_bytes())
     }

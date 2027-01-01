@@ -188,7 +188,7 @@ fn clean(s: &Source) -> bool {
 }
 
 /// A file's imports: alias, digest and the import's range.
-fn imports(file: &ParsedFile) -> Vec<(String, String, Span)> {
+pub(crate) fn imports(file: &ParsedFile) -> Vec<(String, String, Span)> {
     file.items
         .iter()
         .filter_map(|item| match item {
@@ -213,8 +213,16 @@ pub(crate) fn syntax(d: &Diagnostic, digest: &str, service: Service) -> Envelope
 
 /// The checker's findings as envelopes, each forwarded unchanged with its typed context and range (EV1.4, ERR.7).
 pub(crate) fn findings(closure: &Closure, lowered: &Lowered, report: &Report) -> Vec<Envelope> {
-    report
-        .diagnostics
+    check_findings(closure, lowered, &report.diagnostics)
+}
+
+/// Converts a slice of checker diagnostics into envelopes with their source ranges.
+pub(crate) fn check_findings(
+    closure: &Closure,
+    lowered: &Lowered,
+    diagnostics: &[c600_check::Diagnostic],
+) -> Vec<Envelope> {
+    diagnostics
         .iter()
         .map(|d| {
             let span = closure.finding_range(lowered, &d.module, &d.function, &d.path);

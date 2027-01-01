@@ -62,6 +62,10 @@ enum State {
 }
 
 impl State {
+    fn is_stop(self) -> bool {
+        matches!(self, State::Over | State::DeviceLost | State::Refused | State::Unavailable)
+    }
+
     fn name(self) -> &'static str {
         match self {
             State::Checking => "checking",
@@ -87,6 +91,8 @@ struct Request {
     source: String,
     /// The kinds that were cleared since it was asked for.
     barred: Vec<StageKind>,
+    /// The stop count when this request was asked, so a stop while it compiles is not hidden when it lands.
+    seen_stop: u64,
 }
 
 /// The newest thing to say about a request, or about the stages in the view.
@@ -184,6 +190,9 @@ pub(crate) struct OwnStage {
     asked: Option<Told>,
     /// About the stages in the view, or about their stop. Neither of the two ever takes the other's place.
     view: Option<Told>,
+    /// How many stops have happened, and whether the newest stop in `view` has been read by `m6h_own_stage`.
+    stops: u64,
+    stop_read: bool,
     /// The digests that a stop banned; they outlast the view and the solve.
     stopped: BTreeSet<String>,
     /// The core's frames that drew the view with stages and have not reported yet.
@@ -325,7 +334,13 @@ impl ShellHost {
         // The editor checks a text with plain line ends, whatever its file has: that text is the one that is drawn.
         let text = text.replace("\r\n", "\n");
         let source = c600_digest::sha256_hex(text.as_bytes());
-        let mut request = Request { name: name.to_owned(), text: String::new(), source, barred: Vec::new() };
+        let mut request = Request {
+            name: name.to_owned(),
+            text: String::new(),
+            source,
+            barred: Vec::new(),
+            seen_stop: self.own.stops,
+        };
         let refusal = if self.overlay.as_ref().is_some_and(|o| o.is_safe_mode()) {
             Some((State::SafeMode, "Safe mode draws nothing of your own.".to_owned()))
         } else if !self.own.bound {
@@ -356,6 +371,7 @@ impl ShellHost {
         for request in self.own.job.iter_mut().map(|job| &mut job.request).chain(&mut self.own.wanted) {
             request.barred.push(kind);
         }
+        self.read_own_reports();
         let (old, vertex, fragment) = match (self.own.handles(), kind) {
             ((vertex, fragment), StageKind::Vertex) => (vertex, 0, fragment),
             ((vertex, fragment), StageKind::Fragment) => (fragment, vertex, 0),
@@ -364,12 +380,36 @@ impl ShellHost {
             return Ok(());
         }
         if (vertex, fragment) == (0, 0) {
-            self.own.view = None;
-            self.take_out();
+            let lost = self.host.backend.core.view_stages_set(OWN.0, 0, 0, 1) == Err(Status::DEVICE_REMOVED);
+            if !lost {
+                self.read_own_reports();
+                if self.own.held().next().is_none() {
+                    return Ok(());
+                }
+            }
+            for held in [self.own.vertex.take(), self.own.fragment.take()].into_iter().flatten() {
+                let _ = self.host.backend.core.stage_release(held.handle);
+                if lost {
+                    self.own.stopped.insert(held.digest);
+                }
+            }
+            self.own.allowance = 0;
+            self.own.drawn.clear();
+            if self.own.asked.as_ref().is_some_and(|t| matches!(t.state, State::Waiting | State::Shown | State::NoRoom)) {
+                self.own.asked = None;
+            }
+            if !self.own.view.as_ref().is_some_and(|t| t.state.is_stop() && !self.own.stop_read) {
+                self.own.view = None;
+            }
             return Ok(());
         }
+        let (v_ops, f_ops) = match kind {
+            StageKind::Vertex => (None, self.own.fragment.as_ref().map(|h| h.ops)),
+            StageKind::Fragment => (self.own.vertex.as_ref().map(|h| h.ops), None),
+        };
+        let allowed = self.own_allowance(v_ops, f_ops).unwrap_or(1);
         // The host lets go of the stage only when the core has: until then the view stands as it was.
-        match self.host.backend.core.view_stages_set(OWN.0, vertex, fragment, self.own.allowance.max(1)) {
+        match self.host.backend.core.view_stages_set(OWN.0, vertex, fragment, allowed) {
             Ok(()) => {}
             Err(status) if self.says_stopped(status) => {
                 self.read_own_reports();
@@ -380,6 +420,7 @@ impl ShellHost {
             }
             Err(status) => return Err((M6H_E_CORE, format!("the renderer core answered {}", status.name()))),
         }
+        self.own.allowance = allowed;
         let _ = self.host.backend.core.stage_release(old);
         match kind {
             StageKind::Vertex => self.own.vertex = None,
@@ -467,12 +508,15 @@ impl ShellHost {
 
     /// Puts a compiled stage into the view, in the place of the one of its kind.
     fn put_in(&mut self, request: Request, ready: Ready, handle: u64) {
-        let (vertex, fragment) = match (self.own.handles(), ready.kind) {
-            ((_, fragment), StageKind::Vertex) => (handle, fragment),
-            ((vertex, _), StageKind::Fragment) => (vertex, handle),
+        let ((vertex, fragment), partner, (v_ops, f_ops)) = match (self.own.handles(), ready.kind) {
+            ((_, fragment), StageKind::Vertex) => {
+                ((handle, fragment), fragment, (Some(ready.ops), self.own.fragment.as_ref().map(|h| h.ops)))
+            }
+            ((vertex, _), StageKind::Fragment) => {
+                ((vertex, handle), vertex, (self.own.vertex.as_ref().map(|h| h.ops), Some(ready.ops)))
+            }
         };
-        let colour = (ready.kind == StageKind::Fragment).then_some(ready.ops);
-        let allowed = self.own_allowance(colour).unwrap_or(1);
+        let allowed = self.own_allowance(v_ops, f_ops).unwrap_or(1);
         if let Err(status) = self.host.backend.core.view_stages_set(OWN.0, vertex, fragment, allowed) {
             let stopped = self.says_stopped(status);
             let _ = self.host.backend.core.stage_release(handle);
@@ -482,19 +526,45 @@ impl ShellHost {
                 detail: status.name().to_owned(),
                 ..Told::new(State::Unavailable, &request, text)
             };
+            let just_stopped =
+                format!("{} did not come into your view, whose stages were just stopped. Check it again.", request.name);
+            let stays = format!("{} could not be put into your view, which stays as it was.", request.name);
             self.own.asked = Some(if had && self.own.held().next().is_none() {
-                told(format!("{} did not come into your view, whose stages were just stopped. Check it again.", request.name))
+                told(just_stopped)
+            } else if stopped && partner != 0 {
+                // Probe the currently held stages before blaming `ready`: the quarantine may belong to the partner.
+                let (cur_v, cur_f) = self.own.handles();
+                match self.host.backend.core.view_stages_set(OWN.0, cur_v, cur_f, self.own.allowance.max(1)) {
+                    Ok(()) => {
+                        self.own.stopped.insert(ready.digest);
+                        stopped_before(&request)
+                    }
+                    Err(s) if self.says_stopped(s) => {
+                        self.read_own_reports();
+                        if self.own.held().next().is_some() {
+                            self.stop_own(State::Refused, (0, 0), "");
+                        }
+                        told(just_stopped)
+                    }
+                    Err(_) => told(stays),
+                }
             } else if stopped {
                 self.own.stopped.insert(ready.digest);
                 stopped_before(&request)
             } else {
-                told(format!("{} could not be put into your view, which stays as it was.", request.name))
+                told(stays)
             });
             return;
         }
         self.own.allowance = allowed;
         let text = format!("{} is in your view.", request.name);
-        (self.own.asked, self.own.view) = (None, Some(Told::new(State::Waiting, &request, text)));
+        let waiting = Some(Told::new(State::Waiting, &request, text));
+        let keep_stop = request.seen_stop < self.own.stops && self.own.view.as_ref().is_some_and(|t| t.state.is_stop());
+        if keep_stop {
+            self.own.asked = waiting;
+        } else {
+            (self.own.asked, self.own.view) = (None, waiting);
+        }
         let held = Some(Held { request, ops: ready.ops, digest: ready.digest, handle });
         let old = match ready.kind {
             StageKind::Vertex => std::mem::replace(&mut self.own.vertex, held),
@@ -505,10 +575,10 @@ impl ShellHost {
         }
     }
 
-    /// The allowance for the own view's pane, if it has one, with a colour of `ops` operations or with the held one.
-    fn own_allowance(&self, ops: Option<u64>) -> Option<u32> {
+    /// The allowance for the own view's pane, if it has one, counting vertex and fragment operations together.
+    fn own_allowance(&self, vertex: Option<u64>, fragment: Option<u64>) -> Option<u32> {
         let pane = self.panes.iter().flatten().find(|pane| pane.view == OWN)?;
-        let ops = ops.or(self.own.fragment.as_ref().map(|held| held.ops)).unwrap_or(BUILT_IN_OPS);
+        let ops = vertex.unwrap_or(0).saturating_add(fragment.unwrap_or(BUILT_IN_OPS));
         Some(allowance(u64::from(pane.width) * u64::from(pane.height), ops))
     }
 
@@ -517,7 +587,10 @@ impl ShellHost {
         if self.own.held().next().is_none() || !live.iter().any(|pane| pane.view == OWN) {
             return;
         }
-        let Some(allowed) = self.own_allowance(None).filter(|&allowed| allowed != self.own.allowance) else { return };
+        let (v_ops, f_ops) = (self.own.vertex.as_ref().map(|h| h.ops), self.own.fragment.as_ref().map(|h| h.ops));
+        let Some(allowed) = self.own_allowance(v_ops, f_ops).filter(|&allowed| allowed != self.own.allowance) else {
+            return;
+        };
         let (vertex, fragment) = self.own.handles();
         if self.host.backend.core.view_stages_set(OWN.0, vertex, fragment, allowed).is_ok() {
             self.own.allowance = allowed;
@@ -572,7 +645,14 @@ impl ShellHost {
     fn tell_own(&mut self, state: State, text: impl FnOnce(&str) -> String) {
         let names = self.own.held().map(|h| h.request.name.as_str()).collect::<Vec<_>>().join(" and ");
         let Some(held) = self.own.held().last() else { return };
-        self.own.view = Some(Told::new(state, &held.request, text(&names)));
+        let told = Some(Told::new(state, &held.request, text(&names)));
+        if self.own.view.as_ref().is_some_and(|t| t.state.is_stop()) {
+            if self.own.asked.as_ref().is_none_or(|t| matches!(t.state, State::Waiting | State::Shown | State::NoRoom)) {
+                self.own.asked = told;
+            }
+        } else {
+            self.own.view = told;
+        }
     }
 
     /// The stages of the frame `drew` are stopped until the program ends, and the built-in picture is back. Where no frame
@@ -585,11 +665,23 @@ impl ShellHost {
             _ => ("the graphics card did not draw it", ""),
         };
         let stopped: Vec<Held> = self.own.held().filter(|h| drew == (0, 0) || h.of(drew)).cloned().collect();
+        let also: Vec<&str> =
+            self.own.held().filter(|h| drew != (0, 0) && !h.of(drew)).map(|h| h.request.name.as_str()).collect();
         let names = stopped.iter().map(|h| h.request.name.as_str()).collect::<Vec<_>>().join(" and ");
         if let Some(last) = stopped.last() {
-            let text = format!("Stopped {names}: {why}. The built-in picture is back.");
+            let rest = if also.is_empty() {
+                "The built-in picture is back.".to_owned()
+            } else {
+                format!("{} was taken out too; the built-in picture is back.", also.join(" and "))
+            };
+            let text = format!("Stopped {names}: {why}. {rest}");
             let told = Told::new(state, &last.request, text);
             self.own.view = Some(Told { code: code.to_owned(), detail: detail.to_owned(), ..told });
+            self.own.stops += 1;
+            self.own.stop_read = false;
+            if self.own.asked.as_ref().is_some_and(|t| matches!(t.state, State::Waiting | State::Shown | State::NoRoom)) {
+                self.own.asked = None;
+            }
         }
         if drew != (0, 0) {
             self.own.stopped.extend(stopped.into_iter().map(|h| h.digest));
@@ -767,6 +859,9 @@ pub unsafe extern "C" fn m6h_own_stage(handle: *mut ShellHost) -> i32 {
     unsafe {
         with_host(handle, |shell| {
             shell.answer = shell.own_answer();
+            if shell.own.view.as_ref().is_some_and(|t| t.state.is_stop()) {
+                shell.own.stop_read = true;
+            }
             Ok(())
         })
     }
@@ -783,7 +878,13 @@ mod tests {
             let held = std::sync::Arc::new(());
             let (go, wait) = std::sync::mpsc::channel::<()>();
             let mine = held.clone();
-            let request = Request { name: String::new(), text: String::new(), source: String::new(), barred: Vec::new() };
+            let request = Request {
+                name: String::new(),
+                text: String::new(),
+                source: String::new(),
+                barred: Vec::new(),
+                seen_stop: 0,
+            };
             let mut check = Check::start(move || {
                 let _ = wait.recv();
                 let _mine = mine;
