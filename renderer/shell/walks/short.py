@@ -43,28 +43,32 @@ def walk():
     key("Escape")
     gone("steps.loose")
 
-    # Two steps are kept in the row, and Esc gives the keys back to the view and keeps them.
+    # Two steps are kept in the row; Esc puts their preview away and keeps them.
     key("F3")
     key("L")
     see("steps.loose")
     key("Shift+Equal")
     gone("steps.loose")
     see("steps.step.0")
+    # In a window of 1280x720 the row lies below the panel's edge from here on; the second step is looked for once the keys are in the row.
     key("L")
-    see("steps.loose")
     key("Shift+Equal")
-    gone("steps.loose")
     key("Ctrl+K")
     write("> operation.phase.edit")
     key("Enter")
     key("End")
     see("steps.step.1", focused=True)
     key("Escape")
-    see("steps.step.1", focused=False)
+    words("commit.bar", "no preview")
+    see("steps.step.0")
+    see("steps.step.1")
 
+    # History has the one turn, undone, and no step that the refusal left behind. Its state stands beside the present one.
     press("window.dockRail_history")
-    see("window.dockRail_history", on=True)
-    see("history.show", words="Moves")
+    words("history.entry.1.entryWords", "Turn 1 \u00b7 undone")
+    gone("history.entry.2.entryWords")
     shot("History has the turn and its undo; the two steps stand in Steps")
+    press("history.entry.1.entry.1")
+    shot("the puzzle after the turn stands beside the present one")
 
     close()
