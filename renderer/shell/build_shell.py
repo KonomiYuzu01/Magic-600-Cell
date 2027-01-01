@@ -54,6 +54,12 @@ SAMPLE_ROOT_GLOBS = ("tools/looklab/data/samples/*.6cs", "tools/looklab/data/sam
 # ADR-D03's learning ladder (track E, step E1): its data, staged as learn/ once the folder exists. ADR-D03's draft rows
 # (command-rows-d03.json) are in DESIGN and staged with it.
 LEARN = ROOT / "tools" / "looklab" / "data" / "learn"
+# The starts of the lessons (K2's wiring round 2, W9) stand in the staged learn/ as practice/<name>/. c600-k2-lessons makes
+# them there in a product build, and lessons.json says which there are and what the state of each is (check_starts).
+LESSONS = "lessons.json"
+STARTS = "practice"
+START_FORMAT = "magic600-lesson-start/1"
+MANIFEST = ROOT / "assets" / "manifest.json"
 COMMANDS = ROOT / "docs" / "progress" / "1.0" / "command-table.json"
 CSPROJ = "Magic600Shell.csproj"
 ASSEMBLY = ".godot/mono/temp/bin/Debug/Magic600Shell.dll"
@@ -81,11 +87,45 @@ def leave_out_harness_only(folder: str, names: list[str]) -> list[str]:
     return [name for name in names if harness_only(name)]
 
 
+def check_starts(learn: Path) -> int:
+    """Hold the folder practice/ of a staged `learn` to its lessons.json; the count of the starts, one for each level. A
+    start is the record that the host's maker writes for this model and this level, and a session whose state has the
+    level's digest, in exactly these files: what else a folder held could show how the state came to be. RuntimeError
+    names the first thing that differs. Whether the session holds its state alone, the maker and the host read themselves
+    (renderer/bridge/host/src/lessons/start.rs)."""
+    lessons = json.loads((learn / LESSONS).read_text(encoding="utf-8"))
+    model = json.loads(MANIFEST.read_text(encoding="utf-8"))["model_id"]
+    if lessons["model_id"] != model:
+        raise RuntimeError("lessons.json is for another model than the one in assets/")
+    starts = learn / STARTS
+    wanted = {row["start"]: row for row in lessons["lessons"]}
+    found = sorted(path.name for path in starts.iterdir()) if starts.is_dir() else []
+    if found != sorted(wanted):
+        raise RuntimeError("the starts of the lessons are not those that lessons.json names: "
+                           + ", ".join(sorted(set(found) ^ set(wanted))))
+    for name, row in wanted.items():
+        state = "session/objects/" + row["digest"]
+        files = ["fixture.json", "session/journal", "session/lock", state]
+        held = sorted(path.relative_to(starts / name).as_posix() for path in (starts / name).rglob("*") if not path.is_dir())
+        if held != sorted(files):
+            raise RuntimeError(f"the start {name} holds other files than a start has: "
+                               + ", ".join(sorted(set(held) ^ set(files))))
+        identity = {"puzzle": "full", "model_id": model, "contract_rev": None, "menu_id": None, "menu_order": None}
+        record = {"format": START_FORMAT, "level": row["level"], "name": name, "session": "session", "model": identity,
+                  "digest": row["digest"]}
+        if json.loads((starts / name / "fixture.json").read_text(encoding="utf-8")) != record:
+            raise RuntimeError(f"the start {name} is not that of {row['level']} for this model")
+        if prepare_host.sha256(starts / name / state) != row["digest"]:
+            raise RuntimeError(f"the start {name} holds another state than {row['level']} begins at")
+    return len(wanted)
+
+
 def stage(project: Path) -> None:
     """Copy the shell project and the frame's sources into `project` (a new folder): the chrome library as Chrome/,
     the design data with the command table as design/, ADR-D02's samples as samples/ (without Track J's harness-only
     files), the opening look values as look/opening.json, and sample mode's wiring as Live/ with the files it reads
-    under sample-root/."""
+    under sample-root/. The lessons' starts are no source, so a folder of them beside the sources is left out: a product
+    build makes its own."""
     shutil.copytree(PROJECT, project, ignore=shutil.ignore_patterns(*prepare_host.EXCLUDED))
     shutil.copytree(CHROME, project / "Chrome", ignore=shutil.ignore_patterns(*prepare_host.EXCLUDED))
     shutil.copytree(DESIGN, project / "design")
@@ -93,7 +133,7 @@ def stage(project: Path) -> None:
     shutil.copy2(COMMANDS.parent / "glossary" / "terms.json", project / "design" / "glossary-terms.json")
     shutil.copytree(SAMPLES, project / "samples", ignore=leave_out_harness_only)
     if LEARN.is_dir():
-        shutil.copytree(LEARN, project / "learn")
+        shutil.copytree(LEARN, project / "learn", ignore=lambda folder, _: [STARTS] if Path(folder) == LEARN else [])
     (project / "look").mkdir()
     shutil.copy2(OPENING, project / "look" / "opening.json")
     shutil.copy2(LOCAL_VIEW, project / "look" / "local-view.json")
