@@ -82,7 +82,8 @@
 //!
 //! - The host keeps its exports in memory, and after a reopen it lists none; the written files stay. It does not read the
 //!   recorded reproductions back either: a recorded run shows one once it is reproduced again.
-//! - `session.branch.select` is the command layer's, which does not build it: it answers `KN5:input.row_not_built`.
+//! - `session.branch.select` is the command layer's, and the research session does not serve it: the palette and the
+//!   invocation answer `KN5:input.row_not_built`.
 //!
 //! Tests: `tests/panel.rs`, the headless driver, and `tests/obligation_export.rs`, the export row's checks. R10 has no
 //! indexed conformance test of its own (LP5 plan, section 5); their markers name the parts they run of R8's and R9's

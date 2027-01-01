@@ -2,7 +2,7 @@
 //! LP5's own block of the command table, and the two of a claim (ADR-D02.44, revision 7; the round of the ADR changes).
 
 use c600_command::{
-    Availability, Binding, CommandLayer, Kind, Lane, Store, Table, UndoClass, CLAIM_EDIT_ROW, CLAIM_MAKE_ROW,
+    code, Availability, Binding, CommandLayer, Kind, Lane, Store, Table, UndoClass, CLAIM_EDIT_ROW, CLAIM_MAKE_ROW,
 };
 
 /// The overlay module that serves the rows; each row's entry is its own ID.
@@ -28,9 +28,12 @@ pub const CLAIM_MAKE: &str = CLAIM_MAKE_ROW;
 /// H-08's row that edits one.
 pub const CLAIM_EDIT: &str = CLAIM_EDIT_ROW;
 
+/// The row that goes to another line of a solve. The command layer builds it, and the research session does not serve it.
+pub const BRANCH_SELECT: &str = "session.branch.select";
+
 /// The H-08 rows the panel invokes and the research host does not serve: the branch the panel shows, and a running
 /// job's stop.
-pub const H08_ROWS: [&str; 2] = ["session.branch.select", "job.stop"];
+pub const H08_ROWS: [&str; 2] = [BRANCH_SELECT, "job.stop"];
 
 /// One of the panel's rows as the host serves it: its kind, lane and undo class, and its arguments with their H-08
 /// types. Every row takes no token, prepares no preview and has no gate.
@@ -100,9 +103,12 @@ pub fn table() -> Table {
 
 /// KN5.6's availability table for the panel's controls: every row of the panel and the H-08 rows it invokes, bound as
 /// computed arguments, since a control's arguments are the panel's selection when it is pressed. A palette reads it
-/// once per generation and answers each keystroke from it with no engine call; it grants nothing.
+/// once per generation and answers each keystroke from it with no engine call; it grants nothing. [`BRANCH_SELECT`] is not
+/// built in the research session, and the palette says so as its invocation does.
 pub fn palette<S: Store>(layer: &CommandLayer<S>) -> Availability {
     let computed = Binding::Computed;
     let ids = ROWS.iter().map(|row| row.id).chain(H08_ROWS);
-    layer.availability_table(ids.map(|id| (id, &computed)).collect::<Vec<_>>())
+    let mut table = layer.availability_table(ids.map(|id| (id, &computed)).collect::<Vec<_>>());
+    table.rows.insert(Availability::key(BRANCH_SELECT, &computed), Err(code::ROW_NOT_BUILT));
+    table
 }
