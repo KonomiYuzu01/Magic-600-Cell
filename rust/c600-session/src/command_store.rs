@@ -563,8 +563,13 @@ impl JournalStore {
         if inner.unsettled {
             return Fate::Unknown;
         }
-        let Ok(Some(bytes)) = disk.read(journal::JOURNAL) else {
-            return Fate::RolledBack(Error::new(code::DISK_FULL, "could not read the opening undo boundary"));
+        let bytes = match disk.read(journal::JOURNAL) {
+            Ok(Some(bytes)) => bytes,
+            read => {
+                let why = read.err().map_or_else(|| "the journal is gone".to_owned(), |e| e.to_string());
+                let why = format!("could not read the opening undo boundary: {why}");
+                return Fate::RolledBack(Error::new(code::DISK_FULL, why));
+            }
         };
         let len = bytes.len() as u64;
         drop(bytes);
@@ -583,7 +588,11 @@ impl JournalStore {
                 if inner.unsettled || inner.held.transactions.len() != start {
                     return Fate::Unknown;
                 }
-                return Fate::RolledBack(Error::new(code::DISK_FULL, "the opening undo was rolled back"));
+                let mut why = "the opening undo was rolled back".to_owned();
+                if let Fate::RolledBack(error) = result {
+                    why = format!("{why}: {}", error.detail);
+                }
+                return Fate::RolledBack(Error::new(code::DISK_FULL, why));
             }
         }
         Fate::Durable
@@ -664,7 +673,9 @@ impl Inner {
                 self.held.prefix.include(&bytes);
                 Fate::Durable
             }
-            Err(Written::RolledBack) => Fate::RolledBack(Error::new(code::DISK_FULL, "the record was not written")),
+            Err(Written::RolledBack(why)) => {
+                Fate::RolledBack(Error::new(code::DISK_FULL, format!("the record was not written: {why}")))
+            }
             Err(Written::Unknown) => {
                 self.unsettled = true;
                 Fate::Unknown
@@ -681,11 +692,9 @@ impl Inner {
             let written = match self.journal.get_object(name) {
                 Ok(Some(stored)) if stored == *object => self.journal.sync_object(name),
                 Ok(_) => self.journal.put_object(name, object),
-                Err(_) => Err(Written::RolledBack),
+                Err(why) => Err(why),
             };
-            if written.is_err() {
-                return Err(Error::new(code::DISK_FULL, format!("the object {name} was not written")));
-            }
+            written.map_err(|why| Error::new(code::DISK_FULL, format!("the object {name} was not written: {why}")))?;
             self.synced.insert(name.clone());
         }
         Ok(())
@@ -1232,7 +1241,9 @@ impl PendingOpen {
             disk.sync(journal::JOURNAL).map_err(io)?;
         }
         opened.store.append(frame).map_err(|fate| match fate {
-            Written::RolledBack => Error::new(code::DISK_FULL, "the opening epoch was rolled back"),
+            Written::RolledBack(why) => {
+                Error::new(code::DISK_FULL, format!("the opening epoch was rolled back: {why}"))
+            }
             Written::Unknown => Error::new(c600_command::code::COMMIT_FATE, "the opening epoch needs recovery"),
         })?;
         *pending = None;

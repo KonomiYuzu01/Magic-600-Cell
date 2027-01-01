@@ -14,10 +14,10 @@ use crate::journal::{self, Scan, Tail};
 pub(crate) const JOURNAL: &str = "journal";
 
 /// Why a write did not become durable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum Fate {
-    /// The action is proved absent.
-    RolledBack,
+    /// The action is proved absent. What the disk said goes into the sentence that the solver reads.
+    RolledBack(io::Error),
     /// Nothing proves whether the action is durable.
     Unknown,
 }
@@ -125,8 +125,8 @@ impl Store {
                 self.len += bytes.len() as u64;
                 Ok(())
             }
-            Err(_) => match self.disk.truncate(JOURNAL, self.len).and_then(|()| self.disk.sync(JOURNAL)) {
-                Ok(()) => Err(Fate::RolledBack),
+            Err(why) => match self.disk.truncate(JOURNAL, self.len).and_then(|()| self.disk.sync(JOURNAL)) {
+                Ok(()) => Err(Fate::RolledBack(why)),
                 Err(_) => Err(Fate::Unknown),
             },
         }
@@ -144,15 +144,16 @@ impl Store {
 
     /// Writes and syncs an object. A failure leaves the journal untouched, so the action that needed the object
     /// is proved absent; an uncited partial object is harmless and is written again when it is next needed.
-    pub(crate) fn put_object(&mut self, name: &str, bytes: &[u8]) -> Result<(), Fate> {
+    pub(crate) fn put_object(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let path = format!("objects/{name}");
-        self.disk.create(&path, bytes).and_then(|()| self.disk.sync(&path)).map_err(|_| Fate::RolledBack)
+        self.disk.create(&path, bytes)?;
+        self.disk.sync(&path)
     }
 
     /// Syncs an object the disk holds, so that one whose earlier write reached the disk without its sync is durable
     /// before a frame cites it.
-    pub(crate) fn sync_object(&mut self, name: &str) -> Result<(), Fate> {
-        self.disk.sync(&format!("objects/{name}")).map_err(|_| Fate::RolledBack)
+    pub(crate) fn sync_object(&mut self, name: &str) -> io::Result<()> {
+        self.disk.sync(&format!("objects/{name}"))
     }
 
     pub(crate) fn get_object(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {

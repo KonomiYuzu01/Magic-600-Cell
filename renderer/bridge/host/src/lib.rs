@@ -3326,6 +3326,10 @@ pub unsafe extern "C" fn m6h_view_draft(handle: *mut ShellHost, digest: *const u
 /// draw ([`m6h_pump`]), never here: the commit stays, and the key is not sent again. [`m6h_receipts`](results::m6h_receipts)
 /// gives the command's receipt.
 ///
+/// An undo key that would leave the open solve for the one before it does nothing by itself. It answers [`M6H_E_SESSION`]
+/// with a sentence that is for the solver, a question or why it cannot: [`m6h_lifecycle`](lifecycle::m6h_lifecycle) says
+/// what the window sends then.
+///
 /// # Safety
 ///
 /// `handle` is a live handle that no other thread is using; `chord` points to its readable bytes; `out` is null or
@@ -4308,7 +4312,8 @@ pub unsafe extern "C" fn m6h_key_post_as(
 /// [`m6h_key_down`] does; `out.ticket` is 0 when none is ready. A key that is refused behind an input that takes long is
 /// answered before that input. The call never waits: a batch still running answers 0. With
 /// nothing left to answer it hands the keys still waiting to the worker, so a frame that polls until 0 has handled
-/// every answer before the next batch takes the session.
+/// every answer before the next batch takes the session. `out.code` is [`M6H_E_SESSION`] for an undo that would leave the
+/// open solve, as at [`m6h_key_down`], and the keys behind it act in the open solve.
 ///
 /// # Safety
 ///

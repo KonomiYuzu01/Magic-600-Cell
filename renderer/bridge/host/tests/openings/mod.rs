@@ -5,6 +5,7 @@
 //! Nor do these: a close that fails takes the opening with it, although the open solve stays; an opening that ended without
 //! its solve stands in the checker's lines as a command.
 
+pub mod leaving;
 mod practice;
 
 use super::*;

@@ -315,6 +315,8 @@ pub struct Turns {
     reported: Option<(u64, Value)>,
     /// The input that began the row at work, where that was not just now ([`Turns::invoke_pressed`]).
     pressed: Option<u64>,
+    /// What the next key is answered with where it would undo a step: then nothing of it is done, and this is taken.
+    pub(crate) no_undo: Option<String>,
     /// The steps the host has not taken yet; `None` until a host follows the session ([`Turns::follow`]).
     steps: Option<Vec<Step>>,
     services: Services,
@@ -1056,6 +1058,7 @@ impl Turns {
             opened: None,
             open: Vec::new(),
             played: 0,
+            no_undo: None,
             reported: None,
             pressed: None,
             steps: None,
@@ -1135,11 +1138,13 @@ impl Turns {
             (RoutingClass::Text, Resolution::Bound(binding)) => Some(binding.clone()),
             _ => None,
         };
-        // The router says what the key does, and the services whether a document's row may be sent (`Services::key`).
-        let (services, mut stale) = (&self.services, None);
+        // The router says what the key does, the services whether a document's row may be sent (`Services::key`), and the
+        // host whether a step may be undone by it.
+        let (services, no_undo, mut stale) = (&self.services, &mut self.no_undo, None);
         let mut admits = |binding: &c600_input::Binding| {
             route.takes(binding, pressed.route)?;
-            services.key(&binding.command, &binding.args).map_err(|why| {
+            let asked = if binding.command == "session.undo" { no_undo.take() } else { None };
+            asked.map_or_else(|| services.key(&binding.command, &binding.args), Err).map_err(|why| {
                 stale = Some(why.clone());
                 LayerError::new(code::REVISION_CHANGED, why)
             })

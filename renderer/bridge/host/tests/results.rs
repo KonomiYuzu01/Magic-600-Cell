@@ -827,10 +827,18 @@ fn a_session_replaces_another_and_a_rollback_stopped_part_of_the_way_shows_where
     let rollback = run.receipt();
     assert_eq!(did(&rollback), ["session.rollback", "committed", "mechanical", "undo", "2", "3"], "{rollback:?}");
     assert_eq!((field(&rollback, "rollback/of"), field(&rollback, "rollback/landed")), (int(3), int(1)));
-    assert_ne!(field(&rollback, "rollback/stop"), Value::Null);
+    let why = string("the record was not written: the disk is full");
+    assert_eq!(field(&rollback, "rollback/stop/message"), why, "{rollback:?}");
     assert_eq!(field(&rollback, "after/digest"), states[states.len() - 2], "the state after the second twist");
     run.settle();
     assert_eq!((shown(&run.receipt()), run.adopted().last()), (("current".to_owned(), 7), Some(&7)));
+    // W14: a turn that finds no room says so.
+    left.store(0, Ordering::SeqCst);
+    run.press("KeyJ");
+    left.store(i64::MAX, Ordering::SeqCst);
+    let turn = run.receipt();
+    assert_eq!(field(&turn, "code"), string("KN4:resource_limit.disk_full"));
+    assert_eq!(field(&turn, "message"), why);
     let (pass, control) = run.close(7);
     assert!(pass, "{}", control.canonical());
     let _ = std::fs::remove_dir_all(&folder);
