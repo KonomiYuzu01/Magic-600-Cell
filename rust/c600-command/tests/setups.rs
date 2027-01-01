@@ -455,10 +455,7 @@ fn only_the_solver_s_press_through_the_host_is_a_search() {
     s.done(SEARCH, search("target", target));
     s.done("recording.stop", json::object([("recording", text("list"))]));
     assert_eq!((s.layer.revision().clone(), s.layer.records().clone(), s.layer.store().log.len()), before);
-    let convert = json::object([("recording", text("list")), ("target", text("source"))]);
-    let (code, words) = s.refused("recording.convert", convert);
-    assert_eq!(code, code::RECORDING_NOT_CONVERTIBLE, "{words}");
-    assert!(words.contains(SEARCH), "{words}");
+    assert_eq!(s.layer.recording("list"), None, "a recording kept the search");
 }
 
 /// Never 5: Prepare is written and Cleanup is not, an undo brings back only one of them, or Core changes. What stood in

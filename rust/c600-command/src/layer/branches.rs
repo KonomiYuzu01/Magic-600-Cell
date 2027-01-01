@@ -205,7 +205,7 @@ impl<S: Store> CommandLayer<S> {
     // ----- the state of a step -----
 
     /// The node of the move tree at which the solver stands after the step `step`.
-    fn node_of(&self, step: u64) -> u64 {
+    pub(super) fn node_of(&self, step: u64) -> u64 {
         self.lines.heads.get(&step).copied().unwrap_or(step)
     }
 
@@ -665,7 +665,7 @@ impl<S: Store> CommandLayer<S> {
             }
             _ => return Err(form()),
         };
-        Ok(self.lines.tree.page(&self.tree_goals(), &[], &self.undo, from, limit))
+        Ok(self.lines.tree.page(&self.tree_goals(), &self.tree_stretches(), &self.undo, from, limit))
     }
 
     /// The answer to `way`. The closed locks are asked only where the solver could go otherwise. A way that would take them

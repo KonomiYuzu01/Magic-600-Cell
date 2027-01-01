@@ -5,6 +5,8 @@
 mod answers;
 #[path = "../../tests/common/mod.rs"]
 mod common;
+#[path = "../../tests/older/mod.rs"]
+mod older;
 #[macro_use]
 mod openings;
 mod rescue;
@@ -3133,14 +3135,12 @@ fn an_accepted_resume_recovers_an_interrupted_playback_and_a_refused_one_writes_
     let folder = tmp.0.join("solve");
     let run = Run::new();
     run.create(&folder);
-    run.invoke("recording.start", json::object([("name", text("r"))]));
-    run.key();
-    run.invoke("recording.stop", json::object([("recording", text("r"))]));
     run.close();
+    let layout = json::object([("layout", text("main"))]);
+    let recording = older::keep(&folder, "r", vec![older::step("view.layout.select", layout, None)]).digest();
     let interrupt = || {
         let disk = c600_session::disk::FsDisk::new(&folder).unwrap();
         let mut recorder = c600_session::JournalStore::open(Box::new(disk)).unwrap().recorder();
-        let recording = recorder.load().unwrap().recordings["r"].digest();
         assert_eq!(recorder.save_playback("r", &PlaybackState::new("p", &recording, 0)), Fate::Durable);
     };
     // Every state of the playback that the journal holds, in order.

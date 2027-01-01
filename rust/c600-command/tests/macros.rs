@@ -23,6 +23,8 @@ use c600_kernel::Kernel;
 use c600_run::boundary::{admit_preview, Pins, Store as Kept};
 use c600_run::provenance::{self, Author, Json, Pin, Producer, Profile};
 
+mod older;
+
 const SELECT: &str = "macro.select";
 const ADD: &str = "macro.add";
 const EDIT: &str = "operation.phase.edit";
@@ -799,13 +801,13 @@ fn no_program_reaches_the_macros() {
     assert_eq!(f.call(SELECT, select(revision("m", 1))).status, Status::Accepted);
 }
 
-/// The solver's pick of a target belongs to the state it was picked at. A playback stops at it, and the step action
+/// The solver's pick of a target belongs to the state it was picked at. A playback of a recording that an earlier build
+/// made stops at it, and the step action
 /// does not bind the old pick to a head that has moved since; the solver picks again and plays on from the next step.
 #[test]
 fn a_played_target_stops_for_the_solver_and_never_binds_an_old_pick() {
-    use c600_command::{MemoryRecorder, PlayStatus, RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW};
+    use c600_command::{MemoryRecorder, PlayStatus, Recorded, RECORDING_PLAY_ROW};
     let mut f = fixture();
-    f.layer.set_recorder(Box::new(MemoryRecorder::new())).unwrap();
     let kernel = &model().0;
     let rows = kernel.positions(&kernel.solved(), &(0..1200).collect::<Vec<_>>()).unwrap();
     let first = rows.iter().find(|r| r.orbit >= 0).unwrap();
@@ -814,13 +816,14 @@ fn a_played_target_stops_for_the_solver_and_never_binds_an_old_pick() {
     let pick = |piece: i64, home: i64| json::object([("piece", Value::Int(piece)), ("destination", Value::Int(home))]);
 
     f.write(MACRO_SAVE_ROW, save("m", recipe(&[1])));
-    f.call(RECORDING_START_ROW, json::object([("name", text("r"))]));
-    assert_eq!(f.call(SELECT, select(revision("m", 1))).status, Status::Accepted);
-    f.write(solving::TARGET_ROW, pick(first, same));
-    f.write(EDIT, edit("Core", typed("word[3]")));
-    f.call(RECORDING_STOP_ROW, json::object([("recording", text("r"))]));
-    let steps: Vec<_> = f.layer.recording("r").unwrap().steps.iter().map(|step| step.row.clone()).collect();
-    assert_eq!(steps, [solving::TARGET_ROW, EDIT], "a selection is no step of the work");
+    let mut tape = older::Tape::start(&f.layer, "r");
+    for (row, args) in [(solving::TARGET_ROW, pick(first, same)), (EDIT, edit("Core", typed("word[3]")))] {
+        let answer = tape.press(&mut f.layer, &mut f.shell, row, args);
+        assert!(matches!(answer.status, Status::Completed(_)), "{row}: {:?}", answer.status);
+    }
+    let (made, recorder) = (tape.stop(&f.layer, |_| None), MemoryRecorder::new());
+    recorder.put(Recorded { recordings: [("r".to_owned(), made)].into(), ..Recorded::default() });
+    f.layer.set_recorder(Box::new(recorder)).unwrap();
     f.write(solving::TARGET_ROW, pick(same, first));
     let play = |f: &mut Fixture, args: Value| {
         let answer = f.call(RECORDING_PLAY_ROW, args);

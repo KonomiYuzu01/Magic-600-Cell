@@ -32,4 +32,5 @@ c600-command = { path = "../../../rust/c600-command" }
 c600-display = { path = "../../../rust/c600-display" }
 c600-render = { path = "../../../rust/c600-render" }
 c600-render-ffi = { path = ".." }
+c600-session = { path = "../../../rust/c600-session" }
 c600-shell-host = { path = "../host" }

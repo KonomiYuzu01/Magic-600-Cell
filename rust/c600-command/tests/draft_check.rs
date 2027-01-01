@@ -462,7 +462,7 @@ fn never_5_only_the_solver_asks_for_a_check() {
     f.done(RECORDING_START_ROW, json::object([("name", text("r1"))]));
     f.check();
     f.done(RECORDING_STOP_ROW, json::object([("recording", text("r1"))]));
-    assert_eq!(f.layer.recording("r1").expect("the recording").steps.len(), 0, "a recording kept a check");
+    assert_eq!(f.layer.recording("r1"), None, "a recording kept a check");
 }
 
 // ----- never 6: the layer's half -----

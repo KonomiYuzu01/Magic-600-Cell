@@ -294,6 +294,7 @@ dependencies = [
  "c600-render-ffi",
  "c600-run",
  "c600-runtime",
+ "c600-session",
  "c600-shell-host",
  "c600-tools",
 ]

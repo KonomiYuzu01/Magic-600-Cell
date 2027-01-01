@@ -3,15 +3,15 @@
 mod common;
 
 use c600_command::{
-    Caller, CheckedFile, CommandLayer, Documents, LeftOut, Receipt, Secret, Shell, Status, Table, LOG_CHECK_ROW,
-    LOG_IMPORT_ROW,
+    draft_args, Caller, CheckedFile, CommandLayer, Direction, Documents, HeadlessFrames, LeftOut, Receipt, Secret,
+    Shell, Status, Table, LOG_CHECK_ROW, LOG_IMPORT_ROW, PARTIAL_UNDO_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_log::solve::{Goal, Holds, Layer, Line, Parts, Plan, Stands, Stretch};
 use c600_log::{write, Recorder};
 use c600_session::disk::MemDisk;
-use c600_session::documents::{DocumentStore, MemFiles, SharedDocuments};
+use c600_session::documents::{session_log, DocumentStore, MemFiles, SharedDocuments};
 use c600_session::JournalStore;
 
 /// An import takes no layer of locks over, so it refuses a log with a closed one, with the word of a build that does not
@@ -174,4 +174,59 @@ fn an_import_says_what_stays_in_the_file() {
         assert_eq!(files.get(file).as_deref(), Some(&bytes[..]), "{file}: the file is as it was");
         assert_eq!(c600_log::read(&bytes).unwrap().solve, log.solve, "{file}: and has them whole");
     }
+}
+
+/// An import begins a solve, and one that the solver takes back to its first turn is in the solve before it again, in the
+/// log as in the program.
+#[test]
+fn an_import_that_is_taken_back_leaves_the_solve_before_it() {
+    let k = common::kernel();
+    let files = MemFiles::new();
+    let mut recorder = Recorder::new(&k);
+    let word = json::parse(br#"[{"kind":"word","moves":[1,2]}]"#).unwrap();
+    recorder.commit(&word, "hand", "turn", None).unwrap();
+    let bytes = write(&recorder.finish()).unwrap();
+    files.put("logs/two.c600log", &bytes);
+    let (mut layer, mut shell) = solve(&files);
+    let mut frames = HeadlessFrames::new();
+    let mut turn = |layer: &mut CommandLayer<JournalStore>, shell: &mut Shell, letter: i64| {
+        let moves = Value::Array(vec![Value::Int(letter)]);
+        let word = Value::Array(vec![json::object([("kind", Value::String("word".into())), ("moves", moves)])]);
+        let started = shell.invoke(layer, "operation.preview", draft_args(&word)).unwrap();
+        let Status::Running(id) = started.status else { panic!("{:?}", started.status) };
+        layer.run_jobs();
+        frames.present(shell, layer, id).unwrap();
+        done(layer, shell, "operation.execute", json::object([("preview", Value::Int(id as i64))]))
+    };
+    turn(&mut layer, &mut shell, 1);
+    let hint = layer.undo_hint(Direction::Undo).unwrap().to_json();
+    done(&mut layer, &mut shell, "session.undo", json::object([("hint", hint)]));
+    let other = turn(&mut layer, &mut shell, 2);
+
+    let name = Value::String("logs/two.c600log".into());
+    shell.invoke(&mut layer, LOG_CHECK_ROW, json::object([("file", name.clone())])).unwrap();
+    assert_eq!(layer.run_jobs(), 1);
+    let sha256 = Value::String(c600_digest::sha256_hex(&bytes));
+    let checked = json::object([("file", name), ("sha256", sha256)]);
+    let import = json::object([("checked", checked), ("confirm", Value::Bool(true))]);
+    let import = done(&mut layer, &mut shell, LOG_IMPORT_ROW, import);
+    let back = json::object([("entry", Value::Int(import)), ("move", Value::Int(0))]);
+    done(&mut layer, &mut shell, PARTIAL_UNDO_ROW, back);
+    done(&mut layer, &mut shell, "session.branch.take", json::object([("line", Value::Int(0))]));
+    let page = layer.solve_tree(&json::object([])).unwrap();
+    let lines: Vec<_> = page.get("lines").and_then(Value::as_array).unwrap().iter().map(|l| l.get("line")).collect();
+    assert_eq!(
+        (page.get("stands"), &lines[..2]),
+        (Some(&Value::Int(0)), &[Some(&Value::Int(0)), Some(&Value::Int(other))][..])
+    );
+    let history = layer.store().history_reader().history().unwrap();
+    let log = session_log(&k, &Table::h08(), &history).unwrap();
+    assert_eq!(log.solve.stands, [Stands { solve: None, line: None }]);
+}
+
+/// Presses a row that lands, and gives the number of its action.
+fn done(layer: &mut CommandLayer<JournalStore>, shell: &mut Shell, row: &str, args: Value) -> i64 {
+    let receipt = shell.invoke(layer, row, args).unwrap();
+    assert!(matches!(receipt.status, Status::Committed(_) | Status::Completed(_)), "{row}: {:?}", receipt.status);
+    layer.position().order as i64
 }

@@ -3,8 +3,8 @@
 
 use c600_command::customisation::{self, Change, Origin, Run};
 use c600_command::{
-    draft_args, identity_json, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, Overlay, Provenance, Receipt,
-    RecordValue, Secret, Shell, Status, Table,
+    draft_args, identity_json, CommandLayer, Direction, Error, Fate, HeadlessFrames, JobOutput, Overlay, Provenance,
+    Receipt, RecordValue, Recorder, Secret, Shell, Status, Table,
 };
 use c600_digest::sha256_hex;
 use c600_jumble::{
@@ -26,6 +26,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::{fs, io};
+
+#[path = "../../../c600-command/tests/older/mod.rs"]
+mod older;
 
 pub struct Copy {
     pub root: PathBuf,
@@ -242,6 +245,9 @@ pub struct Solve {
     folder: PathBuf,
     fault: Fault,
     pub versions: BTreeMap<String, i64>,
+    /// The recording in the making, and the actions in it that its steps do not tell: each turn with its word, and what a
+    /// job wrote at its end.
+    tape: Option<(older::Tape, BTreeMap<String, (u64, Value)>)>,
 }
 
 impl Solve {
@@ -274,6 +280,7 @@ impl Solve {
             folder: folder.into(),
             fault,
             versions: BTreeMap::new(),
+            tape: None,
         }
     }
 
@@ -305,11 +312,14 @@ impl Solve {
         layer.set_recorder(Box::new(layer.store().recorder())).unwrap();
         layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
         let (shell, fault) = (Shell::new(secret(), "test"), Fault::default());
-        Self { layer, shell, menu: menu(), folder: folder.into(), fault, versions: BTreeMap::new() }
+        Self { layer, shell, menu: menu(), folder: folder.into(), fault, versions: BTreeMap::new(), tape: None }
     }
 
     pub fn send(&mut self, row: &str, args: Value) -> Receipt {
-        let r = self.shell.invoke(&mut self.layer, row, args).unwrap();
+        let r = match &mut self.tape {
+            Some((tape, _)) => tape.press(&mut self.layer, &mut self.shell, row, args),
+            None => self.shell.invoke(&mut self.layer, row, args).unwrap(),
+        };
         assert!(
             matches!(r.status, Status::Completed(_) | Status::Committed(_) | Status::Running(_)),
             "{row} {:?}",
@@ -329,12 +339,16 @@ impl Solve {
 
     /// A step of the layout whose record holds `payload`.
     pub fn layout_of(&mut self, payload: Value) {
-        let job = self.send("theme.select", object([("family", text("dawn"))])).job.unwrap();
+        let sent = self.send("theme.select", object([("family", text("dawn"))]));
+        let job = sent.job.unwrap();
         assert_eq!(self.layer.take_program_job().unwrap().job, job);
         let value = RecordValue { payload, provenance: "block".into() };
         let output =
             JobOutput { value: Value::Null, views: vec![], records: [("theme".into(), value)].into_iter().collect() };
         assert!(matches!(self.layer.finish_program_job_with(job, Ok(output)).unwrap().status, Status::Completed(_)));
+        if let Some((_, took)) = &mut self.tape {
+            took.insert(sent.command, (self.layer.position().order, Value::Null));
+        }
     }
 
     /// The solver confirms a change of the theme to `after`. A log has nothing of a record that no row of its kind wrote,
@@ -427,11 +441,14 @@ impl Solve {
         self.send("jumble.word.commit", commit_args);
     }
 
-    /// Records what `work` does under `name`.
+    /// Records what `work` does under `name`, as the builds before OV-6 did.
     pub fn record(&mut self, name: &str, work: impl FnOnce(&mut Self)) {
-        self.send("recording.start", object([("name", text(name))]));
+        self.tape = Some((older::Tape::start(&self.layer, name), BTreeMap::new()));
         work(self);
-        self.send("recording.stop", object([("recording", text(name))]));
+        let (tape, took) = self.tape.take().unwrap();
+        let recording = tape.stop(&self.layer, |command| took.get(command).cloned());
+        assert_eq!(self.layer.store().recorder().save_recording(&recording), Fate::Durable);
+        self.layer.set_recorder(Box::new(self.layer.store().recorder())).unwrap();
     }
 
     pub fn convert(&mut self, name: &str, target: &str) {
@@ -539,7 +556,11 @@ impl Solve {
 
     pub fn turn(&mut self, m: i64) {
         let (cap, rotation) = self.item(m);
-        self.send("twist.apply", object([("cap", cap), ("rotation", rotation)]));
+        let r = self.send("twist.apply", object([("cap", cap), ("rotation", rotation)]));
+        if let Some((_, took)) = &mut self.tape {
+            let word = object([("kind", text("word")), ("moves", ints(&[m]))]);
+            took.insert(r.command, (self.layer.position().order, Value::Array(vec![word])));
+        }
     }
 
     /// The same turn with Jumble on.

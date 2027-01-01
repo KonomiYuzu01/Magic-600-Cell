@@ -122,6 +122,11 @@ impl Ledger {
         self.moves.get(&order)?.block.as_deref()
     }
 
+    /// The row that made the entry `order` of the move history.
+    pub(super) fn row(&self, order: u64) -> Option<&str> {
+        self.moves.get(&order).map(|entry| &*entry.row)
+    }
+
     /// The literal digests of the words that a program made and an entry of the moves committed, each with its maker, the
     /// newest first.
     pub(super) fn programs_words(&self) -> Vec<(String, notes::Maker)> {
@@ -448,6 +453,7 @@ impl<S: Store> CommandLayer<S> {
             ("letters", number(letters as u64)),
             ("witness", witness),
             ("partial", place(node.and_then(|n| n.partial))),
+            ("line", if history == History::Moves { number(self.lines.tree.line_of(order)) } else { Value::Null }),
             ("actions", Value::Object(actions)),
         ]);
         Import::mark(row, self.import_at(order))

@@ -9,13 +9,15 @@
 //!   whose record does not read, as one of a later version, holds every turn (the rule of the locks), so the log has it as
 //!   closed, without what it holds, and says how many there are. Of a goal, a line or a stretch that names an action without
 //!   an entry in the log, nothing is said.
-//! - A line that the solver opened by itself and the line that they chose to stand are actions of their own kind. The package
-//!   that builds them gives the log what it says of them (`opened`, [`c600_log::solve::Stands`]).
+//! - Which lines there are, which of them are hidden and which one stands follows from the actions alone ([`super::lines`]). The
+//!   log names the hidden ones, each that the solver opened by itself, since no entry tells of it, and the one that stands
+//!   where the solver chose it.
 
 use std::collections::BTreeMap;
 
-use c600_command::kept::{Block, BlockMode, Branch, Goal, Kept, Lock, OrbitPlan, Plan, PlanTool, Stretch};
+use c600_command::kept::{Block, BlockMode, Goal, Kept, Lock, OrbitPlan, Plan, PlanTool, Stretch};
 use c600_command::sets::{SavedSet, SAVED_SET_PREFIX};
+use c600_command::tree::SolveTree;
 use c600_command::RecordValue;
 use c600_kernel::json::Value;
 use c600_kernel::PIECES;
@@ -33,6 +35,8 @@ pub(super) struct Entries<'c> {
     pub(super) moves: &'c [MoveEntry],
     /// Each action's order, ascending, with the number of the log's entries before it, and the end of the history.
     pub(super) told: &'c [(u64, usize)],
+    /// The lines of all solves, at the end of the history.
+    pub(super) tree: &'c SolveTree,
     /// The puzzle, whose places and pieces the groups of a layer name.
     pub(super) model: &'c str,
 }
@@ -44,7 +48,8 @@ pub(super) fn parts(stand: &Stand, entries: &Entries) -> (Parts, usize) {
     let moves = Moves::new(if stretches.is_empty() { &[] } else { entries.moves });
     let mut parts = Parts {
         goals: goals(stand, entries),
-        lines: of_kind::<Branch>(stand).filter_map(|(number, line)| entries.hidden(number, &line?)).collect(),
+        lines: entries.tree.lines().filter_map(|number| entries.line(number)).collect(),
+        stands: entries.tree.taken().filter_map(|(solve, line)| entries.stands(solve, line)).collect(),
         stretches: stretches.iter().filter_map(|stretch| entries.stretch(stretch, &moves)).collect(),
         plans: of_kind::<Plan>(stand).filter_map(|(number, plan)| entries.plan(number, plan?)).collect(),
         ..Parts::default()
@@ -124,21 +129,36 @@ impl Entries<'_> {
         self.told.get(next).or(self.told.last()).map_or(0, |(_, entries)| *entries as u64)
     }
 
-    /// The entry that opened the line, or began the solve, with this number: no entry for the first one.
+    /// The entry that opened the line, or began the solve, with this number, or the id of its own that a line has which the
+    /// solver opened by itself: nothing for the first one.
     fn began(&self, number: u64) -> Option<Option<String>> {
+        let opened = || self.c.opened.get(&number).map(|(id, _)| id);
         match number {
             0 => Some(None),
-            order => self.c.nodes.get(&order).cloned().map(Some),
+            order => self.c.nodes.get(&order).or_else(opened).cloned().map(Some),
         }
     }
 
-    fn hidden(&self, number: u64, line: &Branch) -> Option<solve::Line> {
-        let line = solve::Line { line: self.began(number)?, name: None, dropped: line.dropped, opened: None };
-        line.dropped.then_some(line)
+    /// What there is to say of the line with this number.
+    fn line(&self, number: u64) -> Option<solve::Line> {
+        let opened = self.c.opened.get(&number).map(|(_, entries)| *entries);
+        let dropped = self.tree.dropped(number);
+        (dropped || opened.is_some()).then(|| self.began(number))?.map(|line| solve::Line {
+            line,
+            name: None,
+            dropped,
+            opened,
+        })
+    }
+
+    fn stands(&self, solve: u64, line: u64) -> Option<solve::Stands> {
+        Some(solve::Stands { solve: self.began(solve)?, line: self.began(line)? })
     }
 
     fn stretch(&self, stretch: &Stretch, moves: &Moves) -> Option<solve::Stretch> {
-        let (first, last) = (self.c.nodes.get(&stretch.first?)?, self.c.nodes.get(&stretch.last?)?);
+        // A partial undo takes the place of the step that it went back in, so the stretch begins there.
+        let first = self.tree.first_of(stretch.first?, stretch.last?)?;
+        let (first, last) = (self.c.nodes.get(&first)?, self.c.nodes.get(&stretch.last?)?);
         let line = self.began(stretch.line)?;
         let (first, last) = moves.joins(first, last).then(|| (first.clone(), last.clone()))?;
         Some(solve::Stretch { name: None, line, first, last })

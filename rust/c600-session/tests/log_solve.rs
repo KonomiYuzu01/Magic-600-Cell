@@ -155,7 +155,8 @@ fn a_log_has_the_hidden_lines_the_stretches_and_the_plan() {
         commits.map(|entry| entry.id.clone()).collect()
     };
     let line = |dropped| Branch { name: own(), dropped };
-    keep(&mut history, "session.branch.drop", two, &line(true));
+    // The first line has no action that opened it: the number 0, and null in the log.
+    keep(&mut history, "session.branch.drop", 0, &line(true));
     keep(&mut history, "session.branch.name", three, &line(false));
     let stretch = |line, first, last| Stretch { name: own(), line, first, last };
     keep(&mut history, "recording.stretch.set", 1, &stretch(three, Some(one), Some(four)));
@@ -177,7 +178,7 @@ fn a_log_has_the_hidden_lines_the_stretches_and_the_plan() {
     keep(&mut history, "solve.plan.set", 0, &plan);
     let (log, left) = log(&history);
     let id = |order| ids[[one, two, three, four].iter().position(|of| *of == order).unwrap()].clone();
-    assert_eq!(log.solve.lines, [solve::Line { line: Some(id(two)), name: None, dropped: true, opened: None }]);
+    assert_eq!(log.solve.lines, [solve::Line { line: None, name: None, dropped: true, opened: None }]);
     let expected = solve::Stretch { name: None, line: Some(id(three)), first: id(one), last: id(four) };
     assert_eq!(log.solve.stretches, [expected]);
     let of = |tool, buffers, aside| solve::OrbitPlan { note: None, tool: Some(tool), buffers: Some(buffers), aside };

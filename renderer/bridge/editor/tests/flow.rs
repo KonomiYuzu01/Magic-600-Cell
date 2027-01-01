@@ -8,6 +8,8 @@
 //! frame a fake core's; none of this is Windows, input or GPU evidence.
 
 mod driver;
+#[path = "../../tests/older/mod.rs"]
+mod older;
 #[path = "../../../../rust/c600-overlay/tests/common/mod.rs"]
 mod sample;
 
@@ -619,10 +621,11 @@ fn a_mixed_customisation_stages_nothing() {
     }
 }
 
-/// A recording names the version of an own tool that its step ran, which the host knows from the activation itself: the
-/// window says nothing. The recording plays while that version is active, and no longer once another one is.
+/// A recording of a build before OV-6 names the version of an own tool that its step ran, and which one is active the host
+/// knows from the activation itself: the window says nothing. The recording plays while that version is active, and no
+/// longer once another one is.
 #[test]
-fn a_recorded_step_names_the_version_that_the_host_activated() {
+fn an_older_recording_plays_while_the_version_that_its_step_names_is_active() {
     let (host, editor) = (Host::open("recorded"), Editor::new());
     let macro_of = |word: &str| BROKEN.replace("true", word);
     let give = |source: &str| {
@@ -632,12 +635,10 @@ fn a_recorded_step_names_the_version_that_the_host_activated() {
         program
     };
     let program = give(&macro_of(FIX));
+    let step = older::step(ROW, json::object([]), Some(field(&program, "closure")));
+    host.reopen_after(|folder| drop(older::keep(folder, "r", vec![step])));
+    give(&macro_of(FIX));
     assert_eq!(host.register("flow", "shown", "Shown", ""), M6H_OK, "{}", host.error());
-    let sent = |row: &str, args: &str| host.invoke_with(row, args).0;
-    assert_ne!(status(&sent("recording.start", r#"{"name":"r"}"#)), "refused");
-    host.invoke(ROW);
-    assert_eq!(field(&host.ran().0, "status"), "completed");
-    assert_ne!(status(&sent("recording.stop", r#"{"recording":"r"}"#)), "refused");
     let playable = || {
         // SAFETY: a live handle.
         host.ok(unsafe { m6h_documents(host.host) }, "documents");

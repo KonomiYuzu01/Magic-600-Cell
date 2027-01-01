@@ -1050,14 +1050,16 @@ fn act(root: &Path) {
 fn playback(root: &Path) {
     let run = Run::new();
     run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
-    run.invoke("recording.start", args([("name", "private name")]));
+    run.close();
+    // A recording of an older build has steps that a playback takes without a press.
     let block = String::from_utf8(named_word_block()).expect("a block is text");
-    for letter in [1, 2] {
+    let steps = [1, 2].map(|letter| {
         let payload = Value::Array(vec![Value::Int(letter)]);
         let record = [("payload", payload), ("provenance", text(&block)), ("record", text("private record"))];
-        run.invoke("workspace.set", json::object(record));
-    }
-    run.invoke("recording.stop", args([("recording", "private name")]));
+        older::step("workspace.set", json::object(record), None)
+    });
+    older::keep(&root.join("a"), "private name", steps.into());
+    run.resume(&root.join("a"));
     run.invoke("recording.play", args([("recording", "private name")]));
     let mut waits = 0;
     while !run.receipts().iter().any(|receipt| at(receipt, "row").as_str() == Some("recording.play")) {

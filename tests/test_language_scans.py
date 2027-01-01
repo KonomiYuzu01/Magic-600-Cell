@@ -54,6 +54,12 @@ ALLOWED_PATH_ATTRIBUTES: dict[tuple[str, str], str] = {
     ("rust/c600-checkers/tests/kn6_s19.rs", "kn6/common.rs"): "Shares KN6 test helpers.",
     ("rust/c600-checkers/tests/kn6_stop.rs", "kn6/common.rs"): "Shares KN6 test helpers.",
     ("rust/c600-checkers/tests/s18.rs", "kn6/common.rs"): "Shares KN6 test helpers.",
+    ("rust/c600-durable/tests/ct_ev4_14_playback_crash.rs", "../../c600-command/tests/older/mod.rs"):
+        "Shares the maker of recordings of the older form.",
+    ("rust/c600-durable/tests/ps1_44_carrier.rs", "../../c600-command/tests/older/mod.rs"):
+        "Shares the maker of recordings of the older form.",
+    ("rust/c600-k2-judge/tests/support/mod.rs", "../../../c600-command/tests/older/mod.rs"):
+        "Shares the maker of recordings of the older form.",
     ("rust/c600-research/tests/lp5_exit_sweep.rs", "lp5_exit/matching.rs"): "LP5 exit sweep matching module.",
     ("rust/c600-research/tests/lp5_exit_sweep.rs", "lp5_exit/roles.rs"): "LP5 exit sweep roles module.",
     ("rust/c600-research/tests/lp5_exit_sweep.rs", "lp5_exit/support.rs"): "LP5 exit sweep helpers.",
@@ -79,12 +85,16 @@ ALLOWED_PATH_ATTRIBUTES: dict[tuple[str, str], str] = {
         "Shares the JSON vector reader.",
     ("rust/c600-runtime/tests/ct_rte_04.rs", "../../c600-check/tests/support/json.rs"):
         "Shares the JSON vector reader.",
+    ("rust/c600-session/tests/log_lines.rs", "../../c600-command/tests/game/mod.rs"):
+        "Shares the solve that a test plays through the rows.",
     ("rust/c600-session/tests/persist_support/mod.rs", "../../../c600-check/tests/support/json.rs"):
         "Shares the JSON vector reader.",
     ("rust/c600-syntax/tests/lowering.rs", "../../c600-check/tests/support/mod.rs"):
         "Shares the check test helpers for lowering vectors.",
     ("rust/c600-syntax/tests/syntax.rs", "../../c600-check/tests/support/mod.rs"):
         "Shares the check test helpers for syntax vectors.",
+    ("rust/c600-tools/tests/ev1_host.rs", "../../c600-command/tests/older/mod.rs"):
+        "Shares the maker of recordings of the older form.",
 }
 PATH_ATTRIBUTE = re.compile(r"#\s*!?\s*\[\s*(?:(?:r#)?path\b|cfg_attr\s*\([^]]*?\b(?:r#)?path\s*=)")
 PATH_TARGET = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]')

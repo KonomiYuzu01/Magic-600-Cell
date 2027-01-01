@@ -397,8 +397,16 @@ impl Host {
 
     /// Closes the session and opens it again from its journal.
     pub fn reopen(&self) {
+        self.reopen_after(|_| ());
+    }
+
+    /// Closes the session, does `between` with its folder and opens it again.
+    pub fn reopen_after(&self, between: impl FnOnce(&Path)) {
         let folder = self.folder.borrow().clone();
-        self.begin(folder, |opening| Turns::resume(opening).expect("the reopened session"));
+        self.begin(folder, |opening| {
+            between(opening.folder);
+            Turns::resume(opening).expect("the reopened session")
+        });
     }
 
     fn begin(&self, folder: String, open: impl FnOnce(Opening<'_>) -> Turns) {

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use c600_command::filter::{CountPair, FilterComposition, FilterKind, FILTER_APPLY_ROW, FILTER_PREVIEW_ROW};
 use c600_command::{
     Direction, Error, JobOutput, MemoryRecorder, Overlay, Provenance, RecordValue, Status, LAYOUT_REDO_ROW,
-    LAYOUT_UNDO_ROW, RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW,
+    LAYOUT_UNDO_ROW, RECORDING_PLAY_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
@@ -16,6 +16,9 @@ use c600_kernel::Kernel;
 use super::{Puzzle, Turns};
 use crate::filters::Applied;
 use crate::results::{Outcome, Source, Step};
+
+#[path = "../../../tests/older/mod.rs"]
+mod older;
 
 /// A provenance reader that accepts every block.
 struct Reader;
@@ -135,20 +138,15 @@ fn a_playback_s_commands_each_get_a_step() {
     let row = "camera.rotate";
     let layer = turns.layer.as_deref_mut().expect("the layer");
     layer.serve_row(row, Overlay { module: "tools/view".into(), entry: "rotate".into() }).expect("a served row");
-    layer.set_recorder(Box::new(MemoryRecorder::new())).expect("a recorder");
+    // Only a recording of the form before OV-6 has steps that a playback takes without a press.
+    let turned = json::object([("rotation", text("quarter")), ("view", text("main"))]);
+    let mut recorder = MemoryRecorder::new();
+    older::record(&folder, &mut recorder, "r", vec![older::step(row, turned, None); 2]);
+    layer.set_recorder(Box::new(recorder)).expect("a recorder");
     let run = |turns: &mut Turns| {
         let job = turns.take_job()?.job;
         turns.finish_job(job, Ok(text("done")))
     };
-    turns.invoke(RECORDING_START_ROW, json::object([("name", text("r"))])).expect("the recording starts");
-    for _ in 0..2 {
-        turns
-            .invoke(row, json::object([("rotation", text("quarter")), ("view", text("main"))]))
-            .expect("the row is sent");
-        run(&mut turns).expect("a receipt");
-    }
-    turns.invoke(RECORDING_STOP_ROW, json::object([("recording", text("r"))])).expect("the recording stops");
-    turns.take_steps();
 
     turns.invoke(RECORDING_PLAY_ROW, json::object([("recording", text("r"))])).expect("the playback starts");
     let mut steps = Vec::new();
