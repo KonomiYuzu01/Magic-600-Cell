@@ -547,6 +547,8 @@ pub struct ShellHost {
     cropped: BTreeSet<ViewId>,
     /// The last frame submitted, which a held frame names.
     last_frame: M6hFrame,
+    /// The window's size and the pane that each view had in the last submission; none for a one-view frame.
+    last_seats: ((u32, u32), Vec<Sa2Pane>),
     /// Reference rectangles of the last submission, independent of subsequent pane edits and holds.
     last_references: Vec<Sa2Pane>,
     /// ADR-D02 B17: each live pick's ticket and the engine revision its frame drew.
@@ -598,6 +600,11 @@ impl Pane {
     /// The rectangle as the core's pane, for its geometry checks.
     fn rect(&self) -> Sa2Pane {
         Sa2Pane { x: self.x, y: self.y, width: self.width, height: self.height, ..Sa2Pane::default() }
+    }
+
+    /// Whose picture stands where.
+    fn seat(&self) -> Sa2Pane {
+        Sa2Pane { view: self.view.0, ..self.rect() }
     }
 }
 
@@ -771,6 +778,7 @@ impl ShellHost {
             leaving_out: [false; STYLE_SLOTS as usize],
             cropped: BTreeSet::new(),
             last_frame: M6hFrame::default(),
+            last_seats: Default::default(),
             last_references: Vec::new(),
             picks: BTreeMap::new(),
             views: view::Views::default(),
@@ -988,6 +996,7 @@ impl ShellHost {
         let device = self.host.recover().map_err(host_error);
         if device.is_ok() {
             self.own_recovered();
+            self.last_seats.1.clear();
             if !was_lost {
                 self.past.on_device_lost();
                 self.end_film();
@@ -1636,6 +1645,7 @@ impl ShellHost {
             held: 0,
         };
         self.last_frame = frame;
+        self.last_seats.1.clear();
         self.last_references.clear();
         self.past.record_submitted(frame.sequence, 0, &[], &[]);
         self.results.submitted(&frame);
@@ -1676,13 +1686,17 @@ impl ShellHost {
     /// ADR-D02 B18b: the composite frame of the pane table's drawn panes (a hidden Local's are skipped), in pane order,
     /// when every live pane shows its installed publication of the adopted revision; otherwise nothing is
     /// submitted and the last frame is named as held. So it is while a view has no live pane but one of a preview that
-    /// ended or is not there yet: a frame of the other views alone would leave it black. A pane outside the surface
-    /// (after a resize) answers [`M6H_E_INVALID_ARGUMENT`]; a view whose publication has no resources on the device yet,
-    /// [`M6H_E_UNAVAILABLE`].
+    /// ended or is not there yet, since a frame of the other views alone would leave it black; but only while every pane
+    /// stands where the last frame of this solve drew its view, so that no view stands under the name of another. A pane
+    /// outside the surface (after a resize) answers [`M6H_E_INVALID_ARGUMENT`]; a view whose publication has no resources
+    /// on the device yet, [`M6H_E_UNAVAILABLE`].
     fn frame_panes(&mut self) -> Result<M6hFrame, Failure> {
         let viewport = self.host.view(VIEW).map_or((0, 0), |v| v.viewport);
         let (live, references, bare) = self.classify_panes();
-        let black = bare.iter().any(|pane| live.iter().all(|other| other.view != pane.view));
+        let black = bare.iter().any(|pane| live.iter().all(|other| other.view != pane.view))
+            && self.last_frame.engine_revision >= self.start
+            && self.last_seats.0 == viewport
+            && live.iter().chain(&references).chain(&bare).all(|pane| self.last_seats.1.contains(&pane.seat()));
         let mut drawn = Vec::with_capacity(live.len() + references.len());
         drawn.extend_from_slice(&live);
         drawn.extend_from_slice(&references);
@@ -1757,6 +1771,7 @@ impl ShellHost {
             held: 0,
         };
         self.last_frame = frame;
+        self.last_seats = (viewport, drawn.iter().map(Pane::seat).collect());
         self.last_references.clear();
         self.last_references.extend(references.iter().map(Pane::rect));
         let frame_id = self.host.backend.newest_frame().unwrap_or(0);
@@ -2901,9 +2916,10 @@ pub unsafe extern "C" fn m6h_pump(handle: *mut ShellHost) -> i32 {
 ///
 /// With panes set (version 11, ADR-D02 B18b) the frame is a composite frame of the drawn panes, submitted only when
 /// at least one live pane is drawn and every live pane shows the adopted revision, and while no view is left with a pane of a
-/// preview alone that ended or is not there yet. Otherwise `*out` names the last frame with `held` 1, and the call answers
-/// [`M6H_OK`]. `panes` counts the drawn panes. So once a preview ended the caller sets that view's panes anew, and the frames
-/// go on.
+/// preview alone that ended or is not there yet. Otherwise `*out` names the last frame, with the revision that it drew and
+/// `held` 1, and the call answers [`M6H_OK`]. `panes` counts the drawn panes. So once a preview ended the caller sets that
+/// view's panes anew, and the frames go on. A view whose pane was moved meanwhile, or that the last frame did not draw, is
+/// left out of the frame instead.
 ///
 /// # Safety
 ///

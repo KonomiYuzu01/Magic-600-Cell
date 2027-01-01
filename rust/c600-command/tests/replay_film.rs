@@ -1994,6 +1994,37 @@ fn a_stop_is_heard_inside_one_word_of_100_000_turns() {
     assert!(silence < need, "planning, silent for {silence:?}; a whole solve of 2,000 turns needs {need:?}");
 }
 
+/// Under Strict the locks are asked about every turn of a word, after the word is turned. A stop is heard there as well, and
+/// it is no verdict.
+#[test]
+fn a_stop_is_heard_while_the_locks_judge_a_long_word() {
+    let inside = |piece: usize, letter: i64| ctx().model.in_sig(piece, (letter as usize - 1) / 2);
+    let place = (0..c600_kernel::PIECES).find(|&piece| ctx().model.orbit_id[piece] >= 0).unwrap();
+    let free: Vec<i64> = (1..=1_200).filter(|&letter| !inside(place, letter)).collect();
+    let word: Vec<i64> = free.iter().copied().cycle().take(20_000).collect();
+    let members = |list: &str| (list == "places").then_some(Value::Int(place as i64)).into_iter().collect();
+    let held = object(["groups", "orbits", "pieces", "places"].map(|list| (list, Value::Array(members(list)))));
+    let [closed, open] = [("judged-closed", true), ("judged-open", false)].map(|(name, on)| {
+        let mut solve = LiveSolve::new(name, false);
+        solve.set_policy("strict");
+        let args = [("holds", held.clone()), ("name", text("one")), ("on", Value::Bool(on))];
+        solve.ok("protection.layer.save", object(args));
+        solve.commit(&word);
+        solve
+    });
+    let asked = |solve: &LiveSolve| silences(|stop| plan_with(&solve.root, None, stop)).len() - 1;
+    let (judged, free) = (asked(&closed), asked(&open));
+    assert!(judged >= free + word.len() / STOP_TURN_LIMIT, "asked {judged} times, and {free} with the layer open");
+    for at in 1..=judged {
+        let mut asked = 0;
+        let stopped = replay::plan(&closed.root, None, None, kernel(), None, JumblePolicy::Show, &mut || {
+            asked += 1;
+            asked == at
+        });
+        assert_eq!((stopped.err().map(|error| error.code), asked), (Some(code::BY_USER), at));
+    }
+}
+
 #[test]
 fn a_stop_is_heard_while_a_jumble_witness_is_derived() {
     let turns = |n: i64| (0..n).map(|i| (i * 7) % 1_200 + 1).collect::<Vec<i64>>();
