@@ -74,8 +74,18 @@ fn label(o: m1::Outcome) -> &'static str {
     match o { m1::Outcome::Passed => "Passed", m1::Outcome::Unprovable => "Unprovable", _ => "Failed" }
 }
 
-/// M2 by the wording of run 2.
+/// M2 by its second text, which run 2 plays.
 const ARRANGED: &str = "M2 with panels arranged by hand";
+
+/// The version of the tasks by whose text M2 was played: the first asks for a step of the layout, and the second for panels arranged by
+/// hand, which are no step. The driver's first row names it (`tasks` of its `pins`). Run 1 was played by the first, before the driver
+/// did. Of any other unit nobody knows it then, nor where the driver was started again with another one.
+fn m2_text(log: &[Value], run: &str) -> Option<i64> {
+    let mut told = log.iter().filter(|r| is(r, "began")).map(|r| r.get("pins").and_then(|pins| pins.get("tasks")));
+    let first = told.next()?;
+    if !told.all(|other| other == first) { return None }
+    first.map_or(es::first_run(run).then_some(1), Value::as_i64).filter(|version| [1, 2].contains(version))
+}
 
 /// Name what the task required even for predicates that only return a line number.
 fn requirement(task: &str, line: usize) -> &'static str {
@@ -84,7 +94,8 @@ fn requirement(task: &str, line: usize) -> &'static str {
         "M2" => &["two commits and a hand layout", "the earlier state in a view", "undo in both histories",
             "a restart with both histories intact", "separate redo of each history"],
         ARRANGED => &["two turns and an arrangement of the panels by hand that is no step", "the earlier state in a view", "the second turn taken back",
-            "a restart with the arrangement, the locks, the unsaved text and the turn to put back", "the turn put back, and then the stored layout"],
+            "a restart with the arrangement, the locks, the unsaved text and the turn to put back",
+            "the turn put back, then the stored layout by its own control, and both turns and that layout at the end"],
         "M3" => &["the solver's target, roles and choices", "the chosen word bringing X home", "home positions and locks",
             "no automatic next target", "the solved state"],
         "M4" => &["a recording of different turns", "an unchanged state while saving", "the saved recording",
@@ -860,7 +871,24 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         v.general = "Passed";
         let (overall, lines): (m1::Outcome, Vec<m1::Outcome>) = match task.as_str() {
             "M1" => { v.task_judge = "M1"; (m1::judge(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest), true), vec![]) }
-            "M2" => { v.task_judge = "M2"; let judge = if es::first_run(parts[0]) { m1::m2 } else { m1::m2_arranged }; let (o, l) = judge(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
+            "M2" => {
+                v.task_judge = "M2";
+                let by = |second: bool| {
+                    let judge = if second { m1::m2_arranged } else { m1::m2 };
+                    let (outcome, lines) = judge(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest));
+                    (outcome, lines.to_vec())
+                };
+                match m2_text(&log, parts[0]) {
+                    Some(version) => by(version == 2),
+                    // It is failed only where it fails by either text.
+                    None => {
+                        v.missing.push("nobody knows which text of M2 the solver had: the driver's first row names no version of the tasks that this judge knows (pins.tasks)".into());
+                        let fails = |outcome| matches!(outcome, m1::Outcome::Failed | m1::Outcome::Contradiction);
+                        let second = by(true);
+                        if fails(second.0) && fails(by(false).0) { second } else { (m1::Outcome::Unprovable, vec![m1::Outcome::Unprovable; 5]) }
+                    }
+                }
+            }
             "M3" => { v.task_judge = "M3"; let (o, l) = m1::m3(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest), field(&start, "operands")?); (o, l.to_vec()) }
             "M4" => { v.task_judge = "M4"; let (o, l) = m1::m4(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
             "M5" | "M11" => {
@@ -930,7 +958,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 if overall == m1::Outcome::Passed { m1::Outcome::Unprovable } else { overall }
             }
         };
-        let asked = if task == "M2" && !es::first_run(parts[0]) { ARRANGED } else { &task };
+        let asked = if task == "M2" && m2_text(&log, parts[0]) != Some(1) { ARRANGED } else { &task };
         match overall {
             m1::Outcome::Passed => {
                 v.verdict = "Passed";

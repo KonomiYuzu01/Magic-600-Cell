@@ -177,7 +177,7 @@ struct Two { all:Vec<Value>, rows:Vec<Value>, proof:Proof }
 fn two() -> Two {
     let standing = |mut e:Value, head:u64, redo:u64, layout:&str| {
         let known = |number:u64| if number==0 { Value::Null } else { int(number) };
-        for (key,to) in [("head",known(head)),("moves",object([("undo",known(head)),("redo",known(redo))])),
+        for (key,to) in [("head",int(head)),("moves",object([("undo",known(head)),("redo",known(redo))])),
             ("layout",object([("undo",Value::Null),("redo",Value::Null)])),("layout_digest",hash(layout)),("revision",int(head))] { *change(&mut e,key) = to; }
         e
     };
@@ -234,7 +234,7 @@ impl Two {
     }
     /// One more arrangement, which stands until the stored layout comes back at 60.
     fn more(&mut self,number:u64,parts:Option<u64>) {
-        let to = self.all.iter().position(|e|n(e,"frame").unwrap()>number).unwrap();
+        let to = self.all.iter().position(|e|n(e,"frame").unwrap()>number).unwrap_or(self.all.len());
         let mut e = self.all[to-1].clone();
         let made = self.at(30).clone();
         for key in ["number","frame"] { *change(&mut e,key) = int(number); }
@@ -245,6 +245,18 @@ impl Two {
         for e in &mut self.all[to..] { if n(e,"frame")!=Ok(60) { *change(e,"layout_digest") = hash(&format!("more at {number}")); } }
         self.proof.checks.insert(number,Passed);
         if let Some(parts) = parts { self.proof.parts.insert(number,parts); }
+    }
+    /// One more action of the history of turns: a turn that gives the state `to`, or with a target what takes that turn back. Then `head` stands.
+    fn turn(&mut self,number:u64,target:Option<u64>,head:u64,to:&str) {
+        let at = self.all.iter().position(|e|n(e,"frame").unwrap()>number).unwrap_or(self.all.len());
+        let (mut e,state) = (self.at(20).clone(),get(&self.all[at-1],"after").unwrap().clone());
+        for key in ["layout","layout_digest","orbits","protection","epoch"] { *change(&mut e,key) = self.all[at-1].get(key).unwrap().clone(); }
+        if let Some(target) = target {
+            for (key,to) in [("kind",text("undo")),("row",text("session.undo")),("target",int(target))] { *change(&mut e,key) = to; }
+        }
+        for (key,to) in [("number",int(number)),("frame",int(number)),("before",state),("after",hash(to)),("head",int(head))] { *change(&mut e,key) = to; }
+        self.all.insert(at,e);
+        self.proof.checks.insert(number,Passed);
     }
     fn row(&mut self,launch:u64,kind:&str,key:&str,to:Value) {
         let found = self.rows.iter_mut().rfind(|r|n(r,"launch")==Ok(launch) && is(r,kind));
@@ -273,7 +285,9 @@ fn m2_of_run_2_needs_every_part_of_its_wording() {
         ("nobody knows whose arrangement it is",1,Unprovable,&|u| { u.proof.checks.insert(30,Unprovable); }),
         ("the window does not say what changed",1,Unprovable,&|u| { u.proof.parts.remove(&30); }),
         ("only a colour changed",1,Failed,&|u| { u.proof.parts.insert(30,1); }),
-        ("a colour changed with the panels",1,Failed,&|u| { u.proof.parts.insert(30,5); }),
+        ("a colour changed with the panels",1,Unprovable,&|u| { u.proof.parts.insert(30,5); }),
+        ("the sum has a part that nobody knows",1,Unprovable,&|u| { u.proof.parts.insert(30,68); }),
+        ("the sum is empty",1,Unprovable,&|u| { u.proof.parts.insert(30,0); }),
         ("another layout was taken by its name",1,Failed,&|u| { u.proof.parts.insert(30,6); }),
         ("the window told no view",2,Unprovable,&|u| u.proof.views.clear()),
         ("the view shows another state",2,Failed,&|u| *change(&mut u.proof.views[0].0,"state") = hash("solved")),
@@ -301,10 +315,28 @@ fn m2_of_run_2_needs_every_part_of_its_wording() {
         ("the window does not say that it was the way back",5,Unprovable,&|u| { u.proof.parts.remove(&60); }),
         ("nobody knows whose way back it was",5,Unprovable,&|u| { u.proof.checks.insert(60,Unprovable); }),
         ("the way back made a step",5,Failed,&|u| u.from(60,"layout",step(60))),
-        ("the way back changed a colour too",5,Failed,&|u| { u.proof.parts.insert(60,37); }),
+        ("the way back says nothing of the panels",5,Unprovable,&|u| { u.proof.parts.insert(60,32); }),
+        ("the way back took another layout by its name",5,Unprovable,&|u| { u.proof.parts.insert(60,38); }),
+        ("the way back has a part that nobody knows",5,Unprovable,&|u| { u.proof.parts.insert(60,100); }),
         ("the way back came before the turn",5,Failed,&|u| { u.more(47,Some(36)); u.all.pop(); }),
+        // What stands at the end: the two turns and no other, and the layout as the way back left it.
+        ("the second turn was taken back once more",5,Failed,&|u| u.turn(70,Some(20),10,"one")),
+        ("a third turn stood at the end",5,Failed,&|u| u.turn(70,None,70,"three")),
+        ("another turn stood below the two",5,Failed,&|u| u.turn(5,None,5,"solved")),
+        ("two more turns that undo each other stood at the end",5,Failed,&|u| { u.turn(70,None,70,"three"); u.turn(80,None,80,"two"); }),
+        ("the state at the end is not that of the two",5,Failed,&|u| u.turn(70,None,20,"elsewhere")),
+        ("the panels were pulled after the way back",5,Failed,&|u| u.more(70,Some(4))),
+        ("the panels were pulled and a colour changed after it",5,Failed,&|u| u.more(70,Some(5))),
+        ("another layout by its name after the way back",5,Unprovable,&|u| u.more(70,Some(6))),
+        ("nobody knows what changed after the way back",5,Unprovable,&|u| u.more(70,None)),
+        ("a script changed the layout after the way back",5,Unprovable,&|u| { u.more(70,Some(4)); *change(u.at(70),"row") = text("theme.select"); }),
         // What else a solver does takes nothing from the unit.
-        ("the way back names no panels",0,Passed,&|u| { u.proof.parts.insert(60,32); }),
+        ("the way back changed a colour too",0,Passed,&|u| { u.proof.parts.insert(60,37); }),
+        ("a colour changed after the way back",0,Passed,&|u| u.more(70,Some(1))),
+        ("the stored layout was brought back once more by no press",0,Passed,&|u| { u.more(70,Some(36)); u.proof.checks.insert(70,Failed); }),
+        ("the way back came twice",0,Passed,&|u| { u.more(70,Some(4)); u.more(80,Some(36)); }),
+        ("a turn before the two was taken back",0,Passed,&|u| { u.turn(5,None,5,"zero"); u.turn(6,Some(5),0,"solved"); }),
+        ("a third turn was taken back",0,Passed,&|u| { u.turn(70,None,70,"three"); u.turn(80,Some(70),20,"two"); }),
         ("the panels were moved twice",0,Passed,&|u| u.more(35,Some(4))),
         ("a colour changed as well",0,Passed,&|u| u.more(35,Some(1))),
         ("a panel was opened after the restart",0,Passed,&|u| u.more(47,Some(4))),

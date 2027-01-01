@@ -1139,28 +1139,59 @@ fn m5_and_m11_get_their_operands_filters_and_general_part() {
     assert_eq!((v(&val, "general"), &v(&val, "lines").as_array().unwrap()[1]), (&passed, &unprovable), "{}", val.canonical());
 }
 
-/// Run 1's M2 asks for a step of the layout. Every other run's asks for panels arranged by hand, which are no step.
+/// The first version of M2 asks for a step of the layout, the second one for panels arranged by hand, which are no step. The driver's first
+/// row names the version. Run 1 was played before it did, and of another unit without it nobody knows what the solver was asked.
 #[test]
-fn m2_is_held_to_the_wording_of_its_run() {
-    for (run, first) in [("run1", true), ("run1b", true), ("run2", false), ("run10", false), ("trial", false)] {
-        let p = Played::new(&format!("m2-of-{run}"), &format!("{run}/M2/1"), "M2", "m2_stored");
-        let judged = |to: &str, parts: Value| {
-            p.edit(|stream, _, _| {
-                let stored = hash("work.layout.set");
-                let row = stream.iter_mut().find(|r| is(r, "dispatch") && v(r, "row") == &stored).unwrap();
-                set(row, "layout_parts", parts.clone());
-            });
-            p.run_unit(to).1
+fn m2_is_held_to_the_text_of_its_version() {
+    #[derive(PartialEq)]
+    enum Text { First, Second, Nobody }
+    use Text::*;
+    let cases = [
+        ("run1", None, First), ("run1b", None, First), ("run1", Some(int(1)), First), ("trial", Some(int(1)), First), ("run2", Some(int(2)), Second),
+        ("run1c", Some(int(2)), Second), ("run2", None, Nobody), ("run10", None, Nobody), ("run2", Some(int(3)), Nobody), ("run2", Some(text("2")), Nobody),
+        ("run1", Some(Value::Null), Nobody),
+    ];
+    for (at, (run, version, asked)) in cases.into_iter().enumerate() {
+        let p = Played::new(&format!("m2-of-{at}"), &format!("{run}/M2/1"), "M2", "m2_stored");
+        let dispatch = |stream: &mut Vec<Value>, name: &str, key: &str, to: Value| {
+            set(stream.iter_mut().find(|r| is(r, "dispatch") && v(r, "row") == &hash(name)).unwrap(), key, to);
         };
-        // The program was never closed and opened again. Run 1's check leaves that open where the window told no view.
-        let val = judged("number.json", int(4));
-        assert_eq!((v(&val, "verdict"), v(&val, "general")), (&text(if first { "Unprovable" } else { "Failed" }), &text("Passed")), "{run}: {}", val.canonical());
-        let said = v(&val, "reasons").canonical();
-        assert_eq!(said.contains("line 5 (the turn put back, and then the stored layout)"), !first, "{run}: {said}");
+        p.edit(|stream, _, log| {
+            dispatch(stream, "work.layout.set", "layout_parts", int(4));
+            let Some(version) = version else { return };
+            let Value::Object(began) = &mut log[0] else { panic!() };
+            set(began.get_mut("pins").unwrap(), "tasks", version);
+        });
+        // The program was never closed and opened again. The first text's check leaves that open where the window told no view.
+        let (_, val, _) = p.run_unit("whole.json");
+        let all = val.canonical();
+        assert_eq!((v(&val, "verdict"), v(&val, "general")), (&text(if asked == Second { "Failed" } else { "Unprovable" }), &text("Passed")), "{run}: {all}");
+        assert_eq!(v(&val, "reasons").canonical().contains("line 5 (the turn put back, then the stored layout by its own control, and both turns and that layout at the end)"), asked == Second, "{run}: {all}");
+        let open = "nobody knows which text of M2 the solver had";
+        assert_eq!(v(&val, "missing").canonical().contains(open), asked == Nobody, "{run}: {all}");
+        // A turn that no press made fails the unit by either text.
+        if asked == Nobody {
+            p.edit(|stream, _, _| dispatch(stream, "twist.apply", "press", int(0)));
+            let (_, val, _) = p.run_unit("unpressed.json");
+            assert_eq!(v(&val, "verdict"), &text("Failed"), "{run}: {}", val.canonical());
+        }
         // What is no number belongs to a program that this judge does not know.
-        let val = judged("word.json", text("4"));
+        p.edit(|stream, _, _| dispatch(stream, "work.layout.set", "layout_parts", text("4")));
+        let (_, val, _) = p.run_unit("word.json");
         assert!(v(&val, "missing").canonical().contains("rows that this judge does not know: dispatch"), "{run}: {}", val.canonical());
     }
+    // The driver was started again with another version.
+    let p = Played::new("m2-of-both", "run2/M2/1", "M2", "m2_stored");
+    p.edit(|_, _, log| {
+        let mut again = log[0].clone();
+        for (row, version) in [(&mut log[0], 2), (&mut again, 1)] {
+            let Value::Object(began) = row else { panic!() };
+            set(began.get_mut("pins").unwrap(), "tasks", int(version));
+        }
+        log.insert(log.iter().position(|r| is(r, "end")).unwrap(), again);
+    });
+    let (_, val, _) = p.run_unit("verdict.json");
+    assert!(v(&val, "missing").canonical().contains("nobody knows which text of M2 the solver had"), "{}", val.canonical());
 }
 
 /// The brief calls the moves of the start prepared, and M11's start also has a layout step, which is not the solver's own.

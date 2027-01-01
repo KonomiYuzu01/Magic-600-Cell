@@ -1,5 +1,6 @@
 //! M2 from run 2 on (owner, 31 December 2026, Q2.3). What the solver arranges by hand is kept with the solve and is no step of a
-//! history, and one press brings the stored layout back. Every pair of turns is tried with every arrangement and every restart.
+//! history, and one press brings the stored layout back. Every pair of turns is tried with every arrangement and every restart. At the end
+//! the two turns stand and no other, and the layout as that press left it.
 use super::*;
 use histories::{looks, redone, reopened, same, step, targeted, undone, PUZZLE};
 
@@ -8,6 +9,21 @@ use histories::{looks, redone, reopened, same, step, targeted, undone, PUZZLE};
 const NAMED: u64 = 2;
 const PANELS: u64 = 4;
 const BACK: u64 = 32;
+/// All parts together, with the look, the names in the views and the keys.
+const ALL: u64 = 63;
+
+/// The solver arranged the panels, by these parts. Where more changed at once, nobody knows whether it was the pull at a panel.
+fn arranged(parts:u64) -> Check<bool> {
+    if parts & PANELS == 0 || parts & (NAMED|BACK) != 0 { return Ok(false) }
+    if parts == PANELS { Ok(true) } else { Err(Unprovable) }
+}
+
+/// The press back to the stored layout brought the panels back. It can have changed a colour too, but one that took another layout by its
+/// name, or that says nothing of the panels, leaves it open what stood before or after it.
+fn way_back(parts:u64) -> Check<bool> {
+    if parts & BACK == 0 { return Ok(false) }
+    if parts & (NAMED|PANELS) == PANELS { Ok(true) } else { Err(Unprovable) }
+}
 
 /// Whether one of them holds. Where none is known to, one that nobody can tell leaves it open.
 fn some(all:impl Iterator<Item=Check<bool>>) -> Check<bool> {
@@ -25,11 +41,11 @@ struct Arranged<'a> {
 
 impl Arranged<'_> {
     fn parts(&self, at:usize) -> Check<u64> {
-        self.proof.parts.get(&n(self.actions[at],"number")?).copied().ok_or(Unprovable)
+        self.proof.parts.get(&n(self.actions[at],"number")?).copied().filter(|parts|(1..=ALL).contains(parts)).ok_or(Unprovable)
     }
 
     /// The solver's own press stored another arrangement, which is no step and leaves the puzzle as it was.
-    fn by_hand(&self, at:usize, meant:impl Fn(u64)->bool) -> Check<bool> {
+    fn by_hand(&self, at:usize, meant:fn(u64)->Check<bool>) -> Check<bool> {
         let e = self.actions[at];
         if !stored(e) { return Ok(false) }
         let was = self.was[at].ok_or(Unprovable)?;
@@ -38,17 +54,35 @@ impl Arranged<'_> {
             same(was,e,&["layout"]),
             same(was,e,&["layout_digest"]).map(|same|!same),
             self.proof.input(e),
-            self.parts(at).map(meant),
+            self.parts(at).and_then(meant),
         ].into_iter())
     }
 
-    /// Whether the action leaves the panels as the solver arranged them. They may go on arranging. What a script does nobody can tell here.
+    /// What the action changed of the arrangement, 0 for nothing. What a script does to it nobody can tell here.
+    fn changed(&self, at:usize) -> Check<u64> {
+        if same(self.was[at].ok_or(Unprovable)?,self.actions[at],&["layout_digest"])? { return Ok(0) }
+        if stored(self.actions[at]) { self.parts(at) } else { Err(Unprovable) }
+    }
+
+    /// Whether the action leaves the panels as the solver arranged them. They may go on arranging.
     fn leaves(&self, at:usize) -> Check<bool> {
-        if same(self.was[at].ok_or(Unprovable)?,self.actions[at],&["layout_digest"])? { return Ok(true) }
-        if !stored(self.actions[at]) { return Err(Unprovable) }
-        let parts = self.parts(at)?;
+        let parts = self.changed(at)?;
         if parts & BACK == 0 && parts & NAMED != 0 { return Err(Unprovable) }
         Ok(parts & BACK == 0)
+    }
+
+    /// Whether the stored layout still stands after the action, once it was brought back.
+    fn stays(&self, at:usize) -> Check<bool> {
+        let parts = self.changed(at)?;
+        if parts & NAMED != 0 { return Err(Unprovable) }
+        Ok(parts & PANELS == 0 || parts & BACK != 0)
+    }
+
+    /// Whether the two turns and no other stand after the entry `last`, with the state that the second one, `b`, gave. The first one is the
+    /// action `a`, and what stood below it is no action of the solver's.
+    fn only(&self, last:Option<&Value>, a:usize, b:&Value) -> Check<bool> {
+        let below = self.was[a].map(|was|get(was,"head")).transpose()?;
+        Ok(same(last.ok_or(Unprovable)?,b,&["after","head"])? && !self.actions.iter().any(|e|e.get("number")==below))
     }
 }
 
@@ -63,11 +97,12 @@ pub(super) fn judge(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof
     let rank = |trial:&Lines| (!trial.contains(&Failed),trial.iter().filter(|&&line|line==Passed).count());
     lines.fill(Failed);
     let mut consider = |trial:Lines| if rank(&trial)>rank(lines) { *lines = trial };
-    let hands = (0..actions.len()).filter(|&at|stored(actions[at])).map(|at|Ok((Some(at),told(played.by_hand(at,|parts|parts==PANELS))?)));
+    let hands = (0..actions.len()).filter(|&at|stored(actions[at])).map(|at|Ok((Some(at),told(played.by_hand(at,arranged))?)));
     let hands = hands.chain([Ok((None,Failed))]).collect::<Check<Vec<_>>>()?;
     for (i,&b) in actions.iter().enumerate().skip(1).filter(|(_,e)|step(e)) {
         let parent = get(actions[i-1],"head")?;
-        let Some(&a) = actions[..i].iter().find(|e|e.get("number")==Some(parent) && step(e)) else { continue };
+        let Some(under) = actions[..i].iter().position(|e|e.get("number")==Some(parent) && step(e)) else { continue };
+        let a = actions[under];
         let turns = [own(a),own(b),proof.input(a),proof.input(b),Ok(n(a,"effect_size")?!=0 && n(b,"effect_size")?!=0),
             Ok(get(a,"after")?==get(b,"before")?)];
         let turns = told(both(turns.into_iter()))?;
@@ -88,9 +123,10 @@ pub(super) fn judge(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof
                 let again = both([stands,same(before,a,&["after","head"]),Ok(get(get(before,"moves")?,"redo")?==get(b,"number")?),
                     if restored==Unprovable { Err(Unprovable) } else { Ok(restored==Passed) }].into_iter());
                 let put = (cut..actions.len()).find(|&at|targeted(actions[at],"session.redo",b));
-                let back = put.map_or(Ok(false),|put|some((put+1..actions.len())
-                    .map(|at|played.by_hand(at,|parts|parts & BACK!=0 && parts & !(PANELS|BACK)==0))));
-                consider([first,viewed,taken(cut)?,told(again)?,told(both([redone(actions,cut,b,proof,false),back].into_iter()))?]);
+                let back = put.map_or(Ok(false),|put|some((put+1..actions.len()).map(|at|
+                    both(std::iter::once(played.by_hand(at,way_back)).chain((at+1..actions.len()).map(|later|played.stays(later)))))));
+                let end = both([redone(actions,cut,b,proof,false),back,played.only(last,under,b)].into_iter());
+                consider([first,viewed,taken(cut)?,told(again)?,told(end)?]);
             }
         }
     }
