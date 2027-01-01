@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn a_lock_that_another_window_holds_is_waited_for_and_then_told() {
-        let folder = Folder::new("lock");
+        let folder = Folder::new("held by another window");
         folder.marks().pass("LV1");
         let held = FolderLock::try_acquire(&folder.0, MARKS_LOCK).unwrap();
         let mut marks = folder.marks();
