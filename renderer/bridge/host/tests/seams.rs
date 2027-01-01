@@ -20,7 +20,7 @@ use c600_kernel::json::{self, Value};
 
 use c600_command::solving::draft_ref;
 use c600_command::{
-    draft_args, ActionHint, CommandLayer, Direction, MemoryStore, Receipt, Secret, Store, WorkspaceRecord,
+    draft_args, ActionHint, CommandLayer, Direction, History, MemoryStore, Receipt, Secret, Store, WorkspaceRecord,
 };
 use c600_session::command_store::SessionDisk;
 use c600_tools::workspace;
@@ -612,6 +612,13 @@ fn stands(layer: &CommandLayer<impl Store>) -> (String, u64, BTreeMap<String, Wo
     (layer.snapshot().digest().to_owned(), layer.position().order, layer.records().clone(), told)
 }
 
+/// A layer that has just the first `actions` actions of `history`.
+fn with_only(history: &History, actions: usize, epochs: Vec<u64>) -> CommandLayer<MemoryStore> {
+    let (log, genesis) = (history.transactions[..actions].to_vec(), Some(history.genesis.clone()));
+    let store = MemoryStore { log, genesis, epochs, ..MemoryStore::default() };
+    CommandLayer::open(kernel(), workspace::table(), Secret::launch(), store).unwrap()
+}
+
 /// The program ends while an action is being written, at each action that the solve has: its frame in the journal stands in
 /// part, and every other file of the solve is already further on. The solve opens as it was before that action, whole: the
 /// turns, every record, every lock with its switch, the plan, and the next steps of both histories. The next action is
@@ -639,10 +646,7 @@ fn a_close_in_the_middle_of_a_commit() {
             continue;
         };
         let actions = found.transactions.len();
-        let log = history.transactions[..actions].to_vec();
-        let (genesis, epochs) = (Some(history.genesis.clone()), found.epochs);
-        let clean = MemoryStore { log, genesis, epochs, ..MemoryStore::default() };
-        let clean = CommandLayer::open(kernel(), workspace::table(), Secret::launch(), clean).unwrap();
+        let clean = with_only(&history, actions, found.epochs);
         let mut desk = Desk::open(&cut);
         assert!(stands(&desk.layer) == stands(&clean), "before frame {n}");
         stood_at.insert(actions);
@@ -981,4 +985,81 @@ fn nothing_is_chosen() {
     assert_eq!(at(&import(&host, &checked(&host, "chosen.c600log")), "code"), &Value::Null);
     nothing(&host, "a log taken in");
     host.close().unwrap();
+}
+
+/// Every file in `folder`, with its bytes.
+fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let entries = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+    let of = |path: PathBuf| match path.is_dir() {
+        true => files(&path),
+        false => BTreeMap::from([(path.clone(), std::fs::read(path).unwrap())]),
+    };
+    entries.flat_map(of).collect()
+}
+
+/// A byte of an action is damaged, at each action that the solve has in turn. The new solve that the rescue makes stands as
+/// the solve stood before that action: the turns, every record with its version, every lock with its switch, the plan, and
+/// the next steps of both histories. The answer counts what is lost, and where the locks stand otherwise than at the end it
+/// says so. The damaged folder keeps every byte.
+///
+/// The rescue is on `claude/k2-rescue`. Until the round has it, the host knows no such row, and this test sees only that it
+/// says so; from then on it does all of it by itself.
+#[test]
+fn a_damaged_solve_is_rescued() {
+    let tmp = Temp::new("rescue");
+    let solve = full(&tmp.0);
+    let host = Host::new(&repo().join("assets")).unwrap();
+    let rescue = |from: &Path, to: &Path, steps: usize| {
+        let [from, to, menu] = [from, to, &menu()].map(|path| host::text(path).unwrap());
+        let (confirm, steps) = (Value::Bool(true), Value::Int(steps as i64));
+        let args = [("confirm", confirm), ("from", from), ("menu", menu), ("session", to), ("steps", steps)];
+        host.lifecycle("session.rescue", json::object(args))
+    };
+    if let Err(refused) = rescue(&solve, &tmp.0.join("none"), 1) {
+        if refused.contains("unknown lifecycle row") {
+            println!("no rescue yet: {refused}");
+            return;
+        }
+        assert!(refused.contains("whole"), "a whole solve needs no rescue: {refused}");
+    }
+    let journal = std::fs::read(solve.join("journal")).unwrap();
+    let history = history(&solve);
+    let all = history.transactions.len();
+    let last = with_only(&history, all, history.epochs.clone());
+    let locks = |layer: &CommandLayer<MemoryStore>| layer.solve_locks(&json::object([])).unwrap();
+    let (damaged, place) = (tmp.0.join("damaged"), tmp.0.join("rescued"));
+    copied(&solve, &damaged);
+    let (mut start, mut kept, mut otherwise) = (0, 0, 0);
+    for payload in c600_session::journal::scan(&journal).payloads {
+        let middle = start + 8 + payload.len() / 2;
+        start += 8 + payload.len() + 32;
+        if json::parse(&payload).unwrap().get("transaction").is_none() {
+            continue;
+        }
+        kept += 1;
+        // Only what made the solve is whole before its first own action.
+        if kept <= 2 {
+            continue;
+        }
+        let steps = kept - 1;
+        let mut bytes = journal.clone();
+        bytes[middle] ^= 1;
+        std::fs::write(damaged.join("journal"), bytes).unwrap();
+        let before = files(&damaged);
+        let answer = rescue(&damaged, &place, steps).unwrap();
+        host.close().unwrap();
+        assert!(files(&damaged) == before, "the damaged solve is changed at action {kept}");
+        let told = at(&answer, "rescued");
+        assert_eq!(at(told, "steps"), &Value::Int(steps as i64), "{}", told.canonical());
+        assert_eq!(at(told, "lost"), &Value::Int((all - steps) as i64), "{}", told.canonical());
+        let clean = with_only(&history, steps, history.epochs.clone());
+        assert!(stands(&Desk::open(&place).layer) == stands(&clean), "action {kept}: {}", told.canonical());
+        if locks(&clean) != locks(&last) {
+            otherwise += 1;
+            let says = at(told, "says").as_str().unwrap();
+            assert!(says.contains("Changes to the locks"), "action {kept}: {says}");
+        }
+        std::fs::remove_dir_all(&place).unwrap();
+    }
+    assert!((kept, otherwise > 0) == (all, true), "{kept} of {all}, {otherwise} with other locks");
 }

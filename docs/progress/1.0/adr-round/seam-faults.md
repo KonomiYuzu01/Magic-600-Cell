@@ -40,11 +40,26 @@ A test of a fault that stands is `#[ignore = "red: seam fault <n>"]`, so that th
   read".** The solve is safe, but the words do not name a newer version. So whoever adds to an action gives it a kind of its
   own, as the locks did.
 
+- **The sentence of a rescue says "The 31 steps after it do not read" where one step is damaged** and the 30 behind it do
+  read, but have nothing to stand on. That they are lost is right (`says` in
+  `rust/c600-session/src/command_store/whole.rs`, on `claude/k2-rescue`).
+
 ## The older program itself
 
 On 31 December 2026 the program of `main` (`fe04f6b5f`) was given the solve of these tests, once. It refused the solve, with
 layers closed and with layers open ("journal record 6 does not read"), and changed no byte of the journal. It refused the log
 with a closed layer ("an unknown required extension") and read the log without one. This was done by hand and is no test.
+
+## Joins that were tried here, and pushed nowhere
+
+- **P4-H (`41a724330`, which this branch has) with `claude/k2-rescue` (`1767d6101`):** three places conflict, since both
+  lines repaired the same two things by themselves (the lock on a tile of the plan, the sample of `solving/next`). In
+  `rust/c600-command/src/layer/plan.rs` and `rust/c600-session/tests/solve_record.rs` take P4-H's side, and remove the
+  line `let shares = self.shares()?;`, which is then left over. In `rust/c600-command/tests/plan.rs` keep both blocks.
+  Joined like this, `plan` (34), `solve_record` of c600-session (4) and the tests here (17, with the rescue) passed.
+- **`claude/k2-adr-r0` (`a32a3ce56`) with this branch:** no conflict; the tests here passed.
+- **`claude/k2-adr-r0` with `claude/k2-rescue` (`8a598b129`):** both repaired the same two red host tests, so
+  `rust/c600-session/src/documents/links.rs` and `renderer/bridge/host/tests/k2_fixtures.rs` conflict. One side is enough.
 
 ## Ways
 
@@ -64,4 +79,4 @@ with a closed layer ("an unknown required extension") and read the log without o
 | An older file opens, a newer one is refused | `an_older_solve_opens_and_takes_the_round`, `a_newer_solve_is_refused` | green |
 | Claims with evidence beside the solve | `a_claim_stays_through_the_ways_of_its_solve` | green |
 | Nothing chooses a solving step | `nothing_is_chosen` | green |
-| The rescue of a damaged solve | | to do, needs `claude/k2-rescue` |
+| The rescue of a damaged solve | `a_damaged_solve_is_rescued` | green on the join with `claude/k2-rescue`; without it the test sees only that the row is not known |
