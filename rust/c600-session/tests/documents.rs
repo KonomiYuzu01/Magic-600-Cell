@@ -435,7 +435,7 @@ fn a_redo_past_a_node_off_the_undo_stacks_converts_as_a_select() {
 }
 
 /// A layout that a script gave has shares such as 0.6, and another record a size such as 1.25: the session's log is written with
-/// them, in either history and in what the desk's comes to, and reads back with the same numbers.
+/// them, in either history and in what the desk comes to, and reads back with the same numbers.
 #[test]
 fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
     let files = MemFiles::new();
@@ -456,10 +456,8 @@ fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
     for (order, row) in [(1000, "work.layout.set"), (1001, "tool.fixture.inspect")] {
         history.transactions.push(Transaction { order, row: row.into(), ..kept.clone() });
     }
-    let desk = kept.records.iter().map(|write| RecordWrite { name: "desk/change".into(), ..write.clone() }).collect();
-    let row = "macro.socket.set".into();
-    let desk = Transaction { order: 1002, row, history: Some(Stands::Desk), records: desk, ..kept.clone() };
-    history.transactions.push(desk);
+    kept.records[0].name = "mine".into();
+    history.transactions.push(Transaction { order: 1002, history: Some(Stands::Desk), ..kept });
     let log = session_log(&common::kernel(), &Table::h08(), &history).unwrap();
     assert_eq!(log.layout_history.len(), 1, "the layout's step stands in its own history");
     let bytes = c600_log::write(&log).unwrap();
@@ -468,8 +466,12 @@ fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
     let [.., MoveAction::Workspace(node), MoveAction::Workspace(desk)] =
         &read.moves.iter().map(|entry| entry.action.clone()).collect::<Vec<_>>()[..]
     else {
-        panic!("no records")
+        panic!("no record")
     };
+    assert_eq!(
+        (node.value.get("row"), desk.value.get("row")),
+        (Some(&text("tool.fixture.inspect")), Some(&Value::Null))
+    );
     for value in [&step.value, &node.value, &desk.value] {
         let payload =
             value.get("records").unwrap().as_array().unwrap()[0].get("value").unwrap().get("payload").unwrap();

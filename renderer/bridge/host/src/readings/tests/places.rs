@@ -312,6 +312,96 @@ fn a_question_whose_work_broke_can_be_asked_again() {
     let request = placed("typed", 512);
     let answer = laid.ended(&request);
     assert_eq!(get(&answer, "refused.code"), &text(code::ENGINE_LOST));
+    assert_eq!(get(&answer, "refused.passes"), &Value::Bool(true));
     assert!(pending(&laid.read(&request)), "it is worked out anew");
     laid.settled(&request);
+}
+
+/// Never: a window that asks in every frame keeps the thread at a question whose work always breaks, or cannot tell a
+/// refusal that stands from one that passes, so that it asks for ever or never again.
+#[test]
+fn a_refusal_says_whether_it_passes() {
+    let mut laid = Laid::over(Solve::new());
+    laid.0.save("typed", recipe(&[3, -88]));
+    laid.0.save("menu", json::object([("menu", list([letters(&[17, 12])]))]));
+    let theirs = made_by(Author::Imported);
+    workspace::install(&mut laid.0.layer).keep(theirs.as_bytes());
+    laid.holds("theirs", &[11, 113, 15], &theirs);
+    let (begun, count) = channel();
+    laid.1.watch(move |about, _| {
+        begun.send(about).unwrap();
+        assert_ne!(about, 512, "the test breaks this question always");
+    });
+    let mut told = Vec::new();
+    for _ in 0..5 {
+        let answer = laid.ended(&placed("typed", 512));
+        told.push(get(&answer, "refused.passes") == &Value::Bool(true));
+    }
+    assert_eq!(told, [true, false, false, false, false]);
+    assert_eq!(count.try_iter().collect::<Vec<_>>(), [512, 512], "it is worked out twice and no more");
+    laid.settled(&placed("typed", 511));
+
+    let mut other = Laid::over(Solve::new());
+    other.0.save("typed", recipe(&[3, -88]));
+    other.1.threads(false);
+    let mut asked = || get(&other.ended(&placed("typed", 511)), "refused.passes") == &Value::Bool(true);
+    assert_eq!([asked(), asked(), asked()], [true, false, false], "the system gives no thread");
+    other.1.threads(true);
+    other.settled(&placed("typed", 511));
+
+    let mut version = placed("typed", 5);
+    let Value::Object(fields) = &mut version else { panic!("a request is an object") };
+    fields.insert("macro".into(), named("typed", 2));
+    let (macros, others) = (["nobody", "menu", "theirs"], [version, places("typed", 177_120), placed("typed", 7_200)]);
+    for request in macros.into_iter().map(|name| placed(name, 5)).chain(others) {
+        let answer = laid.ended(&request);
+        assert_eq!(get(&answer, "refused.passes"), &Value::Bool(false), "{}", request.canonical());
+    }
+    laid.0.cross("jumble.on");
+    let answer = laid.ended(&placed("typed", 5));
+    assert_eq!(get(&answer, "refused.code"), &text(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF));
+    assert_eq!(get(&answer, "refused.passes"), &Value::Bool(false));
+}
+
+/// The time that one new question takes of the frame in a solve of 1,000 commits, each the word of a program whose block
+/// has a part of its own, so that the session keeps 1,000 blocks. These tests need the faults that a build with debug
+/// assertions has: `cargo test --release --config profile.release.debug-assertions=true -p c600-shell-host --lib --
+/// --ignored --nocapture a_new_question_in_a_long_solve`.
+#[test]
+#[ignore = "measures a release build"]
+fn a_new_question_in_a_long_solve() {
+    let mut laid = Laid::over(Solve::new());
+    let reader = workspace::install(&mut laid.0.layer);
+    let part = |n: u32| {
+        let block = provenance::import(&tool::contract(), &n.to_le_bytes());
+        reader.keep(&provenance::canonical(&block))
+    };
+    for at in 0..1_000u32 {
+        let word = [1 + i64::from(at), 1 + i64::from((at + 7) % 1_200)];
+        let producer = Producer {
+            contract: tool::contract(),
+            checker: Some(tool::checker()),
+            author: Author::Own,
+            module: c600_digest::sha256(&at.to_le_bytes()),
+            entry: "run".into(),
+            profile: Profile::Solving,
+        };
+        let block = block_text(&provenance::program(&producer, false, &[part(at)]));
+        laid.0.layer.run_handed_out(vec![literal(&word)], &block, None);
+        laid.0.commit(&word);
+    }
+    laid.0.save("wide", recipe(&WIDE));
+    laid.settled(&placed("wide", 0));
+    let mut times = Vec::new();
+    for rotation in 1..=200 {
+        let request = placed("wide", rotation);
+        let start = Instant::now();
+        assert!(pending(&laid.read(&request)));
+        times.push(start.elapsed());
+        laid.settled(&request);
+    }
+    times.sort();
+    let kept = laid.0.layer.blocks().len();
+    println!("{kept} kept blocks: median {:?}, longest {:?}", times[100], times[199]);
+    assert!(kept >= 1_000, "{kept}");
 }

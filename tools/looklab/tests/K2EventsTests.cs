@@ -399,12 +399,14 @@ internal static partial class Program
 
     private static void SM02EveryKindNamesItsSource()
     {
+        // K0 of the ADR round: seven kinds that parts and styles are built for before anything raises them. They stand at the end, so that no kind from before has another number.
+        string[] later = { "shadow.shown", "shadow.kept", "goal.named", "branch.opened", "branch.taken", "branch.dropped", "layer.touched" }; Equal((int)SolveKind.JobDone, 18); Equal(Enum.GetValues<SolveKind>().Length, 26);
         Sequence(SolveEvents.Sources.Select(one => one.Kind), Enum.GetValues<SolveKind>().OrderBy(kind => Array.IndexOf(SolveEvents.Sources.Select(one => one.Kind).ToArray(), kind)), "a kind is in no list, or in it twice"); Check(SolveEvents.Sources.All(one => one.From.Length > 0), "a kind says nothing of its source");
-        Sequence(SolveEvents.Sources.Where(one => one.From == SolveEvents.NoneYet).Select(one => one.Name), new[] { "block.joined" });
-        Sequence(SolveEvents.Sources.Where(one => !one.Durable).Select(one => one.Name), new[] { "route.switched", "preview.shown", "preview.dropped", "preview.stale", "command.refused", "job.done" });
+        Sequence(SolveEvents.Sources.Where(one => one.From == SolveEvents.NoneYet).Select(one => one.Name), new[] { "block.joined" }.Concat(later));
+        Sequence(SolveEvents.Sources.Where(one => !one.Durable).Select(one => one.Name), new[] { "route.switched", "preview.shown", "preview.dropped", "preview.stale", "command.refused", "job.done" }.Concat(later.Except(new[] { "branch.taken" })));
         // The table of sounds has the same names, with one row for the two ends of a preview, and hears a repeated turn as a turn.
         string[] names = SolveEvents.Sources.Select(one => one.Name).ToArray(), heard = SmTable().Events.Select(one => one.Id).ToArray();
-        Sequence(names.Except(heard), new[] { "turn.redone", "preview.dropped", "preview.stale" }); Sequence(heard.Except(names), new[] { "preview.gone" });
+        Sequence(names.Except(heard), new[] { "turn.redone", "preview.dropped", "preview.stale" }.Concat(later)); Sequence(heard.Except(names), new[] { "preview.gone" });
         (K2EvHost host, K2EvWindow window) = K2EvOpen(); void Is(string told, Action does) { does(); window.Frame(); Equal(window.Told(), told); }
         Is("Committed@11", () => host.Turn()); Is("TurnedBack@12", () => host.Turn(how: "undo")); Is("Redone@13", () => host.Turn(how: "redo")); Is("Jumped@15", () => host.Turn(how: "undo", steps: 2)); Is("Jumped@16", () => host.Turn(row: "session.rollback"));
         Is("LockSet@17", () => host.Did("protection.orbit.set")); Is("LockReleased@18", () => host.Did("protection.orbit.unlock")); foreach (string row in new[] { "orbit.switch", "buffer.assign", "target.current.set" }) Is("StripChanged@" + (host.Order + 1), () => host.Did(row));

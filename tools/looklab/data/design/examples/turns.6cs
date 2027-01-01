@@ -1,0 +1,14 @@
+edition "6cs-1";
+module example_turns requires [];
+
+# The 60 turns of a cap in the order of the menu: the corners that each one carries round, and its angle. A turn that
+# leaves the corner 0 where it is keeps the pieces on the lattice.
+export view draw() -> Unit effects [view] {
+    let turn = 0;
+    let words = list<Text>("no turn", "(ad)(bc) 180 degrees", "(acb) 120 degrees", "(adc) 120 degrees", "(abd) 120 degrees", "(abc) 120 degrees", "(bdc) 120 degrees", "(bcd) 120 degrees", "(adb) 120 degrees", "(acd) 120 degrees", "(ab)(cd) 180 degrees", "(ac)(bd) 180 degrees", "(0abdc) 72 degrees", "(0acdb) 144 degrees", "(0a)(cd) 180 degrees", "(0acbd) 72 degrees", "(0adbc) 144 degrees", "(0adcb) 72 degrees", "(0abcd) 144 degrees", "(0ab) 120 degrees", "(0ac) 120 degrees", "(0a)(bd) 180 degrees", "(0ad) 120 degrees", "(0a)(bc) 180 degrees", "(0dbac) 144 degrees", "(0c)(bd) 180 degrees", "(0dabc) 72 degrees", "(0badc) 144 degrees", "(0bdac) 72 degrees", "(0dc) 120 degrees", "(0c)(ab) 180 degrees", "(0bc) 120 degrees", "(0c)(ad) 180 degrees", "(0bcad) 144 degrees", "(0dcab) 72 degrees", "(0cdab) 144 degrees", "(0db) 120 degrees", "(0b)(ac) 180 degrees", "(0b)(cd) 180 degrees", "(0dacb) 144 degrees", "(0cadb) 72 degrees", "(0b)(ad) 180 degrees", "(0cb) 120 degrees", "(0ba) 120 degrees", "(0dbca) 72 degrees", "(0cdba) 72 degrees", "(0da) 120 degrees", "(0bdca) 144 degrees", "(0bcda) 72 degrees", "(0dcba) 144 degrees", "(0ca) 120 degrees", "(0cbda) 144 degrees", "(0bd) 120 degrees", "(0d)(ab) 180 degrees", "(0cabd) 144 degrees", "(0d)(bc) 180 degrees", "(0bacd) 72 degrees", "(0d)(ac) 180 degrees", "(0cbad) 72 degrees", "(0cd) 120 degrees");
+    let rows = repeat(length(words), list<record { turn: Nat, words: Text }>(), fn(done: List<record { turn: Nat, words: Text }>) -> List<record { turn: Nat, words: Text }> {
+        let at = length(done);
+        return push(done, record { turn = at, words = index(words, at) });
+    });
+    return publish_view(record { cuts = list<Nat>(turn, exact_add(turn, 1)), edges = list<List<Nat>>(), ink = list<Text>("text.dim", "accent.strong", "text.dim"), kind = "none", label = "words", layout = "table", link = "", radii = list<Nat>(), rows = rows, size = "", status = "", v = 1, value = "turn", x = "", y = "" });
+}

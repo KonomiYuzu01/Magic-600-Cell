@@ -69,8 +69,8 @@ use c600_command::layer::macro_notes::NOTE_PREFIX;
 use c600_command::layer::marks::{MARK_PREFIX, SAVE_ROW as MARK_ROW};
 use c600_command::layer::solve_record::{SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 use c600_command::{
-    code as layer_code, Error, History, Note, Origin, RecordWrite, StepHistory, Table, Transaction, TransactionKind,
-    DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
+    class_before, code as layer_code, Error, History, Note, Origin, RecordWrite, StepHistory, Table, Transaction,
+    TransactionKind, UndoClass, DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_editor::notebook;
@@ -1145,7 +1145,8 @@ fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// model and a session with Jumble on are refused.
 ///
 /// Of the desk's history a log holds the results and not the steps (ADR-D01.80): what stands at the end of all that its
-/// steps, undos and redos wrote, in the same forms, as the last nodes of the moves ([`Desk`]).
+/// steps, undos and redos wrote, in the same forms, as the last nodes of the moves ([`Desk`]). An arrangement of the
+/// window that no undo reaches is none of the solve's, and the log leaves it out ([`of_the_window`]).
 ///
 /// The solver's own words stay at home ([`WORDS`]): the log has none of them, and its `workspace` says how many texts it
 /// left out, `{"left_out": n}`, or stays null.
@@ -1193,6 +1194,17 @@ fn words(write: &RecordWrite) -> bool {
     WORDS.iter().any(|words| write.name.starts_with(words))
 }
 
+/// Whether an action kept nothing but the window's arrangement, or completed a row of the window and kept nothing. Where no
+/// undo of the session reaches it, it belongs to the room and not to the solve, and a log leaves it out.
+fn of_the_window(t: &Transaction, table: &Table) -> bool {
+    let layout = |row: &str| table.row(row).map(|row| row.undo) == Some(UndoClass::Layout);
+    t.kind == TransactionKind::Workspace
+        && match t.records.is_empty() {
+            true => class_before(&t.row) == Some(UndoClass::Layout) || layout(&t.row),
+            false => t.records.iter().all(|write| write.name.starts_with(OVERLAY_PREFIX)),
+        }
+}
+
 /// [`session_log`] with the notes that stand beside the journal, by the order of their actions.
 fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap<u64, Note>) -> Result<Log, Error> {
     if let Some(damaged) = &history.damaged {
@@ -1216,13 +1228,8 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     let mut desk = Desk::default();
     for t in &history.transactions {
-        // A change of the arrangement is a step of the log's layout history, also where no undo of the session reaches it.
-        let arranges = t.kind == TransactionKind::Workspace
-            && match t.stands_in(table) {
-                Some(history) => history == StepHistory::Layout,
-                None => t.history.is_some() && t.records.iter().all(|w| w.name.starts_with(OVERLAY_PREFIX)),
-            };
-        if !arranges && desk.took(t) {
+        let stands = t.stands_in(table);
+        if (stands.is_none() && of_the_window(t, table)) || desk.took(t) {
             continue;
         }
         let workspace = |what: &str, value: Value| (what.to_owned(), value);
@@ -1263,7 +1270,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
                 c.cursor(&mut log, t.target, undo)?;
                 continue;
             }
-            TransactionKind::Workspace if arranges => {
+            TransactionKind::Workspace if stands == Some(StepHistory::Layout) => {
                 let records = Value::Array(t.records.iter().filter(goes).map(|r| r.to_json()).collect());
                 c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
                 continue;

@@ -1,0 +1,228 @@
+{
+  "format": "magic600-style-plans",
+  "version": 1,
+  "style": "plain",
+  "shapes": {
+    "bar": {"line": [560, 26]},
+    "band": {"line": [400, 20]},
+    "keys": {"line": [400, 20]},
+    "tools": {"column": [30, 308], "row": [316, 30], "plates": [360, 56], "menu": [0, 0]},
+    "views": {"row": [402, 128], "col": [200, 258], "one": [200, 128], "beside": [402, 258]},
+    "third": {"view": [200, 128]},
+    "corner": {"view": [200, 100]},
+    "over": {"line": [350, 30], "block": [168, 120], "ring": [340, 340], "ring.quiet": [240, 240], "leaf": [150, 260], "leaf.narrow": [80, 260]},
+    "aside": {"column": [200, 150]},
+    "lookup": {"column": [150, 120], "row": [300, 52]},
+    "under": {"line": [320, 44], "rim": [360, 360]},
+    "hand": {"dial": [104, 104], "slider": [112, 22], "round": [330, 330]},
+    "page": {"strip": [420, 96], "full": [320, 200]}
+  },
+  "small": {
+    "solve": {"gives": [], "tree": {"col": [
+      [7, {"row": [
+        [90, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+        [10, {"seat": "tools", "shape": "menu", "parts": ["tools"]}]
+      ]}],
+      [5, {"seat": "band", "shape": "line", "parts": ["band"]}],
+      [8, {"seat": "over", "shape": "line", "parts": ["rail"]}],
+      [64, {"row": [
+        [69, {"seat": "views", "shape": "row", "parts": ["global", "local"]}],
+        [31, {"col": [
+          [87, {"seat": "aside", "shape": "column", "parts": ["steps", "commit", "piece", "locks"]}],
+          [13, {"seat": "hand", "shape": "slider", "parts": ["stops"]}]
+        ]}]
+      ]}],
+      [11, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+      [5, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]}},
+    "jumble": {"gives": [], "tree": {"col": [
+      [7, {"row": [
+        [90, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+        [10, {"seat": "tools", "shape": "menu", "parts": ["tools"]}]
+      ]}],
+      [5, {"seat": "band", "shape": "line", "parts": ["band"]}],
+      [8, {"seat": "over", "shape": "line", "parts": ["gauges"]}],
+      [64, {"row": [
+        [69, {"seat": "views", "shape": "row", "parts": ["global", "local"]}],
+        [31, {"col": [
+          [87, {"seat": "aside", "shape": "column", "parts": ["stops", "repairs", "commit", "piece", "locks"]}],
+          [13, {"seat": "hand", "shape": "slider", "parts": ["dial"]}]
+        ]}]
+      ]}],
+      [11, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+      [5, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]}},
+    "page": {"gives": [], "tree": {"col": [
+      [7, {"row": [
+        [90, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+        [10, {"seat": "tools", "shape": "menu", "parts": ["tools"]}]
+      ]}],
+      [5, {"seat": "band", "shape": "line", "parts": ["band"]}],
+      [83, {"row": [
+        [78, {"seat": "page", "shape": "full", "parts": ["notebook", "claim", "finish", "day"]}],
+        [22, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}]
+      ]}],
+      [5, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]}}
+  },
+  "plans": [
+    {"style": "plain", "room": "Solve", "jumble": false, "gives": [["page", "drawer"], ["tools", "menu"], ["lookup", "drawer"]], "small": "solve",
+     "tree": {"col": [
+       [4, {"row": [
+         [78, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+         [22, {"seat": "tools", "shape": "row", "parts": ["tools"]}]
+       ]}],
+       [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+       [90, {"row": [
+         [16, {"seat": "lookup", "shape": "column", "parts": ["shelf"]}],
+         [66, {"col": [
+           [6, {"seat": "over", "shape": "line", "parts": ["rail"]}],
+           [68, {"seat": "views", "shape": "row", "parts": ["global", "local"]}],
+           [10, {"seat": "page", "shape": "strip", "parts": ["source"]}],
+           [16, {"seat": "under", "shape": "line", "parts": ["timeline", "console", "problems", "tasks"]}]
+         ]}],
+         [18, {"seat": "aside", "shape": "column", "parts": ["steps", "commit", "stops", "piece", "locks", "history", "script_panel"]}]
+       ]}],
+       [4, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+     ]}},
+    {"style": "plain", "room": "Solve", "jumble": true, "gives": [["tools", "menu"], ["lookup", "drawer"]], "small": "jumble",
+     "tree": {"col": [
+       [4, {"row": [
+         [78, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+         [22, {"seat": "tools", "shape": "row", "parts": ["tools"]}]
+       ]}],
+       [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+       [90, {"row": [
+         [16, {"seat": "lookup", "shape": "column", "parts": ["shelf"]}],
+         [62, {"col": [
+           [6, {"seat": "over", "shape": "line", "parts": ["gauges"]}],
+           [78, {"seat": "views", "shape": "row", "parts": ["global", "local"]}],
+           [16, {"seat": "under", "shape": "line", "parts": ["timeline", "capmap", "console", "problems", "tasks"]}]
+         ]}],
+         [22, {"col": [
+           [62, {"seat": "aside", "shape": "column", "parts": ["steps", "commit", "stops", "repairs", "piece", "locks", "history", "script_panel"]}],
+           [38, {"seat": "hand", "shape": "dial", "parts": ["dial"]}]
+         ]}]
+       ]}],
+       [4, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+     ]}},
+    {"style": "plain", "room": "Write", "jumble": false, "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]], "small": "page",
+     "tree": {"col": [
+       [4, {"row": [
+         [78, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+         [22, {"seat": "tools", "shape": "row", "parts": ["tools"]}]
+       ]}],
+       [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+       [90, {"row": [
+         [18, {"seat": "lookup", "shape": "column", "parts": ["box"]}],
+         [56, {"col": [
+           [84, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
+           [16, {"seat": "under", "shape": "line", "parts": ["console", "problems", "tasks"]}]
+         ]}],
+         [26, {"col": [
+           [36, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}],
+           [64, {"seat": "aside", "shape": "column", "parts": ["script_panel"]}]
+         ]}]
+       ]}],
+       [4, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+     ]}},
+    {"style": "plain", "room": "Research", "jumble": false, "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]], "small": "page",
+     "tree": {"col": [
+       [4, {"row": [
+         [78, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+         [22, {"seat": "tools", "shape": "row", "parts": ["tools"]}]
+       ]}],
+       [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+       [90, {"row": [
+         [18, {"seat": "lookup", "shape": "column", "parts": ["examples"]}],
+         [56, {"col": [
+           [84, {"seat": "page", "shape": "full", "parts": ["claim"]}],
+           [16, {"seat": "under", "shape": "line", "parts": ["console", "problems", "tasks"]}]
+         ]}],
+         [26, {"col": [
+           [36, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}],
+           [64, {"seat": "aside", "shape": "column", "parts": ["script_panel", "history"]}]
+         ]}]
+       ]}],
+       [4, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+     ]}},
+    {"style": "plain", "room": "Review", "jumble": false, "gives": [["tools", "menu"], ["aside", "drawer"]], "small": "page",
+     "tree": {"col": [
+       [4, {"row": [
+         [78, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+         [22, {"seat": "tools", "shape": "row", "parts": ["tools"]}]
+       ]}],
+       [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+       [90, {"row": [
+         [74, {"col": [
+           [84, {"seat": "page", "shape": "full", "parts": ["finish", "map", "day"]}],
+           [16, {"seat": "under", "shape": "line", "parts": ["timeline", "console", "problems", "tasks"]}]
+         ]}],
+         [26, {"col": [
+           [36, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}],
+           [64, {"seat": "aside", "shape": "column", "parts": ["history"]}]
+         ]}]
+       ]}],
+       [4, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+     ]}},
+    {"style": "plain", "room": "Write", "jumble": true, "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]], "small": "page",
+     "tree": {"col": [
+       [4, {"row": [
+         [78, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+         [22, {"seat": "tools", "shape": "row", "parts": ["tools"]}]
+       ]}],
+       [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+       [90, {"row": [
+         [18, {"seat": "lookup", "shape": "column", "parts": ["box"]}],
+         [56, {"col": [
+           [84, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
+           [16, {"seat": "under", "shape": "line", "parts": ["console", "problems", "tasks"]}]
+         ]}],
+         [26, {"col": [
+           [36, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}],
+           [64, {"seat": "aside", "shape": "column", "parts": ["script_panel"]}]
+         ]}]
+       ]}],
+       [4, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+     ]}},
+    {"style": "plain", "room": "Research", "jumble": true, "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]], "small": "page",
+     "tree": {"col": [
+       [4, {"row": [
+         [78, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+         [22, {"seat": "tools", "shape": "row", "parts": ["tools"]}]
+       ]}],
+       [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+       [90, {"row": [
+         [18, {"seat": "lookup", "shape": "column", "parts": ["examples"]}],
+         [56, {"col": [
+           [84, {"seat": "page", "shape": "full", "parts": ["claim"]}],
+           [16, {"seat": "under", "shape": "line", "parts": ["console", "problems", "tasks"]}]
+         ]}],
+         [26, {"col": [
+           [36, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}],
+           [64, {"seat": "aside", "shape": "column", "parts": ["script_panel", "history"]}]
+         ]}]
+       ]}],
+       [4, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+     ]}},
+    {"style": "plain", "room": "Review", "jumble": true, "gives": [["tools", "menu"], ["aside", "drawer"]], "small": "page",
+     "tree": {"col": [
+       [4, {"row": [
+         [78, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+         [22, {"seat": "tools", "shape": "row", "parts": ["tools"]}]
+       ]}],
+       [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+       [90, {"row": [
+         [74, {"col": [
+           [84, {"seat": "page", "shape": "full", "parts": ["finish", "map", "day"]}],
+           [16, {"seat": "under", "shape": "line", "parts": ["timeline", "console", "problems", "tasks"]}]
+         ]}],
+         [26, {"col": [
+           [36, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}],
+           [64, {"seat": "aside", "shape": "column", "parts": ["history"]}]
+         ]}]
+       ]}],
+       [4, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+     ]}}
+  ]
+}

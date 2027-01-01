@@ -184,6 +184,38 @@ impl Solve {
         self.ok("protection.orbit.unlock", object([("confirm", Value::Bool(true)), ("orbit", Value::Int(orbit))]));
     }
 
+    /// Keeps a layer of locks that holds `place`, and gives its record.
+    fn layer(&mut self, name: &str, place: u64, on: bool) -> String {
+        let holds = object([
+            ("places", Value::Array(vec![number(place)])),
+            ("pieces", Value::Array(Vec::new())),
+            ("groups", Value::Array(Vec::new())),
+            ("orbits", Value::Array(Vec::new())),
+        ]);
+        let kept = self.locks().len() as u64;
+        self.ok("protection.layer.save", object([("name", text(name)), ("holds", holds), ("on", Value::Bool(on))]));
+        format!("lock/{}", kept + 1)
+    }
+
+    fn layer_ref(&self, record: &str) -> Value {
+        object([("record", text(record)), ("version", number(self.layer.records()[record].version))])
+    }
+
+    fn switch(&mut self, record: &str, on: bool) {
+        let args = [("layer", self.layer_ref(record)), ("on", Value::Bool(on)), ("confirm", Value::Bool(true))];
+        self.ok("protection.layer.switch", object(args));
+    }
+
+    fn remove(&mut self, record: &str) {
+        let args = [("layer", self.layer_ref(record)), ("confirm", Value::Bool(true))];
+        self.ok("protection.layer.remove", object(args));
+    }
+
+    /// The layers of locks as the window reads them.
+    fn locks(&self) -> Vec<Value> {
+        self.layer.solve_locks(&object([])).unwrap().get("layers").and_then(Value::as_array).unwrap().to_vec()
+    }
+
     /// The window writes how the solver's hand left its panes.
     fn arrange(&mut self, data: &str) {
         self.ok("work.layout.set", object([("layout", object([("hand1", text(&format!("AAAA{data}")))]))]));
@@ -231,6 +263,7 @@ impl Solve {
             ("orbits", Value::Array(layer.protected().orbits().iter().map(|&orbit| number(orbit as u64)).collect())),
             ("policy", text(c600_command::policy_name(layer.policy()))),
             ("records", Value::Object(records)),
+            ("locks", Value::Array(self.locks())),
         ])
     }
 
@@ -407,6 +440,62 @@ fn a_lock_is_a_step_of_no_history() {
     }
 }
 
+/// Never: an undo or a redo of either history that opens or closes a layer of locks, makes one or takes one away. A step of
+/// the moves that would move what a closed layer holds is refused, with everything left alone. The same after a restart
+/// before every step.
+#[test]
+fn a_layer_of_locks_is_a_step_of_no_history() {
+    let k = common::kernel();
+    let moved = |letter: i32| -> Vec<u64> {
+        let (from, to) = k.letter_pairs(letter).unwrap();
+        let at = |slot: i32| k.slot_positions()[slot as usize];
+        from.iter().zip(to).filter(|(from, to)| at(**from) != at(**to)).map(|(from, _)| at(*from) as u64).collect()
+    };
+    let first = moved(1);
+    let held = moved(2).into_iter().find(|place| !first.contains(place)).expect("a place that only letter 2 moves");
+    for restarts in [false, true] {
+        let mut f = begin();
+        let again = |f: &mut Solve| {
+            f.holds("before the step");
+            if restarts {
+                f.again();
+            }
+        };
+        let histories = |f: &Solve| {
+            let at = f.layer.position();
+            [at.moves, at.desk, at.layout].map(|at| (at.undo, at.redo, at.undo_target, at.redo_target))
+        };
+        f.commit(&[1]);
+        f.commit(&[2]);
+        f.edit("Core", &[3]);
+        f.step("session.undo");
+        let stood = histories(&f);
+        // The place that the undone turn moves is held, and one that it does not is held by a layer that is open.
+        f.layer("Closed", held, true);
+        let open = f.layer("Open", first[0], false);
+        let gone = f.layer("Gone", first[0], true);
+        f.switch(&open, true);
+        f.switch(&open, false);
+        f.remove(&gone);
+        assert_eq!(histories(&f), stood, "a layer that is kept, switched and taken away");
+        let locks = f.locks();
+        again(&mut f);
+        let (state, hint) = (f.layer.revision().digest.clone(), f.hint("session.redo").unwrap().to_json());
+        let Status::Refused(error) = f.press("session.redo", object([("hint", hint)])).status else {
+            panic!("the redo moves what the layer holds")
+        };
+        assert!(error.detail.contains("Closed"), "{error:?}");
+        assert_eq!((histories(&f), &f.layer.revision().digest), (stood, &state));
+        for row in ["session.undo", "session.redo", "desk.undo", "desk.redo"] {
+            f.step(row);
+            again(&mut f);
+        }
+        assert_eq!(f.locks(), locks);
+        assert_eq!(histories(&f), stood);
+        f.holds("at the end");
+    }
+}
+
 /// Undoes one history to its start and redoes it to its end, with a restart after every step: where the session stood
 /// before each undo, the last first, and after each redo, in the same order.
 fn walk(f: &mut Solve, history: &str) -> (Vec<Value>, Vec<Value>) {
@@ -442,7 +531,7 @@ struct Step {
 }
 
 /// Every action that says where it stands, in the desk's history or in none, and the undo and redo of the desk.
-fn steps() -> [Step; 10] {
+fn steps() -> [Step; 17] {
     let nothing: fn(&mut Solve) = |_| {};
     [
         Step { name: "an edit of the draft", setup: nothing, act: |f| f.edit("Core", &[3, 4]) },
@@ -451,6 +540,59 @@ fn steps() -> [Step; 10] {
         Step { name: "a lock", setup: nothing, act: |f| f.lock(&[4, 30]) },
         Step { name: "the policy", setup: nothing, act: |f| f.policy("strict") },
         Step { name: "the end of a lock", setup: |f| f.lock(&[4, 30]), act: |f| f.unlock(30) },
+        Step {
+            name: "a layer",
+            setup: nothing,
+            act: |f| {
+                f.layer("Cross", 812, true);
+            },
+        },
+        Step {
+            name: "a layer that closes",
+            setup: |f| {
+                f.layer("Cross", 812, false);
+            },
+            act: |f| f.switch("lock/1", true),
+        },
+        Step {
+            name: "a layer that opens",
+            setup: |f| {
+                f.layer("Cross", 812, true);
+            },
+            act: |f| f.switch("lock/1", false),
+        },
+        Step {
+            name: "a layer that goes",
+            setup: |f| {
+                f.layer("Cross", 812, true);
+            },
+            act: |f| f.remove("lock/1"),
+        },
+        Step {
+            name: "the lock of a place",
+            setup: |f| {
+                f.ok("protection.position.protect", object([("mode", text("exact")), ("position", number(812))]));
+            },
+            act: |f| {
+                let args = [("confirm", Value::Bool(true)), ("mode", text("both")), ("position", number(812))];
+                f.ok("protection.position.release", object(args));
+            },
+        },
+        Step {
+            name: "a block",
+            setup: nothing,
+            act: |f| {
+                f.ok("block.add_home", object([("mode", text("exact")), ("positions", letters(&[812, 7]))]));
+            },
+        },
+        Step {
+            name: "a set that the solver saves",
+            setup: nothing,
+            act: |f| {
+                let args = [("kind", text("position")), ("members", letters(&[812, 7])), ("name", text("ring"))];
+                f.ok("set.save", object(args));
+            },
+        },
         Step { name: "an arrangement", setup: |f| f.arrange("YWJj"), act: |f| f.arrange("ZGVm") },
         Step { name: "a tool's record", setup: nothing, act: |f| f.tool("words/kept", "one") },
         Step { name: "an undo", setup: |f| f.edit("Core", &[3, 4]), act: |f| f.step("desk.undo") },
@@ -509,6 +651,10 @@ fn a_torn_step_of_the_desk_is_wholly_there_or_not() {
             again.step("desk.undo");
             if !again.layer.protected().orbits().is_empty() {
                 again.lock(&[]);
+            }
+            for lock in again.locks().iter().filter(|lock| lock.get("on") == Some(&Value::Bool(true))) {
+                let layer = lock.get("layer").and_then(|layer| layer.get("record")).and_then(Value::as_str).unwrap();
+                again.switch(layer, false);
             }
             again.step("session.redo");
             again.holds(&case);

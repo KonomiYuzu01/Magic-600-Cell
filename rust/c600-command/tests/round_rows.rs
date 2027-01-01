@@ -15,6 +15,8 @@ use c600_kernel::Kernel;
 
 const SECRET: [u8; 32] = [7; 32];
 
+const LAYER: &str = r#"{"holds": {"groups": [], "orbits": [1], "pieces": [], "places": []}, "name": "n", "on": true}"#;
+
 /// The rows with arguments of their forms. `built` is for the package that builds a row: it then has tests of its own.
 const ROWS: [(&str, &str, bool); 20] = [
     ("session.branch.open", r#"{"at": 0, "name": "the long way"}"#, false),
@@ -25,16 +27,16 @@ const ROWS: [(&str, &str, bool); 20] = [
     ("solve.goal.name", r#"{"goal": {"record": "goal/1", "version": 1}, "name": "n"}"#, true),
     ("solve.goal.end", r#"{"goal": {"record": "goal/1", "version": 1}}"#, true),
     ("recording.stretch.set", r#"{"first": 1, "last": 2, "line": 0, "name": "n"}"#, false),
-    ("protection.layer.save", r#"{"holds": {"orbits": [1]}, "name": "n", "on": true}"#, false),
-    ("protection.layer.switch", r#"{"layer": {"record": "lock/1", "version": 1}, "on": false}"#, false),
-    ("protection.layer.remove", r#"{"layer": {"record": "lock/1", "version": 1}}"#, false),
+    ("protection.layer.save", LAYER, true),
+    ("protection.layer.switch", r#"{"layer": {"record": "lock/1", "version": 1}, "on": false}"#, true),
+    ("protection.layer.remove", r#"{"layer": {"record": "lock/1", "version": 1}}"#, true),
     ("solve.plan.set", r#"{"plan": []}"#, false),
     (
         "solve.plan.take",
         r#"{"buffers": false, "orbit": 4, "plan": {"record": "plan/0", "version": 1}, "tool": true}"#,
         false,
     ),
-    ("macro.socket.set", r#"{"macro": {"record": "macro/m", "version": 1}, "sockets": []}"#, false),
+    ("macro.socket.set", r#"{"macro": {"record": "macro/m", "version": 1}, "sockets": []}"#, true),
     ("file.box.set", r#"{"document": "docs/a.c600log", "pinned": true, "shelf": "results"}"#, true),
     ("file.log.summary", r#"{"file": "a.c600log"}"#, true),
     ("research.claim.make", r#"{"claim": {"sentence": "s"}}"#, false),
@@ -46,9 +48,12 @@ const ROWS: [(&str, &str, bool); 20] = [
 /// The two rows of a claim, which the research host serves as it serves the rows of its panel. They are the
 /// researcher's, by their hand and by their scripts.
 const CLAIMS: [&str; 2] = ["research.claim.make", "research.claim.edit"];
+/// The research host's row of a check, which a script starts from a claim only.
+const CHECK: &str = "research.check.run";
 
-/// The rows whose words or numbers no recording keeps. The locks and the steps of the desk history are not among them.
-const UNRECORDED: [&str; 10] = [
+/// The rows whose words or numbers no recording keeps: a layer's version means nothing in another solve. The steps of the
+/// desk history are not among them.
+const UNRECORDED: [&str; 13] = [
     "session.branch.open",
     "session.branch.name",
     "session.branch.take",
@@ -57,6 +62,9 @@ const UNRECORDED: [&str; 10] = [
     "solve.goal.name",
     "solve.goal.end",
     "recording.stretch.set",
+    "protection.layer.save",
+    "protection.layer.switch",
+    "protection.layer.remove",
     "solve.plan.set",
     "file.box.set",
 ];
@@ -67,14 +75,15 @@ const SHEET: &str = r#"{"payload": [1, 2], "provenance": "block", "record": "own
 const RESERVED: [&str; 9] =
     ["branch/", "goal/", "stretch/", "lock/", "block/", "plan/", "macro-socket/", "box/", "claim/"];
 
-/// The older rows that nobody has built, which go to the handlers of the round's packages, with arguments of their forms.
-const OLDER: [(&str, &str); 6] = [
-    ("session.branch.select", r#"{"head": 0}"#),
-    ("protection.position.protect", r#"{"mode": "exact", "position": 7}"#),
-    ("protection.position.release", r#"{"mode": "both", "position": 7}"#),
-    ("block.add_current", r#"{"mode": "exact", "positions": [7]}"#),
-    ("block.add_home", r#"{"mode": "position", "positions": [7]}"#),
-    ("block.remove", r#"{"requirement": "r"}"#),
+/// The older rows that go to the handlers of the round's packages, with arguments of their forms; the last member says
+/// whether the row is built.
+const OLDER: [(&str, &str, bool); 6] = [
+    ("session.branch.select", r#"{"head": 0}"#, false),
+    ("protection.position.protect", r#"{"mode": "exact", "position": 7}"#, true),
+    ("protection.position.release", r#"{"mode": "both", "position": 7}"#, true),
+    ("block.add_current", r#"{"mode": "exact", "positions": [7]}"#, true),
+    ("block.add_home", r#"{"mode": "position", "positions": [7]}"#, true),
+    ("block.remove", r#"{"requirement": {"position": 7}}"#, true),
 ];
 
 struct Reader;
@@ -164,13 +173,8 @@ fn the_rounds_rows_are_the_tables() {
 #[test]
 fn a_row_that_is_not_built_says_so_and_writes_nothing() {
     let mut f = fixture();
-    let new = ROWS.into_iter().filter(|row| !row.2).map(|(id, args, _)| (id, args));
-    for (id, args) in new.chain(OLDER) {
-        let mut args = parse(args);
-        if id == "block.add_current" {
-            let Value::Object(given) = &mut args else { unreachable!("an object") };
-            given.insert("revision".to_owned(), f.layer.revision().to_json());
-        }
+    for (id, args, _) in ROWS.into_iter().chain(OLDER).filter(|row| !row.2) {
+        let args = parse(args);
         let before = (f.layer.revision().clone(), f.layer.store().log.len());
         assert_eq!(f.layer.availability(id).unwrap_err().code, code::ROW_NOT_BUILT, "{id}");
         let receipt = f.press(id, args);
@@ -333,7 +337,7 @@ fn no_program_reaches_the_rounds_rows() {
     let started = f.press("tool.m.run", json::object([]));
     assert!(matches!(started.status, Status::Running(_)), "{:?}", started.status);
     let run = Caller::Runtime { run: f.layer.take_program_job().expect("the job").run() };
-    for (n, (id, args)) in ROWS.into_iter().map(|(id, args, _)| (id, args)).chain(OLDER).enumerate() {
+    for (n, (id, args, _)) in ROWS.into_iter().chain(OLDER).enumerate() {
         let commit = Table::h08().row(id).unwrap().kind == Kind::Commit;
         let invocation = Invocation {
             command: format!("run-{n}"),
@@ -397,7 +401,7 @@ fn scripted(profile: Profile) -> (Fixture, Caller) {
     let mut layer = CommandLayer::new_with_profile(k, table, secret, store, "study", start, protected, profile);
     layer.set_provenance(Box::new(Reader));
     layer.set_program_capacity(4);
-    for row in CLAIMS.into_iter().chain(["theme.select"]) {
+    for row in CLAIMS.into_iter().chain(["theme.select", CHECK, "research.run.reproduce"]) {
         layer.serve_row(row, overlay("entry")).unwrap();
     }
     layer.register_overlay("tool.m.run", Kind::Query, &[], overlay("run")).unwrap();
@@ -461,11 +465,64 @@ fn a_researchers_script_makes_and_edits_a_claim_and_writes_nothing_else() {
     }
 }
 
+/// Never: the check that a script started for a claim is refused, or the session does not open again after it. The script
+/// names one of its researcher's claims with it: it starts no other check and repeats none, and no other profile lets it.
+#[test]
+fn a_researchers_script_starts_the_check_of_a_claim_and_no_other() {
+    let args = |group: &str| {
+        let group = if group.is_empty() { String::new() } else { format!(r#""group": "{group}", "#) };
+        let digest = "0".repeat(64);
+        format!(
+            r#"{{{group}"checker": "s15.macro", "certificate": "a.json", "inputs": {{}}, "level": "poses",
+                "digest": "{digest}", "puzzle": "jumbling"}}"#
+        )
+    };
+    let call = |f: &mut Fixture, run: &Caller, row: &str, args: &str| {
+        let epoch = f.layer.revision().epoch;
+        let command = format!("run-{row}-{}-{}", args.len(), f.layer.store().log.len());
+        let budget = Some(c600_command::Budget::CEILING);
+        f.layer.invoke(run, Invocation { command, row: row.into(), args: parse(args), token: None, epoch, budget })
+    };
+    let (mut f, run) = scripted(Profile::Research);
+    let before = stands(&f.layer);
+    for group in ["", "15/macro:a.json#", "claims/c1", "claim", "claim/"] {
+        let Status::Refused(why) = call(&mut f, &run, CHECK, &args(group)).status else { panic!("{group}") };
+        assert_eq!(why.code, code::NOT_GRANTED, "{group}: {}", why.detail);
+        assert!(why.detail.starts_with("a script starts a check from a claim"), "{}", why.detail);
+    }
+    let again = call(&mut f, &run, "research.run.reproduce", r#"{"run": "r"}"#);
+    assert_eq!(again.status.code(), Some(code::NOT_GRANTED));
+    assert_eq!(stands(&f.layer), before);
+
+    let taken = call(&mut f, &run, CHECK, &args("claim/c1")).status;
+    let Status::Running(job) = taken else { panic!("{taken:?}") };
+    assert_eq!(f.layer.take_program_job().expect("the job").caller, run);
+    let value = RecordValue { payload: text("a run"), provenance: "block".into() };
+    let records = [("research.run/1".to_owned(), value)].into_iter().collect();
+    let done = f.layer.finish_program_job_with(job, Ok(JobOutput { value: Value::Null, views: Vec::new(), records }));
+    assert!(matches!(done.unwrap().status, Status::Completed(_)));
+    let open = |store| CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+    let mut store = f.layer.store().clone();
+    let again = open(store.clone());
+    assert_eq!((again.recovery(), again.records()), (None, f.layer.records()));
+    store.genesis.as_mut().unwrap().profile = Profile::Solving;
+    assert!(open(store).recovery().is_some(), "no solve's journal can say it");
+
+    for profile in [Profile::Solving, Profile::ToolAuthoring] {
+        let (mut f, run) = scripted(profile);
+        for group in ["claim/c1", ""] {
+            let Status::Refused(why) = call(&mut f, &run, CHECK, &args(group)).status else { panic!("{profile:?}") };
+            assert_eq!(why.code, code::NOT_GRANTED, "{}", why.detail);
+        }
+        assert!(f.layer.store().log.is_empty());
+    }
+}
+
 /// No entry of a module takes the place of a row that the layer owns, built or not. The research host serves the two rows
 /// of a claim.
 #[test]
 fn no_entry_takes_the_place_of_the_solvers_rows() {
-    for id in ROWS.into_iter().map(|row| row.0).chain(OLDER.map(|row| row.0)) {
+    for id in ROWS.into_iter().chain(OLDER).map(|row| row.0) {
         let mut table = Table::h08();
         let served = table.serve_row(id, overlay("entry"));
         match CLAIMS.contains(&id) {
@@ -475,20 +532,22 @@ fn no_entry_takes_the_place_of_the_solvers_rows() {
     }
 }
 
-/// A recording keeps the locks, the steps of the desk history and their undo and redo, and none of the solver's words.
+/// A recording keeps the steps of the desk history and their undo and redo, the solver's blocks, and none of the solver's
+/// words and locks.
 #[test]
 fn a_recording_keeps_the_desks_steps_and_no_words() {
     let mut f = fixture();
     let started = f.press(RECORDING_START_ROW, json::object([("name", text("r"))]));
     assert!(matches!(started.status, Status::Completed(_)), "{:?}", started.status);
-    for (id, args, _) in ROWS {
+    for (id, args, _) in ROWS.into_iter().chain(OLDER) {
         f.press(id, parse(args));
     }
     f.press(RECORDING_STOP_ROW, json::object([("recording", text("r"))]));
     let kept: Vec<&str> =
         f.layer.recording("r").expect("the recording").steps.iter().map(|step| step.row.as_str()).collect();
-    let expected: Vec<&str> = ROWS.iter().map(|row| row.0).filter(|id| !UNRECORDED.contains(id)).collect();
-    assert_eq!(kept, expected);
+    let older = ["block.add_current", "block.add_home", "block.remove"];
+    let expected = ROWS.iter().map(|row| row.0).filter(|id| !UNRECORDED.contains(id)).chain(older);
+    assert_eq!(kept, expected.collect::<Vec<_>>());
 }
 
 /// The references name one version of one record under the prefix of their kind, the open types take an object or a
@@ -522,7 +581,50 @@ fn the_rounds_arguments_have_closed_forms() {
             cases.push((ty, bad, false));
         }
     }
-    for ty in ["LayerMembers", "PlanEdits", "SocketList", "ClaimText", "ClaimOrigin"] {
+    let members = |places: &str, groups: &str, orbits: &str| {
+        format!(r#"{{"groups": [{groups}], "orbits": [{orbits}], "pieces": [{places}], "places": [{places}]}}"#)
+    };
+    for good in [members("", "", ""), members("0, 177119", r#""set/a", "block/home""#, "0, 34")] {
+        cases.push(("LayerMembers", good, true));
+    }
+    let many: Vec<String> = (0..2_049).map(|n| n.to_string()).collect();
+    for bad in [
+        "{}".to_owned(),
+        "[]".to_owned(),
+        "null".to_owned(),
+        members("177120", "", ""),
+        members("-1", "", ""),
+        members("\"1\"", "", ""),
+        members("", "1", ""),
+        members("", "", "35"),
+        members(&many.join(", "), "", ""),
+        r#"{"groups": [], "orbits": [], "pieces": []}"#.to_owned(),
+        r#"{"groups": [], "more": [], "orbits": [], "pieces": [], "places": []}"#.to_owned(),
+    ] {
+        cases.push(("LayerMembers", bad, false));
+    }
+    let forms = [
+        ("PositionId", &["0", "177119"][..], &["-1", "177120", "\"1\"", "[1]", "null"][..]),
+        ("PositionIds", &["[0]", "[177119, 5, 5]"], &["[]", "[177120]", "[-1]", "7", "[\"1\"]", "null"]),
+        (
+            "BlockRequirementRef",
+            &[r#"{"position": 7}"#, r#"{"block": "home", "position": 7}"#, r#"{"block": "current", "position": 0}"#],
+            &[
+                "7",
+                "{}",
+                r#"{"block": "home"}"#,
+                r#"{"position": 177120}"#,
+                r#"{"block": "other", "position": 7}"#,
+                r#"{"block": null, "position": 7}"#,
+                r#"{"more": 1, "position": 7}"#,
+            ],
+        ),
+    ];
+    for (ty, good, bad) in forms {
+        cases.extend(good.iter().map(|value| (ty, value.to_string(), true)));
+        cases.extend(bad.iter().map(|value| (ty, value.to_string(), false)));
+    }
+    for ty in ["PlanEdits", "ClaimText", "ClaimOrigin"] {
         let most = 256 * 1024;
         for good in ["{}".to_owned(), "[]".to_owned(), r#"{"a": [1]}"#.to_owned(), list(most - 4)] {
             cases.push((ty, good, true));

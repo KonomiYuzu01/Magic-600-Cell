@@ -47,7 +47,7 @@ const LAYER_ROWS: [&str; 26] = [
     "recording.convert",
     "operation.phase.edit",
     "session.scramble",
-    // Older rows that nobody has built, whose handlers stand in the layer.
+    // Older rows whose handlers stand in the layer.
     "session.branch.select",
     "protection.position.protect",
     "protection.position.release",
@@ -323,8 +323,9 @@ fn a_served_workspace_row_completes_as_one_durable_action() {
     assert_eq!((g.revision().workspace, g.store().log.len()), (moved.workspace, 2));
     assert_eq!(g.record("set/pair").map(|value| &value.payload), Some(&saved));
     let mut shell = Shell::new(Secret::fixed(SECRET), "shell-2");
-    let again = shell.invoke(&mut g, SAVE, save_args("again")).unwrap();
-    assert_eq!(code_of(&again), code::ROW_NOT_BUILT);
+    // Without the program the row is the solver's own press, which saves at once.
+    let own = shell.invoke(&mut g, SAVE, save_args("own")).unwrap();
+    assert!(matches!(own.status, Status::Completed(_)), "{:?}", own.status);
     g.serve_row(SAVE, overlay("save_set")).unwrap();
     assert!(running(&shell.invoke(&mut g, SAVE, save_args("again")).unwrap()));
 }

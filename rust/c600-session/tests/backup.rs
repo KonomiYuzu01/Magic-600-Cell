@@ -24,11 +24,12 @@ mod common;
 use c600_command::{
     code, draft_args, CommandLayer, Direction, Error, Fate, HeadlessFrames, JobOutput, Overlay, PlaybackState,
     Provenance, RecordValue, Recorder, Recording, Secret, Shell, Status, Store, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW,
-    MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
+    JUMBLE_TWIST_ROW, MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
 };
 use c600_jumble::{twist::Menu, Context};
 use c600_kernel::{
     json::{self, object, Value},
+    request::{menu_request, Binding, MenuPin, Operation},
     ProtectedSet,
 };
 use c600_session::{
@@ -169,6 +170,11 @@ impl Solve {
         let output = JobOutput { value: Value::Null, views: vec![], records: [(name.to_owned(), record)].into() };
         let receipt = self.layer.finish_program_job_with(job, Ok(output)).unwrap();
         assert!(matches!(receipt.status, Status::Completed(_)));
+    }
+    /// What the window stores of its arrangement: a run that it keeps, or, with [`BY_HAND`] before it, what the solver
+    /// arranged by hand.
+    fn arrange(&mut self, data: &str) {
+        self.act("work.layout.set", object([("layout", object([("hand1", text(data))]))]));
     }
     fn step(&mut self, row: &str) {
         let direction = if row.ends_with(".undo") { Direction::Undo } else { Direction::Redo };
@@ -351,6 +357,181 @@ fn mixed_branch_all_redo_stacks_marks_and_recorder_strictly_reopen() {
     restored.step("layout.redo");
     restored.step("desk.redo");
     restored.cycle(&tmp, "third", false);
+}
+
+/// How the data of an arrangement by hand begin.
+const BY_HAND: &str = "AAAA";
+
+/// What the next undo and the next redo of the layout history write back or again.
+fn arrangements(s: &Solve, at: c600_command::HistoryPosition) -> [Option<String>; 2] {
+    let history = s.layer.store().history_reader().history().unwrap();
+    let data = |order: u64| {
+        let [write] = history.transactions[order as usize - 1].records.as_slice() else { panic!("one record") };
+        write.value.as_ref().unwrap().payload.as_str().unwrap().to_owned()
+    };
+    [at.undo_target, at.redo_target].map(|order| order.map(data))
+}
+
+/// The same two, as the session's log says them: the step on which its cursor stands, and the last one that leads on.
+fn logged_arrangements(s: &Solve) -> [Option<String>; 2] {
+    let history = s.layer.store().history_reader().history().unwrap();
+    let log = c600_session::documents::session_log(&common::kernel(), &Table::h08(), &history).unwrap();
+    let log = c600_log::read(&c600_log::write(&log).unwrap()).unwrap();
+    let steps = log.layout_history.iter().filter_map(|entry| match &entry.action {
+        c600_log::LayoutAction::Step(step) => Some((Some(&entry.id), step)),
+        c600_log::LayoutAction::Cursor(_) => None,
+    });
+    let head = log.saved.layout.as_ref();
+    let data = |step: &c600_log::LayoutStep| {
+        let write = &step.value.get("records").unwrap().as_array().unwrap()[0];
+        write.get("value").unwrap().get("payload").unwrap().as_str().unwrap().to_owned()
+    };
+    let undo = steps.clone().find(|(id, _)| head.is_some() && *id == head);
+    let redo = steps.rev().find(|(_, step)| step.parent.as_ref() == head);
+    [undo, redo].map(|one| one.map(|(_, step)| data(step)))
+}
+
+/// Never: what the solver arranged by hand is a step in one place and none in another. The session, the same session
+/// opened again, its backup and its log go to the same step with the next undo and the next redo, and the backup reads
+/// back whole (`cycle`).
+#[test]
+fn an_arrangement_by_hand_is_no_step_anywhere() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    let agree = |s: &mut Solve, id: &str, then: [Option<&str>; 2]| {
+        let then = then.map(|data| data.map(str::to_owned));
+        assert_eq!(arrangements(s, s.layer.position().layout), then, "{id}: the session");
+        assert_eq!(logged_arrangements(s), then, "{id}: the log");
+        let (k, disk) = (common::kernel(), Fs::default());
+        Backup::new(&k, None, &disk).meter(&s.layer.store().history_reader(), &s.path).room().unwrap();
+        *s = s.cycle(&tmp, id, false);
+        assert_eq!(arrangements(s, s.layer.position().layout), then, "{id}: opened again");
+    };
+    s.commit(word(&[1]));
+    s.arrange("YWJj");
+    s.arrange("ZGVm");
+    s.arrange(&format!("{BY_HAND}Z2hp"));
+    agree(&mut s, "arranged", [Some("ZGVm"), None]);
+    s.step("layout.undo");
+    agree(&mut s, "undone", [Some("YWJj"), Some("ZGVm")]);
+    s.arrange(&format!("{BY_HAND}amts"));
+    agree(&mut s, "arranged-again", [Some("YWJj"), Some("ZGVm")]);
+    s.step("layout.redo");
+    s.step("session.undo");
+    agree(&mut s, "redone", [Some("ZGVm"), None]);
+    s.step("layout.undo");
+    s.step("layout.undo");
+    agree(&mut s, "back", [None, Some("YWJj")]);
+    assert_eq!((s.layer.position().moves.undo, s.layer.position().moves.redo), (0, 1));
+}
+
+/// The same for a solve of an earlier build, whose actions do not say where they stand: it keeps the kept run and the undo
+/// that its solver had, with the panes moved by hand between them.
+#[test]
+fn an_older_arrangement_by_hand_is_no_step_anywhere() {
+    let tmp = Temp::new();
+    let mut s = Solve::older(&tmp, "an-arrangement-by-hand");
+    for (id, row, layout, moves) in [
+        ("opened", None, (0, 1), (1, 1)),
+        ("arranged", Some("layout.redo"), (1, 0), (1, 1)),
+        ("moved", Some("session.redo"), (1, 0), (2, 0)),
+        ("back", Some("layout.undo"), (0, 1), (2, 0)),
+    ] {
+        row.into_iter().for_each(|row| s.step(row));
+        for opened in [false, true] {
+            let at = s.layer.position();
+            assert_eq!((at.layout.undo, at.layout.redo), layout, "{id} {opened}");
+            assert_eq!((at.moves.undo, at.moves.redo), moves, "{id} {opened}");
+            assert_eq!(logged_arrangements(&s), arrangements(&s, at.layout), "{id} {opened}: the log");
+            if !opened {
+                s = s.cycle(&tmp, id, false);
+            }
+        }
+    }
+}
+
+/// Never: a lock or a block of the solver makes a solve that no backup takes, or stands otherwise in its copy: each row that
+/// writes one, its steps back and forward at the desk, a set that the solver saves, and the turns that join a block, with
+/// Jumble on as well (K2 P5-H). `cycle` compares the records, the histories and the moments.
+#[test]
+fn the_locks_and_the_blocks_are_the_same_in_a_backup() {
+    let k = common::kernel();
+    let (from, to) = k.letter_pairs(3).unwrap();
+    let at = |slot: i32| k.slot_positions()[slot as usize];
+    let mut moved: Vec<i64> =
+        from.iter().zip(to).filter(|(from, to)| at(**from) != at(**to)).map(|(from, _)| at(*from).into()).collect();
+    moved.sort_unstable();
+    moved.dedup();
+    let still = (0..).find(|&place| !from.iter().any(|&slot| i64::from(at(slot)) == place)).unwrap();
+    let list = |numbers: &[i64]| Value::Array(numbers.iter().copied().map(Value::Int).collect());
+
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.layer.pin_menu(ctx(), menu()).unwrap();
+    let layer = |version: i64| ("layer", object([("record", text("lock/1")), ("version", Value::Int(version))]));
+    let yes = || ("confirm", Value::Bool(true));
+    s.act("set.save", object([("kind", text("position")), ("members", list(&[still])), ("name", text("ring"))]));
+    let groups = ("groups", Value::Array(vec![text("set/ring")]));
+    let holds = object([groups, ("orbits", list(&[])), ("pieces", list(&[])), ("places", list(&[still]))]);
+    s.act("protection.layer.save", object([("holds", holds), ("name", text("Cross")), ("on", Value::Bool(true))]));
+    for place in [still, still + 1] {
+        s.act("protection.position.protect", object([("mode", text("exact")), ("position", Value::Int(place))]));
+    }
+    s.act("protection.position.release", object([yes(), ("mode", text("both")), ("position", Value::Int(still + 1))]));
+    s.commit(word(&[3]));
+    let mut s = s.cycle(&tmp, "locked", true);
+    s.act("block.add_home", object([("mode", text("exact")), ("positions", list(&[moved[0], moved[1], still]))]));
+    let now = s.layer.revision().to_json();
+    let turned = [("mode", text("exact")), ("positions", list(&moved[..3])), ("revision", now)];
+    s.act("block.add_current", object(turned));
+    s.act("block.remove", object([("requirement", object([("block", text("home")), ("position", Value::Int(moved[1]))]))]));
+    s.step("desk.undo");
+    s.step("desk.redo");
+    s.commit(word(&[-3]));
+    s.commit(word(&[3]));
+    let joined = |s: &Solve| s.layer.completion().moments.iter().filter_map(|m| m.kind.block()).collect::<Vec<_>>();
+    assert_eq!(joined(&s), ["home", "current"]);
+    let mut s = s.cycle(&tmp, "joined", true);
+    assert_eq!(joined(&s), ["home", "current"]);
+
+    s.act("protection.layer.switch", object([yes(), layer(1), ("on", Value::Bool(false))]));
+    s.act("protection.layer.remove", object([yes(), layer(2)]));
+    s.act(JUMBLE_ON_ROW, object([("revision", s.layer.revision().to_json())]));
+    s.act("block.remove", object([("requirement", object([("position", Value::Int(moved[2]))]))]));
+    // Item 1 is a half turn, so twice leaves everything.
+    for _ in 0..2 {
+        let pin = MenuPin { set: menu().identity.clone(), order: menu().order.clone() };
+        let request = menu_request(&pin.set, &pin.order, 1);
+        let half = Binding { request, cap: 1, operation: Operation::MenuDirect, menu: Some(pin) };
+        let Value::Object(mut letter) = half.to_json() else { panic!("an object") };
+        let cap = ("cap", letter.remove("cap").unwrap());
+        let args = [cap, ("letter", Value::Object(letter)), ("revision", s.layer.revision().to_json())];
+        s.act(JUMBLE_TWIST_ROW, object(args));
+    }
+    assert_eq!(joined(&s), ["home", "current", "current"], "a block with other members");
+    let s = s.cycle(&tmp, "poses", true);
+    assert_eq!(joined(&s), ["home", "current", "current"]);
+}
+
+/// Never: a completion that wrote no record, which no undo reaches, is a step in the backup or in the log.
+#[test]
+fn a_completion_without_a_record_is_no_step_anywhere() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1]));
+    s.layout("theme");
+    let Status::Running(job) = s.act("theme.select", object([("family", text("dawn"))])) else { panic!() };
+    assert_eq!(s.layer.take_program_job().unwrap().job, job);
+    let output = JobOutput { value: Value::Null, views: vec![], records: [].into() };
+    let receipt = s.layer.finish_program_job_with(job, Ok(output)).unwrap();
+    assert!(matches!(receipt.status, Status::Completed(_)));
+    assert_eq!(s.layer.position().layout.undo, 1);
+    assert_eq!(logged_arrangements(&s), [Some("dawn".to_owned()), None]);
+    let mut s = s.cycle(&tmp, "completed", false);
+    s.step("layout.undo");
+    let s = s.cycle(&tmp, "undone", false);
+    assert_eq!((s.layer.position().layout.undo, s.layer.position().layout.redo), (0, 1));
+    assert_eq!(logged_arrangements(&s), [None, Some("dawn".to_owned())]);
 }
 
 /// Never: a backup forgets that a way is the table's, in the draft or in the notes.
