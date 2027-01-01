@@ -16,13 +16,14 @@
 //! - An admitted change is one workspace transaction with `confirm: true` that writes the one record
 //!   [`OVERLAY_RECORD`]: the whole value of each part of the overlay that changes, before and after, the content
 //!   digests of the overlay it leads from and to, and the run that asked for it. Its result is the payload's digest,
-//!   which a replay computes again. Names under `overlay/` are this record's: no other row or job writes one. A session
-//!   from before this rule may hold one that another row wrote, or an entry that served one of the nine; it is plain
-//!   data there, and never a step.
+//!   which a replay computes again. A change of the arrangement alone, a choice of a layout or another form of one, stands
+//!   in no history and writes [`LAYOUT_RECORD`] in the same form. Names under `overlay/` are the customisations': no other
+//!   row or job writes one. A session from before this rule may hold one that another row wrote, or an entry that served
+//!   one of the nine; it is plain data there, and never a step.
 //! - One answer decides whether a step may be made, for a new change, an undo and a redo alike: none is while the
 //!   customisations are not in use. Otherwise a layout choice alone can be stepped independently. A settings step
 //!   requires one of its two settings, and a protected settings entry keeps its way back even across intervening
-//!   layout choices.
+//!   layout choices. The settings are the step's also where the solve arranged the window since ([`arranged`]).
 //! - A piece filter is no part of the overlay. A run may ask for one ([`FilterAsk`]) and for nothing beside it: the
 //!   window then does what a press on the preset's or the saved filter's own button does, which stages and counts a
 //!   draft, and the solver applies it. A key may be bound to such a press ([`Operation::BindFilter`]).
@@ -30,8 +31,8 @@
 //!   and reports the current file ([`CommandLayer::set_overlay`](crate::CommandLayer::set_overlay)). Replay rebuilds
 //!   the latest settings and selection independently and never asks the host to publish.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
 use c600_kernel::json::{self, Value};
 use c600_kernel::ORBITS;
@@ -69,6 +70,10 @@ pub const CUSTOMISATION_ROWS: [&str; 9] = [
 pub const OVERLAY_PREFIX: &str = "overlay/";
 /// The record that holds the last customisation.
 pub const OVERLAY_RECORD: &str = "overlay/change";
+/// The record that holds the last change of the arrangement alone, since such a change stands in no history (ADR-D01.14;
+/// owner, 31 December 2026). It has a name of its own, so that the change writes over no step of the settings and ends
+/// none. An older journal's is a step of the layout history and wrote [`OVERLAY_RECORD`].
+pub const LAYOUT_RECORD: &str = "overlay/layout";
 /// The provenance block of the record: the solver's own confirmation wrote it.
 pub const OVERLAY_PROVENANCE: &str = "overlay.change";
 /// The format of the record's payload.
@@ -371,7 +376,7 @@ fn nat(value: Option<&Value>) -> Option<u64> {
 ///
 /// - `LayoutRef` and `CheckedBindingsRef`: a [`Reference`].
 /// - `KeymapRevisionRef`: `{"digest": 64 hexadecimal digits, "revision": Nat}`, the digest of the overlay's key part and
-///   the version of [`OVERLAY_RECORD`].
+///   how often the customisations' two records were written.
 /// - `DensityPresetId`: one of [`DENSITIES`]. `ThemeFamilyId`: lower-case letters, digits, `-` and `_`.
 /// - `ThemeSeedKnobs`: an object with one knob or more, each a whole number of millionths.
 /// - `BindingEdits`: a list of one to [`OPERATIONS`] edits, each `{"chord", "context", "target"}`, for a key that
@@ -414,7 +419,7 @@ pub(crate) fn form(ty: &str, value: &Value) -> Option<bool> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reference {
     pub id: u64,
-    /// The version of [`OVERLAY_RECORD`] that the change was staged at.
+    /// How often the customisations' two records had been written when the change was staged.
     pub revision: u64,
     /// The digest of the operations, the change, the session and the epoch.
     pub digest: String,
@@ -522,6 +527,11 @@ impl Change {
     /// A choice with no settings to write or restore.
     pub fn layout_only(&self) -> bool {
         self.base == self.next && self.after.len() == 1 && self.after.contains_key(LAYOUT)
+    }
+
+    /// Whether it sets the keys or the look, and not the arrangement alone.
+    pub fn sets(&self) -> bool {
+        self.after.keys().any(|part| part != LAYOUT && part != LAYOUTS)
     }
 
     /// The record's payload.
@@ -654,10 +664,28 @@ impl OverlayStep {
     }
 }
 
+/// The content digests that `settings`, an overlay's parts as its file has them, have with each of the stored
+/// arrangements `known` to a solve in the place of their own, when their own is one of these. No history holds an
+/// arrangement (ADR-D01.14), so one that the solve made since a step does not make the settings other ones: the step
+/// finds them under the arrangement that it knew. One that came from elsewhere is a change that the solve does not know.
+pub fn arranged<'a>(settings: &Value, known: &'a [Value]) -> Vec<(String, &'a Value)> {
+    let Some(parts) = settings.as_object().filter(|parts| known.iter().any(|one| parts.get(LAYOUTS) == Some(one)))
+    else {
+        return Vec::new();
+    };
+    let mut parts = parts.clone();
+    let mut under = |one: &'a Value| {
+        parts.insert(LAYOUTS.to_owned(), one.clone());
+        (digest(&Value::Object(parts.clone())), one)
+    };
+    known.iter().map(&mut under).collect()
+}
+
 /// The one record of a confirmed change.
 pub(crate) fn record(change: &Change) -> RecordWrite {
     let value = RecordValue { payload: change.to_payload(), provenance: OVERLAY_PROVENANCE.to_owned() };
-    RecordWrite { name: OVERLAY_RECORD.to_owned(), value: Some(value) }
+    let name = if change.sets() { OVERLAY_RECORD } else { LAYOUT_RECORD };
+    RecordWrite { name: name.to_owned(), value: Some(value) }
 }
 
 /// The change that `transaction` is: a completion of one of the nine rows that writes under [`OVERLAY_PREFIX`] with this
@@ -677,17 +705,44 @@ pub(crate) fn change_in(transaction: &Transaction) -> Result<Option<Change>, ()>
         return Ok(None);
     }
     let [RecordWrite { name, value: Some(value) }] = transaction.records.as_slice() else { return Err(()) };
-    let sound =
-        transaction.confirm && name == OVERLAY_RECORD && transaction.result.as_ref() == Some(&digest(&value.payload));
-    Change::from_payload(&value.payload).filter(|_| sound).map(Some).ok_or(())
+    let change = Change::from_payload(&value.payload).ok_or(())?;
+    // An arrangement that stands in the layout history is an older journal's. The first build without that history gave a
+    // new form of a layout the name of the settings' changes.
+    let nowhere = !change.sets() && transaction.history.is_some();
+    let own = if nowhere { name == LAYOUT_RECORD || !change.layout_only() } else { name == OVERLAY_RECORD };
+    let sound = transaction.confirm && own && transaction.result.as_ref() == Some(&digest(&value.payload));
+    sound.then_some(Some(change)).ok_or(())
 }
 
 /// Where a change is staged and invoked: what a [`Reference`] is bound to.
 pub(crate) struct Place<'a> {
     pub session: &'a str,
     pub epoch: u64,
-    /// The version of [`OVERLAY_RECORD`].
+    /// How often the customisations' two records were written.
     pub revision: u64,
+}
+
+/// What is in force, as the host saw it last.
+#[derive(Debug)]
+pub(crate) struct InForce {
+    /// The content digest of the settings.
+    digest: String,
+    /// Whether the entry of the history that led to them needs protection.
+    guard: bool,
+    /// The settings themselves, where the host gave them, and the digests that they have under the solve's arrangements
+    /// ([`arranged`]), made once when a step asks for them.
+    settings: Option<Value>,
+    under: OnceLock<BTreeSet<String>>,
+}
+
+impl InForce {
+    pub fn new(digest: String, guard: bool, settings: Option<Value>) -> InForce {
+        InForce { digest, guard, settings, under: OnceLock::new() }
+    }
+
+    pub fn same(&self, other: &InForce) -> bool {
+        (&self.digest, self.guard, &self.settings) == (&other.digest, other.guard, &other.settings)
+    }
 }
 
 #[derive(Default)]
@@ -697,7 +752,7 @@ pub(crate) struct Desk {
     issued: u64,
     /// The last observation, including whether the history entry needs protection.
     /// No observation is conservative, including on replay and in safe mode.
-    pub overlay: Option<(String, bool)>,
+    pub overlay: Option<InForce>,
     staged: Option<Staged>,
     /// The change that the solver's press approved; the next invocation of one of the nine rows takes it.
     pub approved: Option<Reference>,
@@ -753,7 +808,7 @@ impl Desk {
             let detail = "the last change of your customisations is still being put in force; try again";
             return Err(Error::new(code::COMMIT_IN_FLIGHT, detail));
         }
-        if self.overlay.as_ref().is_some_and(|(_, guard)| *guard)
+        if self.overlay.as_ref().is_some_and(|now| now.guard)
             && action.is_some()
             && self.settings.as_ref().map(|s| s.action) != action
         {
@@ -768,7 +823,7 @@ impl Desk {
         if let Some(step) = &self.live {
             return Some(step.action);
         }
-        if matches!(self.overlay, Some((_, false))) {
+        if self.overlay.as_ref().is_some_and(|now| !now.guard) {
             return None;
         }
         self.settings.as_ref().map(|s| s.action)
@@ -788,11 +843,31 @@ impl Desk {
         self.ready(action.filter(|_| settings))?;
         match &self.overlay {
             None => Err(Error::new(code::ROW_NOT_BUILT, "the customisations are not in use, so nothing changes them")),
-            Some((now, _)) if settings && *now != change.base && (action.is_none() || *now != change.next) => {
+            Some(now) if settings && now.digest != change.base && (action.is_none() || !self.knew(now, change)) => {
                 Err(stale())
             }
             Some(_) => Ok(()),
         }
+    }
+
+    /// Whether the settings in force are those at one end of `change`, whatever the solve arranged since.
+    fn knew(&self, now: &InForce, change: &Change) -> bool {
+        let under = || {
+            let settings = now.settings.as_ref();
+            let digests = |settings| arranged(settings, &self.arrangements()).into_iter().map(|(one, _)| one).collect();
+            settings.map(digests).unwrap_or_default()
+        };
+        now.digest == change.next
+            || [&change.base, &change.next].iter().any(|end| now.under.get_or_init(under).contains(*end))
+    }
+
+    /// The stored arrangements that the changes of the journal led from and to, each once.
+    pub fn arrangements(&self) -> Vec<Value> {
+        let mut known: Vec<&Value> = Vec::new();
+        for one in self.changes.values().flat_map(|change| [&change.before, &change.after]) {
+            known.extend(one.get(LAYOUTS).filter(|one| !known.contains(one)));
+        }
+        known.into_iter().cloned().collect()
     }
 
     pub fn drop_staged(&mut self) {

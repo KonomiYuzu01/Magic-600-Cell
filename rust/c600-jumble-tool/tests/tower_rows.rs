@@ -309,6 +309,55 @@ fn ir_04_both_head_constructors_use_strict_protection() {
     check(&mut Rows::tower_at_head(engine(), &mut session.layer));
 }
 
+/// A closed layer binds `derive` too (ADR-D01.65), and the piece that a locked place holds is the one that stands on it in
+/// the state that the word starts from, which need not be the head's: at the imported solved state it is another piece
+/// than at the head.
+#[test]
+fn a_locked_place_holds_what_stands_there_where_the_word_starts() {
+    let mut session = Session::entered(&Fixture::load("I_a"));
+    let (model, tables) = (&engine().model, levels::tables(engine()).unwrap());
+    let lattice = |cap: usize| {
+        let items = i_a().for_cap(engine(), cap).unwrap();
+        items.iter().skip(1).find(|item| item.kidx.is_some()).unwrap().clone()
+    };
+    assert!(common::committed(&session.press(&lattice(0))));
+    // `piece` stands on `place` at the head. `over` turns the place and not the home of the piece, `off` the other way.
+    let head = session.layer.jumbled().unwrap().state().clone();
+    let away = (0..NP).filter(|&piece| model.orbit_id[piece] >= 0 && model.in_sig(piece, 0));
+    let caps = |inside: usize, outside: usize| {
+        (0..c600_jumble::model::POLES).find(|&cap| model.in_sig(inside, cap) && !model.in_sig(outside, cap))
+    };
+    let (piece, place, over, off) = away
+        .filter_map(|piece| {
+            let place = tables.image(engine(), piece, head.pose_of(piece).kidx()?) as usize;
+            Some((piece, place, caps(place, piece)?, caps(piece, place)?))
+        })
+        .find(|(piece, place, ..)| piece != place)
+        .expect("the turn carries a piece elsewhere");
+    let numbers = |list: &[usize]| Json::Array(list.iter().map(|&n| Json::Int(n as i64)).collect());
+    let holds = c600_kernel::json::object([
+        ("places", numbers(&[place])),
+        ("pieces", numbers(&[])),
+        ("groups", numbers(&[])),
+        ("orbits", numbers(&[])),
+    ]);
+    let args = [("name", Json::String("Ring".into())), ("holds", holds), ("on", Json::Bool(true))];
+    assert!(common::completed(&session.invoke("protection.layer.save", c600_kernel::json::object(args))));
+
+    let ends = |rows: &mut Rows<'_>, state: &Value, cap: usize| {
+        let word = Value::menu_word(alphabet().shared_identity(), &letters(&[lattice(cap)])).unwrap();
+        let value = tower_value(rows, KernelOp::Derive, &[state.clone(), word], Ty::Derivation(J));
+        let Value::Sum(value) = value else { panic!("a derivation sum") };
+        value.ctor().to_owned()
+    };
+    let mut rows = Rows::tower_at_head(engine(), &mut session.layer);
+    let imported = import_solved(&mut rows);
+    assert_eq!(ends(&mut rows, &imported, over), "refused", "the solved piece stands on the place {place}");
+    assert_eq!(ends(&mut rows, &imported, off), "derived", "the head's piece {piece} stands at home there");
+    let at_head = tower_value(&mut rows, KernelOp::Snapshot(J), &[], Ty::State(J));
+    assert_eq!(ends(&mut rows, &at_head, over), "refused", "the head's piece {piece} stands on the place {place}");
+}
+
 /// Astra IR-06 (draft): repinning keeps each import's menu, including when an older import is evicted.
 #[test]
 fn ir_06_imports_keep_their_menu_across_repins_and_eviction() {

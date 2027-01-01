@@ -679,6 +679,50 @@ fn undo_and_redo_restore_the_entry_s_own_sides() {
     assert_eq!(kinds, [Commit, Crossing, Undo, Redo, Undo, Redo, Undo, Undo, Commit, Crossing]);
 }
 
+/// Never: with Jumble on the desk loses its undo, or a step of it turns the puzzle or takes the crossing back
+/// (ADR-D01.14). An edit from before the crossing goes back while Jumble is on, one made there while it is off, and a
+/// solve opened again in between goes on from the same places.
+#[test]
+fn the_desk_goes_back_and_forward_across_the_crossing() {
+    let mut f = fixture(&[]);
+    f.layer.set_provenance(Box::new(Reader));
+    let write = |f: &mut Fixture, n: i64| {
+        let payload = Value::Array(vec![Value::Int(n)]);
+        let args = json::object([("payload", payload), ("provenance", text("block")), ("record", text("w"))]);
+        assert!(completed(&f.shell.invoke(&mut f.layer, RECORD_ROW, args).unwrap()));
+    };
+    let desk = |f: &mut Fixture, keys: &str| {
+        let puzzle =
+            |f: &Fixture| (f.layer.revision().digest.clone(), f.layer.revision().mode, f.layer.revision().state);
+        let before = puzzle(f);
+        let receipt = f.shell.press(&mut f.layer, keys, false).unwrap().expect("a bound key");
+        assert!(committed(&receipt), "{keys}: {:?}", receipt.status);
+        assert_eq!(puzzle(f), before, "{keys}");
+        let held = f.layer.record("w").map(|value| value.payload.canonical());
+        let hints = |f: &Fixture| {
+            [Direction::Undo, Direction::Redo].map(|way| (f.layer.desk_hint(way), f.layer.undo_hint(way)))
+        };
+        let again = reopen_with(&f.layer, Some(pinned()));
+        assert_eq!((again.layer.recovery(), hints(&again)), (None, hints(f)), "{keys}");
+        held
+    };
+    let is = |record: &str| Some(record.to_owned());
+    write(&mut f, 1);
+    assert!(committed(&f.enter()));
+    write(&mut f, 2);
+    assert_eq!(desk(&mut f, "Ctrl+Alt+KeyZ"), is("[1]"));
+    assert_eq!(desk(&mut f, "Ctrl+Alt+KeyZ"), None);
+    assert_eq!(desk(&mut f, "Ctrl+Alt+KeyY"), is("[1]"));
+    // The crossing is the newest of the moves, and goes back past the edits.
+    assert!(committed(&f.step(Direction::Undo)));
+    assert_eq!(f.layer.revision().mode, MODE);
+    assert_eq!(desk(&mut f, "Ctrl+Alt+KeyY"), is("[2]"));
+    assert_eq!(desk(&mut f, "Ctrl+Alt+KeyZ"), is("[1]"));
+    assert!(committed(&f.step(Direction::Redo)), "an edit throws no undone move away");
+    assert_eq!(f.layer.revision().mode, JUMBLE_ON_MODE);
+    assert_eq!(desk(&mut f, "Ctrl+Alt+KeyY"), is("[2]"));
+}
+
 /// CT-LI-05 (part: a reopen replays a crossing whole, or stays in read-only recovery before it, never half-crossed;
 /// not run: a restore's durable void under recovery, which waits for the restore row).
 /// KN5.23, ONE.58 and JI.27's recovery row (draft): a reopen with the session's twist menu pinned before the replay
@@ -700,7 +744,6 @@ fn a_reopen_replays_the_entry_under_its_menu() {
     assert_eq!(restored(&g.layer), restored(&f.layer));
     assert_eq!(g.layer.jumbled().expect("Jumble is on").digest(&ctx()), f.layer.revision().digest);
     assert_eq!(g.layer.store().log, log);
-    assert!(committed(&g.step(Direction::Undo)));
     assert!(committed(&g.step(Direction::Undo)));
     assert_eq!((g.layer.revision().mode, g.layer.revision().digest.as_str()), (MODE, off.digest.as_str()));
     assert!(committed(&g.step(Direction::Redo)));

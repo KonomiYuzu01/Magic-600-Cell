@@ -20,11 +20,13 @@ internal static partial class Program
     // host or takes it with an argument of its own, only a sample answers it, or its name is an icon's. When a package answers one
     // of them for the solver, its sentence goes and it leaves this table. structure.compare is also the name of a read of the
     // language, which the editor's reference lists: a script reads it, and the window still answers no row of that name.
+    // The models of the ADR round name the rows of closed layers, sockets, sets and the Next target before a control stands for them.
     private static readonly string[] K2InsteadNamed =
     {
         "block.add_current", "block.remove", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit",
-        "keymap.defaults", "macro.metadata.set", "macro.replace", "object.inspect.clear", "operation.execute", "operation.phase.append_twist", "palette.pin", "protection.position.protect",
-        "protection.position.release", "radial.edit", "session.branch.select", "session.scramble", "structure.compare", "structure.filter.compose", "target.frame.set", "target.next.activate",
+        "keymap.defaults", "macro.metadata.set", "macro.replace", "macro.socket.set", "object.inspect.clear", "operation.execute", "operation.phase.append_twist", "palette.pin", "protection.layer.remove", "protection.layer.save", "protection.layer.switch", "protection.position.protect",
+        "protection.position.release", "radial.edit", "research.claim.edit", "research.claim.make", "session.branch.select", "session.scramble", "set.save", "structure.compare", "structure.filter.compose", "target.frame.set", "target.next.activate",
+        "target.next.clear", "target.next.set",
         "twist.apply", "view.names", "view.residuals", "work.surface.close", "work.surface.show",
     };
 
@@ -89,7 +91,7 @@ internal static partial class Program
         Equal(string.Join(" ", Instead.Rows.Where(SampleRows.Has).Concat(Instead.OfSamples).Order(StringComparer.Ordinal)), string.Join(" ", K2StartSampleRows.Concat(ResearchRows.Cr17).Order(StringComparer.Ordinal)), "the rows of a sample");
         // Every panel and pane that stands empty at first has a sentence, but for those that a part of the window fills.
         string[] filled = { "library", "slot.1", "problems", "console", "tasks", "editor", "preview", "orbits", "record" };
-        string[] places = Regex.Matches(chrome.Split("Panels =\n")[1].Split("public const string NotHere")[0], "\\((?:DockSide\\.\\w+, )?\"([a-z.0-9]+)\", \"").Select(place => place.Groups[1].Value).ToArray();
+        string[] places = Regex.Matches(Repo(K2P4Shell + "ShellParts.cs").Split("Panels =\n")[1].Split("// End of today")[0], "\\((?:DockSide\\.\\w+, )?\"([a-z.0-9]+)\", \"").Select(place => place.Groups[1].Value).ToArray();
         Sequence(places.Except(filled).Order(StringComparer.Ordinal), Instead.Places.Order(StringComparer.Ordinal), "the empty places");
     }
 }

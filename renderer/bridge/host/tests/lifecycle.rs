@@ -5,6 +5,7 @@
 mod answers;
 #[path = "../../tests/common/mod.rs"]
 mod common;
+mod lessons;
 mod openings;
 #[path = "../../../../rust/c600-session/tests/walk/mod.rs"]
 mod walk;
@@ -280,11 +281,28 @@ fn new_args(p: &Path) -> Value {
 fn step(status: &Value, how: &str) -> Value {
     json::object([("hint", at(status, &format!("mechanical/{how}")).clone()), ("confirm", Value::Bool(true))])
 }
+/// The arguments of the next step `how` of the desk.
+fn desk(status: &Value, how: &str) -> Value {
+    json::object([("hint", at(status, &format!("desk/{how}")).clone()), ("confirm", Value::Bool(true))])
+}
+/// The working orbit that `orbit.switch` names, and that a reading says.
+fn orbit(orbit: i64) -> Value {
+    json::object([("orbit", Value::Int(orbit))])
+}
+fn working(run: &Run) -> Value {
+    let asked = br#"{"read":"solve.roles"}"#;
+    run.ok(unsafe { readings::m6h_solve_read(run.0, asked.as_ptr(), asked.len()) });
+    at(&run.answer(), "value/orbit").clone()
+}
+fn locks(orbits: &[i64]) -> Value {
+    json::object([("orbits", Value::Array(orbits.iter().copied().map(Value::Int).collect()))])
+}
 fn same_state(a: &Value, b: &Value) {
     for field in [
         "session",
         "mechanical",
         "workspace",
+        "desk",
         "protection",
         "inventory",
         "revision/head",
@@ -383,14 +401,18 @@ fn durable_solve_reset_new_undo_and_conflicting_text() {
     assert!(fs::read_dir(&folder).unwrap().any(|p| p.unwrap().file_name().to_string_lossy().starts_with("recovery-")));
     run.invoke("session.undo", step(&after, "undo"));
     assert_eq!(at(&moved, "revision/digest"), at(&run.status(), "revision/digest"));
-    run.invoke("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(1)]))]));
-    run.invoke("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(1), Value::Int(2)]))]));
-    run.invoke("session.undo", step(&run.status(), "undo"));
+    run.invoke("protection.orbit.set", locks(&[1]));
+    run.invoke("orbit.switch", orbit(33));
+    run.invoke("orbit.switch", orbit(30));
+    run.invoke("desk.undo", desk(&run.status(), "undo"));
     let data = json::parse(br#"{"active":"a","tabs":[{"id":"a","text":"mine","file":"f","dirty":true,"saved":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"id":"b","text":"untitled","file":null,"saved":null,"dirty":true}],"preferences":"dark","start_actions":[1,2]}"#).unwrap();
     let snapshot = json::object([("revision", at(&run.status(), "revision").clone()), ("inventory", data)]).canonical();
     run.ok(unsafe { m6h_session_inventory(run.0, snapshot.as_ptr(), snapshot.len()) });
     let before = run.status();
-    assert_ne!(at(&before, "mechanical/redo"), &Value::Null);
+    // The undone reset and the undone change of the orbit each keep their redo.
+    for side in ["mechanical", "desk"] {
+        assert_ne!(at(&before, &format!("{side}/redo")), &Value::Null, "{side}");
+    }
     run.close();
     drop(run);
     let run = Run::new();
@@ -1174,6 +1196,50 @@ fn origin_epoch_and_failed_opening_undo_leave_the_new_session_retryable() {
     same(&earlier, &run.status());
     run.close();
     assert_eq!(at(&run.resume(&b), "mechanical/cursor"), &Value::Int(0));
+    run.close();
+}
+
+/// An orbit that the solver works on in a new solve is a step of the desk and a lock is one of no history (ADR-D01.14), so
+/// the undo of the moves takes the opening back. Never: the earlier solve gets the step or the lock, or the new solve
+/// loses one of them or the step's undo.
+#[test]
+fn the_undo_of_an_opening_leaves_the_new_solve_its_desk() {
+    let tmp = Temp::new("opening-desk");
+    let run = Run::new();
+    run.create(&tmp.0.join("a"));
+    run.key();
+    run.invoke("protection.orbit.set", locks(&[1]));
+    let earlier = run.status();
+    let folder = tmp.0.join("b");
+    run.create(&folder);
+    run.invoke("orbit.switch", orbit(33));
+    run.invoke("protection.orbit.set", locks(&[2]));
+    run.invoke("orbit.switch", orbit(30));
+    run.invoke("desk.undo", desk(&run.status(), "undo"));
+    let edited = run.status();
+    assert_eq!(working(&run), Value::Int(33));
+    assert_eq!((at(&edited, "desk/cursor"), at(&edited, "desk/length")), (&Value::Int(1), &Value::Int(2)));
+    let journal = fs::read(folder.join("journal")).unwrap();
+    run.invoke("session.undo", step(&edited, "undo"));
+    same(&earlier, &run.status());
+    let left = fs::read(folder.join("journal")).unwrap();
+    assert!(left.starts_with(&journal), "the undo of its opening comes after all that the new solve has");
+    run.close();
+    let resumed = run.resume(&folder);
+    for field in ["desk/cursor", "desk/length", "desk/undo/target", "desk/redo/target", "protection", "revision/digest"]
+    {
+        assert_eq!(at(&resumed, field), at(&edited, field), "{field}");
+    }
+    // A name counts in the solve that it was given in, so this one waits until the opening stands again.
+    assert_eq!(working(&run), Value::Null);
+    run.invoke("session.redo", step(&resumed, "redo"));
+    assert_eq!(working(&run), Value::Int(33));
+    run.invoke("desk.redo", desk(&run.status(), "redo"));
+    assert_eq!(working(&run), Value::Int(30));
+    for left in [Value::Int(33), Value::Null] {
+        run.invoke("desk.undo", desk(&run.status(), "undo"));
+        assert_eq!((working(&run), at(&run.status(), "protection").canonical().as_str()), (left, "[2]"));
+    }
     run.close();
 }
 
@@ -2143,10 +2209,11 @@ fn an_undo_goes_back_over_a_start_with_a_slot_map() {
     run.invoke("grip.rebind", rebind(3, &Value::Null));
     let before = run.status();
     let puzzle = |jumble: bool, folder: &Path| if jumble { run.jumble(folder) } else { run.create(folder) };
-    for (jumble, steps) in [(false, 2), (true, 3)] {
+    for (jumble, steps) in [(false, 1), (true, 2)] {
         let folder = |name: &str| tmp.0.join(format!("{name}-{steps}"));
         let start = puzzle(jumble, &folder("row"));
-        assert_eq!(at(&start, "mechanical/cursor"), &Value::Int(steps), "the start is one action longer");
+        // The slot map stands in the history of the desk.
+        assert_eq!(at(&start, "mechanical/cursor"), &Value::Int(steps));
         run.invoke("session.undo", step(&start, "undo"));
         same(&before, &run.status());
 
@@ -2778,8 +2845,17 @@ fn a_caller_gets_what_it_got_before() {
         let same = before.get(field) == Some(&value);
         // K2 P3: every answer names its opening and the unsaved documents that came back, and a receipt its document.
         // SM-04: a receipt tells the moments of a finished puzzle that its command earned. K2 gap 13: every report says
-        // whether the open solve is a practice copy.
+        // whether the open solve is a practice copy. ADR-D01.14: the desk has a history of its own, here without a step.
         let told = [
+            ("/desk/cursor", "0"),
+            ("/desk/length", "0"),
+            ("/desk/redo", "null"),
+            ("/desk/undo", "null"),
+            ("/desk/before", "null"),
+            ("/desk/before/cursor", "0"),
+            ("/desk/before/length", "0"),
+            ("/desk/after/cursor", "0"),
+            ("/desk/after/length", "0"),
             ("/drafts/back", "[]"),
             ("/drafts/kept", "[]"),
             ("/drafts/unread", "null"),

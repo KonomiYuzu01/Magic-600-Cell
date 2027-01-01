@@ -10,6 +10,8 @@
 //! 7. What the solver named (the working orbit, the Target with its wanted piece, the buffers) or a phase of the draft is
 //!    missing in the copy or is another one, a Target that the puzzle has turned away from is a fresh one there, or an undo
 //!    in the copy takes one of them. Whose the words of the draft are: the layer's `tests/setups.rs`.
+//! 8. A turn that a closed layer of the solve refuses passes in the copy, a layer holds something else there, or what is
+//!    opened in the copy is open in the solve.
 //!
 //! And practice ends where it began: nothing takes a copy back past the state that it was made with.
 
@@ -125,10 +127,15 @@ fn names_and_drafts(run: &Run, place: &str) {
     edit(run, "Prepare", &[&[9][..], &way].concat());
 }
 
-/// Why the row is refused.
+/// Why the row is refused: the call itself is, or its receipt says so.
 fn refused(run: &Run, row: &str, args: Value) -> String {
     let args = args.canonical();
     let code = unsafe { m6h_invoke(run.0, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut 0) };
+    if code == M6H_OK {
+        let status = at(&run.answer(), "status").clone();
+        assert_eq!(at(&status, "name"), &text("refused"), "{row} {args} is not refused");
+        return at(&status, "error").canonical();
+    }
     assert_eq!(code, M6H_E_SESSION, "{row} {args} is not refused");
     run.error()
 }
@@ -240,6 +247,112 @@ fn a_copy_has_the_state_the_locks_and_the_policy_of_its_solve_and_leaves_it_alon
     }
 }
 
+/// Every layer of locks with its name, its switch and the slots that it holds, or would hold if it were closed.
+fn layers(run: &Run) -> Vec<(Value, Value, Value)> {
+    let read = |asked: Value| {
+        let asked = asked.canonical();
+        run.ok(unsafe { m6h_solve_read(run.0, asked.as_ptr(), asked.len()) });
+        at(&run.answer(), "value").clone()
+    };
+    let all = read(json::object([("read", text("solve.locks"))]));
+    let held = |layer: &Value| {
+        let asked =
+            [("read", text("solve.locks")), ("layer", at(layer, "layer").clone()), ("slots", Value::Bool(true))];
+        let slots = at(&read(json::object(asked)), "slots").clone();
+        (at(layer, "name").clone(), at(layer, "on").clone(), slots)
+    };
+    let layers = at(&all, "layers").as_array().unwrap().iter();
+    layers.filter(|layer| at(layer, "orbit") == &Value::Null).map(held).collect()
+}
+
+/// Never 8: the copy holds what each layer of the solve holds, closed or open as there, whatever
+/// the layer names, and it opens and closes its own. A layer that holds a set or a block of the solve's holds the same
+/// places and pieces in the copy, also where the block was listed before the last turns.
+#[test]
+fn a_copy_has_the_layers_of_its_solve_and_opens_and_closes_its_own() {
+    let tmp = Temp::new("layers");
+    let run = Run::new();
+    let solve = tmp.0.join("solve");
+    run.create(&solve);
+    let list = |members: &[u64]| Value::Array(members.iter().map(|&n| number(n)).collect());
+    let save = |name: &str, [places, pieces, orbits]: [&[u64]; 3], groups: &[&str], on: bool| {
+        let groups = Value::Array(groups.iter().map(|group| text(group)).collect());
+        let holds = [("places", list(places)), ("pieces", list(pieces)), ("groups", groups), ("orbits", list(orbits))];
+        let args = [("name", text(name)), ("holds", json::object(holds)), ("on", Value::Bool(on))];
+        run.invoke("protection.layer.save", json::object(args));
+    };
+    // Two places that the key's turn takes pieces through: listed before it, their pieces stand elsewhere afterwards.
+    let exact = c600_kernel::Kernel::load(&repo().join("assets")).unwrap();
+    presses(&run, 1);
+    let moved: Vec<u64> = {
+        let way: Vec<i64> = written(&solve).1;
+        let effect = exact.effect(&exact.word(&way).unwrap()).unwrap();
+        let slots = effect.source().iter().zip(effect.destination()).filter(|(from, to)| from != to);
+        let places: std::collections::BTreeSet<u64> =
+            slots.map(|(from, _)| exact.slot_positions()[*from as usize] as u64).collect();
+        places.into_iter().take(40).collect()
+    };
+    run.invoke("session.undo", step(&run.status(), "undo"));
+    let block = |row: &str, places: &[u64], mode: &str| {
+        let mut args = vec![("positions", list(places)), ("mode", text(mode))];
+        if row == "block.add_current" {
+            args.push(("revision", at(&run.status(), "revision").clone()));
+        }
+        run.invoke(row, Value::Object(args.into_iter().map(|(name, value)| (name.to_owned(), value)).collect()));
+    };
+    block("block.add_current", &moved[..3], "exact");
+    block("block.add_home", &moved[3..5], "position");
+    for (name, kind, members) in [("Cross", "position", &moved[5..9]), ("Mine", "identity", &moved[9..12])] {
+        let set = [("name", text(name)), ("kind", text(kind)), ("members", list(members))];
+        run.invoke("set.save", json::object(set));
+    }
+    presses(&run, 1);
+    save("Gone", [&[7], &[], &[]], &[], false);
+    save("Ring", [&moved[12..14], &moved[14..15], &[7]], &["set/Cross", "block/current"], true);
+    save("Ring", [&[], &moved[15..16], &[]], &["set/Mine", "set/Cross", "block/home"], false);
+    save("Orbits", [&[], &[], &[3, 30]], &[], true);
+    save("Empty", [&[], &[], &[]], &[], true);
+    let gone = at(&reading(&run, "solve.locks"), "layers").as_array().unwrap()[0].get("layer").unwrap().clone();
+    run.invoke("protection.layer.remove", json::object([("layer", gone)]));
+    let (kept, before) = (layers(&run), contents(&solve));
+    assert_eq!(kept.len(), 4);
+    let turn = json::object([("cap", number(58)), ("rotation", number(2))]);
+    let refused = |what: &str| {
+        let (args, mut job) = (turn.canonical(), 0);
+        let row = "twist.apply";
+        run.ok(unsafe { m6h_invoke(run.0, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        let (answer, before) = (run.answer(), run.status());
+        assert_eq!(at(&answer, "status/name"), &text("refused"), "{what}: {}", answer.canonical());
+        let code = at(&answer, "status/error/code");
+        assert_eq!(code, &text("KN2:protection.piece_would_move"), "{what}");
+        same_state(&before, &run.status());
+    };
+    refused("the solve");
+
+    for beside in [true, false] {
+        let practice = tmp.0.join(if beside { "beside" } else { "practice" });
+        run.request(copy(&practice, beside));
+        assert_eq!(layers(&run), kept, "beside {beside}");
+        refused(if beside { "the solve beside its copy" } else { "the copy" });
+    }
+    assert!(contents(&solve) == before, "the solve's folder changed");
+    // What is opened in the copy stays closed in the solve.
+    let all = reading(&run, "solve.locks");
+    for layer in at(&all, "layers").as_array().unwrap().iter().filter(|layer| at(layer, "on") == &Value::Bool(true)) {
+        let args = [("layer", at(layer, "layer").clone()), ("on", Value::Bool(false)), ("confirm", Value::Bool(true))];
+        run.invoke("protection.layer.switch", json::object(args));
+    }
+    run.invoke("twist.apply", turn.clone());
+    run.request(back(&run.status()));
+    assert_eq!(layers(&run), kept);
+    refused("the solve after its copy");
+    run.close();
+    let alone = run.resume(&tmp.0.join("beside"));
+    assert_eq!(at(&alone, "copy"), &Value::Bool(true));
+    assert_eq!(layers(&run), kept, "the copy opens by itself with its layers");
+    run.close();
+}
+
 /// Makes both copies of the open solve in `solve`, one beside it and one that practice goes on in, checks that they have
 /// what the solver named and the draft of it, that the solve keeps its own, and that nothing in the copy takes them away.
 fn copies_have_what_was_named(run: &Run, tmp: &Temp, solve: &Path, name: &str) {
@@ -253,16 +366,21 @@ fn copies_have_what_was_named(run: &Run, tmp: &Temp, solve: &Path, name: &str) {
         assert_eq!(named(run), kept, "{what}");
         if !beside {
             assert_eq!(at(&answer, "revision/digest"), at(&before, "revision/digest"), "{what}");
-            assert_eq!((at(&answer, "mechanical/cursor"), at(&answer, "mechanical/undo")), (&number(0), &Value::Null));
+            for side in ["mechanical", "desk"] {
+                let stands = ["cursor", "undo"].map(|what| at(&answer, &format!("{side}/{what}")).clone());
+                assert_eq!(stands, [number(0), Value::Null], "{what}");
+            }
             assert_eq!(notes(&practice), [""; 0], "{what}: what made the copy is no action of the solver's");
             // Practice changes the copy, and an undo gives back what it began with and no more.
             edit(run, "Cleanup", &[]);
             run.invoke("orbit.switch", json::object([("orbit", number(6))]));
             assert_ne!(named(run), kept, "{what}");
-            run.invoke("session.undo", step(&run.status(), "undo"));
-            run.invoke("session.undo", step(&run.status(), "undo"));
+            run.invoke("desk.undo", desk(&run.status(), "undo"));
+            run.invoke("desk.undo", desk(&run.status(), "undo"));
             assert_eq!(named(run), kept, "{what}: after two undos");
-            assert_eq!(at(&run.status(), "mechanical/undo"), &Value::Null, "{what}");
+            for side in ["mechanical", "desk"] {
+                assert_eq!(at(&run.status(), &format!("{side}/undo")), &Value::Null, "{what}");
+            }
             same(&before, &run.request(back(&answer)));
             assert_eq!(named(run), kept, "{what}: back in the solve");
             bytes = contents(solve);
@@ -486,8 +604,10 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
         let the_start = |run: &Run, what: &str| {
             let now = run.status();
             assert_eq!(at(&now, "revision/digest"), at(&start, "revision/digest"), "{name}: {what}");
-            assert_eq!(at(&now, "mechanical/undo"), &Value::Null, "{name}: {what}");
-            assert_eq!(at(&now, "mechanical/cursor"), &Value::Int(0), "{name}: {what}");
+            for side in ["mechanical", "desk"] {
+                assert_eq!(at(&now, &format!("{side}/undo")), &Value::Null, "{name}: {what}");
+                assert_eq!(at(&now, &format!("{side}/cursor")), &Value::Int(0), "{name}: {what}");
+            }
             now
         };
         let ends = |run: &Run, what: &str| {
@@ -497,7 +617,7 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
             for target in 0..=made {
                 // The host's reading names no target here: a caller that names one made it up.
                 let hint = json::object([("order", number(made)), ("target", number(target))]);
-                for row in ["session.undo", "session.rollback"] {
+                for row in ["session.undo", "session.rollback", "desk.undo"] {
                     let why = refused(run, row, json::object([("hint", hint.clone()), ("confirm", Value::Bool(true))]));
                     assert!(why.contains(START), "{name}: {what}: {row} to {target}: {why}");
                 }
@@ -540,8 +660,9 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
         // A change that turns nothing leaves the head inside what the copy was made with.
         protect(&run, "strict", &[]);
         assert!(refused(&run, "session.undo.partial", inside).contains(START), "{name}");
-        run.invoke("session.undo", step(&run.status(), "undo"));
-        ends(&run, "after the undo of a change of the policy");
+        // The policy stands in no history, so there is still nothing to take back.
+        ends(&run, "after a change of the policy");
+        run.invoke("protection.policy.set", json::object([("confirm", Value::Bool(true)), ("policy", text("net"))]));
         run.key();
         let left = run.status();
         run.request(back(&start));

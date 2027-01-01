@@ -3,7 +3,7 @@
 //!
 //! | Request | `value` of the answer |
 //! |---|---|
-//! | `{"read": "solve.roles"}` | `{"orbit", "target": {...} or null, "buffers": {"a", "b"}, "certified", "locked", "policy", "revision"}` |
+//! | `{"read": "solve.roles"}` | `{"orbit", "target": {...} or null, "buffers": {"a", "b"}, "next": {...} or null, "certified", "locked", "policy", "revision"}` |
 //! | `{"read": "solve.unfinished", "orbit", "after", "limit", "at"}` | `{"positions": [{"position", "occupant", "issue"}], "left", "next"}` |
 //!
 //! - A position's number is that of the piece whose home it is. A place, an occupant or a count that is not known is null,
@@ -11,6 +11,9 @@
 //! - `target` is `{"position", "occupant", "wanted", "wanted_at", "current"}`: `wanted` is the piece that belongs there by
 //!   the solver's word, `wanted_at` is where it stands, and `current` says whether it was named at the present head. A
 //!   buffer is `{"position", "occupant"}`. Each is null until the solver names it in this solve; the program fills in none.
+//! - `next` is the piece that the solver kept for afterwards, `{"piece", "destination", "orbit", "at", "version"}`: where it
+//!   stands is `at`, and `version` is that of `solving/next`, as `target.next.clear` and `.activate` take it. No program
+//!   fills it ([`c600_command::layer::next`]).
 //! - `certified` are the two buffers and the third position of the working orbit's certified star, a fact beside the
 //!   solver's own choice. `locked` are the protected orbits, and `policy` is `net` or `strict`.
 //! - `positions` are up to `limit` (1 to [`LEFT_LIMIT`]) unfinished positions of the orbit in the order of their numbers,
@@ -43,7 +46,7 @@ pub(crate) fn roles<S: Store>(layer: &CommandLayer<S>) -> Result<Value, Error> {
     });
     let [a, b] = roles.buffers.map(|buffer| buffer.map_or(Value::Null, |buffer| json::object(place(&buffer))));
     let certified = roles.certified.map_or(Value::Null, |at| Value::Array(at.map(Value::Int).to_vec()));
-    let locked = layer.protected().orbits().iter().map(|&orbit| Value::Int(orbit as i64)).collect();
+    let locked = layer.locked_orbits().iter().map(|&orbit| Value::Int(orbit as i64)).collect();
     let policy = match layer.policy() {
         ProtectionMode::Strict => "strict",
         ProtectionMode::Net => "net",
@@ -52,6 +55,7 @@ pub(crate) fn roles<S: Store>(layer: &CommandLayer<S>) -> Result<Value, Error> {
         ("orbit", known(roles.orbit)),
         ("target", target.unwrap_or(Value::Null)),
         ("buffers", json::object([("a", a), ("b", b)])),
+        ("next", layer.next_piece()?.unwrap_or(Value::Null)),
         ("certified", certified),
         ("locked", Value::Array(locked)),
         ("policy", Value::String(policy.to_owned())),

@@ -51,15 +51,15 @@ use std::time::Duration;
 
 use c600_check::{Grant, Policy, Row};
 use c600_command::customisation::FilterAsk;
+use c600_command::layer::locks::Locks;
 use c600_command::layer::roles::{ChoiceRevision, Choices};
 use c600_command::layer::{run_is_stale, JUMBLE_ON_MODE, MODE};
 use c600_command::macros::literal_digest;
 use c600_command::receipt::Revision;
 use c600_command::values::{BaseKey, Named, Stored};
 use c600_command::{
-    code, policy_name, Alphabet, Budget, CancelReason, CommandLayer, Error as LayerError, HistoryPosition, JobOutput,
-    MemoryStore, Position, PreviewState, Profile as SessionProfile, ProgramJob, Receipt, RunWord, Secret, Shell, Status,
-    Table, JOURNAL_ROW, POLICY_ROW,
+    code, Alphabet, Budget, CancelReason, CommandLayer, Error as LayerError, HistoryPosition, JobOutput, Position,
+    PreviewState, Profile as SessionProfile, ProgramJob, Receipt, RunWord, Status, Table, JOURNAL_ROW,
 };
 use c600_digest::{hex, sha256_hex};
 use c600_ir::{Effect, Expr, FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
@@ -69,7 +69,7 @@ use c600_jumble::Context as Exact;
 use c600_jumble_tool::rows::Rows as JumbleRows;
 use c600_jumble_tool::word::Alphabet as JumbleAlphabet;
 use c600_kernel::json::{self, Value as Json};
-use c600_kernel::{IdentityBlock, Kernel, ProtectedSet, ProtectionMode, Puzzle as KernelPuzzle, Snapshot};
+use c600_kernel::{IdentityBlock, Kernel, Puzzle as KernelPuzzle, Snapshot};
 use c600_module::code::{IDENTITY_MISMATCH, MODULE_NOT_CHECKED};
 use c600_module::fork::{Script, Stands};
 use c600_module::{
@@ -1880,8 +1880,7 @@ fn launch(
             .map_err(|e| LayerError::new(IDENTITY_MISMATCH, e.to_string()))?
             .pinned()
             .map_err(|e| LayerError::new(IDENTITY_MISMATCH, e.to_string()))?;
-        let protect = turns.layer().map_err(closed)?.tower_protected_pieces();
-        Some((JumbledCopy { exact, derived, protect }, alphabet))
+        Some((JumbledCopy { exact, derived }, alphabet))
     } else {
         None
     };
@@ -2058,7 +2057,6 @@ impl Stop {
 struct JumbledCopy {
     exact: Arc<Exact>,
     derived: JumbleDerived,
-    protect: Vec<u32>,
 }
 
 /// What a run reads of the session, copied when it starts.
@@ -2068,8 +2066,7 @@ struct Copied {
     revision: Revision,
     state: Snapshot,
     witnessed: bool,
-    protected: ProtectedSet,
-    policy: ProtectionMode,
+    locks: Locks,
     jumbled: Option<JumbledCopy>,
 }
 
@@ -2081,8 +2078,7 @@ impl Copied {
             revision: layer.revision().clone(),
             state: layer.snapshot().clone(),
             witnessed: layer.full_head_witnessed(),
-            protected: layer.protected().clone(),
-            policy: layer.policy(),
+            locks: layer.locks(),
             jumbled,
         }
     }
@@ -2091,29 +2087,10 @@ impl Copied {
         Bridge::new(layer, run).with_choices(&self.choices)
     }
 
-    /// A layer of its own at the copied state, protection and policy, with nothing of the session's store.
-    fn layer(&self) -> Result<CommandLayer, LayerError> {
-        let secret = [0; 32];
-        let mut layer = CommandLayer::new(
-            self.kernel.clone(),
-            Table::h08(),
-            Secret::fixed(secret),
-            MemoryStore::default(),
-            &self.revision.session,
-            self.state.clone(),
-            self.protected.clone(),
-        );
-        if self.policy != ProtectionMode::Net {
-            let args = json::object([("confirm", Json::Bool(true)), ("policy", text(policy_name(self.policy)))]);
-            Shell::new(Secret::fixed(secret), "copy").invoke(&mut layer, POLICY_ROW, args)?;
-            if layer.policy() != self.policy {
-                return Err(LayerError::new(
-                    RUNTIME_LOST,
-                    "the run's copy of the session has another protection policy",
-                ));
-            }
-        }
-        Ok(layer)
+    /// A layer of its own at the copied state under the copied locks, with nothing of the session's store.
+    fn layer(&self) -> CommandLayer {
+        let (kernel, session) = (self.kernel.clone(), &self.revision.session);
+        CommandLayer::of_copy(kernel, Table::h08(), session, self.state.clone(), self.locks.clone())
     }
 }
 
@@ -2358,7 +2335,7 @@ fn execute(
     if let Some(jumbled) = &copied.jumbled {
         return execute_jumbled(binding, run, copied, jumbled, runtime, given, stop, frame, easel, pad);
     }
-    let mut layer = copied.layer()?;
+    let mut layer = copied.layer();
     // Without the table the bridge refuses the read, and the run's end says why.
     let (setups, unread) = match given.setups.as_ref().map(|setups| setups.table()) {
         Some(Ok(table)) => (Some(table), None),
@@ -2500,9 +2477,8 @@ fn execute_jumbled(
     if binding.approval().admitted.separation.prepares_previews {
         return Err(LayerError::new(NOT_GRANTED, JUMBLE_OBSERVE_ONLY));
     }
-    let rows =
-        JumbleRows::on_copy(&jumbled.exact, &jumbled.derived, &copied.revision, copied.policy, jumbled.protect.clone())
-            .with_cancel(stop.flag());
+    let rows = JumbleRows::on_copy(&jumbled.exact, &jumbled.derived, &copied.revision, copied.locks.clone())
+        .with_cancel(stop.flag());
     let mut desk = Watched::new(JumbleDesk { rows, pad, frame, stop, steps: run.limits.steps, refused_action: false });
     let mut store = RunStore::default();
     let started = ensure_runtime(runtime, given);

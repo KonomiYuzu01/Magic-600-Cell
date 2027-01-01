@@ -10,7 +10,7 @@
 //! - `recording.start`, `recording.stop` and `recording.play` complete as transient answers and take no action number,
 //!   and a recording's and a playback state's writes go to the recorder, outside the action order (PS1.44; the
 //!   session's own journal holds them as workspace records, `c600_session::recorder`): none of them is an undo target
-//!   (EV4.20, EV4.21). Only `recording.convert` writes an action, one record write that `session.undo` reaches.
+//!   (EV4.20, EV4.21). Only `recording.convert` writes an action, one record write that `desk.undo` reaches.
 //! - A recorder write that rolls back leaves what the layer holds as the recorder's last durable write left it; one
 //!   whose fate is unknown is read again from the recorder before the next recording row, `job.stop` or step action
 //!   relies on it. A state that a job left `running` when the job ended on a failed write, with no child pending, is
@@ -35,7 +35,7 @@ use c600_kernel::json::{self, Value};
 use super::{notes, refused, steps_json, CommandLayer, Invocation, Key, Played, ProgramJob};
 use crate::forms;
 use crate::jumble::{JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
-use crate::layer::{Caller, PreviewState, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, PREVIEW};
+use crate::layer::{Caller, PreviewState, DESK_REDO_ROW, DESK_UNDO_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, PREVIEW};
 use crate::receipt::{
     code, digest, ActionHint, CancelReason, Completion, CompletionKind, Error, Receipt, ResultRef, Status,
 };
@@ -124,9 +124,9 @@ fn nat(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok())
 }
 
-/// The undo and redo rows of either history (ADR-D01.14), whose user step EV4.18's map checks.
+/// The undo and redo rows of the histories (ADR-D01.14), whose user step EV4.18's map checks.
 fn hinted(row: &str) -> bool {
-    matches!(row, "session.undo" | "session.redo" | LAYOUT_UNDO_ROW | LAYOUT_REDO_ROW)
+    matches!(row, "session.undo" | "session.redo" | LAYOUT_UNDO_ROW | LAYOUT_REDO_ROW | DESK_UNDO_ROW | DESK_REDO_ROW)
 }
 
 /// Whether argument `name` of `row` names a revision (`RevisionRef`), which the shell fills with the current one at a
@@ -190,6 +190,11 @@ impl<S: Store> CommandLayer<S> {
     /// records no module digest and playback checks none, and the host's binding of the step's job is the only check.
     pub fn set_module_versions(&mut self, versions: Box<dyn ModuleVersions>) {
         self.rec.versions = Some(versions);
+    }
+
+    /// Whether the host has the module `name` ([`ModuleVersions::there`]), `None` while nobody can say.
+    pub(super) fn module_there(&self, name: &str) -> Option<bool> {
+        self.rec.versions.as_ref()?.there(name)
     }
 
     /// The recordings the recorder holds, by name.
@@ -410,8 +415,9 @@ impl<S: Store> CommandLayer<S> {
     /// when no capture runs, for a run's invocation, a row that does not resolve and a `recording.*` row. A macro's
     /// selection is no step of the work either: it changes no record, and the step that adds the macro names it. Nor is a
     /// scramble ([`CommandLayer::scrambles`]), nor the making of a practice copy, which stands beside the work, nor the
-    /// solver's words on a record, which no recording keeps, nor a check, which changes nothing, nor the window's close,
-    /// whose question tells how long the recording is and may be answered with no.
+    /// solver's words on a record, which no recording keeps, nor their goals, plan, lines and box of documents
+    /// ([`super::unrecorded`]), nor a check, which changes nothing, nor the window's close, whose question tells how long
+    /// the recording is and may be answered with no.
     pub(super) fn capture_begin(
         &self,
         caller: &Caller,
@@ -420,6 +426,7 @@ impl<S: Store> CommandLayer<S> {
     ) -> Option<RecordedStep> {
         self.rec.capture.as_ref()?;
         let unrecorded = recording_row(&invocation.row)
+            || super::unrecorded(&invocation.row)
             || matches!(
                 &*invocation.row,
                 super::library::MACRO_SELECT_ROW

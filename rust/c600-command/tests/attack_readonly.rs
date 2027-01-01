@@ -94,14 +94,16 @@ impl Fixture {
     /// Everything durable the layer shows.
     fn durable(&self) -> String {
         format!(
-            "{} transactions; {:?}; snapshot {}; protected {:?}; record {:?}; undo {:?}; redo {:?}",
+            "{} transactions; {:?}; snapshot {}; protected {:?}; record {:?}; undo {:?}; redo {:?}; desk {:?} {:?}",
             self.layer.store().log.len(),
             self.layer.revision(),
             self.layer.snapshot().digest(),
             self.layer.protected().orbits(),
             self.layer.record("macro").map(|record| record.payload.canonical()),
             self.layer.undo_hint(Direction::Undo),
-            self.layer.undo_hint(Direction::Redo)
+            self.layer.undo_hint(Direction::Redo),
+            self.layer.desk_hint(Direction::Undo),
+            self.layer.desk_hint(Direction::Redo)
         )
     }
 }
@@ -116,7 +118,8 @@ fn previews_reads_and_refusals_change_nothing_durable() {
     let shell = Shell::new(Secret::fixed(SECRET), "shell");
     let mut f = Fixture { layer, shell, frames: HeadlessFrames::new(), sent: 0, run: String::new() };
 
-    // A session with something to lose: one commit, one record write, one undo (so both stacks hold a target).
+    // A session with something to lose: two commits, two record writes, and one undo of each, so that both stacks of
+    // both histories hold a target.
     let id = f.preview(&word(&[1]));
     let press = f.shell.prepare(&f.layer, "operation.execute", json::object([("preview", Value::Int(id as i64))]));
     let committed = f.shell.send(&mut f.layer, press.unwrap());
@@ -130,6 +133,15 @@ fn previews_reads_and_refusals_change_nothing_durable() {
     let hint = f.layer.undo_hint(Direction::Undo).expect("an undo target");
     let undone = f.shell.invoke(&mut f.layer, "session.undo", json::object([("hint", hint.to_json())])).unwrap();
     assert!(matches!(undone.status, Status::Committed(_)), "{:?}", undone.status);
+    let args = json::object([("payload", word(&[5])), ("provenance", text("solver")), ("record", text("other"))]);
+    let written = f.shell.invoke(&mut f.layer, RECORD_ROW, args).unwrap();
+    assert!(matches!(written.status, Status::Completed(_)), "{:?}", written.status);
+    let hint = f.layer.desk_hint(Direction::Undo).expect("the write's undo");
+    let undone = f.shell.invoke(&mut f.layer, "desk.undo", json::object([("hint", hint.to_json())])).unwrap();
+    assert!(matches!(undone.status, Status::Committed(_)), "{:?}", undone.status);
+    for direction in [Direction::Undo, Direction::Redo] {
+        assert!(f.layer.undo_hint(direction).is_some() && f.layer.desk_hint(direction).is_some(), "{direction:?}");
+    }
     let before = f.durable();
 
     // The solver's previews: presented, replaced, cancelled by the row and by the cancel key.
@@ -157,7 +169,9 @@ fn previews_reads_and_refusals_change_nothing_durable() {
     for row in &rows {
         let _ = f.layer.availability(row);
     }
-    let _ = (f.layer.undo_hint(Direction::Undo), f.layer.undo_hint(Direction::Redo));
+    for direction in [Direction::Undo, Direction::Redo] {
+        let _ = (f.layer.undo_hint(direction), f.layer.desk_hint(direction));
+    }
     assert_eq!(f.durable(), before, "availability and hints");
 
     // A run: its preview and the preview's job, and one envelope for every row of the table with the arguments of a

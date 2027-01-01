@@ -436,7 +436,7 @@
       "id": "S2",
       "why": "One undo goes a step back, and nothing that the player reads had changed, so it cannot tell whether the right thing came back.",
       "shows": "goes a step back, but nothing that the player reads had changed",
-      "entries": {"#undo-workspace": ["worksheet.save", "worksheet.load", "grip.rebind", "filter.apply", "jumble.scramble", "workspace.set"], "#undo-layout": ["work.layout.set"]}
+      "entries": {"#undo-workspace": ["worksheet.save", "worksheet.load", "grip.rebind", "filter.apply", "jumble.scramble", "workspace.set"]}
     },
     {
       "id": "S3",

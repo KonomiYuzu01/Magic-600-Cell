@@ -116,13 +116,17 @@ pub(super) fn play(run:&Run,twin:&str,mut press:impl FnMut(),show:impl Fn()) {
     let again = twin=="M2_again";
     let key = |press:&mut dyn FnMut(), chord:&str| {
         press();
-        run.key(chord);
-        if chord.contains("Alt") {
+        // The layout history has no key: a button sends its row with the hint of the last receipt.
+        if let Some(way) = chord.strip_prefix("layout.") {
+            let hint = at(run.receipts().last().unwrap(), &format!("history/workspace/{way}")).clone();
+            run.invoke(chord, json::object([("hint", hint)]));
             // SAFETY: collect and publish the layout change, like the window.
             run.ok(unsafe { m6h_overlay_state(run.host) });
             assert_eq!(at(&run.answer(),"fault"),&Value::Null);
             let last = run.receipts().pop().unwrap();
             assert_eq!(word(&last,"status"),"committed","{}",at(&last,"status").canonical());
+        } else {
+            run.key(chord);
         }
         show();
     };
@@ -148,16 +152,24 @@ pub(super) fn play(run:&Run,twin:&str,mut press:impl FnMut(),show:impl Fn()) {
             press();
             earlier(run,&show);
             if again {
-                for k in ["Ctrl+KeyZ","Ctrl+KeyY","Ctrl+Alt+KeyZ","Ctrl+KeyZ"] { key(&mut press,k); }
+                for k in ["Ctrl+KeyZ", "Ctrl+KeyY", "layout.undo", "Ctrl+KeyZ"] {
+                    key(&mut press, k);
+                }
             } else {
-                for k in ["Ctrl+KeyZ","Ctrl+Alt+KeyZ"] { key(&mut press,k); }
+                for k in ["Ctrl+KeyZ", "layout.undo"] {
+                    key(&mut press, k);
+                }
             }
         }
         "look" => (),
         _ => {
-            let mut keys = ["Ctrl+Alt+KeyY","Ctrl+KeyY"];
-            if again { keys.reverse(); }
-            for k in keys { key(&mut press,k); }
+            let mut keys = ["layout.redo", "Ctrl+KeyY"];
+            if again {
+                keys.reverse();
+            }
+            for k in keys {
+                key(&mut press, k);
+            }
         }
     }
     run.close();

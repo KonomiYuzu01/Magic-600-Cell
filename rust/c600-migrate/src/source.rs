@@ -7,9 +7,9 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use c600_digest::{hex, sha256, Sha256};
+use c600_platform::fault::patiently;
 use c600_platform::legacy::{
-    entry_metadata, handle_metadata, is_sharing_violation, listed_metadata, open_guarded, open_legacy_lock,
-    DirectoryWatch, EntryMetadata, WatchReport,
+    self, is_sharing_violation, open_guarded, open_legacy_lock, DirectoryWatch, EntryMetadata, WatchReport,
 };
 
 const DATABASE: &str = "session.sqlite3";
@@ -54,6 +54,9 @@ pub struct Staged {
     pub staging: PathBuf,
     pub database: PathBuf,
     pub wal: Option<PathBuf>,
+    /// The bytes of the copy, as they were compared with the source: nobody reads the files again.
+    pub database_bytes: Vec<u8>,
+    pub wal_bytes: Option<Vec<u8>>,
     pub source_files: Vec<SourceFile>,
     pub logs: Vec<StagedLog>,
 }
@@ -87,6 +90,9 @@ pub trait Hooks {
     fn at(&mut self, _barrier: Barrier) {}
     /// Called with a source file's folder-relative name just before the stage opens it.
     fn opening(&mut self, _name: &OsStr) {}
+    /// Called with the error when the staging folder cannot be made or written, or the copy in it not read back, before the
+    /// stage refuses: a full disk or a held copy is no fault of the source, and the refusal's code does not tell them apart.
+    fn unstaged(&mut self, _error: &io::Error) {}
 }
 
 impl Hooks for () {}
@@ -109,8 +115,11 @@ pub fn stage(
     hooks: &mut dyn Hooks,
     model_check: &mut dyn FnMut(&[u8], Option<&[u8]>) -> Result<(), Refusal>,
 ) -> Result<Staged, Refusal> {
-    let (folder, staging) = discover(request)?;
-    fs::create_dir(&staging).map_err(|_| Refusal::unverified("A new staging folder could not be created."))?;
+    let (folder, staging) = discover(request, hooks)?;
+    fs::create_dir(&staging).map_err(|error| {
+        hooks.unstaged(&error);
+        Refusal::unverified("A new staging folder could not be created.")
+    })?;
 
     let result = watch.arm(&folder).map_err(|_| Refusal::unverified("watch-error, watch-not-armed")).and_then(|()| {
         let collected = collect(request, &folder, &staging, hooks, model_check);
@@ -121,16 +130,27 @@ pub fn stage(
     });
 
     result.map_err(|mut refusal| {
-        if let Err(error) = fs::remove_dir_all(&staging) {
-            if error.kind() != io::ErrorKind::NotFound {
-                refusal.reason.push_str(" Staging cleanup failed.");
-            }
+        if remove_staging(&staging).is_err() {
+            refusal.reason.push_str(" Staging cleanup failed.");
         }
         refusal
     })
 }
 
-fn discover(request: &SourceRequest) -> Result<(PathBuf, PathBuf), Refusal> {
+/// Removes the staging folder, for which it waits a while when another program holds a file in it. One that is gone already
+/// is no error.
+pub fn remove_staging(staging: &Path) -> io::Result<()> {
+    patiently(|| match fs::remove_dir_all(staging) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        // Windows keeps the name of a file that was removed until its last holder lets go.
+        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+            Err(io::Error::new(io::ErrorKind::ResourceBusy, error))
+        }
+        done => done,
+    })
+}
+
+fn discover(request: &SourceRequest, hooks: &mut dyn Hooks) -> Result<(PathBuf, PathBuf), Refusal> {
     let missing_database = || Refusal {
         code: "PS1:input.persistence_format",
         reason: "The folder must contain a regular session.sqlite3 file.".into(),
@@ -152,8 +172,10 @@ fn discover(request: &SourceRequest) -> Result<(PathBuf, PathBuf), Refusal> {
 
     let name = request.staging.file_name().ok_or_else(|| Refusal::unverified("A staging folder name is required."))?;
     let parent = request.staging.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let parent =
-        fs::canonicalize(parent).map_err(|_| Refusal::unverified("The staging parent could not be opened."))?;
+    let parent = fs::canonicalize(parent).map_err(|error| {
+        hooks.unstaged(&error);
+        Refusal::unverified("The staging parent could not be opened.")
+    })?;
     let staging = parent.join(name);
     if parent.starts_with(&folder) || staging.parent() != Some(parent.as_path()) {
         return Err(Refusal::unverified("The staging folder must be outside the source folder."));
@@ -209,6 +231,26 @@ fn is_shm(name: &OsStr) -> bool {
     } else {
         name.to_str().is_some_and(|name| name.eq_ignore_ascii_case(SHM))
     }
+}
+
+/// The source stage judges every reparse point as it judges a link, also a file that a synchronising program keeps: only to
+/// read one can make that program change it, and the source stays as it is.
+fn untouched(mut entry: EntryMetadata) -> EntryMetadata {
+    entry.link |= entry.reparse_point();
+    entry.regular &= !entry.link;
+    entry
+}
+
+fn entry_metadata(path: &Path) -> io::Result<EntryMetadata> {
+    legacy::entry_metadata(path).map(untouched)
+}
+
+fn handle_metadata(file: &File) -> io::Result<EntryMetadata> {
+    legacy::handle_metadata(file).map(untouched)
+}
+
+fn listed_metadata(entry: &fs::DirEntry) -> io::Result<EntryMetadata> {
+    legacy::listed_metadata(entry).map(untouched)
 }
 
 fn inspect(path: &Path) -> Result<EntryMetadata, Refusal> {
@@ -305,10 +347,10 @@ fn collect(
         let lock_digests = digests(&mut lock, &mut guards, || {})?;
         let database = staging.join("copy.sqlite3");
         let db = guards.get_mut(OsStr::new(DATABASE)).expect("the database is guarded");
-        copy_bytes(db, &database)?;
+        copy_bytes(db, &database, hooks)?;
         let wal = if let Some(file) = guards.get_mut(OsStr::new(WAL)) {
             let path = staging.join("copy.sqlite3-wal");
-            copy_bytes(file, &path)?;
+            copy_bytes(file, &path, hooks)?;
             Some(path)
         } else {
             None
@@ -316,9 +358,10 @@ fn collect(
         let logs = copy_logs(staging, &request.logs)?;
         hooks.at(Barrier::AfterCopy);
 
-        let bytes = read_verified(&database, &lock_digests[OsStr::new(DATABASE)])?;
-        let wal_bytes = wal.as_ref().map(|path| read_verified(path, &lock_digests[OsStr::new(WAL)])).transpose()?;
-        model_check(&bytes, wal_bytes.as_deref())?;
+        let database_bytes = read_verified(&database, &lock_digests[OsStr::new(DATABASE)], hooks)?;
+        let wal_bytes =
+            wal.as_ref().map(|path| read_verified(path, &lock_digests[OsStr::new(WAL)], hooks)).transpose()?;
+        model_check(&database_bytes, wal_bytes.as_deref())?;
         let final_digests = digests(&mut lock, &mut guards, || hooks.at(Barrier::AfterFinalLockDigest))?;
         let last = snapshot(folder)?;
 
@@ -326,7 +369,8 @@ fn collect(
             .iter()
             .map(|(name, digest)| SourceFile { name: name.clone(), size: first[name].size, sha256: hex(digest) })
             .collect();
-        let staged = Staged { staging: staging.to_path_buf(), database, wal, source_files, logs };
+        let staged =
+            Staged { staging: staging.to_path_buf(), database, wal, database_bytes, wal_bytes, source_files, logs };
         Ok((
             staged,
             Observation { snapshot: first, digests: lock_digests },
@@ -373,18 +417,23 @@ fn stream_digest(input: &mut File, output: &mut impl Write) -> io::Result<[u8; 3
     }
 }
 
-fn copy_bytes(input: &mut File, staged: &Path) -> Result<(), Refusal> {
-    let mut output =
-        File::create_new(staged).map_err(|_| Refusal::unverified("A staged copy could not be created."))?;
-    input
-        .rewind()
-        .and_then(|()| io::copy(input, &mut output))
-        .map_err(|_| Refusal::unverified("The database or WAL could not be copied."))?;
+fn copy_bytes(input: &mut File, staged: &Path, hooks: &mut dyn Hooks) -> Result<(), Refusal> {
+    let mut output = File::create_new(staged).map_err(|error| {
+        hooks.unstaged(&error);
+        Refusal::unverified("A staged copy could not be created.")
+    })?;
+    input.rewind().and_then(|()| io::copy(input, &mut output)).map_err(|error| {
+        hooks.unstaged(&error);
+        Refusal::unverified("The database or WAL could not be copied.")
+    })?;
     Ok(())
 }
 
-fn read_verified(path: &Path, expected: &[u8; 32]) -> Result<Vec<u8>, Refusal> {
-    let bytes = fs::read(path).map_err(|_| Refusal::unverified("A staged copy could not be read."))?;
+fn read_verified(path: &Path, expected: &[u8; 32], hooks: &mut dyn Hooks) -> Result<Vec<u8>, Refusal> {
+    let bytes = patiently(|| fs::read(path)).map_err(|error| {
+        hooks.unstaged(&error);
+        Refusal::unverified("A staged copy could not be read.")
+    })?;
     if sha256(&bytes) != *expected {
         return Err(Refusal::unverified("A staged copy digest differs from the locked source digest."));
     }

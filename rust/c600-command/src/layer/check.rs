@@ -80,7 +80,8 @@ impl CheckJob {
 /// What `preview` says, with the parts that `asked` names, the count of the letters that were checked and OV-5's label (`null`
 /// for a word that no program had a part in).
 fn answer(kernel: &Kernel, preview: &Preview, letters: usize, asked: &[String]) -> Result<(String, Value), Error> {
-    let mut answer = analysis(kernel, &preview.base, preview.end.as_ref(), &preview.effect, &preview.protection)?;
+    let mut answer =
+        analysis(kernel, &preview.base, preview.end.as_ref(), &preview.effect, &preview.protection, &preview.judged)?;
     if let Value::Object(fields) = &mut answer {
         fields.retain(|key, _| {
             let part = if key.starts_with("net_") { "net" } else { key };

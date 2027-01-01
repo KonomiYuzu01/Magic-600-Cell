@@ -301,9 +301,10 @@ impl Run {
         Ok((mask, revision))
     }
 
+    /// Takes the last filter back, which is a step of the desk.
     fn undo(&self) {
-        let hint = at(self.receipts().last().expect("a receipt"), "history/mechanical/undo");
-        self.done("session.undo", &json::object([("hint", hint)]));
+        let hint = at(self.receipts().last().expect("a receipt"), "history/desk/undo");
+        self.done("desk.undo", &json::object([("hint", hint)]));
     }
 }
 

@@ -728,7 +728,7 @@ fn the_note_of_each_word_says_the_origin_that_its_preview_said() {
     f.keep("some", &[9, 10], UNSAID); // 4
     let record = |name: &str| json::object([("record", text(name))]);
     let script = || Origin::Script { document: None, source: Some(SOURCE.to_owned()) };
-    let mut expected = vec![Some(Origin::Workspace); 4];
+    let mut expected = Vec::new();
     let commit = |f: &mut Fixture, row: &str, draft: Value, cut: Option<i64>, origin: Option<Origin>| {
         let mut id = f.preview(draft);
         if let Some(first) = cut {
@@ -777,19 +777,22 @@ fn the_note_of_each_word_says_the_origin_that_its_preview_said() {
     }
 
     let check = |layer: &CommandLayer| {
-        let page = json::object([
-            ("history", text("moves")),
-            ("limit", int(200)),
-            ("before", Value::Null),
-            ("at", Value::Null),
-        ]);
-        let page = layer.history_page(&page).unwrap();
-        let mut entries: Vec<_> = at(&page, &["entries"]).as_array().unwrap().iter().collect();
-        entries.reverse();
-        let said: Vec<_> = entries.iter().map(|entry| at(entry, &["origin"]).clone()).collect();
+        let said = |history: &str| {
+            let page = json::object([
+                ("history", text(history)),
+                ("limit", int(200)),
+                ("before", Value::Null),
+                ("at", Value::Null),
+            ]);
+            let page = layer.history_page(&page).unwrap();
+            let entries = at(&page, &["entries"]).as_array().unwrap().iter().rev();
+            entries.map(|entry| at(entry, &["origin"]).clone()).collect::<Vec<_>>()
+        };
         let expected: Vec<_> =
             expected.iter().map(|origin| origin.as_ref().map_or(Value::Null, Origin::to_json)).collect();
-        assert_eq!(said, expected);
+        assert_eq!(said("moves"), expected);
+        // The four records stand in the desk's history (ADR-D01.14).
+        assert_eq!(said("desk"), vec![Origin::Workspace.to_json(); 4]);
     };
     check(&f.layer);
     let (table, store) = (Table::h08().with_drafts(), f.layer.store().clone());

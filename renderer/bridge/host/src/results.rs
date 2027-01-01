@@ -30,20 +30,21 @@
 //! | `status` | string or null | The layer's own status name (KN5.21). |
 //! | `code`, `message` | string or null | Why it was refused, had no effect or was cancelled. |
 //! | `before`, `after` | revision | The session's nine-field revision; its `digest` is the mechanical digest. `before` is null for the handle's first session. |
-//! | `history` | object | `{changed, how, steps, mechanical, workspace}`: see below. |
+//! | `history` | object | `{changed, how, steps, mechanical, workspace, desk}`: see below. |
 //! | `preview` | int or null | The preview the command made or used. |
 //! | `job` | int or null | The job it started. |
-//! | `result` | `{type, digest}` or null | The typed result [`m6h_job_result`] reads. |
-//! | `moments` | `[{moment, entry, left, orbit}]` | What a turn of the solver brought home by the labels, in this order: `piece_placed`, when a piece is home for the first time in the solve; `orbit_finished`, one for each `orbit` that has every piece home for the first time; and at most one of the whole puzzle, `colours_restored` or `complete`. `entry` is the action that earned it, `left` the pieces still away from home, and `orbit` is null but for `orbit_finished`. Each moment stands on one receipt. |
+//! | `result` | `{type, digest}` or null | The typed result [`m6h_job_result`] reads. That of `solve.plan.take` is `{"type": "plan", digest, tool}`: `tool` is the tool that was taken over as the plan names it, with its version, or null. No job stands behind it. |
+//! | `moments` | `[{moment, entry, left, orbit, block}]` | What a turn of the solver brought home by the labels, in this order: `piece_placed`, when a piece is home for the first time in the solve; `block_joined`, when the last member of the solver's own `block`, `current` or `home`, came to stand right, once in the solve for a block with these members; `orbit_finished`, one for each `orbit` that has every piece home for the first time; and at most one of the whole puzzle, `colours_restored` or `complete`. `entry` is the action that earned it, `left` the pieces still away from home, `orbit` is null but for `orbit_finished`, and `block` but for `block_joined`. Each moment stands on one receipt. |
 //! | `rollback` | `{of, landed, stop}` or null | A rollback's steps: how many it planned, how many landed, and `{status, code, message}` of the one that stopped it, or null. |
 //! | `document` | object or null | The document that a row of the documents was about, answered or refused ([`crate::services`]); null for every other row. |
 //! | `display` | `{state, engine_revision}` | `state` is `current`, `pending` or `awaiting_recovery` when it is read; the first frame at `engine_revision` or later shows the state after the command. |
 //!
-//! `history.changed` is `mechanical` (`session.undo`'s history), `workspace` (`layout.undo`'s) or `none`; `how` is `step`,
-//! `undo`, `redo` or null, and `steps` how many. `mechanical` and `workspace` are each
-//! `{before: {cursor, length}, after: {cursor, length}, undo, redo}`: `cursor` counts the steps an undo can still take
-//! back, `length` those and the ones a redo can repeat, and `undo` and `redo` are the hints (`{order, target}`) that the
-//! next undo or redo command names, or null.
+//! `history.changed` is `mechanical` (`session.undo`'s history), `workspace` (`layout.undo`'s), `desk` (`desk.undo`'s) or
+//! `none`; `how` is `step`, `undo`, `redo` or null, and `steps` how many. A new step of one history can shorten
+//! another: the one that took the step is named. `mechanical`, `workspace` and `desk` are each `{before: {cursor,
+//! length}, after: {cursor, length}, undo, redo}`: `cursor` counts the steps an undo can still take back, `length`
+//! those and the ones a redo can repeat, and `undo` and `redo` are the hints (`{order, target}`) that the next undo or
+//! redo command names, or null.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
@@ -77,8 +78,10 @@ pub const M6H_JOB_VIEW: u32 = 1;
 pub const M6H_JOB_RESEARCH: u32 = 2;
 /// The solve that is being opened beside the open one ([`crate::lifecycle::m6h_lifecycle_start`]).
 pub const M6H_JOB_OPENING: u32 = 3;
+/// The 0.4 solve that is being imported ([`crate::lifecycle::import::m6h_import_start`]).
+pub const M6H_JOB_IMPORT: u32 = 4;
 /// The owners' names, by their code.
-pub const OWNERS: [&str; 4] = ["session", "view", "research", "opening"];
+pub const OWNERS: [&str; 5] = ["session", "view", "research", "opening", "import"];
 
 // ----- the extension modules' refusal
 
@@ -177,11 +180,14 @@ pub struct KeyInput {
     pub ticket: Option<u64>,
 }
 
+/// The kind of the result of `solve.plan.take`. Its value is the tool that was taken over, or null.
+pub const TAKEN: &str = "plan";
+
 /// A completed job's typed result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Typed {
     /// `program_value`, `preview`, `preview_refused`, `comparison`, `repair_list` or `document`; `view` for a view
-    /// job's; `check` for the check of a draft.
+    /// job's; `check` for the check of a draft; [`TAKEN`] for a take-over of the plan.
     pub kind: &'static str,
     /// The digest its completion names.
     pub digest: String,
@@ -337,13 +343,14 @@ fn count(value: Option<u64>) -> Value {
 }
 
 /// How a history got from one position to another, and in how many steps: a new step when its newest action was done
-/// after `order`, else an undo or a redo by the way its cursor went.
+/// after `order`, else an undo or a redo by the way its cursor went. A step taken back waits to be repeated. One that is
+/// gone, since a later action wrote what it had written, was not taken back.
 fn how(before: &HistoryPosition, after: &HistoryPosition, order: u64) -> Option<(&'static str, u64)> {
     if before == after {
         None
     } else if after.undo_target.is_some_and(|newest| newest > order) {
         Some(("step", after.undo.saturating_sub(before.undo).max(1)))
-    } else if after.undo < before.undo {
+    } else if after.undo < before.undo && after.redo > before.redo {
         Some(("undo", before.undo - after.undo))
     } else if after.undo > before.undo {
         Some(("redo", after.undo - before.undo))
@@ -366,6 +373,7 @@ pub(crate) fn moment_json(moment: &Moment) -> Value {
         ("entry", number(moment.entry)),
         ("left", number(moment.left as u64)),
         ("orbit", moment.kind.orbit().map_or(Value::Null, |orbit| Value::Int(orbit.into()))),
+        ("block", text(moment.kind.block())),
     ])
 }
 
@@ -383,22 +391,25 @@ fn history_json(before: Option<&Position>, after: &Position) -> Value {
             ("redo", hint(of(after).redo_target)),
         ])
     };
+    // A new step is of the history whose newest step it is, also where it took steps of another one away. An action that
+    // stands in none changes none, whatever it took away.
     let change = before.and_then(|before| {
-        if before.moves != after.moves {
-            Some(("mechanical", how(&before.moves, &after.moves, before.order)))
-        } else if before.layout != after.layout {
-            Some(("workspace", how(&before.layout, &after.layout, before.order)))
-        } else {
-            None
-        }
+        let sides = [
+            ("mechanical", &before.moves, &after.moves),
+            ("workspace", &before.layout, &after.layout),
+            ("desk", &before.desk, &after.desk),
+        ];
+        let went = || sides.iter().filter_map(|(name, was, is)| Some((*name, how(was, is, before.order)?)));
+        went().find(|(_, (how, _))| *how == "step").or_else(|| went().next())
     });
-    let (changed, how) = change.unwrap_or(("none", None));
+    let (changed, how) = change.map_or(("none", None), |(name, how)| (name, Some(how)));
     json::object([
         ("changed", Value::String(changed.to_owned())),
         ("how", text(how.map(|(how, _)| how))),
         ("steps", number(how.map_or(0, |(_, steps)| steps))),
         ("mechanical", side(|at| &at.moves)),
         ("workspace", side(|at| &at.layout)),
+        ("desk", side(|at| &at.desk)),
     ])
 }
 
@@ -423,7 +434,11 @@ impl Entry {
             Value::Array(word.into_iter().map(letter).collect())
         });
         let result = step.result.as_ref().map_or(Value::Null, |result| {
-            json::object([("type", text(Some(result.kind))), ("digest", text(Some(&result.digest)))])
+            let mut told = json::object([("type", text(Some(result.kind))), ("digest", text(Some(&result.digest)))]);
+            if let (Value::Object(fields), TAKEN) = (&mut told, result.kind) {
+                fields.insert("tool".to_owned(), result.value.clone());
+            }
+            told
         });
         json::object([
             ("version", Value::Int(RESULTS_VERSION)),
@@ -456,14 +471,18 @@ impl Entry {
         ])
     }
 
-    /// The checker's line: the receipt without its message, arguments and document, the input event, the adopted revision
-    /// and the first confirmed frame that showed it, or null when none did. A user module's row reads `tool`.
+    /// The checker's line: the receipt without its message, arguments, document and the solver's tool, the input event, the
+    /// adopted revision and the first confirmed frame that showed it, or null when none did. A user module's row reads
+    /// `tool`.
     fn line(&self, state: &str, shown: Option<(&M6hPresented, u64)>) -> Value {
         let mut receipt = self.json(state);
         if let Value::Object(fields) = &mut receipt {
             fields.remove("message");
             fields.remove("args");
             fields.remove("document");
+            if let Some(Value::Object(result)) = fields.get_mut("result") {
+                result.remove("tool");
+            }
             if self.step.row.as_deref().is_some_and(|row| row.starts_with("tool.")) {
                 fields.insert("row".to_owned(), Value::String("tool".to_owned()));
             }
@@ -513,7 +532,8 @@ pub struct JobRow {
     pub row: Option<String>,
     /// Whether it runs; otherwise it waits.
     pub running: bool,
-    /// How much of it is done and how much there is, in pairs for a repair list and in transactions for an opening;
+    /// How much of it is done and how much there is, in pairs for a repair list, in transactions for an opening and
+    /// in parts for an import;
     /// `None` where nothing counts it.
     pub progress: Option<(u64, u64)>,
 }
@@ -674,6 +694,12 @@ impl Results {
     pub(crate) fn document(&self, command: &str) -> Option<&Value> {
         let entry = self.entries.iter().rev().find(|entry| entry.step.command.as_deref() == Some(command));
         entry.and_then(|entry| entry.step.document.as_ref())
+    }
+
+    /// The tool that `command`, a take-over of the plan, took, or null for none.
+    pub(crate) fn taken_tool(&self, command: &str) -> Option<&Value> {
+        let entry = self.entries.iter().rev().find(|entry| entry.step.command.as_deref() == Some(command))?;
+        entry.step.result.as_ref().filter(|result| result.kind == TAKEN).map(|result| &result.value)
     }
 
     fn write(&mut self, line: Value) {
@@ -855,6 +881,8 @@ impl ShellHost {
         jobs.extend(self.trees.jobs());
         self.land_opening();
         jobs.extend(self.openings.job());
+        self.land_import();
+        jobs.extend(self.imports.job());
         Ok(jobs)
     }
 
@@ -944,6 +972,11 @@ impl ShellHost {
                 self.settle_views();
             }
             M6H_JOB_OPENING => self.stop_opening(),
+            M6H_JOB_IMPORT => {
+                if let Some(late) = self.stop_import() {
+                    return Ok((false, Some(late)));
+                }
+            }
             _ => unreachable!("validated job owner"),
         }
         Ok((!live(self.jobs()?), None))
@@ -1147,8 +1180,8 @@ pub unsafe extern "C" fn m6h_record(handle: *mut ShellHost, on: u32) -> i32 {
 
 /// Takes the checker's lines that are ready, in the order of their receipts ([`crate::m6h_answer`]): an array of
 /// `{"version", "receipt", "input", "adopted_revision", "presented"}`. `receipt` is the receipt without its `message` and
-/// `args`; `input` is `{"kind", "chord", "repeat", "ticket"}` of the key behind it, or null; `presented` is the first
-/// confirmed frame that showed the state after the command,
+/// `args` and without the tool that a take-over of the plan names; `input` is `{"kind", "chord", "repeat", "ticket"}` of
+/// the key behind it, or null; `presented` is the first confirmed frame that showed the state after the command,
 /// `{"sequence", "device_epoch", "engine_revision", "publication_revision", "display_qpc"}`. A line is ready once that
 /// frame was read ([`crate::m6h_read_presented`]); at the session's close the rest become ready with `presented` null.
 /// `*out_count`, when not null, gets their number.

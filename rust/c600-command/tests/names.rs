@@ -27,8 +27,8 @@ use c600_command::{
     code, digest, draft_args, object_copy_args, Caller, CanonicalObjectRef, CommandLayer, CompletionKind, CopyForm,
     Direction, Error, ExpectedKind, FindResult, HeadlessFrames, Invocation, JobOutput, MemoryStore, NameReadError,
     NameReason, Object, Overlay, Position, Provenance, Receipt, RecordValue, ResolvedObject, Secret, Shell, Status,
-    Table, Transaction, WorkspaceRecord, FIND_LIMIT, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, LAYOUT_UNDO_ROW, OBJECT_COPY_ROW,
-    RECORD_ROW,
+    Table, Transaction, WorkspaceRecord, DESK_UNDO_ROW, FIND_LIMIT, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, LAYOUT_UNDO_ROW,
+    OBJECT_COPY_ROW, RECORD_ROW,
 };
 use c600_jumble::model::{CELL_SLOTS, NP, NS, POLES};
 use c600_jumble::twist::Menu;
@@ -258,22 +258,31 @@ fn undo(layer: &mut CommandLayer, shell: &mut Shell) {
     assert!(committed(&shell.invoke(layer, "session.undo", json::object([("hint", hint)])).unwrap()));
 }
 
+/// The desk's newest step goes back.
+fn undo_on_the_desk(layer: &mut CommandLayer, shell: &mut Shell) {
+    let hint = layer.desk_hint(Direction::Undo).expect("a step of the desk").to_json();
+    assert!(committed(&shell.invoke(layer, DESK_UNDO_ROW, json::object([("hint", hint)])).unwrap()));
+}
+
 /// The solver switches to work on `orbit`.
 fn work_on(layer: &mut CommandLayer, shell: &mut Shell, orbit: i64) {
     let receipt = shell.invoke(layer, "orbit.switch", json::object([("orbit", Value::Int(orbit))])).unwrap();
     assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
 }
 
-/// A layer off the solved state whose two histories both hold steps to undo and a step to redo, with two records.
+/// A layer off the solved state whose three histories all hold a step to undo and a step to redo, with three records.
 fn populated_layer() -> (CommandLayer, Shell) {
     let (mut layer, mut shell) = new_layer(true);
     let mut frames = HeadlessFrames::new();
     layer.set_provenance(Box::new(AcceptAllProvenance));
     layer.serve_row("keymap.name", Overlay { module: "tools/layout".into(), entry: "name".into() }).unwrap();
 
-    // The move history: a commit (generator 6 = C3(acb)), a record, and a commit that is undone.
+    // The move history: a commit (generator 6 = C3(acb)), and a commit that is undone. The desk's: a record, and a
+    // record that is undone.
     commit_word(&mut layer, &mut shell, &mut frames, 6);
     write_record(&mut layer, &mut shell, "note/test");
+    write_record(&mut layer, &mut shell, "note/later");
+    undo_on_the_desk(&mut layer, &mut shell);
     commit_word(&mut layer, &mut shell, &mut frames, 1);
     // The layout history: a step, and a step that is undone.
     name_keymap(&mut layer, &mut shell, "custom");
@@ -283,7 +292,8 @@ fn populated_layer() -> (CommandLayer, Shell) {
     undo(&mut layer, &mut shell);
 
     let at = layer.position();
-    assert_eq!((at.moves.undo, at.moves.redo), (2, 1));
+    assert_eq!((at.moves.undo, at.moves.redo), (1, 1));
+    assert_eq!((at.desk.undo, at.desk.redo), (1, 1));
     assert_eq!((at.layout.undo, at.layout.redo), (1, 1));
     assert!(at.moves.redo_target.is_some() && at.layout.redo_target.is_some());
     assert_eq!(layer.record("layout/keymap").map(|value| value.payload.clone()), Some(text("custom")));
@@ -606,9 +616,9 @@ fn working_orbit_controls_short_forms_only() {
     assert_eq!(find(&layer, &bad_addr).unwrap_err().reason, no_orbit);
 
     // Without the two switches, short forms are refused again.
-    undo(&mut layer, &mut shell);
+    undo_on_the_desk(&mut layer, &mut shell);
     assert_eq!(layer.working_orbit(), Some(30));
-    undo(&mut layer, &mut shell);
+    undo_on_the_desk(&mut layer, &mut shell);
     assert_eq!(read(&layer, "C3.bad", ExpectedKind::Piece).unwrap_err().reason, no_orbit);
 
     // Out-of-range working orbit is refused.
@@ -972,7 +982,7 @@ fn layer_in_jumbling_copies_reads_and_finds_without_mutating() {
     let off = layer.jumbled().expect("Jumble is on").state().off_lattice_count();
     assert!(off > 0, "the pose is on the lattice");
     let at = layer.position().moves;
-    assert_eq!((at.undo, at.redo), (3, 1));
+    assert_eq!((at.undo, at.redo), (2, 1));
 
     // Still lazy before first name operation!
     assert!(layer.availability(OBJECT_COPY_ROW).is_ok());

@@ -19,7 +19,7 @@ use c600_command::replay::{
 };
 use c600_command::{
     code, draft_args, identity_json, Caller, CommandLayer, Direction, Error, Fate, Genesis, HeadlessFrames,
-    MemoryStore, Note, Provenance, Receipt, Secret, Shell, Status, Store, Table, Transaction, TransactionKind,
+    MemoryStore, Note, Provenance, Receipt, Secret, Shell, Stands, Status, Store, Table, Transaction, TransactionKind,
     CHECKPOINT_RESTORE_ROW, CHECKPOINT_SAVE_ROW, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW,
     MARK_PREFIX, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORD_ROW, ROLLBACK_ROW, SCRAMBLE_ROW,
 };
@@ -326,6 +326,11 @@ impl LiveSolve {
     fn redo(&mut self) {
         let hint = self.layer.undo_hint(Direction::Redo).expect("redo hint");
         self.ok("session.redo", object([("hint", hint.to_json())]));
+    }
+
+    fn desk_step(&mut self, row: &str, way: Direction) {
+        let hint = self.layer.desk_hint(way).expect("a step of the desk");
+        self.ok(row, object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]));
     }
 
     fn partial_undo(&mut self, entry: u64, keep: u64) {
@@ -1480,6 +1485,86 @@ fn a_return_to_a_mark_is_in_the_film() {
     film_is_the_solve(&solve);
 }
 
+/// Never: a solve with a plan has no film. The reader keeps no facts of the orbits, and judges an edit, a take-over, Next
+/// and the steps back through them as the solve did, also where an orbit is finished, in another solve and after Jumble.
+#[test]
+fn a_plan_that_is_taken_over_and_next_are_judged_in_the_film_as_in_the_solve() {
+    let mut solve = LiveSolve::new("plan", true);
+    let places = |orbit: i32| -> Vec<i64> {
+        let of = &ctx().model.orbit_id;
+        (0..of.len()).filter(|&place| i32::from(of[place]) == orbit).map(|place| place as i64).collect()
+    };
+    let version = |solve: &LiveSolve, name: &str| solve.layer.records()[name].version as i64;
+    let named =
+        |solve: &LiveSolve, name: &str| object([("record", text(name)), ("version", Value::Int(version(solve, name)))]);
+    let edit = |set: &str, orbit: Option<i64>, to: Value| {
+        let mut fields = BTreeMap::from([("set".to_owned(), text(set)), ("to".to_owned(), to)]);
+        fields.extend(orbit.map(|orbit| ("orbit".to_owned(), Value::Int(orbit))));
+        Value::Object(fields)
+    };
+    let numbers = |list: &[i64]| Value::Array(list.iter().copied().map(Value::Int).collect());
+    let plan = |solve: &mut LiveSolve, orbits: &[i64]| {
+        let pair = |orbit: i64| numbers(&places(orbit as i32)[..2]);
+        let buffers = orbits.iter().map(|&orbit| edit("buffers", Some(orbit), pair(orbit)));
+        let edits = [edit("order", None, numbers(orbits))].into_iter().chain(buffers).collect();
+        solve.ok("solve.plan.set", object([("plan", Value::Array(edits))]));
+    };
+    let take = |solve: &mut LiveSolve, orbit: i64, confirm: bool| {
+        let name = format!("plan/{}", solve.layer.completion().solve);
+        let fields = [("buffers", Value::Bool(true)), ("orbit", Value::Int(orbit)), ("tool", Value::Bool(false))];
+        let Value::Object(mut args) = object(fields) else { panic!() };
+        args.insert("plan".to_owned(), named(solve, &name));
+        args.extend(confirm.then(|| ("confirm".to_owned(), Value::Bool(true))));
+        solve.ok("solve.plan.take", Value::Object(args));
+    };
+    let keep = |solve: &mut LiveSolve, orbit: i32| {
+        let own = places(orbit);
+        solve.ok("target.next.set", object([("destination", Value::Int(own[3])), ("piece", Value::Int(own[2]))]));
+    };
+    let bookmark = |solve: &LiveSolve| object([("bookmark", named(solve, "solving/next"))]);
+    solve.commit(&[1]);
+    plan(&mut solve, &[4, 7]);
+    take(&mut solve, 4, false);
+    keep(&mut solve, 7);
+    solve.commit(&[2, 3]);
+    let args = bookmark(&solve);
+    solve.ok("target.next.activate", args);
+    solve.commit(&[5]);
+    solve.desk_step("desk.undo", Direction::Undo);
+    solve.desk_step("desk.redo", Direction::Redo);
+    solve.undo();
+    // Every orbit but the last one named is finished again.
+    for _ in 0..2 {
+        solve.undo();
+    }
+    solve.redo();
+    solve.scramble(5);
+    plan(&mut solve, &[7]);
+    take(&mut solve, 7, false);
+    keep(&mut solve, 4);
+    let args = bookmark(&solve);
+    solve.ok("target.next.clear", args);
+    solve.jumble_on();
+    plan(&mut solve, &[4]);
+    solve.jumble_off();
+    solve.commit(&[9]);
+    take(&mut solve, 4, true);
+    film_is_the_solve(&solve);
+    // The orbit that is next is told by the state at its own place: the first of the order is finished there.
+    let mut solve = LiveSolve::new("plan-finished", false);
+    let star = |orbit: i64| {
+        let fields =
+            [("kind", text("star")), ("node", Value::Int(1)), ("orbit", Value::Int(orbit)), ("sign", Value::Int(1))];
+        Value::Array(vec![object(fields)])
+    };
+    solve.commit_recipe(star(7));
+    plan(&mut solve, &[4, 7]);
+    take(&mut solve, 7, false);
+    solve.commit_recipe(star(4));
+    take(&mut solve, 4, true);
+    film_is_the_solve(&solve);
+}
+
 #[test]
 fn a_record_skips_a_different_solve_then_follows_the_return_to_a_mark() {
     let mut solve = LiveSolve::new("record-stretches", true);
@@ -1603,7 +1688,7 @@ fn a_solve_from_another_state_starts_its_film_there() {
 }
 
 /// A walk of the solver's own: both kinds of turn, Jumble on and off, undo, redo, a partial undo, a jump, a reset and a
-/// record.
+/// record, which is no step of the moves.
 struct Wanderer {
     solve: LiveSolve,
     seed: u64,
@@ -1690,8 +1775,8 @@ impl Wanderer {
                 self.made();
             }
             97..=99 => {
+                // A step of the desk, which leaves the moves as they are, with their redo.
                 self.solve.write_record("notes/walk", &format!("{}", self.seed));
-                self.made();
             }
             _ => {}
         }
@@ -2022,9 +2107,12 @@ fn altered(tx: &Transaction, log: &[Transaction]) -> Vec<(&'static str, Transact
         POLICY_ROW,
         "operation.execute",
         "layout.undo",
+        "desk.undo",
+        "desk.redo",
     ] {
         with(row, &|t| t.row = row.into());
     }
+    with("history", &|t| t.history = if t.history.is_none() { Some(Stands::Desk) } else { None });
     with("target", &|t| t.target = t.target.map(|target| target - 1));
     with("command", &|t| t.command = first.command.clone());
     with("gesture", &|t| t.command = "other#2/2".into());
@@ -2073,16 +2161,16 @@ fn altered(tx: &Transaction, log: &[Transaction]) -> Vec<(&'static str, Transact
     all
 }
 
-/// Alters each action of `solve` that moves the puzzle, or steps back or forward, in every way of [`altered`], and
-/// counts the alterations that the program refuses. The film's plan must answer each of them with the same code.
-fn refusals_agree(solve: &LiveSolve) -> usize {
-    let store = solve.layer.store();
+/// Alters each action of the solve in `store` that moves the puzzle, or steps back or forward, in every way of
+/// [`altered`], and counts the alterations that the program refuses. The film's plan must answer each of them with the
+/// same code.
+fn refusals_agree(store: &FolderStore) -> usize {
     let (genesis, log) = (store.genesis.clone().expect("a start"), store.log.clone());
     assert_eq!((program_says(&genesis, &log), film_says(&genesis, &log)), (None, None), "the solve itself");
     let (mut refused, mut wrong) = (0, Vec::new());
     let dir = temp_folder("altered");
     let _guard = TempDir(dir.clone());
-    copy_folder(&solve.root, &dir);
+    copy_folder(&store.root, &dir);
     let whole = fs::read(dir.join("journal")).expect("the journal");
     let offsets = frame_offsets(&whole);
     assert_eq!(offsets.len(), log.len() + 1, "one frame for the start and one for each action");
@@ -2118,11 +2206,27 @@ fn the_plan_refuses_what_the_program_refuses_of_retained_moves() {
     solve.partial_undo(3, 1);
     solve.undo();
     solve.redo();
-    solve.rollback_to(2);
+    solve.rollback_to(0);
     solve.commit(&[5, 6]);
     solve.reset();
-    let refused = refusals_agree(&solve);
+    let refused = refusals_agree(solve.layer.store());
     assert!(refused > 140, "only {refused} alterations were refused");
+    // The same solve as an earlier build kept it, where the record and the policy stand among the moves.
+    let (root, store) = (temp_folder("verdicts-older"), solve.layer.store());
+    let _guard = TempDir(root.clone());
+    let mut older = FolderStore::new(root);
+    older.begin(store.genesis.as_ref().expect("a start"));
+    for action in &store.log {
+        older.transact(&Transaction { history: None, ..action.clone() });
+    }
+    assert_eq!(refusals_agree(&older), refused);
+    // The steps of the desk are looked at as those of the moves are. The policy is none, so a second record is the other.
+    solve.write_record("words/more", "[8]");
+    solve.desk_step("desk.undo", Direction::Undo);
+    solve.desk_step("desk.undo", Direction::Undo);
+    solve.desk_step("desk.redo", Direction::Redo);
+    let with_desk = refusals_agree(solve.layer.store());
+    assert!(with_desk > refused + 60, "only {} more alterations were refused", with_desk - refused);
 }
 
 /// A part of a scramble is never undone, so neither the program nor the film takes a journal in which one is.
@@ -2153,7 +2257,7 @@ fn the_plan_refuses_what_the_program_refuses_of_an_episode() {
     solve.jumble_off();
     solve.undo();
     solve.redo();
-    let refused = refusals_agree(&solve);
+    let refused = refusals_agree(solve.layer.store());
     assert!(refused > 140, "only {refused} alterations were refused");
 }
 
@@ -2168,17 +2272,36 @@ fn the_plan_refuses_what_the_program_refuses_after_an_exit() {
     solve.undo();
     solve.redo();
     solve.reset(); // a menu word, with Jumble on
-    let refused = refusals_agree(&solve);
+    let refused = refusals_agree(solve.layer.store());
     assert!(refused > 140, "only {refused} alterations were refused");
 }
 
+/// What is locked: an orbit by itself, or a closed layer of a place, of a piece or of a whole orbit.
 #[test]
-fn the_plan_refuses_a_move_of_a_protected_orbit_with_the_program_s_code() {
-    for policy in ["net", "strict"] {
+fn the_plan_refuses_a_move_of_what_is_locked_with_the_program_s_code() {
+    let effect = kernel().effect(&kernel().word(&[1]).unwrap()).unwrap();
+    let moved = effect.source().iter().zip(effect.destination()).find(|(from, to)| from != to).unwrap().0;
+    let place = i64::from(kernel().slot_positions()[*moved as usize]);
+    let guards = ["orbit", "places", "pieces", "orbits"];
+    for (policy, guard) in ["net", "strict"].into_iter().flat_map(|policy| guards.map(|guard| (policy, guard))) {
         let mut guarded = LiveSolve::new("guarded", true);
         guarded.set_policy("strict");
         guarded.set_policy(policy);
-        guarded.set_orbits(&[20], false);
+        let single: &[usize] = if guard == "orbit" { &[20] } else { &[] };
+        if guard == "orbit" {
+            guarded.set_orbits(&[20], false);
+        } else {
+            let held = |list: &str| {
+                let member = if list == "orbits" { 20 } else { place };
+                Value::Array((list == guard).then_some(Value::Int(member)).into_iter().collect())
+            };
+            let holds = object(["places", "pieces", "groups", "orbits"].map(|list| (list, held(list))));
+            guarded.ok(
+                "protection.layer.save",
+                object([("name", text("Ring")), ("holds", holds), ("on", Value::Bool(true))]),
+            );
+        }
+        let policy = format!("{policy}, {guard}");
         // The same actions where nothing is protected, after as many others.
         let mut free = LiveSolve::new("free", true);
         (0..3).for_each(|n| free.write_record("notes/free", &format!("{n}")));
@@ -2191,7 +2314,7 @@ fn the_plan_refuses_a_move_of_a_protected_orbit_with_the_program_s_code() {
         let now = log[2].revision.clone();
         let forged = |tx: &Transaction| {
             let mut tx = tx.clone();
-            tx.orbits = vec![20];
+            tx.orbits = single.to_vec();
             (tx.revision.workspace, tx.revision.protection) = (now.workspace, now.protection);
             tx
         };

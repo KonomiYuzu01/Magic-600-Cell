@@ -187,7 +187,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The macros in the most of these commits and how many others there are, and `None` when the word of one is not known.
-    fn macros_in<'a>(&self, commits: impl Iterator<Item = &'a u64>, named: bool) -> Option<(Value, u64)> {
+    pub(super) fn macros_in<'a>(&self, commits: impl Iterator<Item = &'a u64>, named: bool) -> Option<(Value, u64)> {
         let mut times: BTreeMap<String, u64> = BTreeMap::new();
         for order in commits {
             let names = match self.completion.macros.get(order) {

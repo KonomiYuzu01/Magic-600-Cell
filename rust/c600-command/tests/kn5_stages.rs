@@ -164,7 +164,14 @@ impl Fixture {
         self.shell.send(&mut self.layer, press)
     }
 
-    /// The undo or redo of the action on top of its stack; no action here releases an orbit, so none confirms.
+    /// The undo or redo of the last change of a record or of the locks; none here releases an orbit, so none confirms.
+    fn desk_step(&mut self, direction: Direction) -> Receipt {
+        let hint = self.layer.desk_hint(direction).expect("an eligible target");
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        self.shell.invoke(&mut self.layer, row, json::object([("hint", hint.to_json())])).unwrap()
+    }
+
+    /// The undo or redo of the last turn.
     fn step(&mut self, direction: Direction) -> Receipt {
         let hint = self.layer.undo_hint(direction).expect("an eligible target");
         let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
@@ -363,7 +370,7 @@ fn a_record_write_and_its_undo_keep_the_puzzle_the_preview_and_the_jobs() {
 
     for (direction, expected, version) in [(Direction::Undo, None, 2), (Direction::Redo, Some(&value), 3)] {
         let before = f.layer.revision().clone();
-        let receipt = f.step(direction);
+        let receipt = f.desk_step(direction);
         let Status::Committed(record) = &receipt.status else { panic!("{direction:?}: {:?}", receipt.status) };
         assert_eq!((&record.pre, &record.post), (&before.digest, &before.digest), "{direction:?}");
         let after = f.layer.revision().clone();
@@ -470,12 +477,12 @@ fn a_record_drafts_preview_goes_stale_when_its_record_changes() {
         match case {
             "another value" => assert!(completed(&f.write("w", letters(&[2, 1]), BLOCK))),
             "the same value" => assert!(completed(&f.write("w", letters(&[1, 2]), BLOCK))),
-            "undone" => assert!(committed(&f.step(Direction::Undo))),
+            "undone" => assert!(committed(&f.desk_step(Direction::Undo))),
             "edited and undone" => {
                 assert!(completed(&f.write("w", letters(&[2, 1]), BLOCK)));
-                assert!(committed(&f.step(Direction::Undo)));
+                assert!(committed(&f.desk_step(Direction::Undo)));
                 let restored = f.layer.records()["w"].clone();
-                assert_eq!((restored.value.map(|v| v.payload), restored.version), (Some(letters(&[1, 2])), 3));
+                assert_eq!((restored.value.map(|v| v.payload.clone()), restored.version), (Some(letters(&[1, 2])), 3));
             }
             _ => assert!(completed(&f.write("v", letters(&[3]), BLOCK))),
         }
@@ -523,7 +530,7 @@ fn availability_and_the_commit_agree_on_li_33s_edits() {
                 let set = f.shell.invoke(&mut f.layer, "protection.orbit.set", orbits).unwrap();
                 assert!(matches!(set.status, Status::Completed(_)), "{edit}: {:?}", set.status);
                 if edit == "protection undone" {
-                    assert!(committed(&f.step(Direction::Undo)), "{edit}");
+                    assert!(committed(&f.desk_step(Direction::Undo)), "{edit}");
                 }
                 assert!(f.layer.protected().orbits().is_empty(), "{edit}");
                 assert_eq!(f.layer.preview_state(p), Some(PreviewState::Presented), "{edit}");
@@ -701,7 +708,8 @@ fn a_token_binds_the_frame_run_that_presents_its_preview() {
 }
 
 /// The journal form (draft): a commit's transaction has its 17 keys and no `record`, a record write's and its undo's
-/// have `record` as an 18th key (an undo of a first write with a `null` value), each reads back to itself, and a
+/// have `record` as an 18th key (an undo of a first write with a `null` value), and the write names the desk's history
+/// under a 19th (ADR-D01.14). Each reads back to itself, and a
 /// transaction whose `record` is `null` is refused, so a 17-key journal reads as before. A commit that carries a
 /// record, and a record write without one or with a `null` value, do not read.
 #[test]
@@ -709,15 +717,17 @@ fn a_record_write_journals_its_record_and_a_commit_does_not() {
     let mut f = fixture(true);
     assert!(committed(&f.commit(&word(&[1]))));
     assert!(completed(&f.write("w", letters(&[1]), BLOCK)));
-    assert!(committed(&f.step(Direction::Undo)));
+    assert!(committed(&f.desk_step(Direction::Undo)));
     let log = f.layer.store().log.clone();
     let kinds: Vec<TransactionKind> = log.iter().map(|t| t.kind).collect();
     assert_eq!(kinds, [TransactionKind::Commit, TransactionKind::Record, TransactionKind::Undo]);
     let keys: Vec<usize> = log.iter().map(|t| t.to_json().as_object().unwrap().len()).collect();
-    assert_eq!(keys, [17, 18, 18]);
+    assert_eq!(keys, [17, 19, 18]);
     assert_eq!(log[0].to_json().get("record"), None);
     let undone = json::object([("name", text("w")), ("value", Value::Null)]);
     assert_eq!(log[2].to_json().get("record"), Some(&undone));
+    let desk = log.iter().map(|t| t.to_json().get("history").cloned()).collect::<Vec<_>>();
+    assert_eq!(desk, [None, Some(text("desk")), None], "the write alone names its history");
     for transaction in &log {
         assert_eq!(Transaction::from_json(&transaction.to_json()).as_ref(), Some(transaction));
     }
@@ -747,7 +757,7 @@ fn a_reopened_layer_undoes_and_redoes_record_writes_as_the_live_layer_does() {
     let mut live = fixture(true);
     assert!(completed(&live.write("w", letters(&[1]), BLOCK)));
     assert!(completed(&live.write("w", letters(&[2]), BLOCK)));
-    assert!(committed(&live.step(Direction::Undo)));
+    assert!(committed(&live.desk_step(Direction::Undo)));
     let reopened = |live: &Fixture| Fixture {
         layer: reopen(&live.layer),
         shell: Shell::new(Secret::fixed(SECRET), "shell"),
@@ -763,8 +773,8 @@ fn a_reopened_layer_undoes_and_redoes_record_writes_as_the_live_layer_does() {
     let mut between = reopened(&live);
     same(&between, &live, "reopened between the undo and its redo");
     for direction in [Direction::Redo, Direction::Undo, Direction::Undo, Direction::Redo] {
-        assert!(committed(&live.step(direction)), "live {direction:?}");
-        assert!(committed(&between.step(direction)), "reopened {direction:?}");
+        assert!(committed(&live.desk_step(direction)), "live {direction:?}");
+        assert!(committed(&between.desk_step(direction)), "reopened {direction:?}");
         same(&between, &live, &format!("{direction:?}"));
     }
     let value = RecordValue { payload: letters(&[1]), provenance: BLOCK.into() };
@@ -772,8 +782,8 @@ fn a_reopened_layer_undoes_and_redoes_record_writes_as_the_live_layer_does() {
 
     let mut after = reopened(&live);
     for (direction, expected) in [(Direction::Undo, None), (Direction::Redo, Some(&value))] {
-        assert!(committed(&live.step(direction)), "live {direction:?}");
-        assert!(committed(&after.step(direction)), "reopened after the redo, {direction:?}");
+        assert!(committed(&live.desk_step(direction)), "live {direction:?}");
+        assert!(committed(&after.desk_step(direction)), "reopened after the redo, {direction:?}");
         same(&after, &live, &format!("after the redo, {direction:?}"));
         assert_eq!(after.layer.record("w"), expected, "{direction:?}");
     }
@@ -791,7 +801,7 @@ fn the_shell_keeps_its_presented_preview_while_the_state_stays() {
     assert!(completed(&f.write("w", letters(&[3]), BLOCK)));
     for direction in [Direction::Undo, Direction::Redo] {
         let state = f.layer.revision().state;
-        assert!(committed(&f.step(direction)), "{direction:?}");
+        assert!(committed(&f.desk_step(direction)), "{direction:?}");
         assert_eq!(f.layer.revision().state, state, "{direction:?}");
         assert_eq!(f.layer.preview_state(p), Some(PreviewState::Presented), "{direction:?}");
     }

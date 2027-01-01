@@ -106,9 +106,9 @@ impl Play {
         assert!(["committed", "completed"].contains(&status(&answer)), "{row}: {}", answer.canonical());
     }
 
-    /// The solver's undo key, and what it left behind.
-    fn undo(&mut self) {
-        self.host.press(UNDO_KEY);
+    /// One of the solver's two undo keys, and what it left behind.
+    fn undo(&mut self, key: &str) {
+        self.host.press(key);
         self.host.present();
         let receipts = self.receipts();
         self.keep(vec![("by", Value::String("key".to_owned())), ("receipts", receipts)]);
@@ -208,13 +208,13 @@ fn the_ways_of_the_strip_from_the_target_to_the_undo() {
     let (refused, _) = play.call("strip", "setup.search", r#"{"for":"target"}"#);
     assert_eq!(status(&refused), "refused");
 
-    // One undo takes the commit back, and the next one what the use wrote: Prepare and Cleanup together.
-    play.undo();
+    // One undo of the moves takes the commit back, and one of the desk what the use wrote: Prepare and Cleanup together.
+    play.undo(UNDO_KEY);
     assert_eq!(play.host.digest(), home);
     let back = play.read(ROLES);
     assert_eq!(at(&back, "target/current"), &Value::Bool(true));
     assert_eq!(play.phases(false), around);
-    play.undo();
+    play.undo(DESK_UNDO_KEY);
     play.read(ROLES);
     assert_eq!(play.phases(false), [vec![], vec![3, -4], vec![]]);
     compare(play.steps);

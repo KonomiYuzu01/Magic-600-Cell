@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 use c600_command::{
     code, draft_args, rollback_step, Caller, CommandLayer, Completion, CompletionKind, Direction, DisplayStatus, Error,
     Fate, HeadlessFrames, Invocation, JobOutput, MemoryStore, Overlay, Provenance, Receipt, RecordValue, Refresh,
-    Revision, Secret, Shell, Status, Table, Token, LAYOUT_UNDO_ROW, RECORD_ROW, ROLLBACK_ROW,
+    Revision, Secret, Shell, Status, Table, Token, DESK_UNDO_ROW, LAYOUT_UNDO_ROW, RECORD_ROW, ROLLBACK_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
@@ -92,6 +92,16 @@ fn recovery(store: MemoryStore) -> Option<&'static str> {
 }
 
 impl Fixture {
+    /// Reopens the session as an earlier build wrote it, where the changes of the locks and records stand among the
+    /// moves (ADR-D01.14). Its journal is the same but for the member that says otherwise, as long as none of them was
+    /// taken back.
+    fn older(&mut self) {
+        let mut store = self.layer.store().clone();
+        store.log.iter_mut().for_each(|action| action.history = None);
+        self.layer = open(store);
+        assert_eq!(self.layer.recovery(), None);
+    }
+
     fn commit(&mut self, letters: &[i64]) -> u64 {
         let receipt = self.shell.invoke(&mut self.layer, "operation.preview", draft_args(&word(letters))).unwrap();
         let Status::Running(id) = receipt.status else { panic!("preview not admitted: {:?}", receipt.status) };
@@ -238,11 +248,16 @@ fn the_rollback_row_replays_only_undo_and_redo_steps() {
     f.commit(&[1]);
     f.protect(&[0], false);
     f.write("r", "v");
-    for at in 0..3 {
-        let mut store = f.layer.store().clone();
-        store.log[at].row = ROLLBACK_ROW.to_owned();
-        store.log[at].command = format!("g{at}#1/1");
-        assert_eq!(recovery(store), Some(code::UNADMITTED_JOURNAL_ACTION), "{:?}", f.layer.store().log[at].kind);
+    for older in [false, true] {
+        if older {
+            f.older();
+        }
+        for at in 0..3 {
+            let mut store = f.layer.store().clone();
+            store.log[at].row = ROLLBACK_ROW.to_owned();
+            store.log[at].command = format!("g{at}#1/1");
+            assert_eq!(recovery(store), Some(code::UNADMITTED_JOURNAL_ACTION), "{:?}", f.layer.store().log[at].kind);
+        }
     }
 }
 
@@ -554,12 +569,13 @@ fn retry_idempotency() {
 }
 
 /// Redo after a partial rollback, and a rollback forward over it; an ordinary commit truncates the redo stack and a
-/// hint into it is superseded.
+/// hint into it is superseded. The locks stand among the moves here, as an earlier build wrote them.
 #[test]
 fn redo_after_a_partial_rollback() {
     let mut f = fixture();
     f.protect(&[0], false);
     f.protect(&[], true);
+    f.older();
     let a = f.commit(&[1]);
     let b = f.commit(&[2]);
     let top = f.digest();
@@ -610,8 +626,40 @@ fn layout_rows_in_the_span() {
     assert!(recovery(store).is_some());
 }
 
+/// The solver's changes of records and locks inside the span are skipped and stay, their history is untouched, and
+/// none of them is a target (ADR-D01.14). Their undo journaled under the rollback row does not replay.
+#[test]
+fn desk_rows_in_the_span() {
+    let mut f = fixture();
+    let a = f.commit(&[1]);
+    let one = f.write("r", "one");
+    f.commit(&[2]);
+    let two = f.write("r", "two");
+    f.commit(&[3]);
+    let kept = f.write("s", "kept");
+    for order in [one, two, kept] {
+        assert_eq!(f.layer.rollback_hint(order), None);
+    }
+    let press = f.roll(a);
+    assert!(committed(&press), "{:?}", press.status);
+    assert_eq!(f.layer.rollback().map(|r| (r.of, r.landed)), Some((2, 2)));
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|h| h.target), Some(kept));
+    assert_eq!(f.layer.record("r").map(|v| v.payload.clone()), Some(text("two")));
+    assert_eq!(f.layer.record("s").map(|v| v.payload.clone()), Some(text("kept")));
+    assert_eq!(recovery(f.layer.store().clone()), None);
+    let hint = f.layer.desk_hint(Direction::Undo).unwrap();
+    let receipt = f.shell.invoke(&mut f.layer, DESK_UNDO_ROW, json::object([("hint", hint.to_json())])).unwrap();
+    assert!(committed(&receipt), "{:?}", receipt.status);
+    assert_eq!(recovery(f.layer.store().clone()), None);
+    let mut store = f.layer.store().clone();
+    let n = store.log.len();
+    store.log[n - 1].row = ROLLBACK_ROW.to_owned();
+    store.log[n - 1].command = "desk#1/1".into();
+    assert!(recovery(store).is_some());
+}
+
 /// A record write and a protection change in the span are undone in order, and a crafted step that releases without
-/// its confirmation or comes from a run does not replay.
+/// its confirmation or comes from a run does not replay. They stand in the span of a journal of an earlier build.
 #[test]
 fn workspace_actions_and_releases_in_the_span() {
     let mut f = fixture();
@@ -621,6 +669,7 @@ fn workspace_actions_and_releases_in_the_span() {
     f.write("r", "two");
     f.protect(&[], true);
     f.commit(&[2]);
+    f.older();
     let press = f.roll_with(0, &[("confirm", Value::Bool(true))]);
     assert!(committed(&press), "{:?}", press.status);
     assert_eq!(f.layer.rollback().map(|r| (r.of, r.landed)), Some((6, 6)));

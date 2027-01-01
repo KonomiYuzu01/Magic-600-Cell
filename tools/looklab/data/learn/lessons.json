@@ -1,0 +1,288 @@
+{
+  "format": "magic600-lessons/1",
+  "note": "The lessons of the main line as the program checks them (K2, wiring round 2, W9). levels.json stays the ladder; here stand each level's task in the practice copy, what its check asks for, and the SHA-256 of the start state that renderer/bridge/host/src/bin/c600-k2-lessons makes. No turn and no answer stands here: the host works every answer out from the open copy.",
+  "model_id": "58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9",
+  "parts": [
+    {
+      "part": "L1",
+      "name": "Turning the puzzle",
+      "levels": [
+        "LV0",
+        "LV1",
+        "LV2"
+      ]
+    },
+    {
+      "part": "L2",
+      "name": "Orbits and protection",
+      "levels": [
+        "LV3",
+        "LV4"
+      ]
+    },
+    {
+      "part": "L3",
+      "name": "Buffers and stars",
+      "levels": [
+        "LV5",
+        "LV6",
+        "LV7"
+      ]
+    },
+    {
+      "part": "L4",
+      "name": "Placement, blocks and frames",
+      "levels": [
+        "LV8",
+        "LV9",
+        "LV10",
+        "LV11",
+        "LV12"
+      ]
+    },
+    {
+      "part": "L5",
+      "name": "Orientation and the endgame",
+      "levels": [
+        "LV13",
+        "LV14"
+      ]
+    },
+    {
+      "part": "L6",
+      "name": "Beyond the baseline",
+      "levels": [
+        "LV15"
+      ]
+    }
+  ],
+  "lessons": [
+    {
+      "level": "LV0",
+      "start": "lv0-arrive",
+      "digest": "1718b11e9aaee1948488c5e86bc14e145f613768a90c315a41406c72ff74eddd",
+      "task": "Open the command list, then a help card. Nothing is checked here; go on when you like.",
+      "asks": [],
+      "deed": {
+        "kind": "none"
+      }
+    },
+    {
+      "level": "LV1",
+      "start": "lv1-locate",
+      "digest": "abd4a8131d4acddcdc8c8a98e3a5f1a32ea3d2de840a6e42682c353b2a7963f8",
+      "task": "Find the piece {piece 1372} in both views and read the place where it stands now.",
+      "asks": [
+        {
+          "name": "place",
+          "form": "place",
+          "words": "Where the piece stands now"
+        }
+      ],
+      "deed": {
+        "kind": "locate",
+        "piece": 1372
+      }
+    },
+    {
+      "level": "LV2",
+      "start": "lv2-return",
+      "digest": "5efc17d42ac4c9b19e0987306db41b477b080ac5ae033b59e0152ade7f2f7e1f",
+      "task": "Turn {turn 2} and take it back with Undo. Turn it once more and take it back with the opposite turn.",
+      "asks": [],
+      "deed": {
+        "kind": "there_and_back",
+        "turn": 2
+      }
+    },
+    {
+      "level": "LV3",
+      "start": "lv3-residual",
+      "digest": "dfd8f6342304d5747e5b9237a89b1c2884312573235cdb7cf57fe214e565e875",
+      "task": "Make {orbit 33} the working orbit. Read how many of its places are not home, and which orbits are solved.",
+      "asks": [
+        {
+          "name": "count",
+          "form": "number",
+          "words": "Places of the working orbit that are not home"
+        },
+        {
+          "name": "solved",
+          "form": "orbits",
+          "words": "The solved orbits"
+        }
+      ],
+      "deed": {
+        "kind": "residual",
+        "orbit": 33
+      }
+    },
+    {
+      "level": "LV4",
+      "start": "lv4-protect",
+      "digest": "c211ea904c16822bf91161f144e114d2ffc04794a246daf44ece04c9846b920d",
+      "task": "Lock the solved orbit {orbit 12} as a whole. Then try any turn that moves it, and read why it is refused.",
+      "asks": [],
+      "deed": {
+        "kind": "refused_by_lock",
+        "orbit": 12
+      }
+    },
+    {
+      "level": "LV5",
+      "start": "lv5-wanted",
+      "digest": "8cd3d50ded183da4e7d844b954c68232621953237fa0041e1ecf1f4be28a6a17",
+      "task": "Name {place 3415} as the Target and {place 66} as Buffer B. Read where the Wanted piece is and what Buffer B holds.",
+      "asks": [
+        {
+          "name": "wanted_at",
+          "form": "place",
+          "words": "Where the Wanted piece stands now"
+        },
+        {
+          "name": "held",
+          "form": "piece",
+          "words": "The piece in Buffer B"
+        }
+      ],
+      "deed": {
+        "kind": "roles",
+        "target": 3415,
+        "buffer": 66
+      }
+    },
+    {
+      "level": "LV6",
+      "start": "lv6-draft",
+      "digest": "8794484673026a3c8fed789d8ce05f0a93d401b906f4abd3f12ad45edac43d6a",
+      "task": "Draft two turns in Prepare, make Cleanup their inverse and leave Core empty. Preview and commit: the state must not change.",
+      "asks": [],
+      "deed": {
+        "kind": "empty_core"
+      }
+    },
+    {
+      "level": "LV7",
+      "start": "lv7-macro",
+      "digest": "08b98ef93671a9691c1d0d8f4071535d978b789618d7af4b87eab44cf69738db",
+      "task": "Save a macro of your own. Then say which orbits it moves, and whether it is a three-cycle: three places change their pieces and nothing else moves.",
+      "asks": [
+        {
+          "name": "macro",
+          "form": "macro",
+          "words": "Your macro"
+        },
+        {
+          "name": "orbits",
+          "form": "orbits",
+          "words": "The orbits that it moves"
+        },
+        {
+          "name": "three_cycle",
+          "form": "yes_no",
+          "words": "It is a three-cycle"
+        }
+      ],
+      "deed": {
+        "kind": "own_macro"
+      }
+    },
+    {
+      "level": "LV8",
+      "start": "lv8-star",
+      "digest": "55109b0e69740d4f2ec98bb0faad69b01f4f0df6ccaa675af63bda9695222432",
+      "task": "Name {place 2561} as the Target. Bring its Wanted piece home in one commit with a macro of your own in Core, and keep what is home in that orbit.",
+      "asks": [],
+      "deed": {
+        "kind": "placement",
+        "target": 2561
+      }
+    },
+    {
+      "level": "LV9",
+      "start": "lv9-reuse",
+      "digest": "c8e2ae59a4d22c39a7e2a0667008b6c797aca0317878efd3ba1546fcd068dc22",
+      "task": "Save a work sheet of your own and load it again for a second Target. Lock an orbit that it moves, see it refused, change Prepare, and commit.",
+      "asks": [],
+      "deed": {
+        "kind": "reuse"
+      }
+    },
+    {
+      "level": "LV10",
+      "start": "lv10-block",
+      "digest": "2bdb4efac030c982a273fadd77a13cda49bb472f4f20d23eaf179c495225b323",
+      "task": "Declare a Home block, add a second place to it, bring both right, and protect the block.",
+      "asks": [],
+      "deed": {
+        "kind": "home_block"
+      }
+    },
+    {
+      "level": "LV11",
+      "start": "lv11-sets",
+      "digest": "4e8f1ac63f697590642105365ec941f0505bf63fa5734d7830dab11dcef05138",
+      "task": "Save a set of pieces and a set of the places where they stand now. Turn once, so that some of them move. Say which set holds other pieces now.",
+      "asks": [
+        {
+          "name": "changed",
+          "form": "pieces_or_places",
+          "words": "The set that holds other pieces now"
+        }
+      ],
+      "deed": {
+        "kind": "two_sets"
+      }
+    },
+    {
+      "level": "LV12",
+      "start": "lv12-keys",
+      "digest": "96213926f8b2d8cab7bd8425b539c49abb68e1e055ed130eb9ca3e7de72087fe",
+      "task": "Give a command a key of your own. Your keys belong to your settings and stay after this lesson.",
+      "asks": [],
+      "deed": {
+        "kind": "own_key"
+      }
+    },
+    {
+      "level": "LV13",
+      "start": "lv13-orient",
+      "digest": "25409baee84a13981e8fc6c1807e99ba5f32d0da8f02a01f1cffdf928ec79144",
+      "task": "{piece 432} and {piece 73021} stand at home, but turned. Name the orientation group of each, then set one right with a macro of your own.",
+      "asks": [
+        {
+          "name": "groups",
+          "form": "groups",
+          "words": "The orientation group of each piece"
+        }
+      ],
+      "deed": {
+        "kind": "orientation",
+        "pieces": [
+          432,
+          73021
+        ]
+      }
+    },
+    {
+      "level": "LV14",
+      "start": "lv14-orbit",
+      "digest": "68f843bfc9af019c9b4bc4155975425bf655533f8c2ac925044cd344879d7b4d",
+      "task": "Finish one orbit exactly: every piece home and turned right.",
+      "asks": [],
+      "deed": {
+        "kind": "exact_orbit"
+      }
+    },
+    {
+      "level": "LV15",
+      "start": "lv15-small",
+      "digest": "83374812f2c8d9ee778d2b9575463aa7cd9b2cd561c4391b7a5b37279aed7a02",
+      "task": "A small puzzle is left. Solve all of it in your own way.",
+      "asks": [],
+      "deed": {
+        "kind": "whole"
+      }
+    }
+  ]
+}

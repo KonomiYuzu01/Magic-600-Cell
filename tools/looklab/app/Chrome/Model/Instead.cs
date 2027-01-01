@@ -129,6 +129,15 @@ public static class Instead
         ["jumble.nu"] = "\"Focus: one alignment domain\" shows the pieces of a domain",
         ["jumble.correction.lookup"] = Try,
         ["jumble.corrections.check"] = Try,
+        // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P3, P5, P6, P9, P12).
+        ["solve.goal.begin"] = Place, ["solve.goal.name"] = Place, ["solve.goal.end"] = Place,
+        ["solve.plan.set"] = Orbit, ["solve.plan.take"] = Orbit,
+        ["session.branch.open"] = Branch, ["session.branch.take"] = Branch, ["session.branch.name"] = Branch, ["session.branch.drop"] = Branch,
+        ["protection.layer.save"] = Lock, ["protection.layer.switch"] = Lock, ["protection.layer.remove"] = Lock,
+        ["macro.socket.set"] = "open the macro's blocks in the Library, change them and save under a new name",
+        ["recording.stretch.set"] = "\"Save the record as a file\" keeps what the solve recorded",
+        ["research.claim.make"] = Run, ["research.claim.edit"] = Run,
+        ["file.box.set"] = "open the file with \"Open document\"", ["file.log.summary"] = "open the log with \"Open document\"",
     };
 
     // Rows that are no part of the table: only a sample carries them out, or nothing does.
@@ -144,6 +153,8 @@ public static class Instead
         ["jumble.focus.straddlers"] = Try, ["jumble.corrections.mark"] = Try, ["jumble.seat.hold"] = "use \"Name a cap\", then turn with the keys",
     };
 
+    private const string Place = "mark the place with \"Save checkpoint\"", Orbit = "choose the next orbit with \"Switch working orbit\"", Run = "\"Read research record\" shows what the run recorded",
+        Branch = "mark the place with \"Save checkpoint\"; \"Restore checkpoint\" goes back to it from any branch";
     private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", Lock = "\"Lock orbit\" protects the whole orbit", LibraryShows = "the Library shows the effect of each macro", Alone = "preview the macro alone from the Library",
         Script = "take turns out with \"Copy history entries as script\"", Keys = "choose a set with \"Key set\"", Grip = "turn with the keys", Cell = "select a sticker: Local shows its cell",
         Scene = "use \"Set scene look\"", Motion = "use \"Set reduced motion\"", Surface = "each one is a pane of this window", Slot = "a program's panel opens in Script panel 1";

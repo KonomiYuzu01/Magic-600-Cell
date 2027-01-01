@@ -368,7 +368,7 @@ impl<S: Store> CommandLayer<S> {
             snapshot: self.current.clone(),
             working_orbit: self.working_orbit(),
             selected_piece: self.filter_state.selected_piece,
-            protected_orbits: self.protected.orbits().to_vec(),
+            protected_orbits: self.locked_orbits().to_vec(),
             preview_positions: if reads_preview { self.open_preview_positions()? } else { Vec::new() },
             sets,
             show_reference_buffers: self.filter_state.display_policy.show_reference_buffers,

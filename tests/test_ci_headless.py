@@ -72,10 +72,11 @@ class SelectChecksTests(unittest.TestCase):
         self.assertEqual(heavy(["rust/c600-kernel/src/lib.rs"]), rust)
         self.assertEqual(heavy(["rust/c600-checkers/tests/kn6_s14.rs"]), rust | {cuts})
         self.assertEqual(heavy(["research/jumbling/differential/x.py"]), j1)
-        self.assertEqual(heavy(["docs/wiki/log.md", "core.py"]), j1 | {path_b})
+        # The importer compiles core.py and session.py in, and the shell's host imports with it.
+        self.assertEqual(heavy(["docs/wiki/log.md", "core.py"]), j1 | {ffi, path_b})
         self.assertEqual(heavy(["assets/census.json"]), j1 | {ffi, core, looklab, path_b, k2})
         # The path B driver also follows the 0.4 engine's session modules and the frozen reader.
-        self.assertEqual(heavy(["session.py"]), {path_b})
+        self.assertEqual(heavy(["session.py"]), {ffi, path_b})
         self.assertEqual(heavy(["docs/architecture/1.0/language/format-packet/check_vectors.py"]), {path_b})
         self.assertEqual(heavy(["research/jumbling/fixtures/wj-S4.json"]), j1 | {ffi, core, k2})
         self.assertEqual(heavy(["tests/test_jumbling_x1_witness.py"]), {"tests/test_jumbling_x1_witness.py"})
@@ -591,10 +592,11 @@ class OutsideInputTests(unittest.TestCase):
     def test_the_bridge_follows_only_the_crates_that_it_builds(self):
         linked = rh.linked_crates()
         self.assertIn("rust/c600-command/", linked)
-        self.assertNotIn("rust/c600-migrate/", linked)
-        # c600-migrate compiles core.py in, and renderer/bridge does not build it.
+        self.assertNotIn("rust/c600-k2-judge/", linked)
+        # c600-migrate compiles core.py in, and the host of renderer/bridge imports 0.4 solves with it.
+        self.assertIn("rust/c600-migrate/", linked)
         self.assertIn("c600-migrate", self.packages("core.py"))
-        self.assertFalse(self.bridge("core.py"))
+        self.assertTrue(self.bridge("core.py"))
 
     def test_paths_named_in_compiled_in_data_count(self):
         for path in ("docs/architecture/1.0/language/claim-matrix/matrix.json", "research/jumbling/sim/kernel.py",

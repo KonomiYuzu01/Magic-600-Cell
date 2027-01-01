@@ -11,7 +11,8 @@ namespace Magic600.Chrome;
 // Nothing shows this yet: the window gives it a source and a picture once the preview can take a single turn.
 public sealed record CapStop(ulong Item, double Degrees);
 
-// The turn that a drag was let go on: the cap, its turn and the revision that the solver dragged at.
+// The turn that a drag was let go on: the cap, its turn and the revision that the solver dragged at. The degrees of its stop have the sign
+// that the hand gave them (TurnWay.Degrees): a half turn ends at the same place both ways round, and is drawn the way the hand went.
 public sealed record CapDrop(int Cap, CapStop Stop, ulong Revision);
 
 // Who knows the legal turns. Null while they are not known at this revision; empty when the grip has none.
@@ -91,7 +92,7 @@ public sealed class CapDrag
     // The hand lets go: on a stop, what to preview; elsewhere, and at another state than the drag's, nothing.
     public CapDrop? Release(ulong at)
     {
-        CapDrop? drop = Cap is int cap && at == revision && On is { } stop ? new CapDrop(cap, stop, revision) : null;
+        CapDrop? drop = Cap is int cap && at == revision && On is { } stop ? new CapDrop(cap, stop with { Degrees = TurnWay.Degrees(stop.Degrees, Turned) }, revision) : null;
         LetGo();
         return drop;
     }
@@ -100,7 +101,7 @@ public sealed class CapDrag
     public void LetGo() { Cap = null; Grip = 0; Turned = 0; }
 
     // The same direction between -180 (not itself) and 180.
-    private static double Signed(double degrees)
+    internal static double Signed(double degrees)
     {
         double turned = degrees % 360;
         return turned > 180 ? turned - 360 : turned <= -180 ? turned + 360 : turned;
