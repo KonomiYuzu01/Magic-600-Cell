@@ -198,6 +198,14 @@ fn table() -> Vec<(&'static str, Vec<u8>, Reason, &'static str, &'static str, &'
             "expected a number from 0.2 to 0.8",
         ),
         (
+            "a pair in a place that is none",
+            layout(DOCKS, r#"{"arrangement": "side", "ratio": 0.5, "place": "nowhere"}"#, CENTRE),
+            Damaged,
+            "layouts[0].arrangement.pair.place",
+            r#""nowhere""#,
+            "expected one of main, corner",
+        ),
+        (
             "a dock that does not exist",
             layout(r#"{"left": null, "right": null, "bottom": null, "top": "x"}"#, PAIR, CENTRE),
             Damaged,

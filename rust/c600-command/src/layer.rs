@@ -135,7 +135,7 @@ use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{
     CellComparison, Derivation, Effect, IdentityBlock, Kernel, LayerCounts, LayerMembers, PiecePosition, ProtectedSet,
-    Protection, ProtectionMode, Recipe, Snapshot, Step, SupportRow, Verdict,
+    Protection, ProtectionMode, Recipe, Snapshot, Step, SupportRow,
 };
 
 use crate::assistance::Import;
@@ -183,6 +183,7 @@ use marks::{MARK_PREFIX, RESTORE_ROW, SAVE_ROW};
 use solve_record::{COMPLETION_ROW, SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 
 mod ahead;
+pub(crate) mod blocks;
 pub mod branches;
 pub mod check;
 pub mod completion;
@@ -201,6 +202,7 @@ pub mod kept;
 pub mod library;
 mod lifecycle;
 pub mod listing;
+mod lock_rows;
 pub mod locks;
 pub mod look;
 pub mod macro_notes;
@@ -492,10 +494,7 @@ impl Preview {
     /// its mode and its first refused prefix (`null` when clear), whose net map its conflicts are; a Net preview's
     /// summary has neither, so its digest is what it was before the Strict mode (draft).
     pub fn summary(&self) -> Value {
-        let verdict = match self.protection.verdict {
-            Verdict::Clear => "clear",
-            Verdict::Moves => "moves",
-        };
+        let verdict = if self.judged.is_free() { "clear" } else { "moves" };
         let mut summary = json::object([
             ("id", Value::Int(self.id as i64)),
             ("literal", Value::String(self.literal.clone())),
@@ -512,7 +511,7 @@ impl Preview {
         ]);
         if let (Value::Object(fields), ProtectionMode::Strict) = (&mut summary, self.protection.mode) {
             fields.insert("mode".to_owned(), Value::String(policy_name(ProtectionMode::Strict).to_owned()));
-            let prefix = self.protection.first_refused_prefix.map_or(Value::Null, |n| Value::Int(n as i64));
+            let prefix = self.judged.first_step().map_or(Value::Null, |n| Value::Int(n as i64));
             fields.insert("first_refused_prefix".to_owned(), prefix);
         }
         // ADR-D01.9's mark: only a replacement names the preview it replaced, so every other summary is as before.
@@ -926,7 +925,7 @@ fn derived_after(
     let ctx = &*twists.context;
     let (base, identity) = (Base::Derived(&head.derived), head.derived.identity());
     // The engine turns no further than to the first turn that a lock refuses. Which locks those are says the judge.
-    let watch = locks.watch(ctx, head.derived.state()).map_err(Judged::refusal)?;
+    let watch = locks.watch(ctx, head.derived.state())?.map_err(Judged::refusal)?;
     let derivation = levels::derive_flat_while(ctx, base, identity, word, locks.policy(), watch.guard(), go_on);
     let engine = |error| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
     let Some(derivation) = derivation.map_err(engine)? else { return Ok(None) };
@@ -1113,11 +1112,12 @@ fn seated(id: &str) -> bool {
         || matches!(id, BOX_ROW | LOG_SUMMARY_ROW)
 }
 
-/// Whether no recording keeps `id`: what the solver says of a solve in words, where a document stands, and a line, whose
-/// action number means nothing in another solve. A lock is kept, and so are the steps of the desk history, so that a
-/// recording that undoes one plays as it was made.
+/// Whether no recording keeps `id`: what the solver says of a solve in words, where a document stands, a line, whose action
+/// number means nothing in another solve, and a layer of locks or the lock of a place, whose version means nothing there.
+/// What an older recording has stays as it is. The steps of the desk history are kept, so that a recording that undoes one
+/// plays as it was made.
 fn unrecorded(id: &str) -> bool {
-    goals::row(id) || branches::row(id) || plan::row(id) || id == BOX_ROW
+    goals::row(id) || branches::row(id) || locks::WRITERS.contains(&id) || plan::row(id) || id == BOX_ROW
 }
 
 /// The refusal of a row that nothing here carries out.
@@ -1171,12 +1171,10 @@ fn analysis(
     end: Option<&Snapshot>,
     effect: &Effect,
     protection: &Protection,
+    judged: &Judged,
 ) -> Result<Value, Error> {
     let (gains, losses) = gains_and_losses(kernel, base, effect)?;
-    let verdict = match protection.verdict {
-        Verdict::Clear => "clear",
-        Verdict::Moves => "moves",
-    };
+    let verdict = if judged.is_free() { "clear" } else { "moves" };
     let positions = |list: Vec<i64>| Value::Array(list.into_iter().map(Value::Int).collect());
     Ok(json::object([
         ("literal", Value::String(effect.expansion_sha256.clone())),
@@ -1190,7 +1188,7 @@ fn analysis(
         ("conflicts", rows_json(&protection.conflicts)),
         ("verdict", Value::String(verdict.into())),
         ("mode", Value::String(policy_name(protection.mode).to_owned())),
-        ("first_refused_prefix", protection.first_refused_prefix.map_or(Value::Null, |n| Value::Int(n as i64))),
+        ("first_refused_prefix", judged.first_step().map_or(Value::Null, |n| Value::Int(n as i64))),
         ("gains", positions(gains)),
         ("losses", positions(losses)),
     ]))
@@ -1318,6 +1316,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     head: u64,
     changes: BTreeMap<u64, Change>,
     ledger: history::Ledger,
+    /// The layers of locks ([`lock_rows`]).
+    layers: lock_rows::Followed,
     /// The facts of the head and the moments of its solve (K2 SM-04; [`completion`]).
     completion: completion::Completion,
     /// Which phases of the draft are committed and empty (`layer/solving.rs`). A replay rebuilds it.
@@ -1512,6 +1512,7 @@ impl<S: Store> CommandLayer<S> {
             ledger,
             completion,
             marks: marks::Marks::default(),
+            layers: lock_rows::Followed::default(),
             lines: branches::Lines::default(),
             timer: Box::default(),
             hours: plan::Hours::default(),
@@ -1798,6 +1799,8 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("a rollback row whose action is not an undo or redo step"));
         }
         self.replay_solve_note(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_lock(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_block(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_goal(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_plan(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_next(stored).map_err(|detail| unadmitted(&detail))?;
@@ -1937,6 +1940,10 @@ impl<S: Store> CommandLayer<S> {
                     && stored.records.iter().any(|write| note(write).is_some())
                 {
                     return Err(unadmitted("a job's completion that writes a macro's note"));
+                }
+                let sockets = |write: &RecordWrite| sockets::read(&write.name, write.value.as_ref()?);
+                if stored.records.iter().any(|write| sockets(write).is_some()) {
+                    return Err(unadmitted("a job's completion that writes a macro's sockets"));
                 }
                 if stored.row == JUMBLE_SCRAMBLE_ROW {
                     self.replay_jumble_scramble(stored)?;
@@ -2195,9 +2202,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// What the jumbling kernel rows read at the head (T2 draft): the head's jumbling value with Jumble on, the
-    /// revision, the protection policy, the pieces that carry the protected orbits under the pinned menu (as a pose
-    /// move judges them, [`jumble::protected_pieces`]; none without a pin), and the epoch's value store, borrowed
-    /// together.
+    /// revision, the protection policy, the pieces that the closed locks hold (as a pose move judges them,
+    /// [`CommandLayer::tower_protected_pieces`]; none without a pin), and the epoch's value store, borrowed together.
     pub fn tower_at_head(&mut self) -> TowerAtHead<'_> {
         let protect = self.tower_protected_pieces();
         TowerAtHead {
@@ -2209,8 +2215,12 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// The pieces protected by the layer's orbits under its pinned menu (T2 draft, Astra IR-04).
+    /// The pieces that the closed locks hold under the layer's pinned menu (T2 draft, Astra IR-04; ADR-D01.65): with Jumble
+    /// off those of the orbits that are locked by themselves.
     pub fn tower_protected_pieces(&self) -> Vec<u32> {
+        if let (Some(twists), Some(jumbled)) = (&self.twists, &self.jumbled) {
+            return self.locks().held(&twists.context, jumbled.derived.state());
+        }
         self.twists.as_ref().map_or_else(Vec::new, |twists| jumble::protected_pieces(twists, self.protected.orbits()))
     }
 
@@ -3212,6 +3222,9 @@ impl<S: Store> CommandLayer<S> {
     fn binding(&self, row: &Row, args: &Value) -> Result<(), Error> {
         self.gates(row)?;
         let named = argument_names(row, args)?;
+        if row.id == SET_SAVE_ROW && row.overlay.is_none() {
+            return self.pressed_set(named).map(|_| ());
+        }
         forms::check(row, named, &self.revision)?;
         if solving::row(&row.id) {
             self.solving_value(&row.id, args)?;
@@ -3219,6 +3232,7 @@ impl<S: Store> CommandLayer<S> {
         self.check_role(&row.id, args)?;
         self.check_setup(&row.id, args)?;
         self.check_solve_record(&row.id, args)?;
+        self.check_lock(&row.id, args)?;
         self.check_goal(&row.id, args)?;
         self.check_plan(&row.id, args)?;
         self.check_next(&row.id, args)?;
@@ -3227,6 +3241,9 @@ impl<S: Store> CommandLayer<S> {
         }
         if row.id == MACRO_METADATA_ROW {
             self.noted(args)?;
+        }
+        if sockets::row(&row.id) {
+            self.socketed(args)?;
         }
         if row.id == OBJECT_COPY_ROW {
             names::copy_arguments(named)?;
@@ -3463,6 +3480,7 @@ impl<S: Store> CommandLayer<S> {
             id if goals::row(id) => self.goal_gate(id),
             id if branches::row(id) => self.branch_gate(id),
             id if locks::row(id) => self.lock_gate(id),
+            SET_SAVE_ROW if row.overlay.is_none() => Ok(()),
             id if plan::row(id) => self.plan_gate(id),
             id if sockets::row(id) => self.socket_gate(id),
             START | STOP | REPORT => Ok(()),
@@ -3610,6 +3628,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != "protection.orbit.set"
             && row.id != POLICY_ROW
             && row.id != RECORD_ROW
+            && row.id != SET_SAVE_ROW
             && !solving::row(&row.id)
             && !roles::row(&row.id)
             && !setups::row(&row.id)
@@ -3855,6 +3874,7 @@ impl<S: Store> CommandLayer<S> {
             id if goals::row(id) => self.write_goal(caller, invocation, request),
             id if branches::row(id) => self.write_branch(caller, invocation, request),
             id if locks::row(id) => self.write_lock(caller, invocation, request),
+            SET_SAVE_ROW if row.overlay.is_none() => self.save_set(caller, invocation, request, args),
             id if plan::row(id) => self.write_plan(caller, invocation, request),
             id if sockets::row(id) => self.write_sockets(caller, invocation, request),
             START | STOP | REPORT => self.timer_action(Meta::of(caller, invocation, request)),
@@ -3890,6 +3910,7 @@ impl<S: Store> CommandLayer<S> {
                 if row.id == SET_SAVE_ROW {
                     let name = args.get("name").and_then(Value::as_str).unwrap_or_default();
                     self.check_set_name(name, args.get(REPLACE) == Some(&Value::Bool(true)))?;
+                    self.free(&BTreeSet::from([saved_set_record(name)]))?;
                 }
                 self.admit_program(caller, invocation, &row, inputs, plan)
             }
@@ -4766,6 +4787,7 @@ impl<S: Store> CommandLayer<S> {
             self.completion.earlier.extend(words.map(|words| (name.clone(), words)));
         }
         self.adopt_origins(&transaction);
+        self.follow_locks(&transaction);
         // The solver's own `workspace.set` keeps its value for the one-key commit (ADR-D01.12): a value a job's
         // completion, a recording or a work sheet load wrote is not the solver's own macro until they keep it.
         if let (TransactionKind::Record, Caller::Shell, Some(RecordWrite { name, value: Some(value) })) =
@@ -5284,6 +5306,7 @@ impl<S: Store> CommandLayer<S> {
             // again, as one action, and their versions and the workspace revision advance (KN5.20, LI.26; draft).
             Change::Records { before, after, .. } => {
                 transaction.records = if direction == Direction::Undo { before } else { after };
+                self.free(&transaction.writes())?;
                 transaction.revision.workspace += 1;
                 Ok(Adoption { transaction, state: None, protected: None, head: self.head, tree, preview: None, side })
             }
@@ -5378,12 +5401,11 @@ impl<S: Store> CommandLayer<S> {
                 let jumbled = if steps.iter().all(|step| twists.menu.contains(&twists.context, step)) {
                     self.pose_word(&steps)?
                 } else {
-                    // The menu holds no inverse to turn, so the judge walks the word forward from its start: what no
-                    // turn of it moves, no turn of the way back moves either.
+                    // The menu holds no inverse to turn, so the judge turns the way back from the head without it.
                     let (poses, head) = (self.replayed_poses(to)?, self.jumbled.as_ref().expect("Jumble is on"));
-                    let (context, base) = (&*twists.context, poses.derived.state());
-                    let end = End::At(head.derived.state());
-                    locks.judge(Motion::Turns { context, base, word, end })?.unless_free(locks::pieces_held)?;
+                    let (context, base) = (&*twists.context, &head.derived.state().without_menu());
+                    let end = End::At(poses.derived.state());
+                    locks.judge(Motion::Turns { context, base, word: &steps, end })?.unless_free(locks::pieces_held)?;
                     poses
                 };
                 if jumbled.digest != self.nodes[&to].digest {
@@ -5477,9 +5499,6 @@ impl<S: Store> CommandLayer<S> {
             self.overlay_steps(direction)?;
         }
         let adoption = self.plan_step(Meta::of(caller, invocation, request), history, direction, &self.locks())?;
-        if history == History::Desk {
-            self.free(&adoption.transaction.writes())?;
-        }
         self.transact(adoption)
     }
 
@@ -5799,6 +5818,9 @@ impl<S: Store> CommandLayer<S> {
         let digest = self.state_digest().to_owned();
         let mut revision = self.revision.clone();
         revision.workspace += 1;
+        // A preview is judged by the locks that stood when it was built.
+        let locks = locks::WRITERS.contains(&&*meta.row) && records.iter().any(|w| w.name.starts_with(locks::PREFIX));
+        revision.protection += u64::from(locks);
         let transaction = Transaction {
             kind: TransactionKind::Workspace,
             event: format!("e{order}"),
@@ -5876,11 +5898,29 @@ impl<S: Store> CommandLayer<S> {
     /// Says which overlay is in force, by the digest of its content: none while the customisations are not in use, as in
     /// safe mode. An unavailable file cannot release a protected history entry.
     pub fn set_overlay(&mut self, digest: Option<String>, behind: bool) {
-        let observed = digest.map(|digest| (digest, behind));
-        if self.desk.overlay != observed {
-            self.desk.overlay = observed;
+        self.stands_in_force(digest.map(|digest| customisation::InForce::new(digest, behind, None)));
+    }
+
+    /// [`Self::set_overlay`] with the settings themselves, so that a step of them is found also where the solve arranged
+    /// the window since ([`customisation::arranged`]).
+    pub fn set_settings(&mut self, settings: Value, behind: bool) {
+        self.stands_in_force(Some(customisation::InForce::new(digest(&settings), behind, Some(settings))));
+    }
+
+    fn stands_in_force(&mut self, now: Option<customisation::InForce>) {
+        let same = match (&self.desk.overlay, &now) {
+            (Some(before), Some(now)) => before.same(now),
+            (before, now) => before.is_none() && now.is_none(),
+        };
+        if !same {
+            self.desk.overlay = now;
             self.generation += 1;
         }
+    }
+
+    /// The stored arrangements that this solve's changes of the customisations led from and to.
+    pub fn arrangements(&self) -> Vec<Value> {
+        self.desk.arrangements()
     }
 
     /// How often the customisations' two records were written: a prepared change holds only until the next write.
@@ -5933,9 +5973,10 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The latest selection, when it is one of a layout alone or its settings are known to have stood in the file: they
-    /// do now, by `digest`, or a later change was made from them. An unpublished selection is not owed.
-    pub fn owed_selection(&self, digest: &str) -> Option<&OverlayStep> {
-        self.selection_step().filter(|s| s.change.layout_only() || s.to() == digest || self.desk.continued(s))
+    /// do now, by the content digest that `now` finds for the step, or a later change was made from them. An unpublished
+    /// selection is not owed.
+    pub fn owed_selection(&self, now: impl Fn(&OverlayStep) -> String) -> Option<&OverlayStep> {
+        self.selection_step().filter(|s| s.change.layout_only() || self.desk.continued(s) || s.to() == now(s))
     }
 
     /// Whether a step of this run waits for the host to take it.
@@ -6576,8 +6617,8 @@ impl<S: Store> CommandLayer<S> {
         let locks = self.locks();
         let turned = self.turned(base, &recipe, &locks)?;
         let protection = locks.row(&self.kernel, &recipe, &turned)?;
-        let (end, effect, _) = turned.shown();
-        analysis(&self.kernel, base, end.as_ref(), &effect, &protection)
+        let (end, effect, judged) = turned.shown();
+        analysis(&self.kernel, base, end.as_ref(), &effect, &protection, &judged)
     }
 
     // ----- jumble.on -----
@@ -7552,6 +7593,33 @@ impl<S: Store> CommandLayer<S> {
         Ok((set.digest(model), vec![RecordWrite { name: saved_set_record(&set.name), value: Some(value) }]))
     }
 
+    /// What a press of `set.save` with `args` writes, and the digest of the set.
+    fn pressed_set(&self, args: &BTreeMap<String, Value>) -> Result<(String, RecordWrite), Error> {
+        let model = &self.revision.identity;
+        let set = SavedSet::pressed(args, model)?;
+        self.check_set_name(&set.name, args.get(REPLACE) == Some(&Value::Bool(true)))?;
+        let name = saved_set_record(&set.name);
+        self.free(&BTreeSet::from([name.clone()]))?;
+        let value = RecordValue { payload: set.payload(model, &self.revision), provenance: SET_SAVE_ROW.to_owned() };
+        Ok((set.digest(model), RecordWrite { name, value: Some(value) }))
+    }
+
+    /// `set.save` as the solver's own press, where no program serves the row: the set is saved at once, as one step of the
+    /// desk ([`crate::sets`]).
+    fn save_set(
+        &mut self,
+        caller: &Caller,
+        invocation: &Invocation,
+        request: &str,
+        args: &BTreeMap<String, Value>,
+    ) -> Result<(Option<u64>, Status), Error> {
+        let (result, write) = self.pressed_set(args)?;
+        let writes = self.checked_writes(SET_SAVE_ROW, &result, Cow::Owned(vec![write]))?;
+        let job = self.next_job();
+        let adoption = self.workspace_adoption(Meta::of(caller, invocation, request), job, writes, None);
+        self.transact(adoption)
+    }
+
     /// A save under `name` when the name holds a saved set is refused with `KN5:input.saved_set_exists`, unless it
     /// carries `replace: true` (U1-057; draft).
     fn check_set_name(&self, name: &str, replace: bool) -> Result<(), Error> {
@@ -7689,6 +7757,9 @@ fn reserved_write(
     if stored.row == MACRO_METADATA_ROW || macro_notes::read(name, value).is_some() {
         return layer.replay_macro_note(stored, name, value);
     }
+    if sockets::row(&stored.row) || sockets::read(name, value).is_some() {
+        return layer.replay_sockets(stored, name, value);
+    }
     let grip = name.starts_with(GRIP_PREFIX) || stored.row == GRIP_REBIND_ROW;
     let saved = name.starts_with(MACRO_PREFIX) || stored.row == MACRO_SAVE_ROW;
     if !grip && !saved {
@@ -7743,8 +7814,8 @@ mod tests {
         let (layer, _) = layer();
         let mut table = Table::h08().with_drafts();
         for row in layer.table().rows() {
-            // Customisation handlers are explicitly fallbacks for unserved rows.
-            if customisation::native(row) || layer.native_gates(row) == Ok(None) {
+            // Customisation handlers are explicitly fallbacks for unserved rows, and so is the solver's own `set.save`.
+            if customisation::native(row) || row.id == SET_SAVE_ROW || layer.native_gates(row) == Ok(None) {
                 continue;
             }
             let overlay = Overlay { module: "tools/test".into(), entry: "run".into() };

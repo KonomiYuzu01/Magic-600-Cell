@@ -454,15 +454,6 @@ impl<S: Store> CommandLayer<S> {
         told
     }
 
-    /// How the closed locks hold `orbit`: `none`, `partial` or `whole`.
-    fn lock_of(&self, orbit: usize) -> &'static str {
-        if self.protected.orbits().contains(&orbit) {
-            "whole"
-        } else {
-            "none"
-        }
-    }
-
     /// Follows the action `t`, once the records, the solve and the timer have taken it over.
     pub(super) fn follow_hours(&mut self, t: &Transaction) {
         let now = (self.completion.solve, self.working_orbit());
@@ -532,6 +523,7 @@ impl<S: Store> CommandLayer<S> {
             let of = |name: &str| fields.get(name).cloned().unwrap_or(Value::Null);
             [of("note"), or_null(own.tool.as_ref().map(|tool| self.told_tool(tool))), of("buffers")]
         };
+        let locks = self.shares()?;
         let hours = nat(self.solve_time().get("seconds")).map(|_| self.seconds_on());
         let on = |place: usize| or_null(hours.map(|hours| number(hours[place])));
         let nothing = OrbitPlan::default();
@@ -543,7 +535,7 @@ impl<S: Store> CommandLayer<S> {
                 ("orbit", number(orbit as u64)),
                 ("left", or_null(left(orbit))),
                 ("pieces", number(members[orbit].len() as u64)),
-                ("lock", text(self.lock_of(orbit))),
+                ("lock", text(locks[orbit].name())),
                 ("note", note),
                 ("tool", tool),
                 ("buffers", buffers),

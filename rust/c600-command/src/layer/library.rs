@@ -22,6 +22,7 @@ use std::ops::Bound;
 
 use super::macro_notes::MacroNote;
 use super::setups::TableWay;
+use super::sockets::Socket;
 use super::*;
 use crate::macros::MENU_ITEMS;
 
@@ -74,6 +75,8 @@ pub struct LibraryMacro {
     /// The ways of the program's table in the word.
     pub ways: Vec<TableWay>,
     pub note: MacroNote,
+    /// The places where the solver joins it to others, in the solver's order.
+    pub sockets: Vec<Socket>,
 }
 
 /// What a macro's record says of its word.
@@ -218,6 +221,7 @@ impl<S: Store> CommandLayer<S> {
                 .map(|note| note.utc.clone()),
             ways: read.as_ref().map(Macro::ways).unwrap_or_default(),
             note: self.macro_note(record),
+            sockets: self.macro_sockets(record),
             word: read.ok().map(|read| LibraryWord {
                 applies: read.alphabet == Alphabet::Full && read.identity == self.kernel.identity(),
                 alphabet: read.alphabet,

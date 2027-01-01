@@ -27,9 +27,11 @@
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
 //! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
 //! | `{"read": "solve.goals"}` | [`CommandLayer::solve_goals`]: the solver's goals in this solve, each with its steps for each line |
+//! | `{"read": "solve.locks"}` | `{"policy", "layers": [layer, ...], "omitted"}`: `readings/locks.rs` |
+//! | `{"read": "solve.locks", "layer", "slots"}` | `{"layer", "holds", "slots"}`: what one layer holds |
 //! | `{"read": "solve.plan"}` | [`CommandLayer::solve_plan`]: the solver's plan, a tile for each orbit, and the orbit that is next in it |
 //! | `{"read": "solve.day", "since"}` | what was done in the solve since that time ([`CommandLayer::solve_day`]), with `documents` and `unsaved`: how many are open, and how many of those no file holds for certain |
-//! | `solve.tree`, `solve.locks` | the file of the same name in `readings/`; not built yet, and refused with `KN5:input.row_not_built` |
+//! | `solve.tree` | the file of the same name in `readings/`; not built yet, and refused with `KN5:input.row_not_built` |
 //!
 //! ## An answer
 //!
@@ -49,14 +51,16 @@
 //! starts at the first page again: no list goes on over a change.
 //!
 //! - A macro is `{"reference": {"record", "version"}, "name", "word": null | {"alphabet", "length", "literal"}, "refusal":
-//!   null | {"code", "message"}, "origin", "saved", "ways", "tile", "note", "effect", "pending"}`. `reference` is what
-//!   `macro.select`, `macro.add`, `macro.replace` and `macro.metadata.set` take. `word` is null for a record that gives no
-//!   macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of the page.
+//!   null | {"code", "message"}, "origin", "saved", "ways", "tile", "note", "sockets", "effect", "pending"}`. `reference`
+//!   is what every row that takes a macro takes, `macro.select` and `macro.add` as `macro.socket.set`. `word` is null for a
+//!   record that gives no macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of
+//!   the page.
 //!   - `origin` is `{"kind", "phase", "entries", "label"}`, or null with `word`. `kind` is `program`, `imported`, `typed`,
 //!     `phase`, `history`, `recorded` or `kept`; `phase` names the phase and `entries` is `{"first", "last"}` where it was
 //!     saved from one; `label` is OV-5's label when a program had a part in the word. `ways` are the ways of the program's
 //!     table in it. `saved` is the time of this version, or null when no note has it.
-//!   - `tile` is null or `{"lit", "colour"}`, and `note` a text, as `macro.metadata.set` keeps them.
+//!   - `tile` is null or `{"lit", "colour"}`, and `note` a text, as `macro.metadata.set` keeps them. `sockets` is the list
+//!     that `macro.socket.set` keeps, in the solver's order, empty without one ([`c600_command::layer::sockets`]).
 //!   - `effect` is `[[orbit, pieces, stickers], ...]`: how many of each orbit the word carries elsewhere, with -1 for the
 //!     centres. `pending` says that it is still worked out (`effects.rs`), and the window asks for the page again. Null
 //!     without that is a word whose effect this puzzle does not have, as one of the twist menu.
@@ -71,9 +75,9 @@
 //!   fixed order, and a row is `{"orbit", "solved", "pieces", "home", "moved", "turned", "off_lattice", "colours"}`:
 //!   how many of its pieces are home, stand elsewhere, are turned in place or are off the lattice (Jumble only), and how
 //!   many show every colour at home. `solve` is `{"entry", "start", "practice"}`: the action that began it (0 for the
-//!   session's start) and `mixed`, `home` or `unknown`; only a solve that started mixed earns moments, and a practice copy
-//!   earns none. `moments` are those the solve has earned, `{"moment", "entry", "left", "orbit"}` as in a receipt, which
-//!   tells each when it comes ([`crate::results`]); of the turns that placed a piece only the newest is among them. `pieces` are up to `limit` of the pieces that are left, 0 to [`LEFT_LIMIT`], in
+//!   session's start) and `mixed`, `home` or `unknown`; only a solve that started mixed earns moments, but for the
+//!   blocks that its turns joined, and a practice copy earns none. `moments` are those the solve has earned, `{"moment",
+//!   "entry", "left", "orbit", "block"}` as in a receipt, which tells each when it comes ([`crate::results`]); of the turns that placed a piece only the newest is among them. `pieces` are up to `limit` of the pieces that are left, 0 to [`LEFT_LIMIT`], in
 //!   the order of their numbers, which says nothing else: `{"piece", "orbit", "stands", "issue"}`, where a piece's home
 //!   is the place of its own number, `stands` is null off the lattice, and `issue` is `moved`, `turned` or `off_lattice`.
 //!   `next` is the last piece of the page when more follow, for `after`.
@@ -293,6 +297,7 @@ fn macro_json<S: Store>(layer: &CommandLayer<S>, effects: &Effects, held: &Libra
         ("ways", Value::Array(held.ways.iter().map(TableWay::to_json).collect())),
         ("tile", held.note.tile.map_or(Value::Null, Tile::to_json)),
         ("note", text(&held.note.note)),
+        ("sockets", Value::Array(held.sockets.iter().map(|socket| socket.to_json()).collect())),
         ("effect", effect),
         ("pending", Value::Bool(pending)),
     ])

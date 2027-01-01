@@ -711,14 +711,6 @@ fn kept(rows: &Mutex<Rows>) -> MutexGuard<'_, Rows> {
     rows.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The pieces that carry the protected `orbits`, as the command layer judges a pose move (review finding B18-02).
-fn protected_pieces(exact: &Exact, orbits: &[usize]) -> Vec<u32> {
-    let orbit_id = &exact.model.orbit_id;
-    (0..orbit_id.len() as u32)
-        .filter(|&piece| usize::try_from(orbit_id[piece as usize]).is_ok_and(|orbit| orbits.contains(&orbit)))
-        .collect()
-}
-
 /// `args` with each revision that they name brought up to the count of workspace records, where nothing else of it changed.
 /// A pane that the solver moves is such a record (K2), and a word that the window read or showed before it is still the
 /// word of this state: the layer compares every other field, and a commit's poses, orbits and shown preview besides.
@@ -790,9 +782,8 @@ fn twist_row(
     let args = menu_args(pin, cap, item, revision);
     let resolution = rotation::resolve(exact, Some(menu), &binding(&args, field)?)
         .map_err(|refusal| format!("the letter [{cap}, {item}] does not resolve: {refusal:?}"))?;
-    // Review finding B18-02: the pieces that carry the protected orbits are pose-protected, as the command layer
-    // judges a pose move (`jumble::protected_pieces`, read only: the jumbling model's `orbit_id`, a centre piece in
-    // no orbit). For one twist Net and Strict agree (KN2.7): the word's only letter changes a protected piece's
+    // Review finding B18-02: the pieces that the closed locks hold are pose-protected, as the command layer judges a pose
+    // move (`Locks::held`, read only: a centre piece is in no orbit and is never held). For one twist Net and Strict agree (KN2.7): the word's only letter changes a protected piece's
     // pose exactly when its end pose differs from the base's, which is `State::apply`'s test.
     let outcome = state
         .apply(exact, &resolution.twist, None, protect)
@@ -1602,7 +1593,7 @@ impl Turns {
     /// without committing it: `c600_display::jumble::transform` of the outcome the jumbling engine gives that twist on
     /// a copy of the head's poses, the letter resolved as [`Turns::twist_letter`] sends it and as the control's replay
     /// resolves a press. `None` when the outcome is not admissible (blocked, uncertain, refused, or moving a piece that
-    /// carries a protected orbit, which the command layer refuses with `KN2:protection.piece_would_move`): no moving
+    /// a closed lock holds, which the command layer refuses with `KN2:protection.piece_would_move`): no moving
     /// set is guessed. The row's endpoints are left 0. Jumble on only.
     /// SF (27 Nov 2026): rows are kept per head and `(cap, item)` ([`Rows`]) and read ahead after a commit
     /// ([`Turns::read_ahead`]); a kept row is the row this call reads.
@@ -1616,7 +1607,7 @@ impl Turns {
         if let Some(row) = kept(&self.rows).get(&head, (cap, item)) {
             return Ok(row);
         }
-        let protect = protected_pieces(&self.exact, &head.1);
+        let protect = self.layer.as_deref().ok_or("the session is closed")?.locks().held(&self.exact, state);
         let field = self.puzzle.binding_field();
         let row =
             twist_row(&self.exact, &menu, &self.pin, field, head.0.to_json(), state.clone(), &protect, (cap, item))?;
@@ -1635,7 +1626,18 @@ impl Turns {
         }
         let menu = self.pinned_menu()?;
         let layer = self.layer.as_deref().ok_or("the session is closed")?;
-        let (revision, protect) = (layer.revision().to_json(), protected_pieces(&self.exact, layer.protected().orbits()));
+        let revision = layer.revision().to_json();
+        let args = menu_args(&self.pin, cap, item, revision.clone());
+        let word = rotation::resolve(&self.exact, Some(&menu), &binding(&args, "letter")?)
+            .and_then(|resolution| rotation::retained_word(&self.exact, &resolution));
+        // An item that has no word without Jumble cannot be pressed there, and only its row says what it would move.
+        let protect = match word.ok().filter(|word| !word.is_empty()) {
+            Some(word) if layer.lets_turn(&word).map_err(|error| format!("{}: {}", error.code, error.detail))? => {
+                vec![]
+            }
+            Some(_) => return Ok(None),
+            None => layer.tower_protected_pieces(),
+        };
         let solved = State::new(Some(menu.clone()));
         twist_row(&self.exact, &menu, &self.pin, "letter", revision, solved, &protect, (cap, item))
     }
@@ -1648,7 +1650,7 @@ impl Turns {
         }
         let menu = menu(&self.exact, &self.record)?;
         let (head, state) = self.row_head()?;
-        let protect = protected_pieces(&self.exact, &head.1);
+        let protect = self.layer.as_deref().ok_or("the session is closed")?.locks().held(&self.exact, state);
         let field = self.puzzle.binding_field();
         twist_row(&self.exact, &menu, &self.pin, field, head.0.to_json(), state.clone(), &protect, (cap, item))
     }
@@ -1701,9 +1703,10 @@ impl Turns {
         }
         let state = state.clone();
         let (rows, exact, pin) = (self.rows.clone(), self.exact.clone(), self.pin.clone());
-        let field = self.puzzle.binding_field();
+        let (field, locks) = (self.puzzle.binding_field(), self.layer.as_deref().map(CommandLayer::locks));
         let worker = move || {
-            let protect = protected_pieces(&exact, &head.1);
+            let Some(locks) = locks else { return };
+            let protect = locks.held(&exact, &state);
             for key in wanted {
                 {
                     let current = kept(&rows);

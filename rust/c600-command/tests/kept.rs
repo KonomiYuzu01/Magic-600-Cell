@@ -107,16 +107,17 @@ fn a_lock_and_a_block_read_back() {
         r#"{"name": "empty", "on": false, "holds": {"places": [], "pieces": [], "groups": [], "orbits": []}}"#,
     );
     let members = vec![
-        BlockMember { place: 5, piece: 9, mode: BlockMode::Exact },
-        BlockMember { place: 6, piece: 6, mode: BlockMode::Position },
+        BlockMember { place: 5, piece: 9, mode: BlockMode::Exact, slots: Some(vec![31, 30]) },
+        BlockMember { place: 6, piece: 6, mode: BlockMode::Position, slots: None },
     ];
     reads(
         Block { members },
-        r#"{"members": [{"place": 5, "piece": 9, "mode": "exact"}, {"place": 6, "piece": 6, "mode": "position"}]}"#,
+        r#"{"members": [{"place": 5, "piece": 9, "mode": "exact", "slots": [31, 30]},
+                        {"place": 6, "piece": 6, "mode": "position", "slots": null}]}"#,
     );
     reads(Block::default(), r#"{"members": []}"#);
     // The rows' two modes and no other word.
-    let other = parse(r#"{"members": [{"place": 5, "piece": 9, "mode": "both"}]}"#);
+    let other = parse(r#"{"members": [{"place": 5, "piece": 9, "mode": "both", "slots": null}]}"#);
     assert!(Block::read("block/home", &other).is_err());
 }
 

@@ -6,8 +6,8 @@
 //! | `goal/<n>` | `{"name", "done", "from", "to"}` |
 //! | `branch/<line>` | `{"name", "dropped"}` |
 //! | `stretch/<n>` | `{"name", "line", "first", "last"}` |
-//! | `lock/<n>` | `{"name", "on", "holds": {"places", "pieces", "groups", "orbits"}}` |
-//! | `block/current`, `block/home` | `{"members": [{"place", "piece", "mode"}]}` |
+//! | `lock/<n>` | `{"name", "on", "holds": {"places", "pieces", "groups", "orbits"}}`, null once it is taken away |
+//! | `block/current`, `block/home` | `{"members": [{"place", "piece", "mode", "slots"}]}` |
 //! | `plan/<solve>` | `{"order", "orbits": {"<orbit>": {"note", "tool", "buffers", "aside"}}, "tomorrow", "told"}` |
 //! | `box/<file>` | `{"shelf", "pinned"}` |
 //!
@@ -87,11 +87,14 @@ pub struct Block {
     pub members: Vec<BlockMember>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockMember {
     pub place: u64,
     pub piece: u64,
     pub mode: BlockMode,
+    /// Where the stickers of the piece stand when it is turned right, in the order of its home slots, for a piece that was
+    /// listed as it stood. `None` when that is at home, or when the mode does not ask.
+    pub slots: Option<Vec<u64>>,
 }
 
 /// The rows' `mode`: the piece stands at the place, or stands there turned as it belongs.
@@ -351,17 +354,25 @@ impl Kept for Block {
 
     fn to_payload(&self) -> Value {
         let member = |member: &BlockMember| {
-            let mode = words(member.mode.name());
-            json::object([("place", number(member.place)), ("piece", number(member.piece)), ("mode", mode)])
+            json::object([
+                ("place", number(member.place)),
+                ("piece", number(member.piece)),
+                ("mode", words(member.mode.name())),
+                ("slots", or_null(&member.slots, |slots| numbers(slots))),
+            ])
         };
         json::object([("members", Value::Array(self.members.iter().map(member).collect()))])
     }
 
     fn from_payload(payload: &Value) -> Option<Block> {
-        let member = |value| {
-            let of = Members::of(value, &["place", "piece", "mode"])?;
-            let mode = of.read("mode", |mode| BlockMode::from_name(mode.as_str()?))?;
-            Some(BlockMember { place: of.read("place", as_number)?, piece: of.read("piece", as_number)?, mode })
+        let member = |value: &Value| {
+            let of = Members::of(value, &["place", "piece", "mode", "slots"])?;
+            Some(BlockMember {
+                place: of.read("place", as_number)?,
+                piece: of.read("piece", as_number)?,
+                mode: of.read("mode", |mode| BlockMode::from_name(mode.as_str()?))?,
+                slots: of.maybe("slots", |slots| slots.as_array()?.iter().map(as_number).collect())?,
+            })
         };
         Some(Block { members: Members::of(payload, &["members"])?.list("members", member)? })
     }

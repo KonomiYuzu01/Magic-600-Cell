@@ -1445,6 +1445,48 @@ fn a_scripts_change_is_previewed_applied_undone_and_redone() {
     assert_eq!((Overlay::parse(&run.file().unwrap()), run.f8()), (Ok(file), true));
 }
 
+/// Never: a new form of the window that a script gave ends the undo of the keys and the look, or an undo of these takes
+/// the new form away, which nothing brings back. Both hold after the solve is opened again, and for a change that set the
+/// window as well.
+#[test]
+fn a_new_form_of_the_window_keeps_the_steps_of_the_settings() {
+    let pair = |share: i64| {
+        let one = r#"{"op": "pair", "direction": "stacked", "share_permille": SHARE, "version": 1}"#;
+        script(&one.replace("SHARE", &share.to_string()))
+    };
+    for (name, request, bound) in [("a2-look", density("comfortable"), false), ("a2-mixed", studio(), true)] {
+        let (run, _) = scripted(name);
+        let file = || Overlay::parse(&run.file().unwrap()).unwrap();
+        run.apply(&request, None).unwrap();
+        run.apply(&pair(700), None).unwrap();
+        let later = file();
+        assert_eq!((later.theme.density.as_deref(), later.layouts.len(), run.f8()), (Some("comfortable"), 1, bound));
+        for reopened in [false, true] {
+            if reopened {
+                run.enter("one");
+                assert_eq!(run.recorded(), string("in-use"), "{name}");
+            }
+            assert_eq!(run.pressed(UNDO), M6H_PRESS_COMMITTED, "{name} {reopened}");
+            let state = run.state();
+            assert_eq!((field(&state, "recorded"), field(&state, "fault")), (string("in-use"), Value::Null), "{name}");
+            let undone = file();
+            assert_eq!((undone.theme.density, undone.keymap.len(), run.f8()), (None, 0, false), "{name} {reopened}");
+            assert_eq!(undone.layouts, later.layouts, "{name} {reopened}: the later form stays");
+            if reopened {
+                run.enter("one");
+                assert_eq!(run.recorded(), string("in-use"), "{name}: after the undo");
+            }
+            assert_eq!(run.pressed(REDO), M6H_PRESS_COMMITTED, "{name} {reopened}");
+            assert_eq!((run.recorded(), run.f8()), (string("in-use"), bound), "{name} {reopened}");
+            let redone = file();
+            assert_eq!(
+                (redone.theme, redone.keymap, redone.layouts.clone()),
+                (later.theme.clone(), later.keymap.clone(), later.layouts.clone())
+            );
+        }
+    }
+}
+
 /// A script binds a key to an entry that a module registered for looking, and to no other entry of its kind.
 #[test]
 fn a_script_binds_a_key_to_an_activated_entry() {

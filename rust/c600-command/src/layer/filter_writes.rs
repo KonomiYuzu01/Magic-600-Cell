@@ -307,6 +307,7 @@ impl<S: Store> CommandLayer<S> {
         records: Cow<'_, [RecordWrite]>,
     ) -> Result<CheckedWrites, Error> {
         self.check_filter_writes(row, TransactionKind::Workspace, &records, Some(result))?;
+        self.free(&records.iter().map(|write| write.name.clone()).collect())?;
         if matches!(records, Cow::Borrowed(_)) && is_filter_row(row) {
             note_copy();
         }

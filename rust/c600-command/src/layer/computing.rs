@@ -367,12 +367,16 @@ fn turn(
 ) -> Option<Result<Option<Blocked>, Error>> {
     let ctx = &*twists.context;
     let mut watch = match locks.watch(ctx, &preview.start) {
-        Ok(watch) => watch,
-        Err(unjudged) => {
-            // Nothing turns while a closed layer cannot be judged, and the word has an end to show all the same.
+        Ok(Ok(watch)) => watch,
+        // Nothing turns while a closed layer cannot be judged, and the word has an end to show all the same.
+        Ok(Err(unjudged)) => {
             preview.judged = unjudged;
-            Locks::none().watch(ctx, &preview.start).expect("nothing is closed")
+            match Locks::none().watch(ctx, &preview.start) {
+                Ok(watch) => watch.expect("nothing is closed"),
+                Err(error) => return Some(Err(error)),
+            }
         }
+        Err(error) => return Some(Err(error)),
     };
     let known = end.is_some();
     preview.end = end.unwrap_or_else(|| preview.end.clone());
