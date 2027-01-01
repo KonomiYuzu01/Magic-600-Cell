@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2027-01-01] decision | A release before 10 January, and a review of the workflow
+
+Recorded in [owner-decisions-2027-01-01-workflow](decisions/owner-decisions-2027-01-01-workflow.md): the new target, the review by two fresh models, the task packages for everything that is left, and as little use of Astra as possible.
+
 ## [2027-01-01] decision | The six styles are settled, and one round for windows, art and wiring
 
 Added to [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): the six styles are final in pictures and in sound, the preparation ends, and the remaining windows, the art round and the window half of wiring round 2 are built as one round before solver run 2.

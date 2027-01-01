@@ -1,0 +1,547 @@
+source	item	where	note
+adr-round/P2.md, decided here	1 at "before" the preview's own first picture, with the mark	P2.23, P2.25
+adr-round/P2.md, decided here	2 commit at a stop between is two acts of the engine and one of the solver	P2.16
+adr-round/P2.md, decided here	3 check, goal's test, settling lamp move into the part commit	P2.9, P2.18, P2.19
+adr-round/P2.md, decided here	4 preview.side.both opens the third pane, until then a sentence	P2.35
+adr-round/P2.md, decided here	5 the shadow of a loose step carries the same mark, no slider	P2.33
+adr-round/P2.md, picks	Q5.2 the preview in the two views	P2.11, P2.23, P2.24
+adr-round/P2.md, picks	H1.4 commit up to the step shown	P2.10, P2.16
+adr-round/P2.md, picks	W2.1 commit up to the step shown	P2.10, P2.16
+adr-round/P2.md, picks	M3.1 commit up to the step shown	P2.10, P2.16
+adr-round/P2.md, picks	B2.2 what blocks, where the hand was	P2.21
+adr-round/P2.md, picks	W5.1 what, why and Look	P2.21
+adr-round/P2.md, picks	W5.2 the view turns only by Look	P2.21
+adr-round/P2.md, picks	G4.3 what blocks is named	P2.21
+adr-round/P2.md, picks	L3.2 what just moved stays visible	P2.26
+adr-round/P2.md, picks	M2.1 outline first, then the result	P2.11, P2.23
+adr-round/P2.md, picks	M2.2 turns only with the hand	P2.11
+adr-round/P2.md, picks	M2.3 dropped, out of date, committed look different in the pair	P2.27
+adr-round/P2.md, what the solver does	1 see before and after: slider, stop, wheel; Left, Right, Home, End	P2.11, P2.12
+adr-round/P2.md, what the solver does	2 see the other end for a moment: the flip	P2.13
+adr-round/P2.md, what the solver does	3 commit what is shown: press, Enter in a view, Ctrl+Enter	P2.16
+adr-round/P2.md, what the solver does	4 put it away: Cancel, Esc	P2.17
+adr-round/P2.md, what the solver does	5 go through the effect by orbit and by cycle	P2.7, P2.20
+adr-round/P2.md, what the solver does	6 look at what blocks: Look, Enter on the reason	P2.21
+adr-round/P2.md, what the solver does	7 Net or Strict, check it: chip, finder, Space	P2.9, P2.18
+adr-round/P2.md, must never happen	1 a preview taken for the state; the mark falls	P2.23	must 1
+adr-round/P2.md, must never happen	2 "Commit 5/12" commits another word	P2.16	must 2
+adr-round/P2.md, must never happen	3 a commit of what no frame has shown, an older preview, after a change	P2.5, P2.16	must 3
+adr-round/P2.md, must never happen	4 a pick at another stop sets a place	P2.25	must 4
+adr-round/P2.md, must never happen	5 a preview in one view only	P2.4, P2.23	must 1
+adr-round/P2.md, must never happen	6 a filter hides moved pieces and says nothing	P2.29	must 6
+adr-round/P2.md, must never happen	7 the view turns by itself to what blocks	P2.21	must 6
+adr-round/P2.md, must never happen	8 a preview without a slider	P2.14
+adr-round/P2.md, must never happen	9 a scramble's turns can be stepped through or read	P2.15	must 6
+adr-round/P2.md, what to use	1 host calls of the one pending preview	done:renderer/bridge/host/src/preview.rs and its tests
+adr-round/P2.md, what to use	2 when a frame counts as showing it; flags of the two main panes, no pane added	P2.4, P2.31	flags in S/ViewSeats.cs stand (K0)
+adr-round/P2.md, what to use	3 commit and beginning: operation.execute, jumble.word.commit, operation.preview with first; repair whole only	P2.15, P2.16
+adr-round/P2.md, what to use	4 a refusal names layer, step, pieces (touched)	P2.21, P2.22	the older form is only read
+adr-round/P2.md, what to use	5 marks: justMoved has no caller; HiddenEffect	P2.26, P2.29
+adr-round/P2.md, what to use	6 events PreviewShown, PreviewDropped, PreviewStale, Refused, Committed	done:tools/looklab/app/Chrome/Model/SolveEvents.cs, K2EventsTests	drawn by P2.27
+adr-round/P2.md, files and seams	1 BeforeAfter.cs, part stops	P2.11
+adr-round/P2.md, files and seams	2 CommitPart.cs, part commit	P2.16
+adr-round/P2.md, files and seams	3 PreviewPair.cs	P2.4, P2.6	stands with 28 tests, 33 in the patch
+adr-round/P2.md, files and seams	4 HistoryPanel in SessionPanels.cs stays for sample mode	P2.36
+adr-round/P2.md, files and seams	5 lines: keymap Home and End, Brought, four rows of Instead.cs	P2.12, P2.37
+adr-round/P2.md, files and seams	6 P1 gives the row and says that a shadow stands	P2.31, P2.33
+adr-round/P2.md, files and seams	7 P5 gives the pieces of a touched layer (ShellStatus.Touched)	P2.22
+adr-round/P2.md, files and seams	8 P8 reads n and blocked by itself; P10 takes the picture beside	P2.35	P8 by its own package
+adr-round/P2.md, files and seams	9 seats of stops and commit; plain slider in aside	P2.14, P2.18
+adr-round/P2.md, files and seams	10 corner picture in Write, Research, Review	P2.34
+adr-round/P2.md, what replaces what	1 the preview pane, its title and its split go	P2.36
+adr-round/P2.md, what replaces what	2 the commit bar becomes the part, keeps its last look and its parameters	P2.16, P2.36, P2.39	parameters stay in sample mode: a live session names no statement
+adr-round/P2.md, what replaces what	3 the pending marker on Global's border falls	P2.36
+adr-round/P2.md, tests first	1 preview, beginning, refusal, drop, commit give both views the same mark, flags, slider	P2.4, P2.23
+adr-round/P2.md, tests first	2 every stop of a word of twelve	P2.16
+adr-round/P2.md, tests first	3 a pick is a place at before, a piece elsewhere	P2.25
+adr-round/P2.md, tests first	4 Esc puts both views back, leaves the row	P2.17
+adr-round/P2.md, tests first	5 what blocks: layer, step, piece, two layers, older form, Look	P2.21
+adr-round/P2.md, tests first	6 a filter that hides moved pieces is said with its number	P2.29
+adr-round/P2.md, tests first	7 just moved until the next act, not over a preview, empty after a jump	P2.26
+adr-round/P2.md, tests first	8 a scramble has two ends and no stops	P2.15
+adr-round/P2.md, tests first	9 the same word twice waits for its own frame	P2.5	must 3
+adr-round/P2.md, only the window can show	1 the mark on both borders in every style	P2.23	done when 1; in all six styles again in JOINT-LOOK
+adr-round/P2.md, only the window can show	2 dimming over 259,800 stickers at rest and turning	P2.24	done when 5
+adr-round/P2.md, only the window can show	3 the motion between stops	P2.11
+adr-round/P2.md, only the window can show	4 the slider beside the dial of turns	P2.14
+adr-round/P2.md, only the window can show	5 views and not a pane take the space	P2.36
+adr-round/P2.md, done when	1 nothing opens a preview pane	P2.36
+adr-round/P2.md, done when	2 turn, macro, repair, setup, script previewed, stepped, committed in part, dropped, by mouse alone and keys alone, Jumble on and off	P2.11, P2.12, P2.16, P2.17	done when 1 and 2
+adr-round/P3.md, decided here	1 one model for both drawings	P3.1, P3.6
+adr-round/P3.md, decided here	2 "here" and "counts" are never mixed up	P3.5
+adr-round/P3.md, decided here	3 dragging looks, only the release asks; one step by Ctrl+Z asks nothing	P3.7, P3.9
+adr-round/P3.md, decided here	4 Go here is rollback on the own way, branch.select on another line, with turns and change of Jumble	P3.8
+adr-round/P3.md, decided here	5 a goal is undone as a whole only where the reading gives undo	P3.12
+adr-round/P3.md, decided here	6 an import: one commit, the engine's sentence on what stays	P3.23
+adr-round/P3.md, decided here	7 both parts come with the first commit	P3.4, P3.20
+adr-round/P3.md, picks	Q6.1 commits under named goals	P3.4, P3.10, P3.11
+adr-round/P3.md, picks	Q6.4 try a way, take it or drop it	P3.5, P3.13, P3.14
+adr-round/P3.md, picks	Q7.2 a recording is a marked stretch	P3.15, P3.16, P3.18
+adr-round/P3.md, picks	five points (3) going to a line says how far	P3.8
+adr-round/P3.md, what the solver does	1 look at an earlier step	P3.6
+adr-round/P3.md, what the solver does	2 go there: drag, Go here, Enter and Enter	P3.7, P3.8
+adr-round/P3.md, what the solver does	3 begin, name, end a goal: G, F2, Shift+G	P3.10
+adr-round/P3.md, what the solver does	4 fold or open a goal	P3.11
+adr-round/P3.md, what the solver does	5 undo a goal: Delete, then Enter	P3.12
+adr-round/P3.md, what the solver does	6 open a branch: B	P3.13
+adr-round/P3.md, what the solver does	7 name, take, hide a line: F2, T, H	P3.14
+adr-round/P3.md, what the solver does	8 mark a stretch and move its ends	P3.15
+adr-round/P3.md, what the solver does	9 name it, copy as .6cs, shelf, play	P3.16
+adr-round/P3.md, what the solver does	10 step back inside a row	P3.19
+adr-round/P3.md, what the solver does	11 find a name or a note: /	P3.21
+adr-round/P3.md, what the solver does	12 see the full list: button, F9	P3.20
+adr-round/P3.md, must never happen	1 undo does another step than its words, or stops half way	P3.9, P3.12	must 1
+adr-round/P3.md, must never happen	2 a line changed without its count of turns	P3.8	must 2
+adr-round/P3.md, must never happen	3 a hidden line is gone without a word	P3.14	must 3
+adr-round/P3.md, must never happen	4 a part of a page looks like the whole	P3.22	must 5
+adr-round/P3.md, must never happen	5 an answer of an earlier revision is acted on	P3.2, P3.3	must 5
+adr-round/P3.md, must never happen	6 two stretches without a name are mixed up	P3.16	must 6
+adr-round/P3.md, must never happen	7 the list moves under the pointer	P3.22
+adr-round/P3.md, must never happen	8 colour alone tells a branch	P3.4
+adr-round/P3.md, must never happen	9 the program names, closes, or ranks	P3.10	must 8
+adr-round/P3.md, what to use	1 goals: rows and reading	done:rust/c600-command/tests/goals.rs	window: P3.10 to P3.12
+adr-round/P3.md, what to use	2 solve.tree and its pages	done:rust/c600-command/src/tree.rs, rust/c600-command/tests/branches.rs	window: P3.2
+adr-round/P3.md, what to use	3 the way: back, forward, turns, crossings, held, possible, why	P3.8
+adr-round/P3.md, what to use	4 notes, words, effects from history.page; turns inside a step	P3.19, P3.20
+adr-round/P3.md, what to use	5 the rows of lines and stretches; stretch.set with both ends	P3.13, P3.14, P3.15
+adr-round/P3.md, what to use	6 a line without a record is named by its number	P3.14
+adr-round/P3.md, files and seams	1 TimeLine.cs, SolveTree.cs	P3.1, P3.4
+adr-round/P3.md, files and seams	2 lines: Brought, SolveEvents, Instead.cs	P3.31
+adr-round/P3.md, files and seams	3 P8 draws N through TimeLine.Lane	P3.25
+adr-round/P3.md, files and seams	4 P10 has the pane of an earlier step	P3.6, P3.24
+adr-round/P3.md, files and seams	5 P5 lights up a layer	P3.8
+adr-round/P3.md, files and seams	6 P6 has the shelf (macro.save)	P3.16
+adr-round/P3.md, files and seams	7 P12 takes the full list to the second window	P3.20	taken by P12's own package
+adr-round/P3.md, files and seams	8 seats under and aside; 320x44	P3.4, P3.20
+adr-round/P3.md, files and seams	9 roles of the style: time.early, time.late, mark.selected, accent, ink.off, state.stale	P3.4, P3.5, P3.14, P3.22
+adr-round/P3.md, what replaces what	1 the dock History and its sample twin	P3.31
+adr-round/P3.md, what replaces what	2 the panel Recordings goes into the stretches	P3.18
+adr-round/P3.md, what replaces what	3 "Branch is unavailable" goes	P3.31
+adr-round/P3.md, tests first	1 pages: 5,000 steps on 40 lines, a commit between	P3.2	must 4
+adr-round/P3.md, tests first	2 here and counts: hiding either is refused	P3.14
+adr-round/P3.md, tests first	3 go here: a line, Jumble, a layer, too long, a commit before yes	P3.8
+adr-round/P3.md, tests first	4 undo goal: last, later steps, two lines, a partial undo in it	P3.12
+adr-round/P3.md, tests first	5 stretches: two unnamed, a new name, ends crossing	P3.15, P3.16
+adr-round/P3.md, tests first	6 dragging that ends outside or with Esc	P3.7
+adr-round/P3.md, tests first	7 an import: the sentence word for word	P3.23
+adr-round/P3.md, tests first	8 speed: 20,000 steps under 2 ms a frame	P3.1	done when 6
+adr-round/P3.md, only the window can show	1 5,000 steps without a stall	P3.20	done when 2
+adr-round/P3.md, only the window can show	2 two handles under the pointer	P3.15	done when 2
+adr-round/P3.md, only the window can show	3 branches readable at 44 px	P3.4	done when 2
+adr-round/P3.md, only the window can show	4 the picture of the step while dragging	P3.6, P3.7
+adr-round/P3.md, the one try	1 by keys alone all acts, with a kill between	P3.10, P3.12, P3.13, P3.14, P3.16	done when 1
+adr-round/P4.md, decided here	1 two groups, a place only by the solver	P4.3, P4.6, P4.7
+adr-round/P4.md, decided here	2 a tile's page is the orbit's page with four fields	P4.8
+adr-round/P4.md, decided here	3 the sheet waits for loose step, preview, text; once for a commit; told	P4.16
+adr-round/P4.md, decided here	4 with an empty plan "No order yet"	P4.17
+adr-round/P4.md, decided here	5 opening in Review with the map and yesterday's line; function Opens	P4.18
+adr-round/P4.md, decided here	6 with Jumble on: not known, the lock follows the engine	P4.10, P4.20
+adr-round/P4.md, picks	Q8.2 the whole solve on one page	P4.1, P4.4, P4.5, P4.8
+adr-round/P4.md, picks	Q8.5 the change to the next orbit is one sheet	P4.13, P4.14, P4.15, P4.16
+adr-round/P4.md, picks	Q13.3 yesterday's line at the opening	P4.18, P4.19
+adr-round/P4.md, picks	X16 the map in the solver's order	P4.4
+adr-round/P4.md, picks	nobody hands the solver an order	P4.3, P4.17	must 1
+adr-round/P4.md, what the solver does	1 open the map: button, O, finder	P4.5
+adr-round/P4.md, what the solver does	2 put a tile into the order, move it	P4.6
+adr-round/P4.md, what the solver does	3 take it out	P4.7
+adr-round/P4.md, what the solver does	4 write a note: F2	P4.8
+adr-round/P4.md, what the solver does	5 put an orbit aside: A	P4.8
+adr-round/P4.md, what the solver does	6 write down tool and buffers: drag, T, B	P4.8
+adr-round/P4.md, what the solver does	7 work on an orbit: W	P4.9
+adr-round/P4.md, what the solver does	8 take the plan over: Space, Enter	P4.13, P4.14
+adr-round/P4.md, what the solver does	9 change a line of the sheet	P4.13
+adr-round/P4.md, what the solver does	10 close the orbit's lock: L	P4.15
+adr-round/P4.md, must never happen	1 the program orders, names a next one, marks the first unfinished	P4.3, P4.4	must 1
+adr-round/P4.md, must never happen	2 the sheet takes over, runs, prepares or locks by itself	P4.14	must 2
+adr-round/P4.md, must never happen	3 a tool whose version is gone is replaced	P4.8, P4.13	must 3
+adr-round/P4.md, must never happen	4 the map changes the rail's order	P4.7	must 8
+adr-round/P4.md, must never happen	5 time counts a pause	P4.4	must 6
+adr-round/P4.md, must never happen	6 a plan of another solve; a typed note is lost	P4.2	must 5
+adr-round/P4.md, must never happen	7 tiles move while the pointer is on them	P4.6	must 8
+adr-round/P4.md, what to use	1 rail, completion, roles, orbit's page, orbit.switch, orbit locks	done:tools/looklab/tests/K2RailTests.cs, K2OrbitPageTests.cs
+adr-round/P4.md, what to use	2 solve.plan	P4.1	built: rust/c600-command/tests/plan.rs
+adr-round/P4.md, what to use	3 solve.plan.set	P4.2
+adr-round/P4.md, what to use	4 solve.plan.take	P4.14
+adr-round/P4.md, what to use	5 lock partial	P4.11
+adr-round/P4.md, files and seams	1 OrbitPlan.cs, OrbitMapView.cs, HandOver.cs	P4.1, P4.4, P4.13
+adr-round/P4.md, files and seams	2 lines: Brought, the call of Opens, Instead.cs	P4.21
+adr-round/P4.md, files and seams	3 P5: lock layers and the sign of Next	P4.11, P4.12
+adr-round/P4.md, files and seams	4 P6: names of macros, chosen by macro.select	P4.14
+adr-round/P4.md, files and seams	5 P11: page of the day, tomorrow	P4.19
+adr-round/P4.md, files and seams	6 P8: the rail as a tab beside the gauges	P4.10
+adr-round/P4.md, files and seams	7 seats over, page, drawer; comes with the first finished orbit	P4.5, P4.10, P4.13
+adr-round/P4.md, files and seams	8 roles of the style	P4.4, P4.8
+adr-round/P4.md, what replaces what	1 the plain grid goes	P4.21
+adr-round/P4.md, what replaces what	2 the acknowledgement in the history dock goes	P4.21
+adr-round/P4.md, what replaces what	3 the lock that Jumble switched off	P4.10
+adr-round/P4.md, tests first	1 no order: fresh, scrambled, five finished	P4.3	must 1
+adr-round/P4.md, tests first	2 drag: 300 random moves	P4.3, P4.6	must 8
+adr-round/P4.md, tests first	3 the sheet: eight sets of ticks	P4.13	must 2
+adr-round/P4.md, tests first	4 when it comes	P4.16	must 4
+adr-round/P4.md, tests first	5 texts of 500 and 501, typed during a commit, another solve	P4.2	must 5
+adr-round/P4.md, tests first	6 time in hours and minutes, never a rate	P4.4	must 6
+adr-round/P4.md, tests first	7 Opens for 0, 1, 35, Jumble, practice copy	P4.18	must 7
+adr-round/P4.md, only the window can show	1 35 tiles legible at 600x400, text 1.5	P4.4	done when 5
+adr-round/P4.md, only the window can show	2 the drag over two groups	P4.6, P4.7
+adr-round/P4.md, only the window can show	3 the sheet over the views at 1366x768	P4.13	done when 5
+adr-round/P4.md, the one try	1 order eight, tool and buffers, finish, take over in at most ten inputs, one step back, reopen	P4.6, P4.8, P4.14, P4.18	done when 1 and 2
+adr-round/P6.md, decided here	1 the stencil stops everywhere in the engine's order; says when not all is answered	P6.15
+adr-round/P6.md, decided here	2 several copies through one place; the chosen one stays	P6.16
+adr-round/P6.md, decided here	3 by keys the stencil begins at the Target	P6.14
+adr-round/P6.md, decided here	4 what a value socket expands to is the solver's; ships as macros with value sockets	P6.26, P6.27
+adr-round/P6.md, decided here	5 a macro of a program or package names its maker	P6.10
+adr-round/P6.md, decided here	6 the further shelves are the same part; empty ones not drawn	P6.9
+adr-round/P6.md, picks	Q7.1 the gap in one's tools at a glance	P6.3, P6.21
+adr-round/P6.md, picks	Q7.3 one macro serves a whole orbit: sockets	P6.11, P6.12, P6.13, P6.19, P6.20
+adr-round/P6.md, picks	Q7.4 the hand lays a macro	P6.14, P6.15, P6.17
+adr-round/P6.md, picks	X15 a macro dropped on a cell	P6.14, P6.17
+adr-round/P6.md, picks	H1.5 block by block	P6.8
+adr-round/P6.md, picks	I5.1 a macro's tile	P6.3, P6.7
+adr-round/P6.md, picks	five points (2) no place is listed as better	P6.15	must 1
+adr-round/P6.md, what the solver does	1 find a macro: /	P6.4
+adr-round/P6.md, what the solver does	2 choose one, see script and blocks	P6.5, P6.8, P6.21
+adr-round/P6.md, what the solver does	3 put it at the end of the row	P6.6
+adr-round/P6.md, what the solver does	4 preview it alone	P6.6
+adr-round/P6.md, what the solver does	5 fill a socket	P6.11
+adr-round/P6.md, what the solver does	6 take it in hand	P6.14
+adr-round/P6.md, what the solver does	7 go to a place, through its copies	P6.15, P6.16
+adr-round/P6.md, what the solver does	8 let it go: a preview	P6.17
+adr-round/P6.md, what the solver does	9 put it back	P6.18
+adr-round/P6.md, what the solver does	10 blocks: arrows, Space, Ctrl+S	P6.8
+adr-round/P6.md, what the solver does	11 back one change	P6.12	the button stands: tools/looklab/app/Chrome/Ui/DeskBack.cs
+adr-round/P6.md, must never happen	1 a place is marked or said before the hand is there	P6.15	must 1
+adr-round/P6.md, must never happen	2 a list by merit; a word that it solves or fits	P6.15, P6.27	must 1
+adr-round/P6.md, must never happen	3 a stencil commits, or another copy is previewed	P6.17	must 2
+adr-round/P6.md, must never happen	4 a mirrored copy is offered	P6.19	must 2
+adr-round/P6.md, must never happen	5 a macro is scored	P6.3	must 1
+adr-round/P6.md, must never happen	6 a socket takes over an earlier check	P6.13	must 5
+adr-round/P6.md, must never happen	7 an answer for an older version of the macro	P6.13	must 5
+adr-round/P6.md, must never happen	8 a drag that ends outside leaves a macro in hand	P6.18	must 4
+adr-round/P6.md, must never happen	9 the hand asks the engine at every movement	P6.15	must 8
+adr-round/P6.md, what to use	1 macro.library, macro.word, macro.selected	done:tools/looklab/tests/K2MacroTests.cs
+adr-round/P6.md, what to use	2 macro.places	done:renderer/bridge/host/tests/places.rs	window: P6.15
+adr-round/P6.md, what to use	3 macro.placed, in parts, limits	done:renderer/bridge/host/tests/places.rs	window: P6.17
+adr-round/P6.md, what to use	4 the preview with exactly these letters	P6.17
+adr-round/P6.md, what to use	5 CorePlaces once for each change of a view	P6.15
+adr-round/P6.md, what to use	6 rows select, add, replace, metadata.set, save	P6.5, P6.6, P6.7
+adr-round/P6.md, what to use	7 macro.socket.set, variant.create, compose	done:rust/c600-command/tests/making.rs	window: P6.12, P6.19, P6.20
+adr-round/P6.md, files and seams	1 Shelf.cs, Sockets.cs, Stencil.cs	P6.3, P6.11, P6.15	the models and their tests stand; nothing in the program makes them yet
+adr-round/P6.md, files and seams	2 ShelfView.cs, SocketsView.cs, StencilLayer.cs	P6.3, P6.11, P6.14
+adr-round/P6.md, files and seams	3 lines: Brought, eleven rows of Instead.cs	P6.28
+adr-round/P6.md, files and seams	4 P1: Add, and the row reads the socket names	P6.6
+adr-round/P6.md, files and seams	5 P2 draws the preview; P3 saves a stretch; P5 reads names	P6.17	the others by their own packages
+adr-round/P6.md, files and seams	6 P7: the small editor below the tile, until then text	P6.21
+adr-round/P6.md, files and seams	7 seats lookup, page strip, over the views	P6.3, P6.14, P6.21
+adr-round/P6.md, files and seams	8 roles of the style	P6.3, P6.11, P6.15
+adr-round/P6.md, what replaces what	1 the Library dock and "Add to phase"	P6.28
+adr-round/P6.md, what replaces what	2 Goes(phase) and the words of phases	P6.28	P7.47 names the same lines
+adr-round/P6.md, what replaces what	3 blocks and tile's picture move unchanged; MacroNaming stays	P6.7, P6.8
+adr-round/P6.md, the other rows	1 two macros side by side	P6.22
+adr-round/P6.md, the other rows	2 library.check, reference.check	P6.23
+adr-round/P6.md, the other rows	3 the certificate as a file	P6.25
+adr-round/P6.md, tests first	1 every place by pointer and keys	P6.14, P6.15, P6.16	must 3
+adr-round/P6.md, tests first	2 trembling and going back	P6.16
+adr-round/P6.md, tests first	3 let go: the letters; 20,000 turns; a refusal; a change of state	P6.17	must 2 and 4
+adr-round/P6.md, tests first	4 ends of a drag	P6.18	must 4
+adr-round/P6.md, tests first	5 the shelf: order, three rows, 500 macros, pending, filter	P6.3, P6.4	model tests stand
+adr-round/P6.md, tests first	6 sockets: roles, a changing role, out of range, a version gone	P6.11	model tests stand
+adr-round/P6.md, tests first	7 words that rank or promise	P6.15, P6.27	must 1
+adr-round/P6.md, only the window can show	1 the nearest place under the pointer, zoomed and turned	P6.15	done when 2
+adr-round/P6.md, only the window can show	2 the frame rate while a copy follows	P6.15	done when 7
+adr-round/P6.md, only the window can show	3 whether a tile's form tells two macros apart	P6.3	again in JOINT-LOOK
+adr-round/P6.md, only the window can show	4 the drag over the edge between the seats	P6.14	done when 2
+adr-round/P6.md, done when	1 three places, once by sockets, twice by hand, without a mouse	P6.13, P6.17	done when 1
+adr-round/P3-H.md	push 1 goals	done:rust/c600-command/tests/goals.rs	window: P3.10 to P3.12
+adr-round/P3-H.md	push 2 lines: open, select, name, take, drop	done:rust/c600-command/tests/branches.rs	window: P3.8, P3.13, P3.14
+adr-round/P3-H.md	push 2 a way over a crossing of Jumble	done:rust/c600-command/tests/branches.rs	said before it is gone: P3.8
+adr-round/P3-H.md	push 3 stretches	done:rust/c600-command/tests/stretches.rs	window: P3.15, P3.16
+adr-round/P3-H.md	push 3 recordings of the older form stay readable and playable	P3.18	engine half tested
+adr-round/P3-H.md	push 4 the log keeps goals, lines, stretches, plan, layers	done:rust/c600-session/tests/log_parts.rs	the import's words: P3.23
+adr-round/P3-H.md	push 5 turns tried on other lines	P3.29	engine: tests/solve_record.rs
+adr-round/P3-H.md	what the window asks: tree, pages, goals, way	P3.2, P3.8
+adr-round/P3-H.md	must never: a step that no line holds, two lines that stand, a rewritten history	done:rust/c600-command/tests/branches.rs	window side: P3.5, P3.14
+adr-round/P3-H.md	practice copy: no way leads past its start	done:rust/c600-command/tests/branches.rs	the words: P3.9
+adr-round/P3-H.md	a way above 3,000,000 turns is refused with the reason	P3.8
+adr-round/P3-H.md	report: what a solve with Jumble on cannot put into a log	stage3:such a solve has no log today and the window says so (no_log)
+adr-round/P4-H.md	the record plan/<solve> and its edits	done:rust/c600-command/tests/plan.rs	window: P4.2
+adr-round/P4-H.md	taking the plan over, in this order, one act	done:rust/c600-command/tests/plan.rs	window: P4.14
+adr-round/P4-H.md	solve.plan	done:rust/c600-command/tests/plan.rs	window: P4.1
+adr-round/P4-H.md	solve.day	done:rust/c600-command/tests/plan.rs	window: the page of the day in P11
+adr-round/P4-H.md	next is the first of the order that is neither finished nor put aside	P4.1
+adr-round/P4-H.md	seconds without pauses, to the second	P4.4	engine tested
+adr-round/P4-H.md	Next: target.next.set, clear, activate	done:tools/looklab/app/Chrome/Model/SolveStrip.cs, keymap.json (Shift+N, Alt+N, N)	joined with P5; the sign in the rail is P4.12
+adr-round/P4-H.md	solve.roles has next	P4.12
+adr-round/P4-H.md	must never: an order or a Next that the program chose, also as a default or sorting	P4.3, P4.12, P4.17	must 1
+adr-round/P4-H-report.md	plan has its own record and version; version 0 is no plan yet	P4.1
+adr-round/P4-H-report.md	tiles come in the order of the orbit numbers	P4.3
+adr-round/P4-H-report.md	told and seconds may be null	P4.1, P4.4
+adr-round/P4-H-report.md	a tool has the version that stands now	P4.8
+adr-round/P4-H-report.md	missing is null for an own module version	stage3:the host cannot say it yet; the tile says "not checked" (P4, Not here)
+adr-round/P4-H-report.md	an edit may name a tool that is not there; it is told as missing	P4.8
+adr-round/P4-H-report.md	solve.day: all solves, goals ended, at most 10 macros, macros_omitted	P11.42	the page of the day says "and n more" from macros_omitted, and lists goals that ended and marks that were saved since the morning
+adr-round/P4-H-report.md	the receipt's tool; a take of the tool alone makes no action	P4.14
+adr-round/P4-H-report.md	a fixed centre cannot be Next; activate refuses a buffer at the destination	done:rust/c600-command/tests/plan.rs
+adr-round/P4-H-report.md	a practice copy takes plan and Next along, not the macros	done:renderer/bridge/host/src/lifecycle/things.rs	macros come along since W4
+adr-round/P4-H-report.md	how the time is taken; 30 seconds may be lost at a kill	done:rust/c600-command/src/layer/timer.rs
+adr-round/P4-H-report.md	an exported log left out what plan.take, next.activate, compose had set	done:7e1afeb81
+adr-round/P4-H-report.md	open: Instead.cs still lists target.next.set, clear, activate	done:tools/looklab/app/Chrome/Model/SolveStrip.cs, keymap.json (Shift+N, Alt+N, N)	the three sentences are out of M/Instead.cs
+adr-round/P4-H-report.md	open: DURABLE of the judge lacks research.claim.make and .edit	JUDGE.41	no run with a claim was judged yet
+adr-round/P6-H.md	rigid copies, checked by permutation	done:rust/c600-jumble/tests/rigid.rs
+adr-round/P6-H.md	macro.places and macro.placed	done:renderer/bridge/host/tests/places.rs	window: P6.15, P6.17
+adr-round/P6-H.md	a copy may be longer, its length is told	P6.15, P6.19
+adr-round/P6-H.md	must never: an order that ranks; a wait of more than 2 ms in the frame	P6.15	engine tested
+adr-round/P6-H.md	second part: sockets	done:rust/c600-command/tests/making.rs	window: P6.12
+adr-round/P6-H.md	second part: variants	done:rust/c600-command/tests/making.rs	window: P6.19
+adr-round/P6-H.md	second part: composing	done:rust/c600-command/tests/making.rs	window: P6.20
+adr-round/P6-H.md	mirror images are not in this round	out:ADR-D01.68 (a mirror copy stays a named transform)
+adr-round/WINDOW.md, seams	gestures: F2 names, Delete puts away, / searches, Esc one step out	P3.10, P3.12, P3.21, P4.7, P4.8, P6.4, P6.7
+adr-round/WINDOW.md, seams	a focused list says which keys it keeps (G, B, T, H, P, A, W, L, O are keys of parts)	P2.12, P3.31, P4.21, P6.28	IKeepsKeys
+adr-round/WINDOW.md, seams	undo of the desk on each part	P4.14, P6.12	the button stands, only the row of steps uses it
+adr-round/WINDOW.md, seams	one last commit "Lines for shared files"	P2.37, P3.31, P4.21, P6.28
+adr-round/K0.md, seams	parts stops, commit, rail, map, handover, shelf, source, stencil, timeline, history have size and seat	done:tools/looklab/app/Chrome/Model/Parts.cs	controls: P2.11, P2.16, P4.5, P4.10, P4.13, P6.3, P6.14, P6.21, P3.4, P3.20
+adr-round/K0.md, seams	flags of both panes, both or neither	done:renderer/shell/project/ViewSeats.cs	set by P2.31
+adr-round/K0.md, seams	F7 to the open drawer first, focus after taking over	P4.14, P4.16
+adr-round/P1.md, seams	the part commit and the slider are P2's	P2.11, P2.16
+adr-round/P1.md, seams	the goal's name is P3's, its test P2's	P2.19, P3.10, P3.26
+adr-round/P1.md, seams	Commit in a view by Enter, Ctrl+Enter outside the editor	P2.16
+adr-round/P1.md, seams	P2 reads Row; P6 calls Add	P2.31, P6.6
+adr-round/can-wait.md, P4-H	1 a take of the tool alone is "no effect"	P4.14
+adr-round/can-wait.md, P4-H	2 each reading of the plan walks all pieces	stage3:matters only if the window reads often; P4.1 reads once for a moment
+adr-round/can-wait.md, P4-H	3 tests/plan.rs needs debug assertions or test-hooks	stage3:a release test of the whole package does not compile it
+adr-round/can-wait.md, P3-H	1 an old page of a long history costs entries times distance	stage3:not measured; done when 2 of P3 would show it
+adr-round/can-wait.md, P3-H	2 very many ways could make a backup refuse	stage3:imagined case
+adr-round/can-wait.md, P3-H	3 finished before a new line: does it still count	P3.27, P3.28	answered by the card of 1 January 2027
+adr-round/can-wait.md, P3-H	4 all stretches are built anew for each name	stage3:cost alone
+adr-round/can-wait.md, P3-H	5 a step back on the word of a return is in no stretch	stage3:suspicion only
+adr-round/can-wait.md, P3-H	6 a Jumble scramble is not the beginning of a solve in documents/lines.rs	stage3:such a history gives no log today
+adr-round/can-wait.md, P3-H	7 journals between two builds are refused at the opening	stage3:no such solve is known
+adr-round/can-wait.md, P3-H	8 a recording that is named stretch/<n> hides a stretch	stage3:imagined name
+adr-round/can-wait.md, P3-H	9 a journal of the first half only and the repaired redo rule	stage3:suspicion only, no such solve is known
+adr-round/can-wait.md, other points that touch these packages	tree.rs counts: three maps over all steps at each record	stage3:a few milliseconds at 5,000 actions
+adr-round/can-wait.md, other points that touch these packages	in which solve is a step: two rules	stage3:they agree wherever the program asks
+adr-round/can-wait.md, other points that touch these packages	which orbits are held whole: two rules	stage3:what is held is the same
+adr-round/can-wait.md, other points that touch these packages	where a practice copy begins: two rules	stage3:they agree today
+adr-round/can-wait.md, other points that touch these packages	Ctrl+Z that would leave the solve seems to do nothing	P3.9
+adr-round/can-wait.md, other points that touch these packages	solve_plan: a layer that cannot be judged, and a tile says none	stage3:the refusal names the layer; P4.11 shows what the engine says
+adr-round/can-wait.md, other points that touch these packages	a lost state of a playback is not named in a rescue	stage3:the original stays whole
+adr-round/joined.md, For the window packages	1 layout_parts on the rows of work.layout.set	done:W15, renderer/shell/project (joined, README of this folder)
+adr-round/joined.md, For the window packages	2 closed_locks, unread_locks, no_log in ServiceAnswers.Without and Exited	done:renderer/shell/project/ServiceAnswers.cs
+adr-round/joined.md, For the window packages	3 Ctrl+Z that would leave the solve	P3.9
+adr-round/joined.md, For the window packages	4 when a preview ends, set the panes anew; keep plain panes while a long one is worked out	P2.32
+adr-round/joined.md, For the window packages	5 after a change of locks or policy the preview of a repair is staged again	P2.27, P8.23	an old preview says "out of date"
+adr-round/joined.md, For the window packages	6 solve.locks may be read for every picture; hidden_marks.protected has layers; lock of a tile	P4.11	the marks by P5 (joined)
+adr-round/joined.md, For the window packages	7 view.fourth must not say that the other cells stand still	P13.5	the line never says that cells which are not counted stand still
+adr-round/joined.md, For the window packages	8 no script of somebody else before the consent sheet; m6h_program_text before the stage check	P7.42, P13.10	the sheet stands (ConsentSheet); cells: P7.25
+adr-round/joined.md, For the window packages	9 the export leaves notebook and plan's remarks out unless ticked	P7.11, P11.35	the ticks by W12
+adr-round/joined.md, For the window packages	10 notebooks in export and backup: say what stays behind	P7.11, W7.3
+adr-round/joined.md, For the window packages	11 a take of the tool alone	P4.14
+adr-round/joined.md, For the window packages	12 keys as files; Escape, Shift alone, Alt+F4 refused	P11.15, P11.16
+wiring-2/W4-window.md (a practice copy takes the solver's things with it)	what the window sends: things with five switches, all on	W4.2, W4.4	where a practice copy is made, five switches (macros, filters, keys, layouts, scripts), all on; only what is off is sent as false in "things" of session.practice
+wiring-2/W4-window.md (a practice copy takes the solver's things with it)	refusals of things: beside fixture, unknown kind, no boolean	W4.5	the host's sentence is shown and no copy is made
+wiring-2/W4-window.md (a practice copy takes the solver's things with it)	appearance and the sets that a lock needs always come	W4.3	say it in one line under the switches
+wiring-2/W4-window.md (a practice copy takes the solver's things with it)	what came and what stayed, with reason and why	W4.6, W4.7	after the copy is made one line: "12 macros, 3 scripts. Stayed: 1 script (its file is not there)."; why is shown as it is; a count of 0 with a reason shows why without the number; the kind consent belongs to scripts
+wiring-2/W4-window.md (a practice copy takes the solver's things with it)	1 taking over asks twice, also for a rescue	W4.13, W12.2	the first m6h_lifecycle_take answers busy; ask again at the next step, in S/PracticeWindow.cs, SessionLifecycle and for session.rescue
+wiring-2/W4-window.md (a practice copy takes the solver's things with it)	2 a copy has its own customisations: practice in m6h_overlay_state	W4.9, W4.10, W4.11	the customisation window says "in this practice copy" while practice is true, and lays what applied names at the change into the copy and back
+wiring-2/W4-window.md (a practice copy takes the solver's things with it)	3 a copy has its own script files	W4.12	saving there never touches the solver's file; the box of P7 lists the copy's folder once a file is open
+wiring-2/W4-window.md (a practice copy takes the solver's things with it)	4 scripts.json is copied; restore by m6h_restore_program	W4.12	as in any solve
+wiring-2/W4-window.md (a practice copy takes the solver's things with it)	5 the source kind solve_history	P6.2
+wiring-2/W4-window.md (a practice copy takes the solver's things with it)	what stays as it was	done:renderer/bridge/host/src/lifecycle/things.rs
+wiring-2/W4-window.md (a practice copy takes the solver's things with it)	how it was measured: Linux only, never tried on Windows	REHEARSAL.48	a practice copy with 600 macros and 200 scripts is made and opened once on Windows; the change into it takes one frame of at most about 60 ms
+wiring-2/joined.md, Open beside this join	1 layout_parts before run 2	done:W15, joined
+wiring-2/joined.md, Open beside this join	2 the migration format stays; a very long 0.4 solve is refused in words	out:owner, card of 1 January 2027
+wiring-2/joined.md, Open beside this join	3 lists for stage 3 in HANDOVER, reads, can-wait	stage3:they stand in those files
+wiring-2/joined.md, What the window halves must do	W13 no_log first, then poses and no_import	W12.10, W12.11	no_log is said already (S/ServiceAnswers.cs); poses before the yes, no_import with the button off
+wiring-2/joined.md, What the window halves must do	W8 pictures, film, pick records	W8.1, W8.2, W8.9, W8.13
+wiring-2/joined.md, What the window halves must do	W9 m6h_lesson, the list, five lessons' Try, worksheet rows, set.save, review page	W9.1, W9.2, W9.4, W9.10, W9.13, W9.21
+wiring-2/joined.md, What the window halves must do	W4 things, busy, practice, solve_history, consent, library of own modules	W4.4, W4.7, W4.9, W4.13, P6.2	as the rows on W4-window.md above; solve_history is P6.2
+wiring-2/joined.md, What the window halves must do	the C interface is version 19	done:renderer/bridge/host/src/lib.rs
+wiring-2/joined.md, What the window halves must do	P7-H2 and P7-H3 consent sheet, m6h_program_text	P7.42, P13.10
+wiring-2/joined.md, What only Windows can show	1 that the window compiles	done:the join on claude/k2-round (README of this folder)
+wiring-2/joined.md, What only Windows can show	2 W8: five points	W8.5, W8.8, W8.11, W8.13	tried in the window there
+wiring-2/joined.md, What only Windows can show	3 W16: the mark's handle refuses other writers and is gone before a rename, a backup, a deletion	REHEARSAL.49
+wiring-2/joined.md, What only Windows can show	4 W9: where the marks of the lessons lie, two programs at once	W9.8	with two programs open at once
+wiring-2/joined.md, What only Windows can show	5 the frame rate with record, pair of views and replay open	W8.15	measure it with the full gate
+ADR-D01 revision 7	D01.2 item 3 a recording is a marked stretch	P3.15, P3.18
+ADR-D01 revision 7	D01.4 item 3 a preview may stand in the views, with a mark that nothing removes	P2.17, P2.23
+ADR-D01 revision 7	D01.4 item 7 length with its number: tile, goal segment	P3.4, P6.3	the needle is P8's
+ADR-D01 revision 7	D01.8 laying by hand is the transport by a rotation	P6.15, P6.19
+ADR-D01 revision 7	D01.9 no key commits until both views have drawn it and the interval is over	P2.5, P2.16
+ADR-D01 revision 7	D01.9 changing a parameter on the commit line	P6.11	a live session names no statement, so a value is changed in a macro's socket
+ADR-D01 revision 7	D01.10 the preview in the two views	P2.7, P2.11, P2.12, P2.23, P2.24, P2.25, P2.34
+ADR-D01 revision 7	D01.10 the slider as a dial (Q18)	P2.14	six forms in the styles' packages
+ADR-D01 revision 7	D01.12 commit of a beginning; repairs whole only	P2.15, P2.16
+ADR-D01 revision 7	D01.14 two histories; undo on the part that made the change	P6.12, P6.20	button stands; keys of the card by W12.13
+ADR-D01 revision 7	D01.15 rows under goals, undo as a whole, full list, stretches, completion on its row	P3.4, P3.7, P3.8, P3.11, P3.12, P3.16, P3.19, P3.20
+ADR-D01 revision 7	D01.16 a solve is a tree	P3.5, P3.8, P3.13, P3.14, P3.17, P3.29
+ADR-D01 revision 7	D01.40 both views carry the mark; an earlier state only in the third pane	P2.23, P3.6
+ADR-D01 revision 7	D01.64 the map	P4.3, P4.4, P4.7
+ADR-D01 revision 7	D01.65 what a layer holds lights up; a lock shows always	P2.21, P2.22, P4.11	layers by P5
+ADR-D01 revision 7	D01.66 commit line: chip, lamp, goal's test	P2.9, P2.18	the row of steps is P1's
+ADR-D01 revision 7	D01.66 the Goal	P2.19, P3.10, P3.26
+ADR-D01 revision 7	D01.68 a macro laid by hand	P6.14, P6.15, P6.17
+ADR-D01 revision 7	D01.69 the shelf, sockets, source, further shelves	P6.3, P6.4, P6.5, P6.6, P6.9, P6.11, P6.13, P6.21
+ADR-D01 revision 7	D01.72 the completion at its step in history and time line	P3.20, P3.32
+ADR-D01 revision 7	D01.78 the hand-over sheet	P4.13, P4.14, P4.15, P4.16, P4.17
+ADR-D01 revision 7	D01.80 what a log holds	P3.23	ticks and export by P11, W12
+ADR-D01 revision 7	D01.82 a log opens in the third pane; import stays one commit	P3.23	the pane is P10's
+ADR-D01 revision 7	D01.85 seats hand, aside, under, over, lookup, page	P2.14, P3.4, P3.20, P4.5, P4.10, P6.3, P6.21
+ADR-D01 revision 7	D01.86 the history may leave for the second window	P3.20	done by P12
+ADR-D01 revision 7	D01.88 opening in Review with the map	P4.18, P4.19	the page of the day is P11's
+ADR-D01 revision 7	D02.6 the rail as a tab beside the gauges	P4.10
+ADR-D01 revision 7	D02.10, D02.34 the slider under a chart in Global	P2.30
+ADR-D01 revision 7	D03.15 the pending overlay falls	P2.36
+ADR-D01 revision 7	D03.16, D03.17 history views are the third pane; the flip	P2.13, P3.6, P3.33
+ADR-D01 revision 7	D03.24 operation arrows in the two views	P2.28
+ADR-D01 revision 7	D03.35 the History entry is the step on the time line	P3.6
+ADR-D01 revision 7	section 9, D01.9, .10, D03.15: sentences that fall	P2.36
+ADR-D01 revision 7	section 9, D01.14, .15, .16: sentences that fall	P3.31
+ADR-D01 revision 7	section 9, D01.69 the Library dock falls	P6.28
+ADR-D01 revision 7	section 10 words: shelf, macro with sockets, lock	P6.28, P7.47
+ADR-D01 revision 7	section 10 new slots: mark.preview, goal.segment, branch.line, stretch.handle, macro.socket.*, stencil.*	P2.40, P3.31, P6.28	six drawings each by the styles' packages
+ADR-D01 revision 7	section 10 events: goal named, line opened, taken over, dropped	P3.31
+ADR-D01 revision 7	section 11 B1.5, B1.6 a macro on a cell becomes a preview	P6.17
+ADR-D01 revision 7	section 11 B2.2, W5.1, W5.2, G4.3	P2.21
+ADR-D01 revision 7	section 11 H1.4, W2.1, M3.1	P2.16
+ADR-D01 revision 7	section 11 H1.5, I5.1	P6.7, P6.8
+ADR-D01 revision 7	section 11 M2.1 to M2.3	P2.11, P2.27
+ADR-D01 revision 7	section 11 M3.3 a jump says how far	P3.7, P3.8
+ADR-D01 revision 7	section 11 S3.4 a map that grows with each orbit	P4.4
+ADR-D01 revision 7	section 11 Q6.3 compare on each row	P3.20
+private: PLAN.md, section 2	Q5.2	P2.11
+private: PLAN.md, section 2	Q6.1	P3.10
+private: PLAN.md, section 2	Q6.4	P3.13
+private: PLAN.md, section 2	Q7.1	P6.3
+private: PLAN.md, section 2	Q7.2	P3.15
+private: PLAN.md, section 2	Q7.3	P6.11, P6.19
+private: PLAN.md, section 2	Q7.4	P6.14
+private: PLAN.md, section 2	Q8.2	P4.4
+private: PLAN.md, section 2	Q8.5	P4.13
+private: PLAN.md, section 2	kept back from the first page: P2 (H1.4, W2.1, M3.1, B2.2, W5.1, G4.3, L3.2)	P2.16, P2.21, P2.26
+private: PLAN.md, section 2	kept back from the first page: P3 (F3.3, H3.3)	P3.15, P3.16
+private: PLAN.md, section 2	kept back from the first page: P4 (S3.4)	P4.4
+private: PLAN.md, section 2	kept back from the first page: P6 (X15)	P6.17
+private: PLAN.md, section 5 and 5.1	P2's row: refusal, beginning, drop seen in both views; the pane is gone	P2.36	done when 1 to 4
+private: PLAN.md, section 5 and 5.1	P3's row: 5,000 steps; open, take, drop; a kill between	P3.13, P3.14, P3.20	done when 1 and 2
+private: PLAN.md, section 5 and 5.1	P4's row: order by drag and key; at most 10 inputs	P4.6, P4.14	done when 1
+private: PLAN.md, section 5 and 5.1	P6's row: three places by socket and by hand, without a mouse	P6.13, P6.17	done when 1
+private: PLAN.md, section 5 and 5.1	5.1 All: what may be left out is left out, never null	P3.2, P4.1	in "Stands already" of both
+private: PLAN.md, section 5 and 5.1	5.1 P3: forms, search finds names, held has the form of touched	P3.2, P3.8, P3.21
+private: PLAN.md, section 5 and 5.1	5.1 P4: forms, one empty side, two modules chosen in the list, sign of Next	P4.1, P4.8, P4.12, P4.13
+private: PLAN.md, section 5 and 5.1	5.1 P6: letters are id + 1, placed only at letting go, points from CorePlaces, maker first	P6.10, P6.15, P6.17
+private: PLAN.md, section 5 and 5.1	5.2 shared registries are closed; lines go into one commit	P2.37, P3.31, P4.21, P6.28
+private: PLAN.md, section 5 and 5.1	W10 (time line) is P3	P3.4
+private: PLAN.md, section 11	view.cycle.select, view.cycle.page	P2.7
+private: PLAN.md, section 11	macro.compare	P6.22
+private: PLAN.md, section 11	macro.library.check, macro.reference.check	P6.23
+private: PLAN.md, section 11	reference.set	P6.24
+private: PLAN.md, section 11	macro.compose, macro.operand.set	P6.20
+private: PLAN.md, section 11	macro.variant.create	P6.19
+private: PLAN.md, section 11	endgame.configure, .choices, .check	P6.26, P6.27
+private: PLAN.md, section 11	file.certificate.export	P6.25
+private: PLAN.md, section 11	file.proof.export, file.session.backup	W7.1, W7.8
+private: PLAN.md, section 11	session.branch.select	P3.8
+private: PLAN.md, section 11	target.next.set, .clear, .activate	done:tools/looklab/app/Chrome/Model/SolveStrip.cs, keymap.json (Shift+N, Alt+N, N)	the sign on the rail is P4.12
+private: PLAN.md, section 11	second names view.forecast.select, view.cycle.mode	P2.7
+private: PLAN.md, section 11	second name view.effect.scope: body or whole word	P2.20	the list counts the word that is committed; the row's own part is a press on its step
+private: PLAN.md, section 11	second names view.findings, view.reason	P2.21
+private: PLAN.md, section 11	second names view.journal.delta, history.dock.mode	P3.20
+private: PLAN.md, section 11	second name macro.filter	P6.4
+private: PLAN.md, section 11	second name macro.metadata.set	P6.7
+private: PLAN.md, section 11	second names view.entry_slots, view.residuals, buffer.analyse	P4.12
+private: PLAN.md, section 11	second name file.log.compare	P10.12, P10.28	two logs are two entries of the third pane
+private: notes-for-windows.md	P6: letters are engine cells, placed only at letting go, maker before the source	P6.10, P6.15, P6.17
+private: notes-for-windows.md	P3: stretch.set sends both ends; open refuses confirm	P3.13, P3.15
+private: notes-for-windows.md	P4: take in a playback elsewhere is refused	done:rust/c600-command/tests/plan.rs
+private: notes-for-windows.md	P3: the import says how many parts it leaves	P3.23
+private: notes-for-windows.md	log 1 call left_out "texts and entries"	P11.35	its words: "texts and entries stay at home", not texts alone
+private: notes-for-windows.md	log 2 show an import's counts and message	P3.23	P11.37 has the sheet
+private: notes-for-windows.md	log 3 a log refused for a closed lock: what to do	P11.37
+private: notes-for-windows.md	log 4 goals, lines, stretches may come without a name	P3.14, P3.16
+private: notes-for-windows.md	log 5 layouts without a name, keys without a label	P11.37
+private: notes-for-windows.md	log 6 warn before a .c600 or MPUlt export of a solve with a closed lock	P11.36
+private: notes-for-windows.md	P6 composing 1 both sentences of Instead.cs go	P6.28
+private: notes-for-windows.md	P6 composing 2 Origin knows variant	P6.2
+private: notes-for-windows.md	P6 composing 3 forms of macro and transform	P6.19
+private: notes-for-windows.md	P6 composing 4 composing replaces there, act, back: say so	P6.20
+private: notes-for-windows.md	P6 composing 5 reference R^-1 M R and conjugate A B A^-1: show which	P6.19, P6.20
+private: notes-for-windows.md	P6 composing 6 the answer names no new macro; REVISION_CHANGED	P6.19
+private: notes-for-windows.md	P6 composing 7 show a copy's number of turns	P6.15, P6.19
+private: notes-for-windows.md	P6 composing 8 a press may take 0.8 s	P6.19
+private: notes-for-windows.md	panes of an ended preview hold the frame of all views	P2.32
+private: notes-for-windows.md	P5: Places open, show the refusal's own reason	done:tools/looklab/tests/AdrP5Tests.cs	the sentence is the host's own (lock_rows.rs)
+private: notes-for-windows.md	P4: plan has record and version, result.tool, macros_omitted	P4.1, P4.14	the day by P11
+private: notes-for-windows.md	past views: a stopped record counts as open	P3.24
+private: notes-for-windows.md	P10: "it is the open preview..." stays in the script's panel after Escape	P10.19
+private: notes-for-windows.md	hint bar of the views stays open over the third view after the start	P10.17
+private: decisions.md	All: each package takes its own sentences out of Instead.cs	P2.37, P3.31, P4.21, P6.28
+private: decisions.md	P2: the changed expectation of the red test	P2.3
+private: decisions.md	P2: p2-new holds the uncompiled files	P2.7, P2.8, P2.9, P2.10, P2.11, P2.16, P2.31
+private: decisions.md	P3: line in history.page	P3.2	built: rust/c600-command/src/layer/history.rs
+private: decisions.md	P4: the rail closes at once, asks before it opens	P4.11
+private: decisions.md	P4: plan's own record and version, tool in the receipt	P4.1, P4.14	built
+private: decisions.md	P4: F7 to the drawer first; focus on the tool's tile	P4.14, P4.16
+private: pause note p2.md	1 a test for mutation 2, then 4 to 7	P2.5
+private: pause note p2.md	2 names that the new files call and nobody has	P2.6, P2.8, P2.21
+private: pause note p2.md	3 CheckListUi Lead and Place; tests of the new models	P2.7, P2.8, P2.9, P2.10, P2.18
+private: pause note p2.md	4 ShellAdapters.Preview.cs, rows, ShellStatus	P2.22, P2.26, P2.31
+private: pause note p2.md	5 shared files	P2.24, P2.36, P2.37
+private: pause note p2.md	6 older tests that name the pane	P2.37
+private: pause note p2.md	decision: RepairPreview stays the record for tint, filters, signs	P2.31
+private: pause note p2.md	decision: hooks as statics on ShellPreview	P2.19, P2.31	in Meets others
+private: pause note p2.md	decision: the style is asked for stops.<n>	P2.8
+private: pause note p2.md	decision: cycles followed piece by piece, 240 at most	P2.7
+private: pause note p2.md	decision: the Net or Strict question moves to the part	P2.18
+private: uncommitted files of k2-adr-p2	PreviewPair.cs, HeldPiece.cs, AdrP2Tests.cs (five repairs)	P2.4	p2-window.patch
+private: uncommitted files of k2-adr-p2	EffectRows, StopsShape, CommitCheck, CommitFace	P2.7, P2.8, P2.9, P2.10	p2-new/
+private: uncommitted files of k2-adr-p2	BeforeAfter, CommitPart	P2.11, P2.16	p2-new/
+private: uncommitted files of k2-adr-p2	ShellPreview.cs, make_preview.py	P2.31	p2-new/
+private: pause note p3.md	1 red once for each test and each never	P3.1
+private: pause note p3.md	2 one full run	P3.1
+private: pause note p3.md	3 later half: TimeLine, panels, seats, rows	P3.4, P3.20, P3.31
+private: pause note p3.md	decision: the form stands in TreeRequests alone	P3.2
+private: pause note p3.md	decision: the solver's own fold is kept	P3.11
+private: pause note p3.md	decision: a yes counts after a frame showed the words	P3.3
+private: pause note p3.md	decision: copy and play need a name that no other has	P3.16
+private: pause note p3.md	gap: history.page gives no line	done:rust/c600-command/src/layer/history.rs, member line	used in P3.2
+private: pause note p3.md	gap: the import's sentence needs one call in SessionServices.cs	P3.23
+private: pause note p3.md	gap: receipts, Step, Over, Notes, Total, PlaceOf	P3.3, P3.20, P3.25
+private: uncommitted files of k2-adr-p3	SolveTree.cs, AdrP3Tests.cs	P3.1	p3-solve-tree.patch
+private: pause note p4.md	1 PlanForm, PlanReading, tiles, tool, buffers	P4.1
+private: pause note p4.md	2 OrbitPlan live, edits, texts	P4.2
+private: pause note p4.md	3 HandOverSheet, Opens	P4.13, P4.16, P4.18
+private: pause note p4.md	4 SolverOrder, MapLayout	P4.3, P4.4
+private: pause note p4.md	5 SolveRail with Jumble on, tests	P4.10, P4.11, P4.12
+private: pause note p4.md	6 OrbitPage with four fields	P4.8
+private: pause note p4.md	7 AdrP4Tests.cs, seven tests and three limits	P4.1, P4.4, P4.13, P4.18	done when 7
+private: pause note p4.md	decision: ticks start empty; Enter, then a fresh Enter	P4.13, P4.14
+private: pause note p4.md	decision: 8 inputs by mouse, 7 by keys	P4.14	in Meets others
+private: pause note p4.md	decision: when the sheet comes, steps aside, ends	P4.16
+private: pause note p4.md	decision: Enter on a placed tile says so	P4.6
+private: pause note p6.md	1 MacroDesk	P6.1
+private: pause note p6.md	2 compose, variant.create, Origin	P6.2, P6.19, P6.20
+private: pause note p6.md	3 ShelfView, SocketsView, StencilLayer, source	P6.3, P6.7, P6.8, P6.11, P6.14, P6.21
+private: pause note p6.md	4 ShellAdapters.Macros, phase words, two side by side, old tests	P6.22, P6.28
+private: pause note p6.md	5 shared lines	P6.28
+private: pause note p6.md	decision: Dock gives the shelf's body until Brought is joined	P6.28
+private: pause note p6.md	decision: StencilLayer takes its own _Input; data of the drag	P6.6, P6.14
+private: pause note p6.md	decision: places worked out off the main thread	P6.15
+private: pause note p6.md	decision: the second macro is the marked one; a rotation is the copy in hand	P6.19, P6.20, P6.22
+private: pause note p6.md	decision: tile.N fills the lit triangles	P6.3
+private: pause note p6.md	decision: StencilPlaces only after the tables are loaded	P6.14
+join of 1 January 2027	1 the rest of a row after a made beginning; phase_macro; the red test	P2.1, P2.2, P2.3
+join of 1 January 2027	2 Preview() wrapped with Judged; PolicyLine; Steps.Host and Model	P2.18, P2.31, P6.6
+join of 1 January 2027	3 Follow at every step, Flip(false), JustMoved with every receipt	P2.13, P2.26, P2.31
+join of 1 January 2027	4 finished on another line	P3.27, P3.28, P3.30
+join of 1 January 2027	5 caps are C1 to C600 on the screen	P2.21, P6.15
+owner's card of 1 January 2027, parts on these packages	a solve that was finished on another line is shown as finished, the line named	P3.27, P3.28, P3.30
+owner's card of 1 January 2027, parts on these packages	at most ten inputs counts from the result on the screen; looking around counts	P4.14	rule of the count: DRIVER
+owner's card of 1 January 2027, parts on these packages	desk undo is Ctrl+Shift+Z and Ctrl+Shift+Y	W12.13	W12.13 has the keys; P4.14 and P6.12 use them
+owner's card of 1 January 2027, parts on these packages	export without notebook and plan's remarks unless ticked	W12.7	W12.7 has the ticks
+owner's card of 1 January 2027, parts on these packages	small matters of look are built as they are, the owner picks once	P3.20, P6.3	no extra drawing now
+owner's card of 1 January 2027, parts on these packages	nothing in the program proposes a solving macro or ranks; neutral order	P2.7, P3.10, P4.3, P6.15, P6.27
+stage3-journeys.json	J-076 expects a refusal at a crossing of Jumble, and the engine goes over it	stage3:the journey is corrected there; the engine and revision 7 agree	not a fault of the program
+ADR-D01 revision 7	D01.10 preview.side.before and .after put the slider to its ends	P2.38
+ADR-D01 revision 7	D01.4, D01.10 no imitation of the mark; an ordinary preview brings no band	P2.23
+ADR-D01 revision 7	section 10 new slots: step.*, step.bracket.*, corner.pair; events shadow shown and step kept	P2.40	P1 and K0 are joined without them
+ADR-D01 revision 7	section 10 new slots: lock.layer.*	P4.21	P5 is joined without them
+k2-picks.md	H1.5 blocks: take out, mute, move, each analysed again	P6.8	stands in M/MacroBlocks.cs

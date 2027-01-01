@@ -1,0 +1,1561 @@
+source	item	where	note
+k2-style-parts.json, part window	graphite	GRAPHITE.3	
+k2-style-parts.json, part window	graphite-expanded	GRAPHITE-EXPANDED.3	
+k2-style-parts.json, part window	graphite-bold	GRAPHITE-BOLD.3	
+k2-style-parts.json, part window	paper	PAPER.3	
+k2-style-parts.json, part window	paper-expanded	PAPER-EXPANDED.3	
+k2-style-parts.json, part window	paper-bold	PAPER-BOLD.2	
+k2-style-parts.json, part window.over	graphite	GRAPHITE.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.over	graphite-expanded	GRAPHITE-EXPANDED.3	
+k2-style-parts.json, part window.over	graphite-bold	GRAPHITE-BOLD.3	
+k2-style-parts.json, part window.over	paper	PAPER.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.over	paper-expanded	PAPER-EXPANDED.3	
+k2-style-parts.json, part window.over	paper-bold	PAPER-BOLD.2	
+k2-style-parts.json, part window.mark	graphite	GRAPHITE.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.mark	graphite-expanded	GRAPHITE-EXPANDED.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.mark	graphite-bold	GRAPHITE-BOLD.3	
+k2-style-parts.json, part window.mark	paper	PAPER.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.mark	paper-expanded	PAPER-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.mark	paper-bold	PAPER-BOLD.2	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.seam	graphite	GRAPHITE.3	
+k2-style-parts.json, part window.seam	graphite-expanded	GRAPHITE-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.seam	graphite-bold	GRAPHITE-BOLD.3	
+k2-style-parts.json, part window.seam	paper	PAPER.3	
+k2-style-parts.json, part window.seam	paper-expanded	PAPER-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.seam	paper-bold	PAPER-BOLD.2	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.drawer	graphite	GRAPHITE.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.drawer	graphite-expanded	GRAPHITE-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.drawer	graphite-bold	GRAPHITE-BOLD.3	
+k2-style-parts.json, part window.drawer	paper	PAPER.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.drawer	paper-expanded	PAPER-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.drawer	paper-bold	PAPER-BOLD.2	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.layout	graphite	GRAPHITE.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.layout	graphite-expanded	GRAPHITE-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.layout	graphite-bold	GRAPHITE-BOLD.3	
+k2-style-parts.json, part window.layout	paper	PAPER.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.layout	paper-expanded	PAPER-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.layout	paper-bold	PAPER-BOLD.2	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.mount	graphite	GRAPHITE.3	
+k2-style-parts.json, part el.mount	graphite-expanded	GRAPHITE-EXPANDED.3	
+k2-style-parts.json, part el.mount	graphite-bold	GRAPHITE-BOLD.3	
+k2-style-parts.json, part el.mount	paper	PAPER.3	
+k2-style-parts.json, part el.mount	paper-expanded	PAPER-EXPANDED.3	
+k2-style-parts.json, part el.mount	paper-bold	PAPER-BOLD.2	
+k2-style-parts.json, part window.ring	graphite	GRAPHITE.17	
+k2-style-parts.json, part window.ring	graphite-expanded	GRAPHITE-EXPANDED.3	
+k2-style-parts.json, part window.ring	graphite-bold	GRAPHITE-BOLD.3	
+k2-style-parts.json, part window.ring	paper	PAPER.12	
+k2-style-parts.json, part window.ring	paper-expanded	PAPER-EXPANDED.3	
+k2-style-parts.json, part window.ring	paper-bold	PAPER-BOLD.2	
+k2-style-parts.json, part bar	graphite	GRAPHITE.5	
+k2-style-parts.json, part bar	graphite-expanded	GRAPHITE-EXPANDED.5	
+k2-style-parts.json, part bar	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part bar	paper	PAPER.5	
+k2-style-parts.json, part bar	paper-expanded	PAPER-EXPANDED.6	
+k2-style-parts.json, part bar	paper-bold	PAPER-BOLD.10	
+k2-style-parts.json, part bar.rooms	graphite	GRAPHITE.5	
+k2-style-parts.json, part bar.rooms	graphite-expanded	GRAPHITE-EXPANDED.5	
+k2-style-parts.json, part bar.rooms	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part bar.rooms	paper	PAPER.5	
+k2-style-parts.json, part bar.rooms	paper-expanded	PAPER-EXPANDED.6	
+k2-style-parts.json, part bar.rooms	paper-bold	PAPER-BOLD.10	
+k2-style-parts.json, part bar.solve	graphite	GRAPHITE.5	
+k2-style-parts.json, part bar.solve	graphite-expanded	GRAPHITE-EXPANDED.5	
+k2-style-parts.json, part bar.solve	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part bar.solve	paper	PAPER.5	
+k2-style-parts.json, part bar.solve	paper-expanded	PAPER-EXPANDED.6	
+k2-style-parts.json, part bar.solve	paper-bold	PAPER-BOLD.10	
+k2-style-parts.json, part bar.finder	graphite	GRAPHITE.4	
+k2-style-parts.json, part bar.finder	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part bar.finder	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part bar.finder	paper	PAPER.4	
+k2-style-parts.json, part bar.finder	paper-expanded	PAPER-EXPANDED.6	
+k2-style-parts.json, part bar.finder	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part bar.clock	graphite	GRAPHITE.5	
+k2-style-parts.json, part bar.clock	graphite-expanded	GRAPHITE-EXPANDED.5	
+k2-style-parts.json, part bar.clock	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part bar.clock	paper	PAPER.5	
+k2-style-parts.json, part bar.clock	paper-expanded	PAPER-EXPANDED.6	
+k2-style-parts.json, part bar.clock	paper-bold	PAPER-BOLD.10	
+k2-style-parts.json, part bar.changes	graphite	GRAPHITE.5	
+k2-style-parts.json, part bar.changes	graphite-expanded	GRAPHITE-EXPANDED.5	
+k2-style-parts.json, part bar.changes	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part bar.changes	paper	PAPER.5	
+k2-style-parts.json, part bar.changes	paper-expanded	PAPER-EXPANDED.6	
+k2-style-parts.json, part bar.changes	paper-bold	PAPER-BOLD.10	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part tools	graphite	GRAPHITE.4	
+k2-style-parts.json, part tools	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part tools	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part tools	paper	PAPER.4	
+k2-style-parts.json, part tools	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part tools	paper-bold	PAPER-BOLD.10	
+k2-style-parts.json, part tools.key	graphite	GRAPHITE.4	
+k2-style-parts.json, part tools.key	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part tools.key	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part tools.key	paper	PAPER.4	
+k2-style-parts.json, part tools.key	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part tools.key	paper-bold	PAPER-BOLD.10	
+k2-style-parts.json, part band	graphite	GRAPHITE.5	
+k2-style-parts.json, part band	graphite-expanded	GRAPHITE-EXPANDED.5	
+k2-style-parts.json, part band	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part band	paper	PAPER.5	
+k2-style-parts.json, part band	paper-expanded	PAPER-EXPANDED.6	
+k2-style-parts.json, part band	paper-bold	PAPER-BOLD.10	
+k2-style-parts.json, part keys	graphite	GRAPHITE.5	
+k2-style-parts.json, part keys	graphite-expanded	GRAPHITE-EXPANDED.5	
+k2-style-parts.json, part keys	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part keys	paper	PAPER.5	
+k2-style-parts.json, part keys	paper-expanded	PAPER-EXPANDED.6	
+k2-style-parts.json, part keys	paper-bold	PAPER-BOLD.10	
+k2-style-parts.json, part keys.key	graphite	GRAPHITE.4	
+k2-style-parts.json, part keys.key	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part keys.key	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part keys.key	paper	PAPER.4	
+k2-style-parts.json, part keys.key	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part keys.key	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part global	graphite	GRAPHITE.17	
+k2-style-parts.json, part global	graphite-expanded	GRAPHITE-EXPANDED.17	
+k2-style-parts.json, part global	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part global	paper	PAPER.12	
+k2-style-parts.json, part global	paper-expanded	PAPER-EXPANDED.4	
+k2-style-parts.json, part global	paper-bold	PAPER-BOLD.3	
+k2-style-parts.json, part local	graphite	GRAPHITE.17	
+k2-style-parts.json, part local	graphite-expanded	GRAPHITE-EXPANDED.17	
+k2-style-parts.json, part local	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part local	paper	PAPER.12	
+k2-style-parts.json, part local	paper-expanded	PAPER-EXPANDED.4	
+k2-style-parts.json, part local	paper-bold	PAPER-BOLD.3	
+k2-style-parts.json, part further	graphite	GRAPHITE.17	
+k2-style-parts.json, part further	graphite-expanded	GRAPHITE-EXPANDED.17	
+k2-style-parts.json, part further	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part further	paper	PAPER.12	
+k2-style-parts.json, part further	paper-expanded	PAPER-EXPANDED.4	
+k2-style-parts.json, part further	paper-bold	PAPER-BOLD.3	
+k2-style-parts.json, part view.corner	graphite	GRAPHITE.17	
+k2-style-parts.json, part view.corner	graphite-expanded	GRAPHITE-EXPANDED.17	
+k2-style-parts.json, part view.corner	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part view.corner	paper	PAPER.12	
+k2-style-parts.json, part view.corner	paper-expanded	PAPER-EXPANDED.4	
+k2-style-parts.json, part view.corner	paper-bold	PAPER-BOLD.3	
+k2-style-parts.json, part view.head	graphite	GRAPHITE.17	
+k2-style-parts.json, part view.head	graphite-expanded	GRAPHITE-EXPANDED.17	
+k2-style-parts.json, part view.head	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part view.head	paper	PAPER.12	
+k2-style-parts.json, part view.head	paper-expanded	PAPER-EXPANDED.4	
+k2-style-parts.json, part view.head	paper-bold	PAPER-BOLD.3	
+k2-style-parts.json, part view.foot	graphite	GRAPHITE.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.foot	graphite-expanded	GRAPHITE-EXPANDED.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.foot	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part view.foot	paper	PAPER.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.foot	paper-expanded	PAPER-EXPANDED.4	
+k2-style-parts.json, part view.foot	paper-bold	PAPER-BOLD.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.marks	graphite	GRAPHITE.17	
+k2-style-parts.json, part view.marks	graphite-expanded	GRAPHITE-EXPANDED.17	
+k2-style-parts.json, part view.marks	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part view.marks	paper	PAPER.12	
+k2-style-parts.json, part view.marks	paper-expanded	PAPER-EXPANDED.4	
+k2-style-parts.json, part view.marks	paper-bold	PAPER-BOLD.3	
+k2-style-parts.json, part view.rings	graphite	GRAPHITE.17	
+k2-style-parts.json, part view.rings	graphite-expanded	GRAPHITE-EXPANDED.17	
+k2-style-parts.json, part view.rings	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part view.rings	paper	PAPER.12	
+k2-style-parts.json, part view.rings	paper-expanded	PAPER-EXPANDED.4	
+k2-style-parts.json, part view.rings	paper-bold	PAPER-BOLD.3	
+k2-style-parts.json, part view.grips	graphite	GRAPHITE.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.grips	graphite-expanded	GRAPHITE-EXPANDED.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.grips	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part view.grips	paper	PAPER.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.grips	paper-expanded	PAPER-EXPANDED.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.grips	paper-bold	PAPER-BOLD.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.reset	graphite	GRAPHITE.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.reset	graphite-expanded	GRAPHITE-EXPANDED.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.reset	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part view.reset	paper	PAPER.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.reset	paper-expanded	PAPER-EXPANDED.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.reset	paper-bold	PAPER-BOLD.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.legend	graphite	GRAPHITE.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.legend	graphite-expanded	GRAPHITE-EXPANDED.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.legend	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part view.legend	paper	PAPER.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.legend	paper-expanded	PAPER-EXPANDED.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.legend	paper-bold	PAPER-BOLD.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.filter	graphite	GRAPHITE.17	
+k2-style-parts.json, part view.filter	graphite-expanded	GRAPHITE-EXPANDED.17	
+k2-style-parts.json, part view.filter	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part view.filter	paper	PAPER.12	
+k2-style-parts.json, part view.filter	paper-expanded	PAPER-EXPANDED.4	
+k2-style-parts.json, part view.filter	paper-bold	PAPER-BOLD.3	
+k2-style-parts.json, part view.depth	graphite	GRAPHITE.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.depth	graphite-expanded	GRAPHITE-EXPANDED.10	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.depth	graphite-bold	GRAPHITE-BOLD.5	
+k2-style-parts.json, part view.depth	paper	PAPER.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.depth	paper-expanded	PAPER-EXPANDED.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part view.depth	paper-bold	PAPER-BOLD.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.second	graphite	GRAPHITE.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.second	graphite-expanded	GRAPHITE-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.second	graphite-bold	GRAPHITE-BOLD.3	
+k2-style-parts.json, part window.second	paper	PAPER.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.second	paper-expanded	PAPER-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part window.second	paper-bold	PAPER-BOLD.2	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part steps	graphite	GRAPHITE.20	
+k2-style-parts.json, part steps	graphite-expanded	GRAPHITE-EXPANDED.15	
+k2-style-parts.json, part steps	graphite-bold	GRAPHITE-BOLD.14	
+k2-style-parts.json, part steps	paper	PAPER.14	
+k2-style-parts.json, part steps	paper-expanded	PAPER-EXPANDED.13	
+k2-style-parts.json, part steps	paper-bold	PAPER-BOLD.6	
+k2-style-parts.json, part steps.target	graphite	GRAPHITE.20	
+k2-style-parts.json, part steps.target	graphite-expanded	GRAPHITE-EXPANDED.15	
+k2-style-parts.json, part steps.target	graphite-bold	GRAPHITE-BOLD.14	
+k2-style-parts.json, part steps.target	paper	PAPER.14	
+k2-style-parts.json, part steps.target	paper-expanded	PAPER-EXPANDED.13	
+k2-style-parts.json, part steps.target	paper-bold	PAPER-BOLD.6	
+k2-style-parts.json, part steps.buffer	graphite	GRAPHITE.20	
+k2-style-parts.json, part steps.buffer	graphite-expanded	GRAPHITE-EXPANDED.15	
+k2-style-parts.json, part steps.buffer	graphite-bold	GRAPHITE-BOLD.14	
+k2-style-parts.json, part steps.buffer	paper	PAPER.14	
+k2-style-parts.json, part steps.buffer	paper-expanded	PAPER-EXPANDED.13	
+k2-style-parts.json, part steps.buffer	paper-bold	PAPER-BOLD.6	
+k2-style-parts.json, part steps.setup	graphite	GRAPHITE.20	
+k2-style-parts.json, part steps.setup	graphite-expanded	GRAPHITE-EXPANDED.15	
+k2-style-parts.json, part steps.setup	graphite-bold	GRAPHITE-BOLD.14	
+k2-style-parts.json, part steps.setup	paper	PAPER.14	
+k2-style-parts.json, part steps.setup	paper-expanded	PAPER-EXPANDED.13	
+k2-style-parts.json, part steps.setup	paper-bold	PAPER-BOLD.6	
+k2-style-parts.json, part steps.preview	graphite	GRAPHITE.20	
+k2-style-parts.json, part steps.preview	graphite-expanded	GRAPHITE-EXPANDED.15	
+k2-style-parts.json, part steps.preview	graphite-bold	GRAPHITE-BOLD.14	
+k2-style-parts.json, part steps.preview	paper	PAPER.14	
+k2-style-parts.json, part steps.preview	paper-expanded	PAPER-EXPANDED.13	
+k2-style-parts.json, part steps.preview	paper-bold	PAPER-BOLD.6	
+k2-style-parts.json, part steps.check	graphite	GRAPHITE.20	
+k2-style-parts.json, part steps.check	graphite-expanded	GRAPHITE-EXPANDED.15	
+k2-style-parts.json, part steps.check	graphite-bold	GRAPHITE-BOLD.14	
+k2-style-parts.json, part steps.check	paper	PAPER.14	
+k2-style-parts.json, part steps.check	paper-expanded	PAPER-EXPANDED.13	
+k2-style-parts.json, part steps.check	paper-bold	PAPER-BOLD.6	
+k2-style-parts.json, part steps.bracket	graphite	GRAPHITE.20	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part steps.bracket	graphite-expanded	GRAPHITE-EXPANDED.15	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part steps.bracket	graphite-bold	GRAPHITE-BOLD.14	
+k2-style-parts.json, part steps.bracket	paper	PAPER.14	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part steps.bracket	paper-expanded	PAPER-EXPANDED.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part steps.bracket	paper-bold	PAPER-BOLD.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part steps.facts	graphite	GRAPHITE.20	
+k2-style-parts.json, part steps.facts	graphite-expanded	GRAPHITE-EXPANDED.15	
+k2-style-parts.json, part steps.facts	graphite-bold	GRAPHITE-BOLD.14	
+k2-style-parts.json, part steps.facts	paper	PAPER.14	
+k2-style-parts.json, part steps.facts	paper-expanded	PAPER-EXPANDED.13	
+k2-style-parts.json, part steps.facts	paper-bold	PAPER-BOLD.6	
+k2-style-parts.json, part steps.compare	graphite	GRAPHITE.20	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part steps.compare	graphite-expanded	GRAPHITE-EXPANDED.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part steps.compare	graphite-bold	GRAPHITE-BOLD.12	
+k2-style-parts.json, part steps.compare	paper	PAPER.14	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part steps.compare	paper-expanded	PAPER-EXPANDED.9	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part steps.compare	paper-bold	PAPER-BOLD.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part commit	graphite	GRAPHITE.20	
+k2-style-parts.json, part commit	graphite-expanded	GRAPHITE-EXPANDED.15	
+k2-style-parts.json, part commit	graphite-bold	GRAPHITE-BOLD.14	
+k2-style-parts.json, part commit	paper	PAPER.14	
+k2-style-parts.json, part commit	paper-expanded	PAPER-EXPANDED.13	
+k2-style-parts.json, part commit	paper-bold	PAPER-BOLD.14	
+k2-style-parts.json, part stops	graphite	GRAPHITE.16	
+k2-style-parts.json, part stops	graphite-expanded	GRAPHITE-EXPANDED.16	
+k2-style-parts.json, part stops	graphite-bold	GRAPHITE-BOLD.12	
+k2-style-parts.json, part stops	paper	PAPER.18	
+k2-style-parts.json, part stops	paper-expanded	PAPER-EXPANDED.9	
+k2-style-parts.json, part stops	paper-bold	PAPER-BOLD.11	
+k2-style-parts.json, part piece	graphite	GRAPHITE.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part piece	graphite-expanded	GRAPHITE-EXPANDED.8	
+k2-style-parts.json, part piece	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part piece	paper	PAPER.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part piece	paper-expanded	PAPER-EXPANDED.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part piece	paper-bold	PAPER-BOLD.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part piece.role	graphite	GRAPHITE.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part piece.role	graphite-expanded	GRAPHITE-EXPANDED.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part piece.role	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part piece.role	paper	PAPER.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part piece.role	paper-expanded	PAPER-EXPANDED.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part piece.role	paper-bold	PAPER-BOLD.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part locks	graphite	GRAPHITE.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part locks	graphite-expanded	GRAPHITE-EXPANDED.6	
+k2-style-parts.json, part locks	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part locks	paper	PAPER.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part locks	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part locks	paper-bold	PAPER-BOLD.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part rail	graphite	GRAPHITE.11	
+k2-style-parts.json, part rail	graphite-expanded	GRAPHITE-EXPANDED.12	
+k2-style-parts.json, part rail	graphite-bold	GRAPHITE-BOLD.4	
+k2-style-parts.json, part rail	paper	PAPER.11	
+k2-style-parts.json, part rail	paper-expanded	PAPER-EXPANDED.15	
+k2-style-parts.json, part rail	paper-bold	PAPER-BOLD.8	
+k2-style-parts.json, part rail.cell	graphite	GRAPHITE.11	
+k2-style-parts.json, part rail.cell	graphite-expanded	GRAPHITE-EXPANDED.12	
+k2-style-parts.json, part rail.cell	graphite-bold	GRAPHITE-BOLD.4	
+k2-style-parts.json, part rail.cell	paper	PAPER.11	
+k2-style-parts.json, part rail.cell	paper-expanded	PAPER-EXPANDED.15	
+k2-style-parts.json, part rail.cell	paper-bold	PAPER-BOLD.8	
+k2-style-parts.json, part map	graphite	GRAPHITE.11	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part map	graphite-expanded	GRAPHITE-EXPANDED.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part map	graphite-bold	GRAPHITE-BOLD.4	
+k2-style-parts.json, part map	paper	PAPER.11	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part map	paper-expanded	PAPER-EXPANDED.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part map	paper-bold	PAPER-BOLD.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part map.page	graphite	GRAPHITE.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part map.page	graphite-expanded	GRAPHITE-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part map.page	graphite-bold	GRAPHITE-BOLD.4	
+k2-style-parts.json, part map.page	paper	PAPER.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part map.page	paper-expanded	PAPER-EXPANDED.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part map.page	paper-bold	PAPER-BOLD.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part handover	graphite	GRAPHITE.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part handover	graphite-expanded	GRAPHITE-EXPANDED.7	
+k2-style-parts.json, part handover	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part handover	paper	PAPER.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part handover	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part handover	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf	graphite	GRAPHITE.13	
+k2-style-parts.json, part shelf	graphite-expanded	GRAPHITE-EXPANDED.10	
+k2-style-parts.json, part shelf	graphite-bold	GRAPHITE-BOLD.11	
+k2-style-parts.json, part shelf	paper	PAPER.16	
+k2-style-parts.json, part shelf	paper-expanded	PAPER-EXPANDED.14	
+k2-style-parts.json, part shelf	paper-bold	PAPER-BOLD.11	
+k2-style-parts.json, part shelf.tile	graphite	GRAPHITE.13	
+k2-style-parts.json, part shelf.tile	graphite-expanded	GRAPHITE-EXPANDED.10	
+k2-style-parts.json, part shelf.tile	graphite-bold	GRAPHITE-BOLD.11	
+k2-style-parts.json, part shelf.tile	paper	PAPER.16	
+k2-style-parts.json, part shelf.tile	paper-expanded	PAPER-EXPANDED.14	
+k2-style-parts.json, part shelf.tile	paper-bold	PAPER-BOLD.11	
+k2-style-parts.json, part shelf.sockets	graphite	GRAPHITE.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.sockets	graphite-expanded	GRAPHITE-EXPANDED.10	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.sockets	graphite-bold	GRAPHITE-BOLD.11	
+k2-style-parts.json, part shelf.sockets	paper	PAPER.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.sockets	paper-expanded	PAPER-EXPANDED.14	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.sockets	paper-bold	PAPER-BOLD.11	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.files	graphite	GRAPHITE.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.files	graphite-expanded	GRAPHITE-EXPANDED.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.files	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part shelf.files	paper	PAPER.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.files	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.files	paper-bold	PAPER-BOLD.11	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part stencil	graphite	GRAPHITE.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part stencil	graphite-expanded	GRAPHITE-EXPANDED.10	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part stencil	graphite-bold	GRAPHITE-BOLD.11	
+k2-style-parts.json, part stencil	paper	PAPER.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part stencil	paper-expanded	PAPER-EXPANDED.11	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part stencil	paper-bold	PAPER-BOLD.11	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part source	graphite	GRAPHITE.8	
+k2-style-parts.json, part source	graphite-expanded	GRAPHITE-EXPANDED.8	
+k2-style-parts.json, part source	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part source	paper	PAPER.8	
+k2-style-parts.json, part source	paper-expanded	PAPER-EXPANDED.16	
+k2-style-parts.json, part source	paper-bold	PAPER-BOLD.12	
+k2-style-parts.json, part source.margin	graphite	GRAPHITE.8	
+k2-style-parts.json, part source.margin	graphite-expanded	GRAPHITE-EXPANDED.8	
+k2-style-parts.json, part source.margin	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part source.margin	paper	PAPER.8	
+k2-style-parts.json, part source.margin	paper-expanded	PAPER-EXPANDED.16	
+k2-style-parts.json, part source.margin	paper-bold	PAPER-BOLD.12	
+k2-style-parts.json, part notebook	graphite	GRAPHITE.8	
+k2-style-parts.json, part notebook	graphite-expanded	GRAPHITE-EXPANDED.8	
+k2-style-parts.json, part notebook	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part notebook	paper	PAPER.8	
+k2-style-parts.json, part notebook	paper-expanded	PAPER-EXPANDED.16	
+k2-style-parts.json, part notebook	paper-bold	PAPER-BOLD.12	
+k2-style-parts.json, part notebook.result	graphite	GRAPHITE.8	
+k2-style-parts.json, part notebook.result	graphite-expanded	GRAPHITE-EXPANDED.8	
+k2-style-parts.json, part notebook.result	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part notebook.result	paper	PAPER.8	
+k2-style-parts.json, part notebook.result	paper-expanded	PAPER-EXPANDED.16	
+k2-style-parts.json, part notebook.result	paper-bold	PAPER-BOLD.12	
+k2-style-parts.json, part notebook.canvas	graphite	GRAPHITE.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.canvas	graphite-expanded	GRAPHITE-EXPANDED.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.canvas	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part notebook.canvas	paper	PAPER.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.canvas	paper-expanded	PAPER-EXPANDED.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.canvas	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.tabs	graphite	GRAPHITE.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.tabs	graphite-expanded	GRAPHITE-EXPANDED.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.tabs	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part notebook.tabs	paper	PAPER.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.tabs	paper-expanded	PAPER-EXPANDED.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.tabs	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.lookup	graphite	GRAPHITE.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.lookup	graphite-expanded	GRAPHITE-EXPANDED.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.lookup	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part notebook.lookup	paper	PAPER.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.lookup	paper-expanded	PAPER-EXPANDED.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.lookup	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.find	graphite	GRAPHITE.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.find	graphite-expanded	GRAPHITE-EXPANDED.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.find	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part notebook.find	paper	PAPER.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.find	paper-expanded	PAPER-EXPANDED.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part notebook.find	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part console	graphite	GRAPHITE.8	
+k2-style-parts.json, part console	graphite-expanded	GRAPHITE-EXPANDED.8	
+k2-style-parts.json, part console	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part console	paper	PAPER.8	
+k2-style-parts.json, part console	paper-expanded	PAPER-EXPANDED.16	
+k2-style-parts.json, part console	paper-bold	PAPER-BOLD.12	
+k2-style-parts.json, part box	graphite	GRAPHITE.6	
+k2-style-parts.json, part box	graphite-expanded	GRAPHITE-EXPANDED.6	
+k2-style-parts.json, part box	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part box	paper	PAPER.6	
+k2-style-parts.json, part box	paper-expanded	PAPER-EXPANDED.7	
+k2-style-parts.json, part box	paper-bold	PAPER-BOLD.12	
+k2-style-parts.json, part timeline	graphite	GRAPHITE.12	
+k2-style-parts.json, part timeline	graphite-expanded	GRAPHITE-EXPANDED.13	
+k2-style-parts.json, part timeline	graphite-bold	GRAPHITE-BOLD.15	
+k2-style-parts.json, part timeline	paper	PAPER.15	
+k2-style-parts.json, part timeline	paper-expanded	PAPER-EXPANDED.12	
+k2-style-parts.json, part timeline	paper-bold	PAPER-BOLD.5	
+k2-style-parts.json, part timeline.step	graphite	GRAPHITE.12	
+k2-style-parts.json, part timeline.step	graphite-expanded	GRAPHITE-EXPANDED.13	
+k2-style-parts.json, part timeline.step	graphite-bold	GRAPHITE-BOLD.15	
+k2-style-parts.json, part timeline.step	paper	PAPER.15	
+k2-style-parts.json, part timeline.step	paper-expanded	PAPER-EXPANDED.12	
+k2-style-parts.json, part timeline.step	paper-bold	PAPER-BOLD.5	
+k2-style-parts.json, part timeline.goal	graphite	GRAPHITE.12	
+k2-style-parts.json, part timeline.goal	graphite-expanded	GRAPHITE-EXPANDED.13	
+k2-style-parts.json, part timeline.goal	graphite-bold	GRAPHITE-BOLD.15	
+k2-style-parts.json, part timeline.goal	paper	PAPER.15	
+k2-style-parts.json, part timeline.goal	paper-expanded	PAPER-EXPANDED.12	
+k2-style-parts.json, part timeline.goal	paper-bold	PAPER-BOLD.5	
+k2-style-parts.json, part timeline.fork	graphite	GRAPHITE.12	
+k2-style-parts.json, part timeline.fork	graphite-expanded	GRAPHITE-EXPANDED.13	
+k2-style-parts.json, part timeline.fork	graphite-bold	GRAPHITE-BOLD.15	
+k2-style-parts.json, part timeline.fork	paper	PAPER.15	
+k2-style-parts.json, part timeline.fork	paper-expanded	PAPER-EXPANDED.12	
+k2-style-parts.json, part timeline.fork	paper-bold	PAPER-BOLD.5	
+k2-style-parts.json, part timeline.stretch	graphite	GRAPHITE.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part timeline.stretch	graphite-expanded	GRAPHITE-EXPANDED.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part timeline.stretch	graphite-bold	GRAPHITE-BOLD.15	
+k2-style-parts.json, part timeline.stretch	paper	PAPER.15	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part timeline.stretch	paper-expanded	PAPER-EXPANDED.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part timeline.stretch	paper-bold	PAPER-BOLD.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part timeline.past	graphite	GRAPHITE.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part timeline.past	graphite-expanded	GRAPHITE-EXPANDED.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part timeline.past	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part timeline.past	paper	PAPER.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part timeline.past	paper-expanded	PAPER-EXPANDED.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part timeline.past	paper-bold	PAPER-BOLD.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part rail.nu	graphite	GRAPHITE.11	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part rail.nu	graphite-expanded	GRAPHITE-EXPANDED.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part rail.nu	graphite-bold	GRAPHITE-BOLD.4	
+k2-style-parts.json, part rail.nu	paper	PAPER.11	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part rail.nu	paper-expanded	PAPER-EXPANDED.15	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part rail.nu	paper-bold	PAPER-BOLD.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.cycles	graphite	GRAPHITE.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.cycles	graphite-expanded	GRAPHITE-EXPANDED.10	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.cycles	graphite-bold	GRAPHITE-BOLD.11	
+k2-style-parts.json, part shelf.cycles	paper	PAPER.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.cycles	paper-expanded	PAPER-EXPANDED.14	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part shelf.cycles	paper-bold	PAPER-BOLD.11	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part dial	graphite	GRAPHITE.16	
+k2-style-parts.json, part dial	graphite-expanded	GRAPHITE-EXPANDED.16	
+k2-style-parts.json, part dial	graphite-bold	GRAPHITE-BOLD.12	
+k2-style-parts.json, part dial	paper	PAPER.19	
+k2-style-parts.json, part dial	paper-expanded	PAPER-EXPANDED.10	
+k2-style-parts.json, part dial	paper-bold	PAPER-BOLD.7	
+k2-style-parts.json, part dial.place	graphite	GRAPHITE.16	
+k2-style-parts.json, part dial.place	graphite-expanded	GRAPHITE-EXPANDED.16	
+k2-style-parts.json, part dial.place	graphite-bold	GRAPHITE-BOLD.12	
+k2-style-parts.json, part dial.place	paper	PAPER.19	
+k2-style-parts.json, part dial.place	paper-expanded	PAPER-EXPANDED.10	
+k2-style-parts.json, part dial.place	paper-bold	PAPER-BOLD.7	
+k2-style-parts.json, part dial.stretch	graphite	GRAPHITE.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part dial.stretch	graphite-expanded	GRAPHITE-EXPANDED.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part dial.stretch	graphite-bold	GRAPHITE-BOLD.12	
+k2-style-parts.json, part dial.stretch	paper	PAPER.15	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part dial.stretch	paper-expanded	PAPER-EXPANDED.10	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part dial.stretch	paper-bold	PAPER-BOLD.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part gauges	graphite	GRAPHITE.18	
+k2-style-parts.json, part gauges	graphite-expanded	GRAPHITE-EXPANDED.18	
+k2-style-parts.json, part gauges	graphite-bold	GRAPHITE-BOLD.13	
+k2-style-parts.json, part gauges	paper	PAPER.19	
+k2-style-parts.json, part gauges	paper-expanded	PAPER-EXPANDED.15	
+k2-style-parts.json, part gauges	paper-bold	PAPER-BOLD.7	
+k2-style-parts.json, part gauges.heights	graphite	GRAPHITE.18	
+k2-style-parts.json, part gauges.heights	graphite-expanded	GRAPHITE-EXPANDED.13	
+k2-style-parts.json, part gauges.heights	graphite-bold	GRAPHITE-BOLD.13	
+k2-style-parts.json, part gauges.heights	paper	PAPER.19	
+k2-style-parts.json, part gauges.heights	paper-expanded	PAPER-EXPANDED.15	
+k2-style-parts.json, part gauges.heights	paper-bold	PAPER-BOLD.7	
+k2-style-parts.json, part repairs	graphite	GRAPHITE.18	
+k2-style-parts.json, part repairs	graphite-expanded	GRAPHITE-EXPANDED.18	
+k2-style-parts.json, part repairs	graphite-bold	GRAPHITE-BOLD.13	
+k2-style-parts.json, part repairs	paper	PAPER.19	
+k2-style-parts.json, part repairs	paper-expanded	PAPER-EXPANDED.15	
+k2-style-parts.json, part repairs	paper-bold	PAPER-BOLD.7	
+k2-style-parts.json, part repairs.stage	graphite	GRAPHITE.18	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part repairs.stage	graphite-expanded	GRAPHITE-EXPANDED.15	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part repairs.stage	graphite-bold	GRAPHITE-BOLD.13	
+k2-style-parts.json, part repairs.stage	paper	PAPER.19	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part repairs.stage	paper-expanded	PAPER-EXPANDED.15	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part repairs.stage	paper-bold	PAPER-BOLD.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part capmap	graphite	GRAPHITE.18	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part capmap	graphite-expanded	GRAPHITE-EXPANDED.18	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part capmap	graphite-bold	GRAPHITE-BOLD.13	
+k2-style-parts.json, part capmap	paper	PAPER.19	
+k2-style-parts.json, part capmap	paper-expanded	PAPER-EXPANDED.10	
+k2-style-parts.json, part capmap	paper-bold	PAPER-BOLD.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part capmap.prompt	graphite	GRAPHITE.18	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part capmap.prompt	graphite-expanded	GRAPHITE-EXPANDED.18	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part capmap.prompt	graphite-bold	GRAPHITE-BOLD.13	
+k2-style-parts.json, part capmap.prompt	paper	PAPER.19	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part capmap.prompt	paper-expanded	PAPER-EXPANDED.10	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part capmap.prompt	paper-bold	PAPER-BOLD.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part claim	graphite	GRAPHITE.14	
+k2-style-parts.json, part claim	graphite-expanded	GRAPHITE-EXPANDED.13	
+k2-style-parts.json, part claim	graphite-bold	GRAPHITE-BOLD.15	
+k2-style-parts.json, part claim	paper	PAPER.17	
+k2-style-parts.json, part claim	paper-expanded	PAPER-EXPANDED.16	
+k2-style-parts.json, part claim	paper-bold	PAPER-BOLD.12	
+k2-style-parts.json, part examples	graphite	GRAPHITE.13	
+k2-style-parts.json, part examples	graphite-expanded	GRAPHITE-EXPANDED.13	
+k2-style-parts.json, part examples	graphite-bold	GRAPHITE-BOLD.15	
+k2-style-parts.json, part examples	paper	PAPER.16	
+k2-style-parts.json, part examples	paper-expanded	PAPER-EXPANDED.16	
+k2-style-parts.json, part examples	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part examples.chart	graphite	GRAPHITE.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part examples.chart	graphite-expanded	GRAPHITE-EXPANDED.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part examples.chart	graphite-bold	GRAPHITE-BOLD.15	
+k2-style-parts.json, part examples.chart	paper	PAPER.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part examples.chart	paper-expanded	PAPER-EXPANDED.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part examples.chart	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part examples.slot	graphite	GRAPHITE.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part examples.slot	graphite-expanded	GRAPHITE-EXPANDED.13	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part examples.slot	graphite-bold	GRAPHITE-BOLD.15	
+k2-style-parts.json, part examples.slot	paper	PAPER.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part examples.slot	paper-expanded	PAPER-EXPANDED.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part examples.slot	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.start	graphite	GRAPHITE.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.start	graphite-expanded	GRAPHITE-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.start	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part el.start	paper	PAPER.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.start	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.start	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part finish	graphite	GRAPHITE.14	
+k2-style-parts.json, part finish	graphite-expanded	GRAPHITE-EXPANDED.13	
+k2-style-parts.json, part finish	graphite-bold	GRAPHITE-BOLD.15	
+k2-style-parts.json, part finish	paper	PAPER.17	
+k2-style-parts.json, part finish	paper-expanded	PAPER-EXPANDED.16	
+k2-style-parts.json, part finish	paper-bold	PAPER-BOLD.8	
+k2-style-parts.json, part finish.log	graphite	GRAPHITE.6	
+k2-style-parts.json, part finish.log	graphite-expanded	GRAPHITE-EXPANDED.6	
+k2-style-parts.json, part finish.log	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part finish.log	paper	PAPER.6	
+k2-style-parts.json, part finish.log	paper-expanded	PAPER-EXPANDED.7	
+k2-style-parts.json, part finish.log	paper-bold	PAPER-BOLD.8	
+k2-style-parts.json, part day	graphite	GRAPHITE.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part day	graphite-expanded	GRAPHITE-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part day	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part day	paper	PAPER.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part day	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part day	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part practice	graphite	GRAPHITE.24	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part practice	graphite-expanded	GRAPHITE-EXPANDED.18	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part practice	graphite-bold	GRAPHITE-BOLD.3	
+k2-style-parts.json, part practice	paper	PAPER.23	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part practice	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part practice	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part help	graphite	GRAPHITE.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part help	graphite-expanded	GRAPHITE-EXPANDED.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part help	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part help	paper	PAPER.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part help	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part help	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part keymap	graphite	GRAPHITE.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part keymap	graphite-expanded	GRAPHITE-EXPANDED.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part keymap	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part keymap	paper	PAPER.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part keymap	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part keymap	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part settings	graphite	GRAPHITE.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part settings	graphite-expanded	GRAPHITE-EXPANDED.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part settings	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part settings	paper	PAPER.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part settings	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part settings	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part settings.own	graphite	GRAPHITE.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part settings.own	graphite-expanded	GRAPHITE-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part settings.own	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part settings.own	paper	PAPER.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part settings.own	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part settings.own	paper-bold	PAPER-BOLD.12	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.sheet	graphite	GRAPHITE.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.sheet	graphite-expanded	GRAPHITE-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.sheet	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part el.sheet	paper	PAPER.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.sheet	paper-expanded	PAPER-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.sheet	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.question	graphite	GRAPHITE.7	
+k2-style-parts.json, part el.question	graphite-expanded	GRAPHITE-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.question	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part el.question	paper	PAPER.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.question	paper-expanded	PAPER-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.question	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.finder	graphite	GRAPHITE.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.finder	graphite-expanded	GRAPHITE-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.finder	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part el.finder	paper	PAPER.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.finder	paper-expanded	PAPER-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.finder	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.menu	graphite	GRAPHITE.7	
+k2-style-parts.json, part el.menu	graphite-expanded	GRAPHITE-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.menu	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part el.menu	paper	PAPER.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.menu	paper-expanded	PAPER-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.menu	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part el.radial	graphite	GRAPHITE.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.radial	graphite-expanded	GRAPHITE-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.radial	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.radial	paper	PAPER.18	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.radial	paper-expanded	PAPER-EXPANDED.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.radial	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.tip	graphite	GRAPHITE.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.tip	graphite-expanded	GRAPHITE-EXPANDED.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.tip	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part el.tip	paper	PAPER.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.tip	paper-expanded	PAPER-EXPANDED.3	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.tip	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.notice	graphite	GRAPHITE.5	
+k2-style-parts.json, part el.notice	graphite-expanded	GRAPHITE-EXPANDED.5	
+k2-style-parts.json, part el.notice	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part el.notice	paper	PAPER.5	
+k2-style-parts.json, part el.notice	paper-expanded	PAPER-EXPANDED.7	
+k2-style-parts.json, part el.notice	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part el.shortcuts	graphite	GRAPHITE.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.shortcuts	graphite-expanded	GRAPHITE-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.shortcuts	graphite-bold	GRAPHITE-BOLD.9	
+k2-style-parts.json, part el.shortcuts	paper	PAPER.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.shortcuts	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.shortcuts	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.button	graphite	GRAPHITE.4	
+k2-style-parts.json, part el.button	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part el.button	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.button	paper	PAPER.4	
+k2-style-parts.json, part el.button	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part el.button	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part el.button.main	graphite	GRAPHITE.4	
+k2-style-parts.json, part el.button.main	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part el.button.main	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.button.main	paper	PAPER.4	
+k2-style-parts.json, part el.button.main	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part el.button.main	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part el.button.sign	graphite	GRAPHITE.4	
+k2-style-parts.json, part el.button.sign	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part el.button.sign	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.button.sign	paper	PAPER.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.button.sign	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part el.button.sign	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part el.chip	graphite	GRAPHITE.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.chip	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part el.chip	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.chip	paper	PAPER.4	
+k2-style-parts.json, part el.chip	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part el.chip	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part el.switch	graphite	GRAPHITE.4	
+k2-style-parts.json, part el.switch	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part el.switch	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.switch	paper	PAPER.4	
+k2-style-parts.json, part el.switch	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part el.switch	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part el.choice	graphite	GRAPHITE.4	
+k2-style-parts.json, part el.choice	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part el.choice	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.choice	paper	PAPER.4	
+k2-style-parts.json, part el.choice	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part el.choice	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part el.slider	graphite	GRAPHITE.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.slider	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part el.slider	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.slider	paper	PAPER.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.slider	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part el.slider	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.field	graphite	GRAPHITE.4	
+k2-style-parts.json, part el.field	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part el.field	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.field	paper	PAPER.4	
+k2-style-parts.json, part el.field	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part el.field	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part el.number	graphite	GRAPHITE.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.number	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part el.number	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.number	paper	PAPER.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.number	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part el.number	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.text	graphite	GRAPHITE.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.text	graphite-expanded	GRAPHITE-EXPANDED.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.text	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.text	paper	PAPER.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.text	paper-expanded	PAPER-EXPANDED.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.text	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.list	graphite	GRAPHITE.6	
+k2-style-parts.json, part el.list	graphite-expanded	GRAPHITE-EXPANDED.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.list	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part el.list	paper	PAPER.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.list	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.list	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.row	graphite	GRAPHITE.6	
+k2-style-parts.json, part el.row	graphite-expanded	GRAPHITE-EXPANDED.6	
+k2-style-parts.json, part el.row	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part el.row	paper	PAPER.6	
+k2-style-parts.json, part el.row	paper-expanded	PAPER-EXPANDED.7	
+k2-style-parts.json, part el.row	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part console.line	graphite	GRAPHITE.6	
+k2-style-parts.json, part console.line	graphite-expanded	GRAPHITE-EXPANDED.6	
+k2-style-parts.json, part console.line	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part console.line	paper	PAPER.6	
+k2-style-parts.json, part console.line	paper-expanded	PAPER-EXPANDED.7	
+k2-style-parts.json, part console.line	paper-bold	PAPER-BOLD.12	
+k2-style-parts.json, part el.table	graphite	GRAPHITE.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.table	graphite-expanded	GRAPHITE-EXPANDED.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.table	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part el.table	paper	PAPER.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.table	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.table	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.form	graphite	GRAPHITE.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.form	graphite-expanded	GRAPHITE-EXPANDED.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.form	graphite-bold	GRAPHITE-BOLD.8	
+k2-style-parts.json, part el.form	paper	PAPER.6	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.form	paper-expanded	PAPER-EXPANDED.7	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.form	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.scroll	graphite	GRAPHITE.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.scroll	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part el.scroll	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.scroll	paper	PAPER.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.scroll	paper-expanded	PAPER-EXPANDED.5	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.scroll	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.progress	graphite	GRAPHITE.4	
+k2-style-parts.json, part el.progress	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part el.progress	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.progress	paper	PAPER.4	
+k2-style-parts.json, part el.progress	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part el.progress	paper-bold	PAPER-BOLD.4	
+k2-style-parts.json, part el.empty	graphite	GRAPHITE.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.empty	graphite-expanded	GRAPHITE-EXPANDED.4	
+k2-style-parts.json, part el.empty	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, part el.empty	paper	PAPER.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.empty	paper-expanded	PAPER-EXPANDED.5	
+k2-style-parts.json, part el.empty	paper-bold	PAPER-BOLD.4	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part el.line	graphite	GRAPHITE.3	
+k2-style-parts.json, part el.line	graphite-expanded	GRAPHITE-EXPANDED.3	
+k2-style-parts.json, part el.line	graphite-bold	GRAPHITE-BOLD.3	
+k2-style-parts.json, part el.line	paper	PAPER.3	
+k2-style-parts.json, part el.line	paper-expanded	PAPER-EXPANDED.3	
+k2-style-parts.json, part el.line	paper-bold	PAPER-BOLD.2	
+k2-style-parts.json, part icon.command	graphite	GRAPHITE.9	
+k2-style-parts.json, part icon.command	graphite-expanded	GRAPHITE-EXPANDED.9	
+k2-style-parts.json, part icon.command	graphite-bold	GRAPHITE-BOLD.10	
+k2-style-parts.json, part icon.command	paper	PAPER.9	
+k2-style-parts.json, part icon.command	paper-expanded	PAPER-EXPANDED.8	
+k2-style-parts.json, part icon.command	paper-bold	PAPER-BOLD.13	
+k2-style-parts.json, part icon.sign	graphite	GRAPHITE.9	
+k2-style-parts.json, part icon.sign	graphite-expanded	GRAPHITE-EXPANDED.9	
+k2-style-parts.json, part icon.sign	graphite-bold	GRAPHITE-BOLD.10	
+k2-style-parts.json, part icon.sign	paper	PAPER.9	
+k2-style-parts.json, part icon.sign	paper-expanded	PAPER-EXPANDED.8	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part icon.sign	paper-bold	PAPER-BOLD.13	
+k2-style-parts.json, part icon.lamp	graphite	GRAPHITE.9	
+k2-style-parts.json, part icon.lamp	graphite-expanded	GRAPHITE-EXPANDED.9	
+k2-style-parts.json, part icon.lamp	graphite-bold	GRAPHITE-BOLD.10	
+k2-style-parts.json, part icon.lamp	paper	PAPER.9	
+k2-style-parts.json, part icon.lamp	paper-expanded	PAPER-EXPANDED.8	
+k2-style-parts.json, part icon.lamp	paper-bold	PAPER-BOLD.13	
+k2-style-parts.json, part icon.glyph	graphite	GRAPHITE.9	
+k2-style-parts.json, part icon.glyph	graphite-expanded	GRAPHITE-EXPANDED.9	
+k2-style-parts.json, part icon.glyph	graphite-bold	GRAPHITE-BOLD.10	
+k2-style-parts.json, part icon.glyph	paper	PAPER.9	
+k2-style-parts.json, part icon.glyph	paper-expanded	PAPER-EXPANDED.8	
+k2-style-parts.json, part icon.glyph	paper-bold	PAPER-BOLD.13	
+k2-style-parts.json, part play.commit	graphite	GRAPHITE.22	
+k2-style-parts.json, part play.commit	graphite-expanded	GRAPHITE-EXPANDED.20	
+k2-style-parts.json, part play.commit	graphite-bold	GRAPHITE-BOLD.17	
+k2-style-parts.json, part play.commit	paper	PAPER.21	
+k2-style-parts.json, part play.commit	paper-expanded	PAPER-EXPANDED.18	
+k2-style-parts.json, part play.commit	paper-bold	PAPER-BOLD.16	
+k2-style-parts.json, part play.back	graphite	GRAPHITE.22	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part play.back	graphite-expanded	GRAPHITE-EXPANDED.20	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part play.back	graphite-bold	GRAPHITE-BOLD.17	
+k2-style-parts.json, part play.back	paper	PAPER.21	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part play.back	paper-expanded	PAPER-EXPANDED.18	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part play.back	paper-bold	PAPER-BOLD.16	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part play.refused	graphite	GRAPHITE.22	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part play.refused	graphite-expanded	GRAPHITE-EXPANDED.20	
+k2-style-parts.json, part play.refused	graphite-bold	GRAPHITE-BOLD.17	
+k2-style-parts.json, part play.refused	paper	PAPER.21	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part play.refused	paper-expanded	PAPER-EXPANDED.18	
+k2-style-parts.json, part play.refused	paper-bold	PAPER-BOLD.16	
+k2-style-parts.json, part reward.piece	graphite	GRAPHITE.23	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.piece	graphite-expanded	GRAPHITE-EXPANDED.21	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.piece	graphite-bold	GRAPHITE-BOLD.18	
+k2-style-parts.json, part reward.piece	paper	PAPER.22	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.piece	paper-expanded	PAPER-EXPANDED.19	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.piece	paper-bold	PAPER-BOLD.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.block	graphite	GRAPHITE.23	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.block	graphite-expanded	GRAPHITE-EXPANDED.21	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.block	graphite-bold	GRAPHITE-BOLD.18	
+k2-style-parts.json, part reward.block	paper	PAPER.22	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.block	paper-expanded	PAPER-EXPANDED.19	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.block	paper-bold	PAPER-BOLD.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.orbit	graphite	GRAPHITE.23	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.orbit	graphite-expanded	GRAPHITE-EXPANDED.21	
+k2-style-parts.json, part reward.orbit	graphite-bold	GRAPHITE-BOLD.18	
+k2-style-parts.json, part reward.orbit	paper	PAPER.22	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.orbit	paper-expanded	PAPER-EXPANDED.19	
+k2-style-parts.json, part reward.orbit	paper-bold	PAPER-BOLD.17	
+k2-style-parts.json, part reward.solve	graphite	GRAPHITE.23	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.solve	graphite-expanded	GRAPHITE-EXPANDED.21	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.solve	graphite-bold	GRAPHITE-BOLD.18	
+k2-style-parts.json, part reward.solve	paper	PAPER.22	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.solve	paper-expanded	PAPER-EXPANDED.19	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part reward.solve	paper-bold	PAPER-BOLD.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part stage	graphite	GRAPHITE.23	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part stage	graphite-expanded	GRAPHITE-EXPANDED.21	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part stage	graphite-bold	GRAPHITE-BOLD.18	
+k2-style-parts.json, part stage	paper	PAPER.22	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part stage	paper-expanded	PAPER-EXPANDED.19	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, part stage	paper-bold	PAPER-BOLD.17	no drawing in the parts file: its form stands in the package
+k2-style-parts.json, move twist.committed	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move twist.queued	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move twist.preview	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move view.transition	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move span.flash	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move dock.open	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move task.done	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move marker.pending	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move cursor.rollback	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move reward.mark	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move strip.change	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move orbit.complete	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move next.activate	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move lock.set	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move lock.release	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move route.switch	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move slice.turn	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move jumble.sweep	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move jumble.half_turn	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move jumble.enter	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move jumble.leave	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move repair.step	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move cap.name	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move slot.fill	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move solve.still	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move solve.light	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move panel.open	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move panel.close	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move control.hover	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move control.press	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move control.refuse	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move tab.change	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move mount.open	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move room.change	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move part.grow	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move light.pass	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move stop.turn	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move shadow.show	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move shadow.keep	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move shadow.drop	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move goal.name	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move branch.open	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move branch.take	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move branch.drop	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move layer.touch	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move stencil.stop	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move timeline.scroll	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, move play.run	all six styles	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	the player: S7.9
+k2-style-parts.json, event Committed	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event PiecePlaced	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event BlockJoined	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event OrbitFinished	all six styles	GRAPHITE.23, GRAPHITE-EXPANDED.21, GRAPHITE-BOLD.18, PAPER.22, PAPER-EXPANDED.19, PAPER-BOLD.17	the player: S7.4
+k2-style-parts.json, event ColoursRestored	all six styles	GRAPHITE.23, GRAPHITE-EXPANDED.21, GRAPHITE-BOLD.18, PAPER.22, PAPER-EXPANDED.19, PAPER-BOLD.17	the player: S7.4
+k2-style-parts.json, event Solved	all six styles	GRAPHITE.23, GRAPHITE-EXPANDED.21, GRAPHITE-BOLD.18, PAPER.22, PAPER-EXPANDED.19, PAPER-BOLD.17	the player: S7.4
+k2-style-parts.json, event Redone	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event TurnedBack	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event Jumped	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event Refused	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event LockSet	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event LockReleased	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event StripChanged	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event NextActivated	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event RouteSwitched	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event PreviewShown	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event PreviewDropped	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event PreviewStale	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event JobDone	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event ShadowShown	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event ShadowKept	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event GoalNamed	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event BranchOpened	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event BranchTaken	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event BranchDropped	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event LayerTouched	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event press	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, event rest	all six styles	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	the player: S7.4
+k2-style-parts.json, material shade.soft	all styles	done:tools/looklab/data/design/styles/materials/shade.gdshader	S2
+k2-style-parts.json, material edge.light	all styles	done:tools/looklab/data/design/styles/materials/edge.gdshader	S2
+k2-style-parts.json, material grain	all styles	done:tools/looklab/data/design/styles/materials/common.gdshaderinc	S2
+k2-style-parts.json, material block	graphite	GRAPHITE.2	
+k2-style-parts.json, material well	graphite	GRAPHITE.2	
+k2-style-parts.json, material key	graphite	GRAPHITE.2	
+k2-style-parts.json, material hole	graphite	GRAPHITE.10	
+k2-style-parts.json, material pin	graphite	GRAPHITE.10	
+k2-style-parts.json, material light.open	graphite	GRAPHITE.19	
+k2-style-parts.json, material turned	graphite	GRAPHITE.15	
+k2-style-parts.json, material dish	graphite	GRAPHITE.15	
+k2-style-parts.json, material flow.table	graphite-expanded	GRAPHITE-EXPANDED.1	
+k2-style-parts.json, material flow.bed	graphite-expanded	GRAPHITE-EXPANDED.14	
+k2-style-parts.json, material flow.specks	graphite-expanded	GRAPHITE-EXPANDED.14	
+k2-style-parts.json, material exposure	graphite-expanded	GRAPHITE-EXPANDED.11	
+k2-style-parts.json, material mount.edge	graphite-expanded	GRAPHITE-EXPANDED.3	
+k2-style-parts.json, material stone	graphite-expanded	GRAPHITE-EXPANDED.10	
+k2-style-parts.json, material way	graphite-expanded	GRAPHITE-EXPANDED.15	
+k2-style-parts.json, material gate	graphite-expanded	GRAPHITE-EXPANDED.15	
+k2-style-parts.json, material set.still	graphite-bold	GRAPHITE-BOLD.2	
+k2-style-parts.json, material set.moving	graphite-bold	GRAPHITE-BOLD.2	
+k2-style-parts.json, material exposure.light	graphite-bold	GRAPHITE-BOLD.2	
+k2-style-parts.json, material grating	graphite-bold	GRAPHITE-BOLD.2	
+k2-style-parts.json, material dial.disc	graphite-bold	GRAPHITE-BOLD.12	
+k2-style-parts.json, material layer	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, material ceramic	graphite-bold	GRAPHITE-BOLD.7	
+k2-style-parts.json, material track	graphite-bold	GRAPHITE-BOLD.11	
+k2-style-parts.json, material paper.sheet	paper	PAPER.2	
+k2-style-parts.json, material paper.fold	paper	PAPER.2	
+k2-style-parts.json, material paper.shade	paper	PAPER.2	
+k2-style-parts.json, material paper.opening	paper	PAPER.2	
+k2-style-parts.json, material paper.wash	paper	PAPER.10	
+k2-style-parts.json, material volvelle	paper	PAPER.18	
+k2-style-parts.json, material metal.deck	paper-expanded	PAPER-EXPANDED.2	
+k2-style-parts.json, material metal.turned	paper-expanded	PAPER-EXPANDED.9	
+k2-style-parts.json, material metal.knurl	paper-expanded	PAPER-EXPANDED.9	
+k2-style-parts.json, material tape	paper-expanded	PAPER-EXPANDED.11	
+k2-style-parts.json, material tape.pack	paper-expanded	PAPER-EXPANDED.14	
+k2-style-parts.json, material plastic	paper-expanded	PAPER-EXPANDED.2	
+k2-style-parts.json, material paper.print	paper-expanded	PAPER-EXPANDED.2	
+k2-style-parts.json, material glass.meter	paper-expanded	PAPER-EXPANDED.2	
+k2-style-parts.json, material dither	paper-expanded	PAPER-EXPANDED.2	
+k2-style-parts.json, material backdrop	paper-bold	PAPER-BOLD.2	
+k2-style-parts.json, material satin	paper-bold	PAPER-BOLD.5	
+k2-style-parts.json, material slab	paper-bold	PAPER-BOLD.2	
+k2-style-parts.json, material rod	paper-bold	PAPER-BOLD.11	
+k2-style-parts.json, material leaf	paper-bold	PAPER-BOLD.8	
+k2-style-parts.json, material water	paper-bold	PAPER-BOLD.9	
+k2-style-parts.json, material fall	paper-bold	PAPER-BOLD.9	
+k2-style-parts.json, material spray	paper-bold	PAPER-BOLD.14	
+k2-style-parts.json, material drop	paper-bold	PAPER-BOLD.14	
+k2-style-parts.json, shape bar	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, shape band	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, shape keys	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, shape tools	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, shape views	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, shape third	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, shape corner	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, shape over	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, shape aside	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, shape lookup	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, shape under	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, shape hand	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, shape page	seats and their forms	S5.1, S5.3	
+k2-style-parts.json, case	[960, 600, 1.0]	S5.10, S5.13	
+k2-style-parts.json, case	[1280, 720, 1.0]	S5.10, S5.13	
+k2-style-parts.json, case	[1920, 1080, 1.0]	S5.10, S5.13	
+k2-style-parts.json, case	[1280, 720, 1.5]	S5.10, S5.13	
+k2-style-parts.json, case	[960, 600, 1.5]	S5.10, S5.13	
+k2-style-parts.json, small graphite.solve	the small plan	S5.1, S5.3, GRAPHITE.24	
+k2-style-parts.json, small graphite-expanded.solve	the small plan	S5.1, S5.3, GRAPHITE-EXPANDED.22	
+k2-style-parts.json, small graphite-bold.solve	the small plan	S5.1, S5.3, GRAPHITE-BOLD.18	
+k2-style-parts.json, small graphite-bold.focus	the small plan	S5.1, S5.3, GRAPHITE-BOLD.18	
+k2-style-parts.json, small paper.solve	the small plan	S5.1, S5.3, PAPER.23	
+k2-style-parts.json, small paper-expanded.solve	the small plan	S5.1, S5.3, PAPER-EXPANDED.20	
+k2-style-parts.json, small paper-bold.solve	the small plan	S5.1, S5.3, PAPER-BOLD.18	
+k2-style-parts.json, small jumble	the small plan	S5.1, S5.3	
+k2-style-parts.json, small page	the small plan	S5.1, S5.3	
+k2-style-parts.json, open third	open point	S5.5	
+k2-style-parts.json, open band	open point	S5.4	
+k2-style-parts.json, open together	open point	S5.6	
+k2-style-parts.json, open seat.two	open point	S5.7	
+k2-style-parts.json, open around	open point	done:tools/looklab/app/Chrome/Model/FloorPlan.cs	
+k2-style-parts.json, open curve	open point	S5.9	
+k2-style-parts.json, open functions	open point	S5.8	
+k2-style-parts.json, open key	open point	S5.9	
+k2-style-parts.json, open pair	open point	S5.9	
+k2-style-parts.json, open focus	open point	done:tools/looklab/app/Chrome/Model/FloorPlan.cs	
+k2-style-parts.json, plan graphite	Solve	S5.3, S5.10	
+k2-style-parts.json, plan graphite	Solve with Jumble on	S5.3, S5.10	
+k2-style-parts.json, plan graphite	Write	S5.3, S5.10	
+k2-style-parts.json, plan graphite	Research	S5.3, S5.10	
+k2-style-parts.json, plan graphite	Review	S5.3, S5.10	
+k2-style-parts.json, plan graphite-expanded	Solve	S5.3, S5.10	
+k2-style-parts.json, plan graphite-expanded	Solve with Jumble on	S5.3, S5.10	
+k2-style-parts.json, plan graphite-expanded	Write	S5.3, S5.10	
+k2-style-parts.json, plan graphite-expanded	Research	S5.3, S5.10	
+k2-style-parts.json, plan graphite-expanded	Review	S5.3, S5.10	
+k2-style-parts.json, plan graphite-bold	Solve	S5.3, S5.10	
+k2-style-parts.json, plan graphite-bold	Solve with Jumble on	S5.3, S5.10	
+k2-style-parts.json, plan graphite-bold	Write	S5.3, S5.10	
+k2-style-parts.json, plan graphite-bold	Research	S5.3, S5.10	
+k2-style-parts.json, plan graphite-bold	Review	S5.3, S5.10	
+k2-style-parts.json, plan paper	Solve	S5.3, S5.10	
+k2-style-parts.json, plan paper	Solve with Jumble on	S5.3, S5.10	
+k2-style-parts.json, plan paper	Write	S5.3, S5.10	
+k2-style-parts.json, plan paper	Research	S5.3, S5.10	
+k2-style-parts.json, plan paper	Review	S5.3, S5.10	
+k2-style-parts.json, plan paper-expanded	Solve	S5.3, S5.10	
+k2-style-parts.json, plan paper-expanded	Solve with Jumble on	S5.3, S5.10	
+k2-style-parts.json, plan paper-expanded	Write	S5.3, S5.10	
+k2-style-parts.json, plan paper-expanded	Research	S5.3, S5.10	
+k2-style-parts.json, plan paper-expanded	Review	S5.3, S5.10	
+k2-style-parts.json, plan paper-bold	Solve	S5.3, S5.10	
+k2-style-parts.json, plan paper-bold	Solve with Jumble on	S5.3, S5.10	
+k2-style-parts.json, plan paper-bold	Write	S5.3, S5.10	
+k2-style-parts.json, plan paper-bold	Research	S5.3, S5.10	
+k2-style-parts.json, plan paper-bold	Review	S5.3, S5.10	
+k2-style-parts.json, state rest	in all six styles	GRAPHITE.4, GRAPHITE-EXPANDED.4, GRAPHITE-BOLD.7, PAPER.4, PAPER-EXPANDED.5, PAPER-BOLD.4	the plain control is S4, in work
+k2-style-parts.json, state hover	in all six styles	GRAPHITE.4, GRAPHITE-EXPANDED.4, GRAPHITE-BOLD.7, PAPER.4, PAPER-EXPANDED.5, PAPER-BOLD.4	the plain control is S4, in work
+k2-style-parts.json, state pressed	in all six styles	GRAPHITE.4, GRAPHITE-EXPANDED.4, GRAPHITE-BOLD.7, PAPER.4, PAPER-EXPANDED.5, PAPER-BOLD.4	the plain control is S4, in work
+k2-style-parts.json, state chosen	in all six styles	GRAPHITE.4, GRAPHITE-EXPANDED.4, GRAPHITE-BOLD.7, PAPER.4, PAPER-EXPANDED.5, PAPER-BOLD.4	the plain control is S4, in work
+k2-style-parts.json, state focus	in all six styles	GRAPHITE.4, GRAPHITE-EXPANDED.4, GRAPHITE-BOLD.7, PAPER.4, PAPER-EXPANDED.5, PAPER-BOLD.4	the plain control is S4, in work
+k2-style-parts.json, state disabled	in all six styles	GRAPHITE.4, GRAPHITE-EXPANDED.4, GRAPHITE-BOLD.7, PAPER.4, PAPER-EXPANDED.5, PAPER-BOLD.4	the plain control is S4, in work
+k2-style-parts.json, state waiting	in all six styles	GRAPHITE.4, GRAPHITE-EXPANDED.4, GRAPHITE-BOLD.7, PAPER.4, PAPER-EXPANDED.5, PAPER-BOLD.4	the plain control is S4, in work
+k2-style-parts.json, state wrong	in all six styles	GRAPHITE.4, GRAPHITE-EXPANDED.4, GRAPHITE-BOLD.7, PAPER.4, PAPER-EXPANDED.5, PAPER-BOLD.4	the plain control is S4, in work
+k2-style-parts.json, state locked	in all six styles	GRAPHITE.4, GRAPHITE-EXPANDED.4, GRAPHITE-BOLD.7, PAPER.4, PAPER-EXPANDED.5, PAPER-BOLD.4	the plain control is S4, in work
+k2-style-parts.json, state busy	in all six styles	GRAPHITE.4, GRAPHITE-EXPANDED.4, GRAPHITE-BOLD.7, PAPER.4, PAPER-EXPANDED.5, PAPER-BOLD.4	the plain control is S4, in work
+k2-style-parts.json, text role title	in all six styles	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1	
+k2-style-parts.json, text role heading	in all six styles	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1	
+k2-style-parts.json, text role label	in all six styles	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1	
+k2-style-parts.json, text role value	in all six styles	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1	
+k2-style-parts.json, text role number	in all six styles	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1	
+k2-style-parts.json, text role hint	in all six styles	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1	
+k2-style-parts.json, text role body	in all six styles	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1	
+k2-style-parts.json, text role code	in all six styles	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1	
+k2-style-format.md	the file, its names and its fallback	done:tools/looklab/app/Chrome/Model/Style/StyleResolver.cs	S1
+k2-style-format.md	section 2, how a part asks: states, hit areas, fall back	done:tools/looklab/app/Chrome/Model/Style/StyleResolver.cs	S1
+k2-style-format.md	1 colours by meaning, type, spacing, corners	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1	
+k2-style-format.md	1 materials, baked or live	done:tools/looklab/app/Chrome/Ui/Style/Materials/Baker.cs	the single ones are the material rows
+k2-style-format.md	1 forms: nine-slice, vector, code	GRAPHITE.4, GRAPHITE-EXPANDED.4, GRAPHITE-BOLD.7, PAPER.4, PAPER-EXPANDED.5, PAPER-BOLD.4	
+k2-style-format.md	1 particles are materials with a data texture	S9.1, GRAPHITE-EXPANDED.14, PAPER-BOLD.14	
+k2-style-format.md	1 icons	S6.1, S6.2, S6.3, S6.10	
+k2-style-format.md	1 sounds	SOUND.1, SOUND.2, SOUND.16, SOUND.8	
+k2-style-format.md	2 the person's tuning lies over the style as a difference, one for each style	JOINT-LOOK.16	
+k2-style-format.md	2 the second window has ground and mount of its own, no upper layer, no play	GRAPHITE.17, GRAPHITE-EXPANDED.3, GRAPHITE-BOLD.3, PAPER.12, PAPER-EXPANDED.3, PAPER-BOLD.2	
+k2-style-format.md	2 changing the style keeps solve, focus, text, tabs	S5.12, JOINT-LOOK.18	
+k2-style-format.md	3 the arrangement of graphite, four rooms and Jumble	S5.3	
+k2-style-format.md	3 the arrangement of graphite-expanded, four rooms and Jumble	S5.3	
+k2-style-format.md	3 the arrangement of graphite-bold, four rooms and Jumble	S5.3	
+k2-style-format.md	3 the arrangement of paper, four rooms and Jumble	S5.3	
+k2-style-format.md	3 the arrangement of paper-expanded, four rooms and Jumble	S5.3	
+k2-style-format.md	3 the arrangement of paper-bold, four rooms and Jumble	S5.3	
+k2-style-format.md	3 least widths, no two views overlap	S5.10, S5.13	
+k2-style-format.md	4 moves have names, no part has a time of its own	S7.9, JOINT-LOOK.20	
+k2-style-format.md	4 limits: key 60 ms, panel 140, nothing by keyboard	S7.9	
+k2-style-format.md	4 calm and full	S7.7	
+k2-style-format.md	4 a play listens to the one stream	S7.4	
+k2-style-format.md	4 a play is data	S7.1	
+k2-style-format.md	4 reward scenes, five for each style	S7.8, GRAPHITE.23, GRAPHITE-EXPANDED.21, GRAPHITE-BOLD.18, PAPER.22, PAPER-EXPANDED.19, PAPER-BOLD.17	
+k2-style-format.md	4 reduced motion	S7.7	
+k2-style-format.md	5 wanted change of K0: third	S5.5	
+k2-style-format.md	5 wanted change of K0: band	S5.4	
+k2-style-format.md	5 wanted change of K0: together	S5.6	
+k2-style-format.md	5 wanted change of K0: seat.two	S5.7	
+k2-style-format.md	5 wanted change of K0: around	done:tools/looklab/app/Chrome/Model/FloorPlan.cs	
+k2-style-format.md	5 wanted change of K0: functions	S5.8	
+k2-style-format.md	5 wanted change of K0: focus	done:tools/looklab/app/Chrome/Model/FloorPlan.cs	
+k2-style-format.md	5 wanted change of K0: pair	S5.9	
+k2-style-format.md	5 wanted change of K0: curve, key	S5.9	
+k2-style-format.md	6 M/Tokens.cs ThemeFamily, TokenSet stay the source of plain	done:tools/looklab/data/design/styles/plain/style.json	S1
+k2-style-format.md	6 U/ChromeTheme.cs Build takes nine-slices	out:S4, in work beside this round of packages	
+k2-style-format.md	6 U/ChromeFrame.cs Build and GroundMask	done:K0 joined, tools/looklab/app/Chrome/Model/FloorPlan.cs	
+k2-style-format.md	6 M/Gallery.cs MotionTable and PanelMotion	S7.9	
+k2-style-format.md	6 M/Appearance.cs holds style, swaps, motion, strengths	JOINT-LOOK.16	
+k2-style-format.md	6 U/ChromeIcons.cs geometry for a glyph	S6.3	
+k2-style-format.md	6 S/SoundEvents.cs the instrument of the style	SOUND.6, SOUND.16	
+k2-style-format.md	6 47 files with 230 overrides, 32 that draw themselves	JOINT-LOOK.19, JOINT-LOOK.20	61 with 276 and 37 on 1 January
+k2-style-format.md	7 budget of a style at rest and in a play	S7.11, S8.10, JOINT-LOOK.29	
+k2-style-format.md	7 budget of pictures, 96 MB a style	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1	counted by the baker of S2
+k2-style-format.md	7 test 1 data	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1, S5.10	
+k2-style-format.md	7 test 2 bench	S8.11, S9.9, JOINT-LOOK.31	
+k2-style-format.md	7 test 3 window	JOINT-LOOK.32, JOINT-LOOK.33	
+k2-style-format.md	7 test 4 cost	JOINT-LOOK.29	
+k2-style-format.md	8 row S1	done:tools/looklab/tests/K2StyleS1Tests.cs	
+k2-style-format.md	8 row S2	done:tools/looklab/tests/K2StyleS2Tests.cs	
+k2-style-format.md	8 row S3	done:tools/looklab/tests/K2StyleS3Tests.cs	
+k2-style-format.md	8 row S4	out:in work, not of these packages	
+k2-style-format.md	8 row S5	S5.1 to S5.15	
+k2-style-format.md	8 row S6	S6.1 to S6.12	
+k2-style-format.md	8 row S7	S7.1 to S7.12	
+k2-style-format.md	8 row S8	S8.1 to S8.11	
+k2-style-format.md	8 row S9	S9.1 to S9.9	
+k2-style-format.md	8 row GB1	done:tools/looklab/tests/K2StyleGB1Tests.cs	
+k2-style-format.md	8 row G1	GRAPHITE.1, GRAPHITE.2, GRAPHITE.3, GRAPHITE.25, GRAPHITE.4, GRAPHITE.5, GRAPHITE.6, GRAPHITE.7, GRAPHITE.8, GRAPHITE.9	
+k2-style-format.md	8 row G2	GRAPHITE.10, GRAPHITE.11, GRAPHITE.12, GRAPHITE.13, GRAPHITE.14	
+k2-style-format.md	8 row G3	GRAPHITE.15, GRAPHITE.16, GRAPHITE.17, GRAPHITE.18	
+k2-style-format.md	8 row G4	GRAPHITE.19, GRAPHITE.20, GRAPHITE.21, GRAPHITE.22, GRAPHITE.23, GRAPHITE.24	
+k2-style-format.md	8 row GE1	GRAPHITE-EXPANDED.1	
+k2-style-format.md	8 row GE2	GRAPHITE-EXPANDED.2, GRAPHITE-EXPANDED.3, GRAPHITE-EXPANDED.4, GRAPHITE-EXPANDED.23, GRAPHITE-EXPANDED.5, GRAPHITE-EXPANDED.6, GRAPHITE-EXPANDED.7, GRAPHITE-EXPANDED.8, GRAPHITE-EXPANDED.9, GRAPHITE-EXPANDED.10	
+k2-style-format.md	8 row GE3	GRAPHITE-EXPANDED.11, GRAPHITE-EXPANDED.12, GRAPHITE-EXPANDED.13	
+k2-style-format.md	8 row GE4	GRAPHITE-EXPANDED.14	
+k2-style-format.md	8 row GE5	GRAPHITE-EXPANDED.15, GRAPHITE-EXPANDED.16, GRAPHITE-EXPANDED.17, GRAPHITE-EXPANDED.18, GRAPHITE-EXPANDED.19, GRAPHITE-EXPANDED.20, GRAPHITE-EXPANDED.21, GRAPHITE-EXPANDED.22	
+k2-style-format.md	8 row GB2	GRAPHITE-BOLD.1, GRAPHITE-BOLD.2, GRAPHITE-BOLD.3, GRAPHITE-BOLD.4, GRAPHITE-BOLD.5	
+k2-style-format.md	8 row GB3	GRAPHITE-BOLD.6, GRAPHITE-BOLD.7, GRAPHITE-BOLD.19, GRAPHITE-BOLD.8, GRAPHITE-BOLD.9, GRAPHITE-BOLD.10, GRAPHITE-BOLD.11	
+k2-style-format.md	8 row GB4	GRAPHITE-BOLD.12, GRAPHITE-BOLD.13	
+k2-style-format.md	8 row GB5	GRAPHITE-BOLD.14, GRAPHITE-BOLD.15, GRAPHITE-BOLD.16, GRAPHITE-BOLD.17, GRAPHITE-BOLD.18	
+k2-style-format.md	8 row PA1	PAPER.1, PAPER.2, PAPER.3, PAPER.24, PAPER.4, PAPER.5, PAPER.6, PAPER.7, PAPER.8, PAPER.9	
+k2-style-format.md	8 row PA2	PAPER.10, PAPER.11, PAPER.12	
+k2-style-format.md	8 row PA3	PAPER.13, PAPER.14, PAPER.15, PAPER.16, PAPER.17	
+k2-style-format.md	8 row PA4	PAPER.18, PAPER.19, PAPER.20, PAPER.21, PAPER.22, PAPER.23	
+k2-style-format.md	8 row PE1	PAPER-EXPANDED.1, PAPER-EXPANDED.2, PAPER-EXPANDED.3, PAPER-EXPANDED.4, PAPER-EXPANDED.21	
+k2-style-format.md	8 row PE2	PAPER-EXPANDED.5, PAPER-EXPANDED.8, PAPER-EXPANDED.6, PAPER-EXPANDED.7	
+k2-style-format.md	8 row PE3	PAPER-EXPANDED.9, PAPER-EXPANDED.10	
+k2-style-format.md	8 row PE4	PAPER-EXPANDED.11, PAPER-EXPANDED.12, PAPER-EXPANDED.13	
+k2-style-format.md	8 row PE5	PAPER-EXPANDED.14, PAPER-EXPANDED.15, PAPER-EXPANDED.16, PAPER-EXPANDED.17, PAPER-EXPANDED.18, PAPER-EXPANDED.19, PAPER-EXPANDED.20	
+k2-style-format.md	8 row PB1	PAPER-BOLD.1, PAPER-BOLD.2, PAPER-BOLD.3, PAPER-BOLD.19, PAPER-BOLD.4, PAPER-BOLD.13	
+k2-style-format.md	8 row PB2	PAPER-BOLD.5, PAPER-BOLD.6, PAPER-BOLD.7	
+k2-style-format.md	8 row PB3	PAPER-BOLD.8	
+k2-style-format.md	8 row PB4	PAPER-BOLD.9, PAPER-BOLD.10	
+k2-style-format.md	8 row PB5	PAPER-BOLD.11, PAPER-BOLD.12	
+k2-style-format.md	8 row PB6	PAPER-BOLD.14, PAPER-BOLD.15, PAPER-BOLD.16, PAPER-BOLD.17, PAPER-BOLD.18	
+k2-style-format.md	8 order	out:README.md of the round, section Order	
+k2-style-format.md	8 what the look needs from the rebuild: events, sticker states, turns of a macro as data	done:tools/looklab/app/Chrome/Model/SolveEvents.cs	the macro tile reads the turns: P6
+k2-style-format.md	9 D01.85, the band's own line	S5.4	given by the six passed pages
+private: g1-hand-over.md, line 3	Page (file) parts (file) The picture at any second	GRAPHITE.1, GRAPHITE.2	
+private: g1-hand-over.md, line 5	Idea: a block of graphite. What is open is	GRAPHITE.1, GRAPHITE.2	
+private: g1-hand-over.md, line 11	mass x < .42: 2.636 x2; else 1 -	GRAPHITE.21	
+private: g1-hand-over.md, line 12	soft x2 (3 - 2x) words that turn, small	GRAPHITE.21	
+private: g1-hand-over.md, line 13	lin x a check that runs, a line that	GRAPHITE.21	
+private: g1-hand-over.md, line 14	fall x2 a pin that drops into its hole	GRAPHITE.21	
+private: g1-hand-over.md, line 16	No fades in place of movement, no bounce, no	GRAPHITE.21	
+private: g1-hand-over.md, line 22	Solve F.T 19.0 piece chosen .22; way drawn .80	GRAPHITE.16, GRAPHITE.20, GRAPHITE.21	
+private: g1-hand-over.md, line 23	Cell whole F.Z 4.5 small disc rises .52; three	GRAPHITE.23	
+private: g1-hand-over.md, line 24	Filter F.Y 16.6 list .32; pieces go home while	GRAPHITE.17, GRAPHITE.25	
+private: g1-hand-over.md, line 25	Against the light F.Y7 11.9 plate in 1.10; second	GRAPHITE.12	
+private: g1-hand-over.md, line 26	Turned by hand F.U 9.4 two stops taken in	GRAPHITE.16, GRAPHITE.17	
+private: g1-hand-over.md, line 27	Orbits drawn out F.G 10.7 376 to 1,496 px	GRAPHITE.11	
+private: g1-hand-over.md, line 28	Find F.V4 7.2 list .24, shorter with each letter;	GRAPHITE.5	
+private: g1-hand-over.md, line 29	A lock holds F.X 10.2 locks asked 1.00; pins	GRAPHITE.13, GRAPHITE.5	
+private: g1-hand-over.md, line 30	Learn F.L 11.7 drawing in, the other aside 1.05;	JOINT-LOOK.23	
+private: g1-hand-over.md, line 31	Practice F.P 20.6 window up 1.00; panel unfolds .90;	JOINT-LOOK.23	
+private: g1-hand-over.md, line 32	Write W 10.6, Jumble F.J 11.8, Research F.E 10.2,	GRAPHITE.8, GRAPHITE.14, GRAPHITE.18	
+private: g1-hand-over.md, line 33	Small window F.N 22.3 to its small size 2.30,	GRAPHITE.24	
+private: g1-hand-over.md, line 35	Change of room: .95, plates of the upper room	GRAPHITE.21	
+private: g1-hand-over.md, line 39	The table takes one drawing alone (760 px) or	JOINT-LOOK.22, JOINT-LOOK.23	
+private: g1-hand-over.md, line 40	A desk is { show, pick, open }; every	JOINT-LOOK.22, JOINT-LOOK.23	
+private: g1-hand-over.md, line 41	Two marks: a pin is "practised", a small bright	JOINT-LOOK.22, JOINT-LOOK.23	
+private: g1-hand-over.md, line 42	Practice is 960 x 600. A panel has its	JOINT-LOOK.22, JOINT-LOOK.23	
+private: g1-hand-over.md, line 43	Names, cards and tasks come from learn-data through L-g1-15-learn-data.js.	JOINT-LOOK.22, JOINT-LOOK.23	
+private: g1-hand-over.md, line 44	The names of the four parts, the keys of	JOINT-LOOK.22, JOINT-LOOK.23	
+private: g1-hand-over.md, line 48	Palette SceneLook.clear('graphite.a', 'graphite'): #ffaf6a #979027 #84db98 #2d9e9e #70ceff #8480d6	GRAPHITE.25	
+private: g1-hand-over.md, line 49	A filter has three passes, laid with "lighten": kept	GRAPHITE.25	
+private: g1-hand-over.md, line 50	Numbers are counted from the state (F.countOf). O33: 803	GRAPHITE.23	
+private: g1-hand-over.md, line 51	The commit brings C22 its last three places of	GRAPHITE.23	
+private: g1-hand-over.md, line 55	Material: a short steel bar (partials 1, 2.76, 5.40,	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: g1-hand-over.md, line 57	take .09 .12; turn .20 .20; stop .07 .16;	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: g1-hand-over.md, line 59	F.scoreOf names the events from the same tables as	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: g1-hand-over.md, line 63	Metal, holes and pins are one signed-distance function each	GRAPHITE.2, GRAPHITE.10	
+private: g1-hand-over.md, line 64	Standing parts are drawn once, and again when a	done:tools/looklab/app/Chrome/Ui/Style/Materials/Baker.cs	
+private: g1-hand-over.md, line 65	The filter needs one pass with a mask and	GRAPHITE.25, JOINT-LOOK.7	
+private: g1-hand-over.md, line 66	Quarter turns of words: scale in y by cos	GRAPHITE.21	
+private: g1-hand-over.md, line 67	Practice is a real second window on a copy	W9.5	
+private: g1-hand-over.md, line 68	Reduced motion: every scene has seconds of rest (rests	S7.7	
+private: g1-hand-over.md, line 72	The three pieces of the job look alike; whether	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: g1-hand-over.md, line 73	A part is drawn again only when its signature	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: g1-hand-over.md, line 74	During a motion, what belongs together gets its place	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: g1-hand-over.md, line 75	also needs the second view (eyes[n].w). Each level with	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: g1-hand-over.md, line 79	L-g1-check-cdp.mjs <url> <w> <h> <steps.json> drives a headless Edge;	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: gz1-hand-over.md, line 3	Page (file) source (file) currents L-gz1-flow.js; the still drawing	GRAPHITE-EXPANDED.1, GRAPHITE-EXPANDED.2	
+private: gz1-hand-over.md, line 8	0, 10.6 filter sentence: all, layer 3, layer 1,	GRAPHITE-EXPANDED.17, GRAPHITE-EXPANDED.23	
+private: gz1-hand-over.md, line 9	10.6, 19 solve piece, macro, five stops, check, commit,	GRAPHITE-EXPANDED.15, GRAPHITE-EXPANDED.16, GRAPHITE-EXPANDED.19	
+private: gz1-hand-over.md, line 10	29.6, 8.3 hand cap C22 held between its stops,	GRAPHITE-EXPANDED.16, GRAPHITE-EXPANDED.17	
+private: gz1-hand-over.md, line 11	37.9, 7 lock Close is taken, the bolt falls,	GRAPHITE-EXPANDED.10, GRAPHITE-EXPANDED.15	
+private: gz1-hand-over.md, line 12	44.9, 58.3, 70.5, 80.4 write, jumble, research, review the	GRAPHITE-EXPANDED.8, GRAPHITE-EXPANDED.13, GRAPHITE-EXPANDED.18	
+private: gz1-hand-over.md, line 13	92.8, 13.7 learn LV4 on the table, LV8 pushes	JOINT-LOOK.25	
+private: gz1-hand-over.md, line 14	106.5, 21.9 practice the copy opens, lock panel, O12	JOINT-LOOK.25	
+private: gz1-hand-over.md, line 15	128.4, 6.5 map the ring uncoils to 35 columns	GRAPHITE-EXPANDED.12	
+private: gz1-hand-over.md, line 16	134.9, 7.9 find Ctrl K, s h o, a	GRAPHITE-EXPANDED.5, GRAPHITE-EXPANDED.19	
+private: gz1-hand-over.md, line 17	142.8, 7.5 compare Bridge and Three at C22 side	GRAPHITE-EXPANDED.15	
+private: gz1-hand-over.md, line 18	150.3, 8.5 cell three commits close C22 C22 under	GRAPHITE-EXPANDED.21	
+private: gz1-hand-over.md, line 19	158.8, 7.5; 166.3, 16.6 small, finish the small window;	GRAPHITE-EXPANDED.21, GRAPHITE-EXPANDED.22	
+private: gz1-hand-over.md, line 22	O33 home 1,597; 1,600 after the first commit; 1,609	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: gz1-hand-over.md, line 23	Steps 5,000, 5,001, 5,004, 5,267, 5,268. 176,520 pieces, 35	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: gz1-hand-over.md, line 24	Practice copy: the solve with O12 brought home, so	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: gz1-hand-over.md, line 27	Room: ladder [24, 330, 352, 710], table [530, 66,	JOINT-LOOK.22, JOINT-LOOK.25	
+private: gz1-hand-over.md, line 28	Ladder: sixteen levels, four parts that fold, branches at	JOINT-LOOK.22, JOINT-LOOK.25	
+private: gz1-hand-over.md, line 29	Two marks: filled dot = practised, two bars =	JOINT-LOOK.22, JOINT-LOOK.25	
+private: gz1-hand-over.md, line 30	Drawings: DRAW[0..15], jumble, script, each 640 x 540, made	JOINT-LOOK.22, JOINT-LOOK.25	
+private: gz1-hand-over.md, line 31	Who chooses in Learn has the table to themselves:	JOINT-LOOK.22, JOINT-LOOK.25	
+private: gz1-hand-over.md, line 32	Practice: the pressed button itself travels and grows into	JOINT-LOOK.25, W9.5	
+private: gz1-hand-over.md, line 33	Task line: one line; each sentence is underlined when	JOINT-LOOK.25, W9.5	
+private: gz1-hand-over.md, line 34	Look back after LV4: five results on one thread,	JOINT-LOOK.25, W9.5	
+private: gz1-hand-over.md, line 37	rest to rest 3e2 - 2e3; out 1 -	GRAPHITE-EXPANDED.19	
+private: gz1-hand-over.md, line 38	room 1.8 (small 2.5, back 2.2): frames .1-.82, the	GRAPHITE-EXPANDED.19	
+private: gz1-hand-over.md, line 39	cap 1.15 and back 1.15, steps .92; let go	GRAPHITE-EXPANDED.19	
+private: gz1-hand-over.md, line 40	commit beam .07, pieces land .34 .50 .66, wave	GRAPHITE-EXPANDED.19	
+private: gz1-hand-over.md, line 41	bolt .11, curve in, opens in .2; refused a	GRAPHITE-EXPANDED.19	
+private: gz1-hand-over.md, line 42	look back thread .76, pictures uncovered .56-1.81; drift 14	JOINT-LOOK.25	
+private: gz1-hand-over.md, line 45	Ground #0a1114, band #142026, lip #04080a, lines #3b545c, view	GRAPHITE-EXPANDED.2	
+private: gz1-hand-over.md, line 46	Puzzle, eight hues, none dark: #ffb671 #aaa33e #8be29e #45b1b1	GRAPHITE-EXPANDED.23	
+private: gz1-hand-over.md, line 49	contact = bursts at 2,400 and 1,500 Hz, 13	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: gz1-hand-over.md, line 50	take .12 .15 turn .18 .20 (pitch 1,	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: gz1-hand-over.md, line 51	Learn: a level taken = take, a sheet or	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: gz1-hand-over.md, line 56	currents 35 x lanes lines in a float texture,	GRAPHITE-EXPANDED.1, GRAPHITE-EXPANDED.14	
+private: gz1-hand-over.md, line 57	room, sheets of Learn a clip for each leaf	GRAPHITE-EXPANDED.19	
+private: gz1-hand-over.md, line 58	filter grey by CSS, fitting pieces on a 2D	GRAPHITE-EXPANDED.23, JOINT-LOOK.7	
+private: gz1-hand-over.md, line 59	hand, refusal the engine's turn set by hand the	GRAPHITE-EXPANDED.17	
+private: gz1-hand-over.md, line 60	lock, cell lines laid over the view by its	GRAPHITE-EXPANDED.17	
+private: gz1-hand-over.md, line 61	ring to line one formula for 176,520 marks the	GRAPHITE-EXPANDED.12	
+private: gz1-hand-over.md, line 62	practice a second instance of the small window, scaled	W9.5	
+private: gz1-hand-over.md, line 63	drawings, threads SVG paths over a dark lane Line2D,	JOINT-LOOK.25	
+private: gz1-hand-over.md, line 66	The engine's play() ends a running turn at once;	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: gz1-hand-over.md, line 67	(file) (paths of this PC inside): flow.js <room> draws	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: gz3-hand-over.md, line 4	gz3.html + (file) ... 6 + (file) (needs live-sound.js):	out:how the private page is built, nothing of it enters the program	
+private: gz3-hand-over.md, line 5	gz3-next.html + L-gz3-next-: the same, the working copy.	out:how the private page is built, nothing of it enters the program	
+private: gz3-hand-over.md, line 6	(file) the pieces. live.py next joins them into the	out:how the private page is built, nothing of it enters the program	
+private: gz3-hand-over.md, line 9	filter 0 (funnel, words of the sentence) solve	GRAPHITE-BOLD.5, GRAPHITE-BOLD.14, GRAPHITE-BOLD.16, GRAPHITE-BOLD.17	
+private: gz3-hand-over.md, line 12	Left the ladder: one steel line, sixteen levels in	JOINT-LOOK.22, JOINT-LOOK.26	
+private: gz3-hand-over.md, line 13	Middle the table with two seats. A drawing is	JOINT-LOOK.22, JOINT-LOOK.26	
+private: gz3-hand-over.md, line 14	Below: 35 orbits of this solve, sixteen levels with	JOINT-LOOK.22, JOINT-LOOK.26	
+private: gz3-hand-over.md, line 15	Practice is a window of its own over the	JOINT-LOOK.22, JOINT-LOOK.26	
+private: gz3-hand-over.md, line 16	After LV4 a page comes out of the window's	JOINT-LOOK.22, JOINT-LOOK.26	
+private: gz3-hand-over.md, line 17	Only LV3, LV4 and LV8 are drawn. The other	JOINT-LOOK.22, JOINT-LOOK.26	
+private: gz3-hand-over.md, line 18	The practice copy is a true state: everything at	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: gz3-hand-over.md, line 21	The whole session looked through once at 43 moments,	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: gz3-hand-over.md, line 22	Neighbouring pictures compared at 60 a second from 0	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: gz3-hand-over.md, line 23	Clicked: 21 controls from Solve, the tabs from every	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: gz3-hand-over.md, line 24	Timed runs of 186 to 190 s with sound	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: gz3-hand-over.md, line 25	All 22 sounds measured before the last edits, which	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: gz3-hand-over.md, line 27	Nobody has listened to the sounds. No real window	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: gz3-hand-over.md, line 30	O33 has 2,400 pieces. At home: 1,597 (step 5,000)	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: gz3-hand-over.md, line 33	The picture is a function of the session's time;	out:how the private page is built, nothing of it enters the program	
+private: gz3-hand-over.md, line 34	Plates over a room (S.lid, lid(), lids() in s1.js):	out:how the private page is built, nothing of it enters the program	
+private: gz3-hand-over.md, line 35	Words of the filter sentence need names of their	GRAPHITE-BOLD.5	
+private: gz3-hand-over.md, line 36	Size per sticker sits in the top 5 bits	JOINT-LOOK.7	
+private: gz3-hand-over.md, line 37	solve() has at most 40 parts. Browser runs need	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: gz3-hand-over.md, line 40	Rooms 1.05 s linear, a line of light, openings	GRAPHITE-BOLD.16	
+private: gz3-hand-over.md, line 43	SceneLook.clear('graphite.a', 'graphite'): #ffaf6a #979027 #84db98 #2d9e9e #70ceff #8480d6 #f3a5eb	GRAPHITE-BOLD.19	
+private: gz3-hand-over.md, line 46	take: a piece, macro or level chosen turn:	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: gz3-hand-over.md, line 47	Recipes: L-gz3-sound.js, synthesis only: low stroke 98 Hz that	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: gz3-hand-over.md, line 50	Rooms and drawings: baked layers as textures with the	GRAPHITE-BOLD.2, GRAPHITE-BOLD.9, GRAPHITE-BOLD.11, GRAPHITE-BOLD.14, GRAPHITE-BOLD.15, GRAPHITE-BOLD.17	
+private: p1-hand-over.md, line 4	p1.html with (file) (18 files) is the finished page:	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: p1-hand-over.md, line 5	Script time, every thirtieth of a second of the	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: p1-hand-over.md, line 6	Nobody has heard the sounds. They were only measured	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: p1-hand-over.md, line 9	Everything is drawn from one number, the time T	out:how the private page is built, nothing of it enters the program	
+private: p1-hand-over.md, line 10	A scene (4b-scenes) stands between two moments: T stands,	out:how the private page is built, nothing of it enters the program	
+private: p1-hand-over.md, line 11	To test in a console: P1.live.program.at(T), .see('filter', 4.6), .set(second	out:how the private page is built, nothing of it enters the program	
+private: p1-hand-over.md, line 16	trace 21.02 6.9 the 4,788 picture the old state,	PAPER.12, PAPER.15	
+private: p1-hand-over.md, line 17	filter 21.10 13.4 the sentence, "Show all", filter tool	PAPER.12, PAPER.24	
+private: p1-hand-over.md, line 18	turn 21.20 8.2 the Global picture, turn tool cap	PAPER.12, PAPER.18	
+private: p1-hand-over.md, line 19	lock 67.06 7.4 macro Close, lock tool Close taken	PAPER.14	
+private: p1-hand-over.md, line 20	learn 67.07 12.8 tab Learn, book tool tab .75,	JOINT-LOOK.24	
+private: p1-hand-over.md, line 21	practice then 21.0 every "Try it" window opens 1.25,	JOINT-LOOK.24	
+private: p1-hand-over.md, line 22	find 67.08 5.4 the search field Ctrl K .35,	PAPER.5, PAPER.16	
+private: p1-hand-over.md, line 23	orbits 78.64 6.9 the card of the 35 orbits,	PAPER.11	
+private: p1-hand-over.md, line 24	block about 80.5 3.5 the row Target small reward:	PAPER.22	
+private: p1-hand-over.md, line 27	Ladder (6c-learn): one folded strip of sixteen fields (62	JOINT-LOOK.22, JOINT-LOOK.24	
+private: p1-hand-over.md, line 28	Table: two pages of 680 x 768 with a	JOINT-LOOK.22, JOINT-LOOK.24	
+private: p1-hand-over.md, line 29	The sixteen drawings (6b-learn-pages, live.DRAW[0..15]) use only parts of	JOINT-LOOK.22, JOINT-LOOK.24	
+private: p1-hand-over.md, line 30	Rows: 35 orbits with their true share; sixteen levels	JOINT-LOOK.22, JOINT-LOOK.24	
+private: p1-hand-over.md, line 31	Practice (6d-practice): a window of 1060 x 676 at	JOINT-LOOK.24, W9.5	
+private: p1-hand-over.md, line 32	The practice state is a real one: the scrambled	JOINT-LOOK.24, W9.5	
+private: p1-hand-over.md, line 35	Leaf folds .5 to .6, width = cos of	PAPER.20	
+private: p1-hand-over.md, line 38	Puzzle #9a2531 #a45513 #7d8d40 #1a7a68 #215380 #5381dc #7a4ea9 #be648f,	PAPER.1, PAPER.24	
+private: p1-hand-over.md, line 41	Peak level and length in seconds. All noise lies	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 44	take .13 .09 bone tap at 700 to 790	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 45	turn .17 .20 the leaf: air at 1750 falling	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 46	stop .16 .10 bone tap at 610 and a	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 47	settle .16 .20 air sinking 950 to 420, pat	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 48	preview .11 .24 thin paper: air rising 1700 to	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 49	drop .13 .20 air falling 2300 to 700, soft	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 50	check-ok .12 .20 two pencil strokes, short and long:	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 51	refuse .22 .24 two dull pats at 128 and	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 52	commit .24 .34 the bone drawn along a fold	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 53	undo, redo .15 .24 one crease falling 2100 to	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 54	lock, unlock .20, .17 .22 two bone taps, 560	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 55	run .12 .22 three pencil strokes	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 56	done .15 .26 pencil line, then a bone tap	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 57	fault .19 .28 twelve torn grains, pat	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 58	room .15 .52 a large sheet: air at 620	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 59	find .13 .17 five page edges, 24 ms apart	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 60	filter .12 .26 46 grains that thin out: a	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 61	grow .15 .30 three short folds, each higher	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 62	small-reward .20 .62 crease, two wood bars, 392 and	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 63	reward .42 3.9 wash of air .75; fold at	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 64	When: scenes carry cues beside their motion constants, the	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: p1-hand-over.md, line 67	O33: 2,400 pieces of one sticker. Loose 803, after	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: p1-hand-over.md, line 68	Kept by "layers 1 to 3 around C22": 155,	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: p1-hand-over.md, line 69	Steps 5,000, 5,001, 5,002, 5,268. C22 is cell 21	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: p1-hand-over.md, line 72	Told, not computed: a word brings exactly three pieces	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: p1-hand-over.md, line 73	1b-sieve swaps places in the text of scene.js's shaders;	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: p1-hand-over.md, line 74	O33's stickers lie inside their cells: without growth (2.6)	PAPER.24, JOINT-LOOK.7	
+private: p1-hand-over.md, line 75	visibility: visible inside a hidden leaf shows through: use	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: p1-hand-over.md, line 76	Multiply needs the same stacking context: a surface that	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: p1-hand-over.md, line 79	One input per sticker (out, going, coming), a number	PAPER.2, PAPER.10, PAPER.13	
+private: pz1-hand-over.md, line 2	One unit is one pixel at 1920 x 1080.	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: pz1-hand-over.md, line 4	(file) with (file) and (file) Sources: (file) (more.js =	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: pz1-hand-over.md, line 5	Session 180.9 s: solve 0.0, filter 18.3, hand 29.7,	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: pz1-hand-over.md, line 6	Seen in a browser on 31 December, on the	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: pz1-hand-over.md, line 7	Two timed rounds (one before the repairs) on a	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: pz1-hand-over.md, line 8	Nobody has listened to the sounds; levels and lengths	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: pz1-hand-over.md, line 10	Ladder (left, 446 wide): one tape, brown = practised,	JOINT-LOOK.22, JOINT-LOOK.27	
+private: pz1-hand-over.md, line 11	Table: a film of sixteen drawings, 720 x 640	JOINT-LOOK.22, JOINT-LOOK.27	
+private: pz1-hand-over.md, line 12	Two rows (foot): the 35 orbits of the real	JOINT-LOOK.22, JOINT-LOOK.27	
+private: pz1-hand-over.md, line 13	Practice: a window of 1120 x 664 over the	JOINT-LOOK.27, W9.5	
+private: pz1-hand-over.md, line 14	Look back (after LV4, 8, 12, 15): a blind	JOINT-LOOK.27, W9.5	
+private: pz1-hand-over.md, line 15	True data: (file) lessons.json; script steps from (file) 108	JOINT-LOOK.27, W9.5	
+private: pz1-hand-over.md, line 17	259,800 stickers; 35 orbits, 6 locked (7 at the	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: pz1-hand-over.md, line 19	build.sh, stage.sh, mk_.py, snap.sh hold paths of this PC.	out:how the private page is built, nothing of it enters the program	
+private: pz1-hand-over.md, line 20	Never edit L-pz1-solve.js, learn.js or solve.head by hand (made).	out:how the private page is built, nothing of it enters the program	
+private: pz1-hand-over.md, line 21	Cells lie apart: a mark on a sticker needs	JOINT-LOOK.7, PAPER-EXPANDED.4	
+private: pz1-hand-over.md, line 23	haul(t, a, b, p = .3): 0 to 1	PAPER-EXPANDED.17	
+private: pz1-hand-over.md, line 27	room change 1.90 .34 columns leave after each other:	PAPER-EXPANDED.17	
+private: pz1-hand-over.md, line 28	change inside Solve 1.00 .3 every measure goes from	PAPER-EXPANDED.17	
+private: pz1-hand-over.md, line 29	wheel, one stop .46 .35 dial turns 54 degrees,	PAPER-EXPANDED.10	
+private: pz1-hand-over.md, line 30	preview opens / closes 1.70 / 1.00 .4 the	PAPER-EXPANDED.11	
+private: pz1-hand-over.md, line 31	cap turns (commit, undo, redo) .60 / .38 /	PAPER-EXPANDED.18	
+private: pz1-hand-over.md, line 32	chip sheet opens / closes / finder: list /	PAPER-EXPANDED.6, PAPER-EXPANDED.17	
+private: pz1-hand-over.md, line 33	filter word changes .32 out, .52 in .3 kept	PAPER-EXPANDED.21	
+private: pz1-hand-over.md, line 34	pale to lines to gone .50, .90, .55 .3,	PAPER-EXPANDED.21	
+private: pz1-hand-over.md, line 35	hand: one stop / held / let go /	PAPER-EXPANDED.10, PAPER-EXPANDED.17	
+private: pz1-hand-over.md, line 36	tape is cut / piece lifted / carried /	PAPER-EXPANDED.11	
+private: pz1-hand-over.md, line 37	lock: gate shuts / opens .18 / .30 .2	PAPER-EXPANDED.13, PAPER-EXPANDED.18	
+private: pz1-hand-over.md, line 38	wide orbits open / close 1.05 / 1.05 .4	PAPER-EXPANDED.15	
+private: pz1-hand-over.md, line 39	small window 2.4 / 2.0 .4 the frame is	PAPER-EXPANDED.20	
+private: pz1-hand-over.md, line 40	small reward / large reward .60 ring, .60 pieces,	PAPER-EXPANDED.19	
+private: pz1-hand-over.md, line 41	part of the ladder / script branch .85 /	JOINT-LOOK.27	
+private: pz1-hand-over.md, line 42	film to another level .9 to 3.0, .42 a	JOINT-LOOK.27	
+private: pz1-hand-over.md, line 43	sheet taken to the practice 1.90 .4 lifted 5	JOINT-LOOK.27	
+private: pz1-hand-over.md, line 44	panel unfolds .90 .3 three leaves turn down about	JOINT-LOOK.27	
+private: pz1-hand-over.md, line 45	turn refused in the practice .37 pull, .18 stop	JOINT-LOOK.27	
+private: pz1-hand-over.md, line 46	look back comes / goes / practice closes .85	JOINT-LOOK.27	
+private: pz1-hand-over.md, line 48	Puzzle (none dark, lowest lightness .62): #efa869 #cdb04a #95cf92	PAPER-EXPANDED.1	
+private: pz1-hand-over.md, line 49	Left out: pale = .94 to grey and .45	PAPER-EXPANDED.21	
+private: pz1-hand-over.md, line 50	Meaning: vermilion #d8390f in hand, not kept; brown #56331f	PAPER-EXPANDED.1	
+private: pz1-hand-over.md, line 54	take / turn 80 / 85 -18 / -19	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 55	stop 170 -14 R 196 rising into place, R	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 56	settle 240 -15 R 98, soft K 420, B	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 57	preview 250 -15 K 1300, B 800 to 2500	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 58	drop 200 -14 R 131 with K 700, two	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 59	check-ok 130 -20 two ticks R 588 with K	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 60	refuse 240 -12 two dull blows, R 98 and	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 61	commit 340 -12 K 1300, R 392, 196 and	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 62	undo / redo 270 -16 the tape is pulled	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 63	lock / unlock 200 / 190 -14 / -15	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 64	run 300 -15 K 1600, R 147 and 294	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 65	done 260 -16 K 1400, R 392, 588 after	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 66	fault / room 230 / 440 -15 / -16	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 67	find / grow / filter 60 / 150 /	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 68	small-reward 950 -10 drum 147, 196, 98; a soft	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 69	reward 3700 -6 the tape starts, 392 x 1,	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 70	Sounds come from the picture's own state: F.ear(was, now,	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz1-hand-over.md, line 74	materials (brushed metal, paper, tape) as WebGL2 passes into	PAPER-EXPANDED.2	
+private: pz1-hand-over.md, line 75	tape as a band of triangles with turn and	PAPER-EXPANDED.11	
+private: pz1-hand-over.md, line 76	pictures travel between rooms scaled the same: one SubViewport	PAPER-EXPANDED.17	
+private: pz1-hand-over.md, line 77	cut out of the tape, curls into a reel	PAPER-EXPANDED.11	
+private: pz1-hand-over.md, line 78	wide orbits 35 Controls whose position and scale are	PAPER-EXPANDED.15	
+private: pz1-hand-over.md, line 79	film of Learn, blind, ladder Controls inside a clipping	JOINT-LOOK.27	
+private: pz1-hand-over.md, line 80	small window the real window is resized; move the	PAPER-EXPANDED.20	
+private: pz2-hand-over.md, line 4	(file) one file, opens by double click, one session	out:how the private page is built, nothing of it enters the program	
+private: pz2-hand-over.md, line 5	Everything is a pure function of the session's second:	out:how the private page is built, nothing of it enters the program	
+private: pz2-hand-over.md, line 6	Files, in order: scene (made by build.py from (file)	out:how the private page is built, nothing of it enters the program	
+private: pz2-hand-over.md, line 7	To build: (file) Checks: node dry.js .1 (whole session	out:how the private page is built, nothing of it enters the program	
+private: pz2-hand-over.md, line 10	solve 0: point 2.0, take Bridge 4.2, preview 5.95,	PAPER-BOLD.6, PAPER-BOLD.7, PAPER-BOLD.14, PAPER-BOLD.16	
+private: pz2-hand-over.md, line 11	sift 19.75 (tool Filter): four ways of leaving out,	PAPER-BOLD.19	
+private: pz2-hand-over.md, line 12	seek 34.4 (the find field, Ctrl K): opens .9,	PAPER-BOLD.10	
+private: pz2-hand-over.md, line 13	write 40.5: types 1.75 to 3.65, runs 3.95, done	PAPER-BOLD.12, PAPER-BOLD.7	
+private: pz2-hand-over.md, line 14	research 67.4: dial 2.55 to 5.65, back 5.95, picture	PAPER-BOLD.5, PAPER-BOLD.12	
+private: pz2-hand-over.md, line 15	held 88.4 (tool Locks): Twin taken 1.9, stopped 2.42,	PAPER-BOLD.16, PAPER-BOLD.7	
+private: pz2-hand-over.md, line 16	block 104.0: a macro places the last piece of	PAPER-BOLD.17, JOINT-LOOK.28	
+private: pz2-hand-over.md, line 17	small 148.3 (tool Layout): 1920 x 1080 to 960	PAPER-BOLD.18, PAPER-BOLD.8	
+private: pz2-hand-over.md, line 20	Scene A, rooms.learn: LV4's drawing plays 1.9 to 4.3;	JOINT-LOOK.22, JOINT-LOOK.28	
+private: pz2-hand-over.md, line 21	The ladder is a climbing plant: four parts that	JOINT-LOOK.22, JOINT-LOOK.28	
+private: pz2-hand-over.md, line 22	Scene B, rooms.practice: a window of its own (926	JOINT-LOOK.28, W9.5	
+private: pz2-hand-over.md, line 23	Help (F1) in three steps at the same place:	JOINT-LOOK.28, W9.5	
+private: pz2-hand-over.md, line 24	Words and order from (file) and lessons.json; numbers from	JOINT-LOOK.28, W9.5	
+private: pz2-hand-over.md, line 27	Room change V.CHANGE 1.5 s: ring of water from	PAPER-BOLD.15	
+private: pz2-hand-over.md, line 28	Water edge V.wipe / V.dry: .25 to .6, linear,	PAPER-BOLD.15	
+private: pz2-hand-over.md, line 29	Turn of a cap .9 inOut. Dial: each stop	PAPER-BOLD.15	
+private: pz2-hand-over.md, line 30	Hand on the ring let go between stops: to	PAPER-BOLD.15	
+private: pz2-hand-over.md, line 33	Puzzle: SceneLook.clear('paper.a', 'paper'): f9a964 8f8a3d 7ed591 439595 68c8ff 7f7acf	PAPER-BOLD.19	
+private: pz2-hand-over.md, line 34	Ink 062a40, second ink 234860, edge 1d6a56, line 7fa898,	PAPER-BOLD.1	
+private: pz2-hand-over.md, line 37	Four things only: a drop (a sine that rises	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz2-hand-over.md, line 38	take 140 -17.7 one drop, 880 Hz. turn 250	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz2-hand-over.md, line 39	check-ok 220 -17.1 two drops, 740 and 990 Hz.	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz2-hand-over.md, line 40	run 260 -18.4 three drops. done 340 -15.9 a	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz2-hand-over.md, line 41	Every sound is called by the constant that moves	SOUND.2, SOUND.3, SOUND.4, SOUND.5	levels and recipes of the page as it was: replaced by the final files
+private: pz2-hand-over.md, line 42	Speed, measured in the running page on this PC	JOINT-LOOK.30, JOINT-LOOK.31	what was tried on the page; the program is measured anew
+private: pz2-hand-over.md, line 45	Water edge: one shader on the panel's texture with	PAPER-BOLD.9	
+private: pz2-hand-over.md, line 46	Water in the basins, lens of the pool, pane	PAPER-BOLD.9	
+private: pz2-hand-over.md, line 47	solve, held, byhand, block, finish: the turns are the	PAPER-BOLD.3, PAPER-BOLD.16	
+private: pz2-hand-over.md, line 48	wide: the leaf is a mesh of 35 fields	PAPER-BOLD.8	
+private: pz2-hand-over.md, line 49	Spray along the rim: 1,500 drops whose paths are	PAPER-BOLD.14	
+private: pz2-hand-over.md, line 52	from in a pose: the default is this solve;	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: pz2-hand-over.md, line 53	No orbit may read 100 % before its last	JOINT-LOOK.31, JOINT-LOOK.32	a number or trap of the page: the program reads the state; looked at beside the page
+private: pz2-hand-over.md, line 54	The page needs about 3 s until it runs,	out:how the private page is built, nothing of it enters the program	
+private: sound/out, name take	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name turn	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name stop	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name settle	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name preview	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name drop	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name check-ok	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name refuse	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name commit	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name undo	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name redo	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name lock	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name unlock	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name run	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name done	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name fault	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name room	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name find	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name filter	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name grow	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name small-reward	in the six sets	SOUND.2, SOUND.8	
+private: sound/out, name reward	in the six sets	SOUND.2, SOUND.8	
+private: sound/line.json	turn, take, grow: the written lines of six sets	SOUND.3, SOUND.4	
+private: sound/COMPOSE.md	one theme for each style, commit answers the preview	SOUND.3, SOUND.4	
+private: sound/player.js	never twice the same, softer in a row, a turn takes the tail of the last	SOUND.3, SOUND.5	
+private: sound/five-accepted.md5	the accepted files	SOUND.1	530 of 530 agree on 1 January
+owner-decisions-2026-12-31-styles	Q15.1 one kind of mount under one light	GRAPHITE.3, GRAPHITE-EXPANDED.3, GRAPHITE-BOLD.3, PAPER.3, PAPER-EXPANDED.3, PAPER-BOLD.2	
+owner-decisions-2026-12-31-styles	Q15.2 each style has its own arrangement	S5.3	
+owner-decisions-2026-12-31-styles	Q15.3 a style is chosen whole, few parts exchanged	JOINT-LOOK.14, JOINT-LOOK.17	
+owner-decisions-2026-12-31-styles	Q15.4 solving one step quieter	S7.7, GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	
+owner-decisions-2026-12-31-styles	Q15.5 the stickers' material changes only in the showing scene	JOINT-LOOK.8, JOINT-LOOK.10	
+owner-decisions-2026-12-31-styles	Q15.6 the reserved style at the first start	JOINT-LOOK.15	
+owner-decisions-2026-12-31-styles	Q15.7 one set of sounds, other instruments; rewards for each of the six	SOUND.2, SOUND.8, S7.8	
+owner-decisions-2026-12-31-styles	Q16.1 star ring, commit of the currents	GRAPHITE-EXPANDED.10, GRAPHITE-EXPANDED.12, GRAPHITE-EXPANDED.20	
+owner-decisions-2026-12-31-styles	Q16.2 chip making without the machine	GRAPHITE-BOLD.2, GRAPHITE-BOLD.17	
+owner-decisions-2026-12-31-styles	Q17.1 one tape, exact patterns, technical elements	PAPER-EXPANDED.2, PAPER-EXPANDED.11	
+owner-decisions-2026-12-31-styles	Q17.2 living water, leaf made anew, particles once a commit	PAPER-BOLD.8, PAPER-BOLD.9, PAPER-BOLD.14	
+owner-decisions-2026-12-31-styles	Q18 dial, a big thing that one grabs	GRAPHITE.16, GRAPHITE-EXPANDED.16, GRAPHITE-BOLD.12, PAPER.19, PAPER-EXPANDED.10, PAPER-BOLD.7	
+owner-decisions-2026-12-31-styles	Q18 time line	GRAPHITE.12, GRAPHITE-EXPANDED.13, GRAPHITE-BOLD.15, PAPER.15, PAPER-EXPANDED.12, PAPER-BOLD.5	
+owner-decisions-2026-12-31-styles	Q18 orbits, one whole picture	GRAPHITE.11, GRAPHITE-EXPANDED.12, GRAPHITE-BOLD.4, PAPER.11, PAPER-EXPANDED.15, PAPER-BOLD.8	
+owner-decisions-2026-12-31-styles	Q18 macro, a small object from its turns	GRAPHITE.13, GRAPHITE-EXPANDED.10, GRAPHITE-BOLD.11, PAPER.16, PAPER-EXPANDED.14, PAPER-BOLD.11	
+owner-decisions-2026-12-31-styles	Q18 steps and commit flow down	GRAPHITE.20, GRAPHITE-EXPANDED.15, GRAPHITE-BOLD.14, PAPER.14, PAPER-EXPANDED.13, PAPER-BOLD.6	
+owner-decisions-2026-12-31-styles	Q18 script, plain ground, margin in form	GRAPHITE.8, GRAPHITE-EXPANDED.8, GRAPHITE-BOLD.9, PAPER.8, PAPER-EXPANDED.16, PAPER-BOLD.12	
+owner-decisions-2026-12-31-styles	styles-last-word: shaders with real texture and more detail in both Paper styles	PAPER-EXPANDED.2, PAPER-BOLD.2	
+owner-decisions-2026-12-31-styles	styles-last-word: a shader is not enough, parts gain detail	PAPER-EXPANDED.3, PAPER-BOLD.4	
+owner-decisions-2026-12-31-styles	styles-living: no black piece by the filter	S5.15, GRAPHITE.25, GRAPHITE-EXPANDED.23, GRAPHITE-BOLD.19, PAPER.24, PAPER-EXPANDED.21, PAPER-BOLD.19	
+owner-decisions-2026-12-31-styles	styles-living: no flash of the preview in Local	JOINT-LOOK.31	
+owner-decisions-2026-12-31-styles	styles-living: leaf anew	PAPER-BOLD.8	
+owner-decisions-2026-12-31-styles	styles-living: Research and Review of paper-bold	PAPER-BOLD.12	
+owner-decisions-2026-12-31-styles	styles-final: the pictures are final	JOINT-LOOK.31	
+owner-decisions-2026-12-31-styles	styles-final: as smooth as the page	JOINT-LOOK.30	
+owner-decisions-2026-12-31-styles	styles-final: page and program use the same files	SOUND.1	
+owner-decisions-2026-12-31-styles	styles-final: timbres and melodies are final	SOUND.1, SOUND.2	
+owner-decisions-2026-12-31-styles	styles-final: two directions of the soundtrack	SOUND.2	
+owner-decisions-2026-12-29-film-and-styles	three styles for each family	JOINT-LOOK.14	
+owner-decisions-2026-12-29-film-and-styles	the film after the release	out:owner-decisions-2026-12-29-film-and-styles, after the release	
+owner-decisions-2026-12-29-film-and-styles	the three scenes for every style	JOINT-LOOK.8	
+owner-decisions-2026-12-29-film-and-styles	stage 2 freezes after run 2	out:REHEARSAL.md, the freeze	
+owner-decisions-2026-12-30-dark-styles-again	expanded and bold dark styles drawn again	GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6	
+owner-decisions-2026-12-30-dark-styles-again	livelier bold light style	PAPER-BOLD.15, PAPER-BOLD.16	
+owner-decisions-2026-12-30-style-directions	four directions, not alike	JOINT-LOOK.31	
+owner-decisions-2026-12-30-style-directions	no machine-made look, details worked out	JOINT-LOOK.31	
+owner-decisions-2026-12-25-wiring-card	light-and-colours	JOINT-LOOK.3, JOINT-LOOK.5, JOINT-LOOK.7, GRAPHITE.25, PAPER.24	
+owner-decisions-2026-12-25-wiring-card	filter-rest: faded, thin, not to be picked	JOINT-LOOK.7, S5.15	
+owner-decisions-2026-12-29-core-changes	crystal-imitation	JOINT-LOOK.10	
+owner-decisions-2026-12-31-scripts-glsl-frame-rate	no long frame-rate runs	JOINT-LOOK.29	
+owner-decisions-2027-01-01-card	small matters of look picked once in front of the program	JOINT-LOOK.37	
+owner-decisions-2027-01-01-card	own icons only	S6.3, S6.10	
+owner-decisions-2026-12-31-second-picks	Q1.4 one band, none when nothing is special	S5.4, GRAPHITE.5, GRAPHITE-EXPANDED.5, GRAPHITE-BOLD.8, PAPER.5, PAPER-EXPANDED.6, PAPER-BOLD.10	
+owner-decisions-2026-12-31-second-picks	Q2.2 thick frame, row of key caps	GRAPHITE.5, GRAPHITE-EXPANDED.5, GRAPHITE-BOLD.8, PAPER.5, PAPER-EXPANDED.6, PAPER-BOLD.10	
+owner-decisions-2026-12-31-second-picks	Q3.1 names of icons	S6.5	
+owner-decisions-2026-12-31-second-picks	Q7.1 shelf of macros	GRAPHITE.13, GRAPHITE-EXPANDED.10, GRAPHITE-BOLD.11, PAPER.16, PAPER-EXPANDED.14, PAPER-BOLD.11	
+owner-decisions-2026-12-31-second-picks	Q7.4 stencil	GRAPHITE.13, GRAPHITE-EXPANDED.10, GRAPHITE-BOLD.11, PAPER.16, PAPER-EXPANDED.11, PAPER-BOLD.11	
+owner-decisions-2026-12-31-second-picks	Q8.2 map of the orbits	GRAPHITE.11, GRAPHITE-EXPANDED.12, GRAPHITE-BOLD.4, PAPER.11, PAPER-EXPANDED.16, PAPER-BOLD.8	
+owner-decisions-2026-12-31-second-picks	Q10.2 60 twists round the cap	GRAPHITE.16, GRAPHITE-EXPANDED.16, GRAPHITE-BOLD.12, PAPER.19, PAPER-EXPANDED.10, PAPER-BOLD.7	
+owner-decisions-2026-12-31-second-picks	Q10.3 three gauges, no colours for good and bad	GRAPHITE.18, GRAPHITE-EXPANDED.18, GRAPHITE-BOLD.13, PAPER.19, PAPER-EXPANDED.15, PAPER-BOLD.7	
+owner-decisions-2026-12-31-second-picks	Q12.1 sign of a piece out of sight	GRAPHITE.17, GRAPHITE-EXPANDED.17, GRAPHITE-BOLD.5, PAPER.12, PAPER-EXPANDED.4, PAPER-BOLD.3	
+owner-decisions-2026-12-31-second-picks	Q12.2 names, reset and stored views on the rings	GRAPHITE.17, GRAPHITE-EXPANDED.17, GRAPHITE-BOLD.5, PAPER.12, PAPER-EXPANDED.4, PAPER-BOLD.3	
+owner-decisions-2026-12-31-second-picks	Q12.4 the sentence of the filter	GRAPHITE.17, GRAPHITE-EXPANDED.17, GRAPHITE-BOLD.5, PAPER.12, PAPER-EXPANDED.4, PAPER-BOLD.3	
+owner-decisions-2026-12-31-second-picks	Q15 to Q18	S5.3, JOINT-LOOK.14	
+k2-picks.md, section 3	Styles	JOINT-LOOK.14	
+k2-picks.md, section 3	Themes, Graphite: grey body, what is read in black wells (C1)	GRAPHITE.2, GRAPHITE.8	
+k2-picks.md, section 3	Themes, Paper: cut and folded lines, warm panels, blue-grey ground (C2)	PAPER.2, PAPER.3, PAPER.24	
+k2-picks.md, section 3	Themes: type, corners, strokes, opening and sound change (C6, C7, F4)	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1, SOUND.16	
+k2-picks.md, section 3	Accent takes the colour of the thing in hand, else grey (C1.2)	JOINT-LOOK.21, GRAPHITE.1, PAPER.1	
+k2-picks.md, section 3	Charts have six colours (C7.3)	JOINT-LOOK.21	
+k2-picks.md, section 3	Stickers: bright glaze, shallow dome, one dark edge (C3, C4, L6.1)	JOINT-LOOK.2, JOINT-LOOK.3	
+k2-picks.md, section 3	Stickers: crystal in looking and display	JOINT-LOOK.10	
+k2-picks.md, section 3	Stickers: stills are ray traced	out:k2-plan.md step 5, stills come with stage 4	
+k2-picks.md, section 3	Marks (C5, I6.4)	JOINT-LOOK.7	
+k2-picks.md, section 3	Light: main and fill, one shade a cell in Global (L1, L4)	JOINT-LOOK.2	
+k2-picks.md, section 3	Light: four samples a pixel	JOINT-LOOK.6	
+k2-picks.md, section 3	Light: thin fog from the chosen cell	JOINT-LOOK.5	
+k2-picks.md, section 3	Light: one soft highlight a cell in Local	JOINT-LOOK.3	
+k2-picks.md, section 3	Light: thin line round each cell	JOINT-LOOK.4	
+k2-picks.md, section 3	Light: bloom only for display	JOINT-LOOK.9	
+k2-picks.md, section 3	Light: fixed order on slow machines (L8.5)	JOINT-LOOK.13	
+k2-picks.md, section 3	Three scenes: solving, looking, display (F5)	JOINT-LOOK.8	
+k2-picks.md, section 3	Three scenes: the last 20 turns of the tracked piece (L7.2)	JOINT-LOOK.11	
+k2-picks.md, section 3	Three scenes: a whole solve drawn as light (L7.3, L8.4)	JOINT-LOOK.12, S7.8	
+k2-picks.md, section 3	Icons: small objects with a ground, six colours (I1)	S6.3, S6.4	
+k2-picks.md, section 3	Icons: the simple form below 20 px (I2 to I4)	S6.2	
+k2-picks.md, section 3	Icons: a small lamp for on	S6.6	
+k2-picks.md, section 3	Icons: octagon, triangle, circle (I8)	S6.7	
+k2-picks.md, section 3	Words: the panel names itself, Alt shows names, three steps (W1 to W9)	done:tools/looklab/app/Chrome/Model/RowFaces.cs	
+k2-picks.md, section 3	Words: a small sign for the place of a command	S6.5	
+k2-picks.md, section 3	Learning: levels, table, practice, review (E1 to E4, S2)	JOINT-LOOK.22, W9.3, W9.4, W9.13	
+k2-picks.md, section 3	README: one picture for dark and for light (G5)	out:k2-plan.md stage 4, the home page	
+k2-picks.md, section 3	After the pictures at real size: small changes of light and colours	JOINT-LOOK.3, JOINT-LOOK.5, JOINT-LOOK.7	
+k2-picks, named pick	F4.1 to F4.3 panels slide or fold, 120 to 180 ms, no bounce	S7.9, GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	
+k2-picks, named pick	F4.4 by keyboard at once	S7.9	
+k2-picks, named pick	F5 three scenes	JOINT-LOOK.8	
+k2-picks, named pick	C1.2 accent	JOINT-LOOK.21	
+k2-picks, named pick	C3 stickers	JOINT-LOOK.2, JOINT-LOOK.3	
+k2-picks, named pick	C6 corners and strokes change with the theme	S6.10, GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1	
+k2-picks, named pick	I1 icons	S6.3	
+k2-picks, named pick	H3.2 c rings round the view hold names, reset and stored views	GRAPHITE.17, GRAPHITE-EXPANDED.17, GRAPHITE-BOLD.5, PAPER.12, PAPER-EXPANDED.4, PAPER-BOLD.3	
+k2-picks, named pick	S1.1 to S1.4 sound	SOUND.5, SOUND.8, SOUND.9, SOUND.15, P11.5	
+private: PLAN.md, section 8	dial, six forms	GRAPHITE.16, GRAPHITE-EXPANDED.16, GRAPHITE-BOLD.12, PAPER.19, PAPER-EXPANDED.10, PAPER-BOLD.7	
+private: PLAN.md, section 8	time line, six forms	GRAPHITE.12, GRAPHITE-EXPANDED.13, GRAPHITE-BOLD.15, PAPER.15, PAPER-EXPANDED.12, PAPER-BOLD.5	
+private: PLAN.md, section 8	map and picture of the orbits	GRAPHITE.11, GRAPHITE-EXPANDED.12, GRAPHITE-BOLD.4, PAPER.11, PAPER-EXPANDED.16, PAPER-BOLD.8	
+private: PLAN.md, section 8	macro tile and sockets	GRAPHITE.13, GRAPHITE-EXPANDED.10, GRAPHITE-BOLD.11, PAPER.16, PAPER-EXPANDED.14, PAPER-BOLD.11	
+private: PLAN.md, section 8	steps and commit	GRAPHITE.20, GRAPHITE-EXPANDED.15, GRAPHITE-BOLD.14, PAPER.14, PAPER-EXPANDED.13, PAPER-BOLD.14	
+private: PLAN.md, section 8	margin of the script	GRAPHITE.8, GRAPHITE-EXPANDED.8, GRAPHITE-BOLD.9, PAPER.8, PAPER-EXPANDED.16, PAPER-BOLD.12	
+private: PLAN.md, section 8	six floor plans	S5.3	
+private: PLAN.md, section 8	mounts, grounds, titles	GRAPHITE.3, GRAPHITE-EXPANDED.3, GRAPHITE-BOLD.3, PAPER.3, PAPER-EXPANDED.3, PAPER-BOLD.2	
+private: PLAN.md, section 8	icons	S6.10	
+private: PLAN.md, section 8	the corner picture's frame	GRAPHITE.17, GRAPHITE-EXPANDED.17, GRAPHITE-BOLD.5, PAPER.12, PAPER-EXPANDED.4, PAPER-BOLD.3	
+private: PLAN.md, section 8	band	GRAPHITE.5, GRAPHITE-EXPANDED.5, GRAPHITE-BOLD.8, PAPER.5, PAPER-EXPANDED.6, PAPER-BOLD.10	
+private: PLAN.md, section 8	gauges' faces	GRAPHITE.18, GRAPHITE-EXPANDED.18, GRAPHITE-BOLD.13, PAPER.19, PAPER-EXPANDED.15, PAPER-BOLD.7	
+private: PLAN.md, section 8	rings round the view	GRAPHITE.17, GRAPHITE-EXPANDED.17, GRAPHITE-BOLD.5, PAPER.12, PAPER-EXPANDED.4, PAPER-BOLD.3	
+private: PLAN.md, section 8	slide or fold of panels	S7.9	
+private: PLAN.md, section 8	growth of a part	GRAPHITE.3, GRAPHITE-EXPANDED.3, GRAPHITE-BOLD.3, PAPER.3, PAPER-EXPANDED.3, PAPER-BOLD.2	
+private: PLAN.md, section 8	change of room	GRAPHITE.21, GRAPHITE-EXPANDED.19, GRAPHITE-BOLD.16, PAPER.20, PAPER-EXPANDED.17, PAPER-BOLD.15	
+private: PLAN.md, section 8	the commit play	GRAPHITE.22, GRAPHITE-EXPANDED.20, GRAPHITE-BOLD.17, PAPER.21, PAPER-EXPANDED.18, PAPER-BOLD.16	
+private: stage-3-faults.md	GB1's five points	GRAPHITE-BOLD.1	
+private: stage-3-faults.md	GB1: the dearest light steps split, measured on the laptop	stage3:costs only time, no work is lost; measured again in JOINT-LOOK.29	
+private: stage-3-faults.md	BakedOn.cs, a sweep may free the picture of a control that is seen	GRAPHITE-BOLD.1	
+private: stage-3-faults.md	Baker.cs, a late box themes the whole window once more	stage3:one slow frame at a change of size	
+private: stage-3-faults.md	Baker.cs BakedBox, more than 24 odd small sizes	stage3:no style asks for so many	
+private: stage-3-faults.md	K2BenchUi.cs, what the times leave out	stage3:the bench only; JOINT-LOOK measures by PresentMon	
+private: stage-3-faults.md	build_shell.py takes the bench along	stage3:size of the product only	
+private: stage-3-faults.md	PartLines.cs, the styles have no role for the focus	GRAPHITE.1, GRAPHITE-EXPANDED.2, GRAPHITE-BOLD.6, PAPER.1, PAPER-EXPANDED.1, PAPER-BOLD.1	
+private: stage-3-faults.md	layout preview has no room at 960x600 with text 1.5	S5.10, S5.13	
+private: stage-3-faults.md	PointerAt.cs walks the tree at each pointer move	JOINT-LOOK.29	
+private: stage-3-faults.md	TipWatch.cs, an inverse without a guard	out:repaired with S4, in work	
+private: stage-3-faults.md	edge signs vanish under a script preview overlay	stage3:no work is lost	
+other registers, handed to these packages	register-B D01.55 and D01.77: moves and layers only from the style	JOINT-LOOK.21	
+other registers, handed to these packages	register-B art round: six forms of the dial	GRAPHITE.16, GRAPHITE-EXPANDED.16, GRAPHITE-BOLD.12, PAPER.19, PAPER-EXPANDED.10, PAPER-BOLD.7	
+other registers, handed to these packages	register-B art round: faces of the gauges	GRAPHITE.18, GRAPHITE-EXPANDED.18, GRAPHITE-BOLD.13, PAPER.19, PAPER-EXPANDED.15, PAPER-BOLD.7	
+other registers, handed to these packages	register-B art round: the rings	GRAPHITE.17, GRAPHITE-EXPANDED.17, GRAPHITE-BOLD.5, PAPER.12, PAPER-EXPANDED.4, PAPER-BOLD.3	
+other registers, handed to these packages	register-B art round: the further view	GRAPHITE.17, GRAPHITE-EXPANDED.17, GRAPHITE-BOLD.5, PAPER.12, PAPER-EXPANDED.4, PAPER-BOLD.3	
+other registers, handed to these packages	register-C light and colours of 25 December	JOINT-LOOK.3, JOINT-LOOK.5, JOINT-LOOK.7, GRAPHITE.25, PAPER.24	
+other registers, handed to these packages	register-C small matters of look, names of the four parts of Learn	JOINT-LOOK.37	
+other registers, handed to these packages	register-C R10 a layout echo names the tab	JOINT-LOOK.33	
+other registers, handed to these packages	register-C R10 Gallery says rearranged only after a change	JOINT-LOOK.33	
+other registers, handed to these packages	register-C R1 to R10 in the product window	JOINT-LOOK.33	
+other registers, handed to these packages	register-C 4.8 sound	SOUND.1, SOUND.6, SOUND.8	
+other registers, handed to these packages	register-C joint check 1 walk	JOINT-LOOK.32	
+other registers, handed to these packages	register-C joint check 2 saves and restarts	JOINT-LOOK.32	
+other registers, handed to these packages	register-C joint check 3 keyboard only	JOINT-LOOK.33	
+other registers, handed to these packages	register-C joint check 4 sizes	JOINT-LOOK.34	
+other registers, handed to these packages	register-C joint check 5 both puzzles, safe mode, reduced motion, an old overlay	JOINT-LOOK.29, JOINT-LOOK.32, JOINT-LOOK.34	
+other registers, handed to these packages	register-C joint check 6 boundary	JOINT-LOOK.35	
+other registers, handed to these packages	register-C joint check 7 frame rate	JOINT-LOOK.29	
+other registers, handed to these packages	register-C joint check 8 D03's 21 scripts	JOINT-LOOK.36	
+other registers, handed to these packages	register-C joint check 9 fixed suites	out:README.md, the checks of a join	
+other registers, handed to these packages	register-C plan section 10, no window was seen	JOINT-LOOK.32	
+other registers, handed to these packages	register-A mark on both borders in every style (P2.23)	JOINT-LOOK.34	
+other registers, handed to these packages	register-A macro tiles told apart (P6.3)	JOINT-LOOK.34	
+other registers, handed to these packages	W9 the page that looks back has no drawing in the styles	JOINT-LOOK.22, JOINT-LOOK.23, JOINT-LOOK.24, JOINT-LOOK.25, JOINT-LOOK.26, JOINT-LOOK.27, JOINT-LOOK.28	
