@@ -1321,6 +1321,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// Which phases of the draft are committed and empty (`layer/solving.rs`). A replay rebuilds it.
     drafted: solving::Drafted,
     timer: Box<timer::Timer>,
+    /// The working orbit over the running time ([`plan`]).
+    hours: plan::Hours,
     marks: marks::Marks,
     /// The solve as a tree of lines (ADR-D01.16; [`crate::tree`]).
     lines: branches::Lines,
@@ -1510,6 +1512,7 @@ impl<S: Store> CommandLayer<S> {
             marks: marks::Marks::default(),
             lines: branches::Lines::default(),
             timer: Box::default(),
+            hours: plan::Hours::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             writers: BTreeSet::new(),
@@ -4805,6 +4808,7 @@ impl<S: Store> CommandLayer<S> {
             self.set_selected_piece(None).expect("clearing the selection is always valid");
         }
         self.follow_timer(&transaction);
+        self.follow_hours(&transaction);
         self.follow_marks(&transaction);
         match tree {
             Tree::Push { node, change } => {

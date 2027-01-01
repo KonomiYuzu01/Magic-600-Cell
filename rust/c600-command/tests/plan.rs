@@ -6,19 +6,24 @@
 //! - An edit takes a redo away, moves the puzzle or makes a preview stale, or an undo takes an edit back.
 //! - The plan of one solve is shown in another one.
 //! - A tool that is gone is named as another one.
+//! - Seconds that count a pause, a gap or a closed program, that stand twice, or that stand on no tile.
+//! - A number that is not known is shown as 0.
 //! - What was written is lost at a stop, or a journal with a plan that no press makes opens as if nothing was.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::{Duration, SystemTime};
 
 use c600_command::layer::kept::{Kept, Plan};
 use c600_command::layer::plan;
+use c600_command::layer::timer::Pulse;
 use c600_command::{
-    code, draft_args, solving, Caller, CommandLayer, Direction, Error, Fate, HeadlessFrames, Invocation, MemoryStore,
-    ModuleVersions, Provenance, Receipt, RecordValue, Secret, Shell, Status, Table, Transaction, MACRO_SAVE_ROW,
-    RECORD_ROW, SCRAMBLE_ROW,
+    code, draft_args, solving, Caller, Clock, CommandLayer, Direction, Error, Fate, Genesis, HeadlessFrames, History,
+    Invocation, MemoryStore, ModuleVersions, Note, Provenance, Receipt, RecordValue, Reopen, Secret, Shell, Status,
+    Store, Table, Transaction, JUMBLE_ON_ROW, MACRO_SAVE_ROW, RECORD_ROW, SCRAMBLE_ROW,
 };
 use c600_jumble::{twist::Menu, Context};
 use c600_kernel::json::{self, Value};
@@ -146,10 +151,102 @@ impl Dice {
     }
 }
 
+// ----- the clocks and the store -----
+
+/// 31 December 2026, noon.
+const NOON: u64 = 1_798_675_200 + 43_200;
+
+thread_local! {
+    /// The clock that runs on, and the time of day.
+    static CLOCK: Cell<u64> = const { Cell::new(0) };
+    static WALL: Cell<u64> = const { Cell::new(NOON) };
+}
+
+struct Watch;
+
+impl Clock for Watch {
+    fn now(&self) -> Duration {
+        Duration::from_secs(CLOCK.get())
+    }
+}
+
+/// A time of day of the two days that the tests use, `NOON` being 0.
+fn utc(at: u64) -> String {
+    let (day, rest) = ((at - (NOON - 43_200)) / 86_400, (at - (NOON - 43_200)) % 86_400);
+    let day = ["2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03"][day as usize];
+    format!("{day}T{:02}:{:02}:{:02}Z", rest / 3_600, rest / 60 % 60, rest % 60)
+}
+
+/// The store in memory with the small file beside the journal, in which a worker writes the running seconds every half a
+/// minute, as the store on a disk does.
+#[derive(Clone, Default)]
+struct Disk {
+    memory: MemoryStore,
+    pulse: RefCell<Weak<Pulse>>,
+    file: RefCell<Option<(String, u64)>>,
+}
+
+impl Disk {
+    fn tick(&self) {
+        if let Some(pulse) = self.pulse.borrow().upgrade() {
+            let (seconds, gap) = pulse.sample(true);
+            if !gap {
+                *self.file.borrow_mut() = Some((pulse.key.clone(), seconds));
+            }
+        }
+    }
+}
+
+impl Deref for Disk {
+    type Target = MemoryStore;
+    fn deref(&self) -> &MemoryStore {
+        &self.memory
+    }
+}
+
+impl DerefMut for Disk {
+    fn deref_mut(&mut self) -> &mut MemoryStore {
+        &mut self.memory
+    }
+}
+
+impl Store for Disk {
+    fn watch_timer(&self, pulse: Weak<Pulse>) {
+        *self.pulse.borrow_mut() = pulse;
+    }
+    fn timer_seconds(&self, key: &str) -> u64 {
+        self.file.borrow().as_ref().filter(|(of, _)| of == key).map_or(0, |(_, seconds)| *seconds)
+    }
+    fn transact(&mut self, transaction: &Transaction) -> Fate {
+        self.memory.transact(transaction)
+    }
+    fn durable(&self, event: &str) -> Option<bool> {
+        self.memory.durable(event)
+    }
+    fn begin(&mut self, genesis: &Genesis) -> Fate {
+        self.memory.begin(genesis)
+    }
+    fn begin_epoch(&mut self, epoch: u64) -> Fate {
+        self.memory.begin_epoch(epoch)
+    }
+    fn note(&mut self, note: &Note) -> bool {
+        self.memory.note(note)
+    }
+    fn notes(&mut self) -> BTreeMap<u64, Note> {
+        self.memory.notes()
+    }
+}
+
+impl Reopen for Disk {
+    fn history(&mut self) -> Result<History, Error> {
+        self.memory.history()
+    }
+}
+
 // ----- a solve -----
 
 struct Solve {
-    layer: CommandLayer,
+    layer: CommandLayer<Disk>,
     shell: Shell,
     frames: HeadlessFrames,
 }
@@ -166,7 +263,7 @@ fn refusal(receipt: &Receipt) -> &Error {
 }
 
 /// The solve opened again from what its journal says as text, as one on a disk is read.
-fn open(store: MemoryStore) -> CommandLayer {
+fn open(store: Disk) -> CommandLayer<Disk> {
     for transaction in &store.log {
         let written = json::parse(transaction.to_json().canonical().as_bytes()).unwrap();
         assert_eq!(Transaction::from_json(&written).as_ref(), Some(transaction), "the journal does not read back");
@@ -174,23 +271,25 @@ fn open(store: MemoryStore) -> CommandLayer {
     open_as_it_is(store)
 }
 
-fn open_as_it_is(store: MemoryStore) -> CommandLayer {
+fn open_as_it_is(store: Disk) -> CommandLayer<Disk> {
     CommandLayer::open_with_menu(kernel(), Table::h08(), secret(), store, context(), menu()).unwrap()
 }
 
 impl Solve {
     fn new() -> Solve {
         let (k, start) = (kernel(), kernel().solved());
-        let store = MemoryStore::default();
+        let store = Disk::default();
         let mut layer = CommandLayer::new(k, Table::h08(), secret(), store, "solve", start, ProtectedSet::none());
         layer.pin_menu(context(), menu()).unwrap();
         Solve::over(layer)
     }
 
-    fn over(mut layer: CommandLayer) -> Solve {
+    fn over(mut layer: CommandLayer<Disk>) -> Solve {
         layer.set_settle(Duration::ZERO);
         layer.set_provenance(Box::new(Reader));
         layer.set_module_versions(Box::new(Library));
+        layer.set_clock(Box::new(Watch));
+        layer.set_wall_clock(|| SystemTime::UNIX_EPOCH + Duration::from_secs(WALL.get()));
         Solve { layer, shell: Shell::new(secret(), "shell"), frames: HeadlessFrames::new() }
     }
 
@@ -213,6 +312,61 @@ impl Solve {
         assert!(landed(&receipt), "{row}: {:?}", receipt.status);
         assert_eq!(self.log().len(), actions + 1, "{row} is one action");
         self.layer.position().order
+    }
+
+    /// Lets the time go on by `seconds`, in which the worker beside the store writes every half a minute.
+    fn wait(&self, seconds: u64) {
+        for _ in 0..seconds {
+            CLOCK.set(CLOCK.get() + 1);
+            WALL.set(WALL.get() + 1);
+            if CLOCK.get() % 30 == 0 {
+                self.layer.store().tick();
+            }
+        }
+    }
+
+    /// The computer sleeps, and nothing writes.
+    fn sleep(&self, seconds: u64) {
+        CLOCK.set(CLOCK.get() + seconds);
+        WALL.set(WALL.get() + seconds);
+    }
+
+    fn start(&mut self) -> u64 {
+        self.done("session.timer.start", json::object([]))
+    }
+
+    fn pause(&mut self) -> u64 {
+        self.done("session.timer.stop", json::object([]))
+    }
+
+    /// The seconds of each orbit, and those without a working orbit last, which must be the seconds of the solve.
+    #[track_caller]
+    fn seconds(&self) -> Option<Vec<i64>> {
+        let read = self.read();
+        let tiles = read.get("tiles").and_then(Value::as_array).unwrap().iter().map(|tile| tile.get("seconds"));
+        let on: Vec<Option<i64>> = tiles
+            .chain([read.get("seconds_elsewhere")])
+            .map(|seconds| seconds.expect("the seconds").as_i64())
+            .collect();
+        let whole = self.layer.solve_time().get("seconds").unwrap().as_i64();
+        let Some(whole) = whole else {
+            assert!(on.iter().all(Option::is_none), "a time that is not known is no 0");
+            return None;
+        };
+        let on: Vec<i64> = on.into_iter().map(|seconds| seconds.expect("known")).collect();
+        assert!(on.iter().all(|&seconds| seconds >= 0));
+        assert_eq!(on.iter().sum::<i64>(), whole);
+        Some(on)
+    }
+
+    /// The seconds on `orbit`.
+    #[track_caller]
+    fn on(&self, orbit: usize) -> i64 {
+        self.seconds().expect("a time")[orbit]
+    }
+
+    fn day(&self, since: u64) -> Value {
+        self.layer.solve_day(&json::object([("since", text(&utc(since)))])).unwrap()
     }
 
     #[track_caller]
@@ -241,7 +395,15 @@ impl Solve {
         let args = [("seed", number(7)), ("length", number(3)), ("phase", text("Core"))];
         self.done(SCRAMBLE_ROW, json::object(args));
         let args = self.preview(json::object([("draft", solving::draft_ref())]));
-        self.done("operation.execute", args)
+        // A time that runs is paused first.
+        assert!(landed(&self.press("operation.execute", args)));
+        self.layer.position().order
+    }
+
+    fn jumble(&mut self) {
+        let revision = self.layer.revision().to_json();
+        self.done(JUMBLE_ON_ROW, json::object([("revision", revision)]));
+        assert_eq!(self.layer.revision().mode, "jumble_on");
     }
 
     #[track_caller]
@@ -332,7 +494,7 @@ impl Solve {
 }
 
 /// How many pieces of each orbit are not at home, counted from the labels alone.
-fn left(layer: &CommandLayer) -> Vec<i64> {
+fn left(layer: &CommandLayer<Disk>) -> Vec<i64> {
     let (labels, context) = (layer.snapshot().labels(), context());
     let mut away: Vec<BTreeSet<u32>> = vec![BTreeSet::new(); 35];
     for (slot, &place) in context.model.slot_piece.iter().enumerate() {
@@ -418,7 +580,10 @@ fn the_answer_has_the_form_that_the_window_reads() {
     ]);
     let tool = r#"{"record": "macro/ring", "version": 1, "name": "ring", "missing": false}"#;
     let said = format!(r#""note": "with the long cycle", "tool": {tool}, "buffers": {}"#, pair.canonical());
-    let tile = format!(r#"{{"orbit": 4, "left": 3, "pieces": {}, "lock": "none", {said}, "aside": false}}"#, own.len());
+    let tile = format!(
+        r#"{{"orbit": 4, "left": 3, "pieces": {}, "lock": "none", {said}, "aside": false, "seconds": null}}"#,
+        own.len()
+    );
     assert_eq!(f.told("tiles").as_array().unwrap()[4], read(&tile));
     assert_eq!(f.told("next"), read(&format!(r#"{{"orbit": 4, {said}}}"#)));
     assert_eq!(f.told("plan"), read(r#"{"record": "plan/0", "version": 1}"#));
@@ -743,6 +908,297 @@ fn each_solve_has_its_own_plan() {
     assert_eq!(f.reopened().read(), second);
 }
 
+// ----- 3: the time on each orbit -----
+
+/// The place of the seconds without a working orbit.
+const ELSEWHERE: usize = 35;
+
+/// Never: a pause, a gap or a closed program is counted, or the time of one orbit stands on another one.
+#[test]
+fn the_time_of_an_orbit_is_the_running_time_between_two_switches() {
+    let mut f = Solve::new();
+    assert_eq!(f.seconds(), None, "no time was ever taken");
+    f.start();
+    f.wait(5);
+    f.switch(4);
+    f.wait(100);
+    f.pause();
+    f.wait(1_000);
+    f.switch(7);
+    f.start();
+    f.wait(20);
+    let of = |f: &Solve| [4, 7, 9, ELSEWHERE].map(|place| f.on(place));
+    assert_eq!(of(&f), [100, 20, 0, 5], "while the time runs");
+    // The second history takes the switch back, and the time goes to the orbit that stands then.
+    f.desk_undo();
+    f.wait(40);
+    f.switch(9);
+    f.wait(9);
+    f.turn(&star(4));
+    f.wait(1);
+    assert_eq!(of(&f), [140, 20, 10, 5]);
+    // The computer sleeps for an hour: nothing after the last mark of the worker counts, also not for a later orbit.
+    let marked = f.layer.store().file.borrow().as_ref().unwrap().1 as i64;
+    f.sleep(3_600);
+    f.switch(12);
+    f.wait(50);
+    assert_eq!(f.seconds().unwrap().iter().sum::<i64>(), 105 + marked);
+    assert_eq!((f.on(7), f.on(12)), (20, 0));
+    f.pause();
+    let stood = f.seconds();
+    assert_eq!(f.reopened().seconds(), stood);
+}
+
+/// The interval of the running time that the test keeps for itself, in the seconds of its own clock.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    solve: u64,
+    place: usize,
+    from: u64,
+    to: u64,
+}
+
+/// Never: a second is lost, counted twice or on another orbit, over any order of starts, pauses, switches, steps back, new
+/// solves, sleeps, ends of the program and openings. 300 runs against the test's own list, with the page of the day from a
+/// time that is chosen at random.
+#[test]
+fn every_second_of_300_runs_stands_on_its_orbit() {
+    let mut dice = Dice(0xD1B5_4A32_D192_ED03);
+    let (mut slept, mut killed, mut solves, mut cut) = (0, 0, 0, 0);
+    for run in 0..300 {
+        WALL.set(NOON + dice.next(100_000) as u64);
+        let began = WALL.get();
+        let mut f = Solve::new();
+        let place = |f: &Solve| (f.layer.completion().solve, f.layer.working_orbit().unwrap_or(ELSEWHERE));
+        // What runs: where it began, and what it has of whole seconds behind it.
+        let (mut spans, mut running): (Vec<Span>, Option<(u64, Vec<Span>)>) = (Vec::new(), None);
+        // Ends what runs with the seconds that count.
+        let end = |running: &mut Option<(u64, Vec<Span>)>, spans: &mut Vec<Span>, counted: u64| {
+            let (start, own) = running.take().unwrap();
+            spans.extend(
+                own.into_iter().map(|span| Span { to: span.to.min(start + counted), ..span }).filter(|s| s.from < s.to),
+            );
+        };
+        let frozen = |f: &Solve| f.layer.timer_interrupted();
+        let on_disk = |f: &Solve| f.layer.store().file.borrow().as_ref().map_or(0, |(_, seconds)| *seconds);
+        for _ in 0..6 + dice.next(14) {
+            let (before, solve_place) = (WALL.get(), place(&f));
+            match dice.next(12) {
+                0..=4 => f.wait(dice.next(130) as u64),
+                5 => {
+                    slept += 1;
+                    f.sleep(61 + dice.next(20_000) as u64)
+                }
+                6 | 7 if running.is_none() => {
+                    f.start();
+                    *f.layer.store().file.borrow_mut() = None;
+                    running = Some((WALL.get(), Vec::new()));
+                }
+                6 | 7 => {
+                    let counted = if frozen(&f) { on_disk(&f) } else { WALL.get() - running.as_ref().unwrap().0 };
+                    f.pause();
+                    end(&mut running, &mut spans, counted);
+                }
+                8 | 9 => {
+                    let orbit = dice.next(35) as i64;
+                    if f.layer.working_orbit() != Some(orbit as usize) {
+                        f.switch(orbit);
+                    } else if f.layer.desk_hint(Direction::Undo).is_some() {
+                        f.desk_undo();
+                    }
+                }
+                10 if dice.next(4) == 0 => {
+                    let counted =
+                        running.as_ref().map(|(start, _)| if frozen(&f) { on_disk(&f) } else { WALL.get() - start });
+                    f.scramble();
+                    counted.into_iter().for_each(|counted| end(&mut running, &mut spans, counted));
+                    solves += 1;
+                }
+                10 => f.wait(1),
+                _ => {
+                    // The program ends without a word, and is opened later.
+                    if running.is_some() {
+                        killed += 1;
+                        let counted = on_disk(&f);
+                        end(&mut running, &mut spans, counted);
+                    }
+                    let store = f.layer.store().clone();
+                    WALL.set(WALL.get() + dice.next(5_000) as u64);
+                    f = Solve::over(open(store));
+                    assert_eq!(f.layer.recovery(), None);
+                }
+            }
+            if let Some((_, own)) = running.as_mut().filter(|_| WALL.get() > before) {
+                let (solve, place) = solve_place;
+                own.push(Span { solve, place, from: before, to: WALL.get() });
+            }
+            let counted = running.as_ref().map(|(start, _)| if frozen(&f) { on_disk(&f) } else { WALL.get() - start });
+            let mut now = spans.clone();
+            counted.into_iter().for_each(|counted| end(&mut running.clone(), &mut now, counted));
+            let present = f.layer.completion().solve;
+            let mut expected = [0i64; ELSEWHERE + 1];
+            for span in now.iter().filter(|span| span.solve == present) {
+                expected[span.place] += (span.to - span.from) as i64;
+            }
+            if let Some(seconds) = f.seconds() {
+                assert_eq!(seconds, expected, "run {run}");
+            } else {
+                assert!(now.iter().all(|span| span.solve != present));
+            }
+            let since = began + dice.next((WALL.get() - began + 2) as usize) as u64;
+            let after: u64 = now.iter().map(|span| span.to.saturating_sub(span.from.max(since))).sum();
+            cut += usize::from(now.iter().any(|span| span.from < since && since < span.to));
+            let told = f.day(since).get("seconds").unwrap().clone();
+            assert!(
+                told == number(after as i64) || (told == Value::Null && now.is_empty()),
+                "run {run}: {}",
+                told.canonical()
+            );
+        }
+    }
+    assert!(slept > 100 && killed > 50 && solves > 20 && cut > 100, "{slept} {killed} {solves} {cut}");
+}
+
+/// Never: a stretch over midnight stands on one day. And a clock that somebody sets, or an action without a time, moves
+/// seconds from one orbit to another at the most: all of them stay the time of the solve.
+#[test]
+fn a_stretch_is_cut_at_midnight_and_stays_whole_under_a_clock_that_is_set() {
+    let mut f = Solve::new();
+    WALL.set(NOON + 43_200 - 100);
+    f.switch(4);
+    f.start();
+    f.wait(250);
+    let midnight = NOON + 43_200;
+    let seconds = |f: &Solve, since: u64| f.day(since).get("seconds").unwrap().as_i64();
+    assert_eq!(
+        [midnight, midnight - 86_400, midnight + 86_400].map(|at| seconds(&f, at)),
+        [Some(150), Some(250), Some(0)]
+    );
+    f.pause();
+    assert_eq!([midnight, midnight - 86_400].map(|at| seconds(&f.reopened(), at)), [Some(150), Some(250)]);
+    assert_eq!(f.on(4), 250);
+    for set in [WALL.get() - 40_000, WALL.get() + 40_000] {
+        f.start();
+        f.wait(10);
+        WALL.set(set);
+        f.switch(7);
+        f.wait(10);
+        f.switch(4);
+        f.pause();
+    }
+    assert_eq!(f.seconds().unwrap().iter().sum::<i64>(), 290);
+    f.layer.store_mut().refuse_notes = true;
+    f.start();
+    f.wait(10);
+    f.switch(9);
+    f.wait(10);
+    f.pause();
+    assert_eq!(f.seconds().unwrap().iter().sum::<i64>(), 310);
+    assert_eq!(f.reopened().seconds(), f.seconds());
+}
+
+// ----- the page of a day -----
+
+/// The page as the window builds against it, and what was done before midnight on no page of the day after.
+#[test]
+fn the_day_has_what_was_done_since() {
+    let mut f = Solve::new();
+    let name = |name: &str| json::object([("done", text("")), ("name", text(name))]);
+    let mark = |f: &mut Solve, name: &str, again: bool| {
+        let revision = ("revision", f.layer.revision().to_json());
+        let args = json::object([("name", text(name)), revision]);
+        let Value::Object(mut args) = args else { unreachable!() };
+        args.extend(again.then(|| ("confirm".to_owned(), Value::Bool(true))));
+        f.done("session.checkpoint.save", Value::Object(args));
+    };
+    let midnight = NOON + 43_200;
+    let page = |read: &str| {
+        let read = read.replace("SINCE", &utc(midnight));
+        json::parse(read.as_bytes()).unwrap()
+    };
+    let nothing = r#"{"since": "SINCE", "commits": 0, "turns": 0, "seconds": SECONDS, "finished": [], "goals": [],
+        "macros": [], "macros_omitted": 0, "marks": 0, "tomorrow": null}"#;
+    assert_eq!(f.day(midnight), page(&nothing.replace("SECONDS", "null")));
+    f.save("ring", &star(4));
+    f.start();
+    f.wait(10);
+    f.done("solve.goal.begin", name("the day before"));
+    f.turn(&star(4));
+    f.turn(&star(7));
+    f.turn(&back(&star(4)));
+    mark(&mut f, "one", false);
+    f.done("solve.goal.begin", name("first ring"));
+    f.pause();
+    assert_eq!(f.day(midnight), page(&nothing.replace("SECONDS", "0")));
+    let before = f.day(NOON);
+    let of = |page: &Value, name: &str| page.get(name).unwrap_or_else(|| panic!("no `{name}`")).clone();
+    let turns = (2 * star(4).len() + star(7).len()) as i64;
+    assert_eq!((of(&before, "commits"), of(&before, "turns")), (number(3), number(turns)));
+    assert_eq!((of(&before, "finished"), of(&before, "marks")), (numbers(&[4]), number(1)));
+    assert_eq!(of(&before, "goals"), Value::Array(vec![text("the day before")]));
+
+    WALL.set(midnight + 3_600);
+    f.start();
+    f.turn(&back(&star(7)));
+    f.wait(20);
+    let macro_word = json::object([("draft", json::object([("macro", macro_tool("ring", 1))]))]);
+    for _ in 0..2 {
+        let shown = f.preview(macro_word.clone());
+        f.done("operation.execute", shown);
+    }
+    f.turn(&star(9));
+    f.undo();
+    f.done("solve.goal.end", json::object([("goal", read(r#"{"record": "goal/2", "version": 1}"#))]));
+    f.done("solve.goal.begin", name("open"));
+    mark(&mut f, "one", true);
+    mark(&mut f, "two", false);
+    f.plan(&[edit("tomorrow", None, text("finish the third ring"))]);
+    let turns = star(7).len() + 2 * star(4).len();
+    let now = format!(
+        r#"{{"since": "SINCE", "commits": 3, "turns": {turns}, "seconds": 20, "finished": [7], "goals": ["first ring"],
+        "macros": [{{"name": "ring", "times": 2}}], "macros_omitted": 0, "marks": 2,
+        "tomorrow": "finish the third ring"}}"#
+    );
+    assert_eq!(f.day(midnight), page(&now));
+    f.pause();
+    assert_eq!(f.reopened().day(midnight), page(&now));
+    // Another solve on the same day: what was done in the one before it stays done.
+    f.scramble();
+    let after = f.day(midnight);
+    assert_eq!(["commits", "finished"].map(|name| of(&after, name)), [number(3), numbers(&[7])]);
+    assert_eq!(of(&after, "tomorrow"), Value::Null, "the line belongs to the plan of the solve before");
+    f.turn(&star(9));
+    assert_eq!(of(&f.day(midnight), "commits"), number(4));
+}
+
+/// Never: a number that nobody knows is 0, or an action without a time stands on a day.
+#[test]
+fn what_is_not_known_of_a_day_is_null() {
+    let mut f = Solve::new();
+    f.turn(&star(4));
+    let of = |f: &Solve, name: &str| f.day(NOON - 100).get(name).unwrap().clone();
+    assert_eq!((of(&f, "commits"), of(&f, "seconds")), (number(1), Value::Null));
+    f.layer.store_mut().refuse_notes = true;
+    f.turn(&back(&star(4)));
+    assert_eq!((of(&f, "commits"), of(&f, "finished")), (number(1), numbers(&[])), "it has no time");
+    f.layer.store_mut().refuse_notes = false;
+    f.turn(&star(7));
+    f.turn(&back(&star(7)));
+    f.jumble();
+    assert_eq!((of(&f, "commits"), of(&f, "finished")), (number(3), numbers(&[7])), "the turns before Jumble stand");
+    let asked = [
+        json::object([]),
+        json::object([("since", number(1))]),
+        json::object([("since", text("2026-12-31"))]),
+        json::object([("since", text("2026-02-30T00:00:00Z"))]),
+        json::object([("since", text("2026-12-31T00:00:00+01:00"))]),
+        json::object([("since", text("2026-12-31T00:00:00Z")), ("solve", number(0))]),
+    ];
+    for asked in asked {
+        assert_eq!(f.layer.solve_day(&asked).unwrap_err().code, code::ARGUMENT_FORM, "{}", asked.canonical());
+    }
+}
+
 // ----- 5: what is next, and a tool that is gone -----
 
 /// Never: an orbit is next that is finished, put aside or not in the solver's order.
@@ -780,12 +1236,7 @@ fn with_jumble_on_nothing_is_next_and_the_plan_goes_on() {
     let mut f = Solve::new();
     f.turn(&star(4));
     f.plan(&[order(&[4])]);
-    let revision = f.layer.revision().to_json();
-    let status = f.press("jumble.on", json::object([("revision", revision)])).status;
-    if let Status::Running(_) = status {
-        f.layer.run_jobs();
-    }
-    assert_ne!(f.layer.revision().mode, "600-cell-Full", "Jumble is on");
+    f.jumble();
     assert_eq!((f.next(), f.tile(4, "left"), f.tile(4, "pieces")), (None, Value::Null, number(places(4).len() as i64)));
     f.plan(&[edit("note", Some(4), text("later"))]);
     assert_eq!((f.told("order"), f.tile(4, "note")), (numbers(&[4]), text("later")));

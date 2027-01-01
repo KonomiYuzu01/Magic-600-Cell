@@ -4,12 +4,16 @@
 //!   solve, so a new solve begins without one and a step back into an earlier solve gives that solve's plan again.
 //! - [`SET`] writes it, all of its edits or none. An edit is no step of a history: no undo reaches it, and it takes no redo
 //!   away. The version before stays in the journal.
+//! - The seconds of an orbit are the running time of the solve while it was the working orbit. The journal has the seconds
+//!   of each stretch and the actions that changed the orbit, and the notes have the times of day of those actions, so a
+//!   stretch is cut at whole seconds and its parts always make the whole.
 //! - All of it is the solver's: an order, a note, a tool or a buffer that the solver did not write is an empty list or
 //!   `null` in every answer, and `next` is the first orbit of the solver's own order that is neither finished nor put aside.
 
 use super::kept::{planned_pair, Kept, OrbitPlan, Plan, PlanTool};
 use super::marks::none;
 use super::solve_record::{number, or_null, text};
+use super::timer::{START, STOP};
 use super::*;
 use c600_kernel::ORBITS;
 
@@ -80,6 +84,43 @@ pub fn edits_of(plan: &Plan) -> Vec<Value> {
     edits.push(edit("tomorrow", None, plan.tomorrow.as_deref().map(text)));
     edits.push(edit("told", None, plan.told.map(Value::Bool)));
     edits.into_iter().flatten().collect()
+}
+
+/// What the journal says of the working orbit and of the running time, followed action by action.
+#[derive(Default)]
+pub(super) struct Hours {
+    /// Each action that left another solve or another working orbit, with both, in their order.
+    orbits: Vec<(u64, u64, Option<usize>)>,
+    stretches: Vec<Stretch>,
+}
+
+/// One stretch of running time, from the action that started it to the one that ended it.
+struct Stretch {
+    start: u64,
+    /// The time of day of its start.
+    utc: String,
+    /// The action that ended it, the solve that has its seconds, and these. `None` while the time runs.
+    end: Option<(u64, u64, u64)>,
+}
+
+impl Hours {
+    /// The solve and the working orbit that stood after the action `order`.
+    fn stood(&self, order: u64) -> (u64, Option<usize>) {
+        let at = self.orbits.partition_point(|(changed, ..)| *changed <= order);
+        at.checked_sub(1).map_or((0, None), |at| (self.orbits[at].1, self.orbits[at].2))
+    }
+
+    /// The changes between the actions `after` and `before`.
+    fn within(&self, after: u64, before: u64) -> &[(u64, u64, Option<usize>)] {
+        let from = self.orbits.partition_point(|(order, ..)| *order <= after);
+        &self.orbits[from..self.orbits.partition_point(|(order, ..)| *order < before).max(from)]
+    }
+}
+
+/// The seconds from the time of day `from` to `to`, none where the clock was set back between them.
+fn seconds_to(from: &str, to: &str) -> Option<u64> {
+    let (from, to) = (notes::read_utc(from)?, notes::read_utc(to)?);
+    Some(to.duration_since(from).map_or(0, |gone| gone.as_secs()))
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -285,9 +326,60 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    /// Follows the action `t`, once the records, the solve and the timer have taken it over.
+    pub(super) fn follow_hours(&mut self, t: &Transaction) {
+        let now = (self.completion.solve, self.working_orbit());
+        if self.hours.stood(t.order) != now {
+            self.hours.orbits.push((t.order, now.0, now.1));
+        }
+        if !matches!(&*t.row, START | STOP) || t.budget.is_some() {
+            return;
+        }
+        let Some(said) = t.records.first().and_then(|write| Some(&write.value.as_ref()?.payload)) else { return };
+        match (&*t.row, self.hours.stretches.last_mut()) {
+            (START, _) => {
+                let utc = said.get("utc").and_then(Value::as_str).unwrap_or_default().to_owned();
+                self.hours.stretches.push(Stretch { start: t.order, utc, end: None });
+            }
+            (_, Some(stretch)) => stretch.end = Some((t.order, now.0, nat(said.get("seconds")).unwrap_or(0))),
+            _ => {}
+        }
+    }
+
+    /// The stretches of running time: the action and the time of day of each start, the action of its end, the solve that
+    /// has it and its seconds, as [`CommandLayer::solve_time`] counts them.
+    fn stretches(&self) -> impl Iterator<Item = (u64, &str, u64, u64, u64)> {
+        self.hours.stretches.iter().map(|stretch| {
+            let (end, solve, seconds) =
+                stretch.end.unwrap_or_else(|| (u64::MAX, self.completion.solve, self.timer_elapsed()));
+            (stretch.start, &*stretch.utc, end, solve, seconds)
+        })
+    }
+
+    /// The seconds of the present solve on each orbit, and with no working orbit in it last. All together are the seconds of
+    /// [`CommandLayer::solve_time`]. An action whose time nobody knows counts as made at the same time as the one before.
+    fn seconds_on(&self) -> [u64; ORBITS + 1] {
+        let present = self.completion.solve;
+        let place = |(solve, orbit): (u64, Option<usize>)| orbit.filter(|_| solve == present).unwrap_or(ORBITS);
+        let mut on = [0u64; ORBITS + 1];
+        for (start, utc, end, _, seconds) in self.stretches().filter(|(_, _, _, solve, _)| *solve == present) {
+            let (mut at, mut stood) = (0, place(self.hours.stood(start)));
+            for &(order, solve, orbit) in self.hours.within(start, end) {
+                let noted = self.ledger.notes.get(&order).and_then(|note| seconds_to(utc, &note.utc));
+                let cut = noted.unwrap_or(at).clamp(at, seconds);
+                on[stood] = on[stood].saturating_add(cut - at);
+                (at, stood) = (cut, place((solve, orbit)));
+            }
+            on[stood] = on[stood].saturating_add(seconds - at);
+        }
+        on
+    }
+
     /// What the reading `solve.plan` answers: `{"plan": {"record", "version"}, "order", "tiles", "next", "tomorrow",
-    /// "told"}`. The version is 0 before the solver wrote a plan. `tiles` has the 35 orbits by their numbers, each with what
-    /// is left of it, `null` while that is not known, as with Jumble on.
+    /// "told", "seconds_elsewhere"}`. The version is 0 before the solver wrote a plan. `tiles` has the 35 orbits by their numbers, each with what
+    /// is left of it, `null` while that is not known, as with Jumble on, and the seconds spent there, `null` while no time
+    /// was ever taken in this solve. All of them and `seconds_elsewhere`, the time without a working orbit, are the seconds
+    /// of the solve.
     pub fn solve_plan(&self, asked: &Value) -> Result<Value, Error> {
         if asked.as_object().is_none_or(|fields| !fields.is_empty()) {
             return none(code::ARGUMENT_FORM, "the plan of a solve takes no argument");
@@ -303,6 +395,8 @@ impl<S: Store> CommandLayer<S> {
             let of = |name: &str| fields.get(name).cloned().unwrap_or(Value::Null);
             [of("note"), or_null(own.tool.as_ref().map(|tool| self.told_tool(tool))), of("buffers")]
         };
+        let hours = nat(self.solve_time().get("seconds")).map(|_| self.seconds_on());
+        let on = |place: usize| or_null(hours.map(|hours| number(hours[place])));
         let nothing = OrbitPlan::default();
         let of = |orbit: u64| plan.orbits.get(&orbit).unwrap_or(&nothing);
         let tile = |orbit: usize| {
@@ -317,6 +411,7 @@ impl<S: Store> CommandLayer<S> {
                 ("tool", tool),
                 ("buffers", buffers),
                 ("aside", Value::Bool(own.aside)),
+                ("seconds", on(orbit)),
             ])
         };
         let next = self.next_of(&plan)?;
@@ -332,13 +427,67 @@ impl<S: Store> CommandLayer<S> {
             ("next", or_null(next)),
             ("tomorrow", or_null(plan.tomorrow.as_deref().map(text))),
             ("told", or_null(plan.told.map(Value::Bool))),
+            ("seconds_elsewhere", on(ORBITS)),
         ]))
     }
 
-    /// What the reading `solve.day` answers. Not built.
-    pub fn solve_day(&self, _asked: &Value) -> Result<Value, Error> {
-        Err(not_built("solve.day"))
+    /// What the reading `solve.day {since}` answers of the time from `since` on, a time of day as the notes write it:
+    /// `{"since", "commits", "turns", "seconds", "finished", "goals", "macros", "macros_omitted", "marks", "tomorrow"}`.
+    ///
+    /// All solves of the session count, each action on the day of its own time, and an action without a time on no day.
+    /// Commits, turns and macros are those that stand, as the record of a solve counts them. `finished` has the orbits that
+    /// stand finished since an action of that time, `goals` the names of the goals that ended in it and `marks` how many
+    /// were saved. What is not known is `null`, never 0. The host adds what it knows of the documents.
+    pub fn solve_day(&self, asked: &Value) -> Result<Value, Error> {
+        let since = asked.get("since").and_then(Value::as_str);
+        let Some(since) = since.filter(|since| notes::read_utc(since).is_some() && only(asked, "since")) else {
+            return form("a day takes `since`, a time in the form 2026-12-31T00:00:00Z");
+        };
+        let noted = |order: &u64| self.ledger.notes.get(order).is_some_and(|note| *note.utc >= *since);
+        let line = self.line();
+        let solves: BTreeSet<u64> = line.iter().map(|order| self.completion.solve_at(*order)).collect();
+        let mut commits = BTreeMap::new();
+        let mut finished = Some(BTreeSet::new());
+        for solve in solves {
+            let today = |order: &u64| self.utc_of(solve, *order).is_some_and(|utc| utc >= since);
+            let made: BTreeMap<u64, usize> =
+                self.commits_in(solve).0.into_iter().filter(|(order, _)| today(order)).collect();
+            if made.is_empty() {
+                continue;
+            }
+            commits.extend(made);
+            let stands = self.finished_in(solve).flatten();
+            finished = finished.zip(stands).map(|(mut finished, rows)| {
+                let own = rows[1..].iter().enumerate();
+                let own = own.filter(|(_, at)| at.is_some_and(|at| at > solve && today(&at)));
+                finished.extend(own.map(|(orbit, _)| orbit as u64));
+                finished
+            });
+        }
+        let (macros, omitted) = self.macros_in(commits.keys(), true).unzip();
+        let mut seconds = self.time_known().then_some(0u64);
+        for (_, utc, _, _, whole) in self.stretches() {
+            let before = seconds_to(utc, since).unwrap_or(0).min(whole);
+            seconds = seconds.map(|seconds| seconds.saturating_add(whole - before));
+        }
+        let goals = self.tree_goals().into_iter().filter(|goal| goal.to.is_some_and(|to| noted(&(to + 1))));
+        Ok(json::object([
+            ("since", text(since)),
+            ("commits", number(commits.len() as u64)),
+            ("turns", number(commits.values().sum::<usize>() as u64)),
+            ("seconds", or_null(seconds.map(number))),
+            ("finished", or_null(finished.map(|orbits| Value::Array(orbits.into_iter().map(number).collect())))),
+            ("goals", Value::Array(goals.map(|goal| text(&goal.name)).collect())),
+            ("macros", or_null(macros)),
+            ("macros_omitted", or_null(omitted.map(number))),
+            ("marks", number(self.marks_saved().filter(|order| noted(order)).count() as u64)),
+            ("tomorrow", or_null(self.own_plan().1.tomorrow.as_deref().map(text))),
+        ]))
     }
+}
+
+fn only(asked: &Value, name: &str) -> bool {
+    asked.as_object().is_some_and(|fields| fields.keys().all(|key| key == name))
 }
 
 /// The orbits of `to`, each a moving one with one place.
