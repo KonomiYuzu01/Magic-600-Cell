@@ -684,6 +684,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod actions;
 pub mod assistance;
 pub mod availability;
 pub mod budget;
@@ -716,6 +717,7 @@ pub mod view;
 pub mod worksheet;
 pub mod workspace;
 
+pub use actions::{ActionLog, Actions, SharedHistory};
 pub use availability::{Availability, AvailabilityKey};
 pub use budget::Budget;
 pub use disclosure::{key_of, Disclosure, Key, KEYS, STEPS};
@@ -813,6 +815,7 @@ pub use workspace::{
 /// The sources of the command layer and its loop runner, with the stored command table, hashed into [`build`].
 pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/Cargo.toml", include_bytes!("../Cargo.toml")),
+    ("c600-command/src/actions.rs", include_bytes!("actions.rs")),
     ("c600-command/src/assistance.rs", include_bytes!("assistance.rs")),
     ("c600-command/src/availability.rs", include_bytes!("availability.rs")),
     ("c600-command/src/bin/c600-jumble-route.rs", include_bytes!("bin/c600-jumble-route.rs")),

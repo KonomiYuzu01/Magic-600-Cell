@@ -801,7 +801,8 @@ fn sweep_if_locked(held: &mut impl Held) {
     }) else {
         return;
     };
-    place::sweep_solve_temps(&folder);
+    // The store swept the solve's own files when it was opened or accepted; to list them again takes longer for a long solve.
+    place::sweep_saves(&folder);
     let Some(root) = saves_root(&folder, false).ok().flatten() else { return };
     if Head::read(&root).ok().as_ref() != Some(&head) {
         return;

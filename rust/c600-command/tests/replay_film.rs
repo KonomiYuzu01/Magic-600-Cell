@@ -1674,7 +1674,7 @@ fn a_record_skips_a_different_solve_then_follows_the_return_to_a_mark() {
         seen.push((entry, digest));
         Ok(false)
     };
-    let inputs = c600_command::view::film_inputs(&solve.layer, history);
+    let inputs = c600_command::view::film_inputs(&solve.layer, history.into());
     inputs.play(start, BTreeSet::new(), &mut never_stop, capture, |order| order).unwrap();
     assert_eq!(seen, own.map(|p| (p.entry, p.digest.clone())).collect::<Vec<_>>());
 }

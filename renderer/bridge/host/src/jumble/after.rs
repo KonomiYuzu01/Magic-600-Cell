@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use c600_command::code::ARGUMENT_FORM;
 use c600_command::journal::event_order;
-use c600_command::store::{Transaction, TransactionKind};
+use c600_command::store::TransactionKind;
+use c600_command::Actions;
 use c600_jumble::codes::{ROTATION_REQUEST_MALFORMED, WORD_BLOCKED_PREFIX};
 use c600_jumble::model::POLES;
 use c600_jumble::observe::cuts::{counts_until, standing_until, Counts, Standing};
@@ -399,7 +400,7 @@ struct Step {
 }
 
 impl Way {
-    fn read<T>(&self, part: impl FnOnce(&[Transaction]) -> T) -> Result<T, Halt> {
+    fn read<T>(&self, part: impl FnOnce(&Actions) -> T) -> Result<T, Halt> {
         self.journal.read_transactions(part).map_err(|why| Halt::Failed(why.detail))
     }
 
@@ -415,7 +416,7 @@ impl Way {
         while more {
             cancel.check()?;
             more = self.read(|actions| {
-                for tx in actions.iter().skip(place).take(READ_AT_ONCE) {
+                for tx in actions.from(place).take(READ_AT_ONCE) {
                     if tx.order > self.newest {
                         return false;
                     }

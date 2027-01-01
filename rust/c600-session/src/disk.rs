@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "mem-disk")]
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+pub use crate::place::Mark;
 use crate::place::{self, Input};
 use crate::store::JOURNAL;
 
@@ -47,6 +48,11 @@ pub trait Disk: Send {
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()>;
     /// Makes the file's current contents and its name durable.
     fn sync(&mut self, name: &str) -> io::Result<()>;
+    /// What tells the file from every later state of it without reading it, or `None` where the disk cannot tell. Only for a
+    /// session whose lock the disk holds: one that lost it answers `io::ErrorKind::WouldBlock`. This default cannot tell.
+    fn mark(&mut self, _name: &str) -> io::Result<Option<Mark>> {
+        Ok(None)
+    }
     /// Takes the session lock, which the disk holds until it is dropped: one process opens a session at a time
     /// (KN4.1). A lock that another opener holds is refused with `io::ErrorKind::WouldBlock`. Every disk implements
     /// it; there is no default that takes no lock (finding E2).
@@ -237,6 +243,11 @@ impl Disk for FsDisk {
             Some(parent) => c600_platform::sync_directory(parent),
             None => Ok(()),
         }
+    }
+
+    fn mark(&mut self, name: &str) -> io::Result<Option<Mark>> {
+        let Some(Held(held)) = &self.lock else { return Ok(None) };
+        Mark::of(&self.path(name), held, &self.path(LOCK))
     }
 
     fn lock(&mut self) -> io::Result<()> {
