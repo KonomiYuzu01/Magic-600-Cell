@@ -1799,9 +1799,9 @@ public sealed partial class ChromeFrame : Control
     {
         if (!small && (!beside || Rooms.Of(Workspace) is null or Room.Solve)) return;
         Button move = ChromeWidgets.Tool("", small ? "Bring the main views back to their full size" : "Put the main views in the corner, beside this room's work"); move.Name = PairPlaceButton;
-        ChromeIcons.Apply(move, small ? "pair.maximise" : "pair.restore", Tokens, Tokens.Px("icon.small"));
-        move.Pressed += () => Model.SetPairPlace(small ? "main" : "corner");
-        Global.Slot.AddChild(move); move.SetAnchorsAndOffsetsPreset(LayoutPreset.TopRight, LayoutPresetMode.Minsize, Tokens.Px("space.2"));
+        ChromeIcons.NamedPlace(move, small ? "pair.maximise" : "pair.restore", Tokens, Tokens.Px("icon.small"), small ? "pair.large" : "pair.corner", small ? "Full size" : "Corner");
+        move.Pressed += () => Used(Model.SetPairPlace(small ? "main" : "corner"), "pair.large", "pair.corner");
+        Global.Slot.AddChild(move); move.SetAnchorsAndOffsetsPreset(LayoutPreset.TopRight, LayoutPresetMode.Minsize, Tokens.Px("space.2")); move.GrowHorizontal = GrowDirection.Begin;
     }
 
     private Control Node(PaneNode node)
