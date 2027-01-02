@@ -10,13 +10,14 @@ internal static partial class ShellAdapters
     public static DraftAdapter Draft { get; } = new();
 }
 
-/// <summary>How the row of steps is judged, and the check of what the session's record holds of it (ADR-D01.12). <see cref="SolveDraft"/> has
-/// the rules. The steps themselves are <see cref="StepsAdapter"/>'s, and it shows this line below them (<see cref="Below"/>) until Commit has
-/// it (P2).</summary>
+/// <summary>How the row of steps is judged (<see cref="CommitCheck"/>), and the check of what the session's record holds of it (ADR-D01.12), for
+/// which <see cref="SolveDraft"/> has the rules. The steps themselves are <see cref="StepsAdapter"/>'s. They show the chip with its question below
+/// them (<see cref="Below"/>) until the part `commit` stands in this window, which has the same (P2).</summary>
 internal sealed class DraftAdapter : IShellAdapter, IDraftHost
 {
     private SolveDraft? _model;
-    private PolicyLine? _line;
+    private CommitCheck? _check;
+    private CheckLine? _line;
     private AdapterSeat? _seat;
     // The solver's action behind the row that runs now, or null for a call that none stands behind: the session takes none of those.
     private UserEvent? _asked;
@@ -35,7 +36,8 @@ internal sealed class DraftAdapter : IShellAdapter, IDraftHost
     public Control Below(ChromeFrame frame, Func<string, string?> label)
     {
         _model = new SolveDraft(this, label);
-        return _line = new PolicyLine(_model, () => frame.Tokens);
+        _check = new CommitCheck();
+        return _line = new CheckLine(_check, () => frame.Tokens, (argument, asked) => _seat?.Run(SolveDraft.PolicyRow, argument, asked));
     }
 
     /// <summary>The macros of the steps are read.</summary>
@@ -43,17 +45,13 @@ internal sealed class DraftAdapter : IShellAdapter, IDraftHost
 
     public void Attach(AdapterSeat seat)
     {
-        if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero || _model is not { } model || _line is not { } line)
+        if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero || _model is not { } model)
         {
             return;
         }
         _seat = seat;
-        line.Command += Press;
-        model.Changed += line.Refresh;
         seat.Feed.Received += model.Take;
         seat.Feed.Closed += model.Close;
-        seat.Frame.Rebuilt += line.Refresh;
-        seat.Frame.Recoloured += line.Refresh;
         _bar = seat.Frame.FindChild("CommitBar", true, false) as CommitBar;
         if (_bar is { } bar) bar.DraftMark = () => model.Mark;
         model.Changed += Marked;
@@ -70,14 +68,10 @@ internal sealed class DraftAdapter : IShellAdapter, IDraftHost
 
     public void Detach()
     {
-        if (_seat is { } seat && _model is { } model && _line is { } line)
+        if (_seat is { } seat && _model is { } model)
         {
-            line.Command -= Press;
-            model.Changed -= line.Refresh;
             seat.Feed.Received -= model.Take;
             seat.Feed.Closed -= model.Close;
-            seat.Frame.Rebuilt -= line.Refresh;
-            seat.Frame.Recoloured -= line.Refresh;
             model.Changed -= Marked;
         }
         if (_bar is { } bar) bar.DraftMark = null;
@@ -85,24 +79,27 @@ internal sealed class DraftAdapter : IShellAdapter, IDraftHost
         // The host ends: no call of it from here on.
         _seat = null;
         _model?.Close();
-        (_model, _line) = (null, null);
+        (_model, _check, _line) = (null, null, null);
     }
 
     public void Step(ulong adopted)
     {
-        if (_seat is { } seat) _model?.Step(_line?.IsVisibleInTree() == true, D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0,
-            _bar is { Model: { Pending: null, Working: null } } bar && bar.IsVisibleInTree());
+        if (_seat is not { } seat) return;
+        bool seen = _line?.IsVisibleInTree() == true, waits = D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;
+        _model?.Step(seen, waits, _bar is { Model: { Pending: null, Working: null } } bar && bar.IsVisibleInTree());
+        if (seen && !waits) Judge(seat);
     }
 
     public bool Handles(string command, string? argument) => _seat != null && command is SolveDraft.PolicyRow or SolveDraft.CheckRow;
 
-    public string? Unavailable(string command, string? argument) => _model is not { } model ? SessionRows.NoSession : model.Why(command, argument);
+    public string? Unavailable(string command, string? argument) => _model is not { } model ? SessionRows.NoSession
+        : command == SolveDraft.PolicyRow ? CommitCheck.Reason(argument, _seat?.Feed.Last?.Moment) : model.Why(command, argument);
 
     /// <summary>A question that nobody sees would wait and act later: the steps come into sight first.</summary>
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (_seat is { } seat && command == SolveDraft.PolicyRow)
-            ShellAdapters.Reveal(seat, command, () => _line, ShellAdapters.OpenSteps, () => Carry(command, argument, asked));
+            ShellAdapters.Reveal(seat, command, () => _line, ShellAdapters.OpenSteps, () => Policy(seat, argument, asked));
         else Carry(command, argument, asked);
     }
 
@@ -112,12 +109,30 @@ internal sealed class DraftAdapter : IShellAdapter, IDraftHost
         try { _model?.Press(command, argument); } finally { _asked = null; }
     }
 
-    private void Press(string row, string? argument) => _seat?.Run(row, argument, UserEvent.Click("steps"));
+    private void Judge(AdapterSeat seat) => _check?.Step(this, seat.Feed.Last?.Moment, D02.ShellPreview.HeldId, ((IDraftHost)this).Result);
+
+    /// <summary>The question about the policy, and its answer. The keys on their way come first, and a press is for the solve that the solver saw.</summary>
+    private void Policy(AdapterSeat seat, string? argument, UserEvent? asked)
+    {
+        var before = seat.Feed.Last?.Moment?.Opening;
+        var why = seat.Prepare();
+        if (seat.Feed.Last?.Moment?.Opening != before) why = SessionRows.OtherSession;
+        if (why is null)
+        {
+            Judge(seat);
+            why = _check?.Press(argument, args =>
+            {
+                var sent = seat.Send(SolveDraft.PolicyRow, args, asked is null ? null : asked with { Confirms = true });
+                // A receipt says its own refusal.
+                return sent.Receipt is null ? RowWords.Plain(SolveHistory.NotRun(sent)) : null;
+            });
+        }
+        if (why is not null) Say(SolveDraft.PolicyRow, why);
+    }
 
     string? IDraftHost.Prepare() => _seat is { } seat ? seat.Prepare() : SessionRows.NoSession;
 
-    SentCall IDraftHost.Send(string row, string args, bool confirms) => _seat is { } seat
-        ? seat.Send(row, args, _asked is null ? null : _asked with { Confirms = confirms }) : new SentCall(SentState.NotSent, Why: SessionRows.NoSession);
+    SentCall IDraftHost.Send(string row, string args) => _seat is { } seat ? seat.Send(row, args, _asked) : new SentCall(SentState.NotSent, Why: SessionRows.NoSession);
 
     public void Say(string row, string why)
     {

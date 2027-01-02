@@ -36,7 +36,7 @@ public sealed record CommitFace(string Button, bool On, string Tip, (string Text
     }
 
     /// <summary>The role of a colour that the older words name by its token.</summary>
-    public static string Role(string token) => token == "text.dim" ? "ink.secondary" : token;
+    public static string Role(string token) => token == "text.dim" ? "ink.secondary" : token.Replace("chip.check_mode.", "state.check_", System.StringComparison.Ordinal);
     /// <summary>Whether it says the same. The lists of two faces are never one.</summary>
     public bool Same(CommitFace other) => this with { Lines = other.Lines } == other && Lines.SequenceEqual(other.Lines);
 }

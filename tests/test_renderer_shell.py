@@ -3082,7 +3082,9 @@ class D02Repair(unittest.TestCase):
         makers = sorted(path.name for path in app.rglob("*.cs") if "UserEvent.Key(" in text(path) or "UserEvent.Click(" in text(path))
         # AdrP1Ui.cs is a check of the lab that plays the person. The build of the shell takes the files of app/Live by
         # name, and this is none of them.
-        self.assertEqual(makers, ["AdrP1Ui.cs", "JumbleHost.cs", "JumbleLists.cs", "PieceFilterUi.cs", "StepsRowView.cs"])
+        # P2's three controls make theirs in the press of a button and in _GuiInput: the slider, the chip, and Commit with Cancel.
+        self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CheckLine.cs", "CommitPart.cs", "JumbleHost.cs", "JumbleLists.cs",
+                                  "PieceFilterUi.cs", "StepsRowView.cs"])
         taken = re.search(r"^LIVE_FILES = \((.*?)\)$", text(SHELL / "build_shell.py"), re.M).group(1)
         self.assertIn('"LabSolve.cs"', taken)
         self.assertNotIn("AdrP1Ui.cs", taken)

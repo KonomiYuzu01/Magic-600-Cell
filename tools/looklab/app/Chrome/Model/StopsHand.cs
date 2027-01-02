@@ -111,10 +111,10 @@ public sealed class SliderPlace
     public static string? Of(Func<string, bool> shows) => shows(Parts.Stops) ? Parts.Stops : shows(Parts.Commit) ? Parts.Commit : null;
 
     /// <summary>The part that is to come to the front now, or null. It comes once for each preview and each layout, so that a drawer which the solver
-    /// closes stays closed. preview: its solve and its number, or null where no slider stands. layout: another one is another object.</summary>
+    /// closes stays closed. preview: its solve and its number, or null where no slider stands. layout: what the places follow from, and another one is not equal to it.</summary>
     public string? Brings((string Opening, ulong Id)? preview, object layout, Func<string, bool> shows)
     {
-        if (preview == null || Of(shows) != null || of == preview && ReferenceEquals(laid, layout)) return null;
+        if (preview == null || Of(shows) != null || of == preview && Equals(laid, layout)) return null;
         (of, laid) = (preview, layout);
         return Parts.Commit;
     }

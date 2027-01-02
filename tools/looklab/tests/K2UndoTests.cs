@@ -64,8 +64,6 @@ internal static partial class Program
         K2DraftHost host = K2UndoDrafted(); host.Commits(); host.Settle(); host.Writes("Core", K2DraftHost.Turns(2)); host.Settle();
         Equal((host.View.Offer, K2UndoCounts(host)), ((DraftOffer?)null, "empty | 1 turn | empty"), "the next step");
         host = K2UndoDrafted(); host.Commits(); host.Settle(); host.Opening = "o2"; host.Committed = null; host.Line.Take(host.Receipt()); Equal(host.View.Offer, null, "the line of another solve"); host.Settle(); Equal(host.View.Offer, null);
-        // What the solver is asked, and a turn that was refused, stand before it.
-        host = K2UndoDrafted(); host.Commits(); host.Settle(); host.Line.Press(SolveDraft.PolicyRow, null); Check(host.View.Offer!.Row == SolveDraft.PolicyRow, "the question is hidden by the line");
     }
 
     // Never: the first turns of the draft are on the puzzle, all its steps stand there still, and nothing says so.

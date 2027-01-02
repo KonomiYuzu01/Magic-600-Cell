@@ -42,7 +42,7 @@ public static class KeyMapModel
         Row("Tab|Tab Q W E R T Y U I O P BracketLeft|[ BracketRight|]"),
         Row("A A|A|0 S D F G H J K L Semicolon|; Apostrophe|' Enter|Enter|1.5").Where(k => k.Width > 0).ToArray(),
         Row("Z Z|Z|0 X C V B N M Comma|, Period|. Slash|/").Where(k => k.Width > 0).ToArray(),
-        Row("Space|Space|5 Left Right Up Down"),
+        Row("Space|Space|5 Left Right Up Down Home End"),
     };
 
     public const string Host = "host";

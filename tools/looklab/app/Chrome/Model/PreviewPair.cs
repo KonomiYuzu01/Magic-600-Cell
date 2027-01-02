@@ -411,8 +411,8 @@ public sealed class PreviewPair
         return Say(null);
     }
 
-    /// <summary>Why a row about the preview did nothing, where the window or the session said so and not the pair.</summary>
-    public void Told(string why) => Say(why);
+    /// <summary>Why a row about the preview did nothing, where the window or the session said so and not the pair; null where the last one ran.</summary>
+    public void Told(string? why) => Say(why);
 
     // ----- what the host says -----
 
