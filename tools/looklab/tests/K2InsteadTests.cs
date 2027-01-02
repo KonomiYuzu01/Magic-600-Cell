@@ -24,9 +24,10 @@ internal static partial class Program
     // P3: so does the model of the solve's tree with those of goals, lines and stretches. They leave the table with the time line and the list.
     // P1: the draft line of the samples names the route of the keys and the clean-up, which a solver's row of steps has no use for.
     // P4: the model of the solver's plan names its two rows before the map and the sheet stand for them (P4.21 takes them out of both lists).
+    // P6: the desk of macros names those of a kept copy and of a combination too. They leave the table with the shelf and its controls (P6.28).
     private static readonly string[] K2InsteadNamed =
     {
-        "input.destination.set", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit", "keymap.defaults", "macro.metadata.set", "macro.replace", "macro.socket.set", "object.inspect.clear",
+        "input.destination.set", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit", "keymap.defaults", "macro.compose", "macro.metadata.set", "macro.replace", "macro.socket.set", "macro.variant.create", "object.inspect.clear",
         "operation.cleanup.from_prepare", "palette.pin", "radial.edit", "recording.stretch.set", "research.claim.edit", "research.claim.make",
         "session.branch.drop", "session.branch.name", "session.branch.open", "session.branch.select", "session.branch.take", "session.scramble", "solve.goal.begin", "solve.goal.end", "solve.goal.name", "solve.plan.set", "solve.plan.take", "structure.compare", "structure.filter.compose", "target.frame.set",
         "twist.apply", "view.names", "view.residuals", "work.surface.close", "work.surface.show",

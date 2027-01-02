@@ -168,7 +168,9 @@ public sealed class SolveMacros
     // why it does not run.
     private (string Row, string? Argument, Action<string?> Then, int Left)? held;
     public const int Patience = 240;
-    private readonly HashSet<string> marked = new(StringComparer.Ordinal);
+    private readonly List<string> marked = new();
+    // Whether the shelf is in sight or a new macro is looked for: the library is then read to its last name.
+    public bool Whole { get; set; }
     private (SolveLibraryPage? Page, string Filter, IReadOnlyList<SolveMacro> Rows) matched = (null, "", Array.Empty<SolveMacro>());
     public event Action? Changed;
     // The whole library is read, and another panel had asked for a macro of it.
@@ -256,7 +258,11 @@ public sealed class SolveMacros
 
     public bool IsMarked(string record) => marked.Contains(record);
     public int MarkedCount => marked.Count;
-    public void ToggleMark(string record) { if (!marked.Add(record)) marked.Remove(record); Safe.Raise(Changed); }
+    // The records that the solver marked, in the order of the marks.
+    public IReadOnlyList<string> Marked => marked;
+    public void ToggleMark(string record) { if (!marked.Remove(record)) marked.Add(record); Safe.Raise(Changed); }
+    // The marks of macros that the library, read whole, has no more. Whether there were any.
+    internal bool DropMarks() => List.Whole && marked.RemoveAll(record => List.Shown!.Macros.All(macro => macro.Record != record)) > 0;
     public string JumbleWhy() => Draft.Shown?.Prepare.Refusal?.Code == SolveCrossing.NeedsOffCode ? Draft.Shown.Prepare.Refusal.Why : MacroFiles.JumbleOn;
 
     public (IReadOnlyList<SolveMacro> Macros, string? Why) ExportTargets()
@@ -300,7 +306,7 @@ public sealed class SolveMacros
             if (List.Shown?.Macros.Any(macro => macro.Pending) == true) List.Again();
             if (Chosen.Shown?.Macro?.Pending == true) Chosen.Again();
         }
-        bool all = Filter.Length > 0 || Asked != null || names || held != null || needed && marked.Count > 0;
+        bool all = Whole || Filter.Length > 0 || Asked != null || names || held != null || needed && marked.Count > 0;
         if (!Chosen.Wants && !Draft.Wants && !Blocks.Wants && !List.Wants(all)) { needed = false; return; }
         bool changed = Chosen.Wants ? Chosen.Step(reader, present) : Draft.Wants ? Draft.Step(reader, present) && KeepNaming() : Blocks.Wants ? KeepNaming(Blocks.Step(reader, present)) : List.Step(reader, present, all);
         // A press that only came too early was refused for the reading that ends here.
@@ -340,6 +346,14 @@ public sealed class SolveMacros
         if (Chosen.Untold != null) Chosen.Due();
         if (Draft.Untold != null) Draft.Due();
         Safe.Raise(Changed);
+    }
+
+    // The chosen macro, read for a press that is for it. A key that the reading ended makes it due again, and then it is read once more.
+    public void ReadChosen(ISolveReader reader)
+    {
+        bool changed = false;
+        for (int tries = 2; tries > 0 && !Chosen.Stands && Present is { } present; tries--) { changed |= Chosen.Step(reader, present); if (!Chosen.Wants) break; }
+        if (changed) Safe.Raise(Changed);
     }
 
     // The solver scrolled: the last row that they see.
@@ -644,6 +658,14 @@ public static class SolveMacroWords
     public static string Effect(SolveMacro macro) => Moved(macro) is not { } moved ? macro.Pending ? "What it moves is still worked out" : "What it moves is not known"
         : $"Moves pieces of {Number(moved.Count(one => one is { Key: >= 0, Value: > 0 }))} of the {Number(OrbitAtlas.Count)} orbits{(moved[-1] > 0 ? " and " + SolveHistory.Counted(moved[-1], "centre") : "")}; no certificate";
 
+    // The name of a macro in its record.
+    internal static string Named(string record) => record.Split('/', 2)[^1];
+    internal static string Variant(SolveVariant of) => of.Way switch
+    {
+        VariantWay.Inverse => "the inverse of " + Named(of.Record), VariantWay.Rotation => $"{Named(of.Record)} under rotation {Number(of.Rotation)}",
+        VariantWay.Reference => Named(of.Record) + " after a reference word", _ => MacroFiles.UnknownSource,
+    };
+
     private static string? Origin(SolveMacroOrigin? of)
     {
         if (of == null) return null;
@@ -652,9 +674,11 @@ public static class SolveMacroWords
         {
             "" => null, "program" => "made by a program", "phase" => "from " + of.Phase, "kept" => "from a kept word",
             "history" => of.First == of.Last ? $"from entry {Number(of.First ?? 0)} of the history" : $"from entries {Number(of.First ?? 0)} to {Number(of.Last ?? 0)} of the history",
-            "typed" or "recorded" or "imported" => of.Kind, _ => MacroFiles.UnknownSource,
+            // The entry is one of another solve, which came along into the practice copy: no number, since here it would name another step.
+            "solve_history" => "from the history of the solve",
+            "typed" or "recorded" or "imported" => of.Kind, "variant" when of.Variant != null => null, _ => MacroFiles.UnknownSource,
         };
-        return string.Join(" \u00b7 ", new[] { kind, imp == null || (of.Kind == "imported" && imp == "imported") ? null : imp,
+        return string.Join(" \u00b7 ", new[] { kind, of.Variant is { } made ? Variant(made) : null, imp == null || (of.Kind == "imported" && imp == "imported") ? null : imp,
             of.Program && of.Kind != "program" ? "a program had a part in it" : null, of.ReadState ? "read the state" : null, of.Ways > 0 ? $"with {SolveHistory.Counted(of.Ways, "way")} of the program's table" : null }.Where(part => part != null));
     }
 

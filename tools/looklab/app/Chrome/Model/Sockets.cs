@@ -177,6 +177,10 @@ public sealed class Sockets(Func<string, int?> placeOf)
         return new SocketRow(of, Mark(of.Kind), stands, byRole, script, typed.Text, typed.Why);
     }).ToArray();
 
+    // The sockets as the parameters of the macro, for the line over its source: each by its name, a value with its type, and what stands in it as a
+    // script writes it. One with nothing in it has its name alone.
+    public string Parameters => string.Join(", ", Rows.Select(row => row.Name + (row.Of.Type is { } type ? ": " + type : "") + (row.Script is { } script ? " = " + script : "")));
+
     // The roles that have no socket yet.
     public IReadOnlyList<SocketKind> Free => Macro == null ? Array.Empty<SocketKind>() : Enum.GetValues<SocketKind>().Where(kind => kind != SocketKind.Value && forms.All(one => one.Kind != kind)).ToArray();
 
