@@ -197,7 +197,7 @@ public sealed class DayPage(IDayHost host)
         var (_, beside) = Names(draft, now); bool same = draft.Base == now;
         if (same && !draft.Blind && beside.Length == 0) return null;
         bool elsewhere = draft.Blind || draft.Base is not { } seen || (seen.Opening, seen.Plan) != (now.Opening, now.Plan), goes = draft.Text.Trim().Length == 0;
-        string[] why = new[] { elsewhere ? "it was typed before the line of this solve was read" : "", now.Said != null && (!same || draft.Blind) ? $"another line stands here: \u201c{now.Said}\u201d" : elsewhere || same ? "" : "the line that stood here is gone",
+        string[] why = new[] { elsewhere ? "it was typed while the line of this solve was not known" : "", now.Said != null && (!same || draft.Blind) ? $"another line stands here: \u201c{now.Said}\u201d" : elsewhere || same ? "" : "the line that stood here is gone",
             beside.Length > 0 ? "what you typed for this solve before goes too: " + beside : "" }.Where(part => part.Length > 0).ToArray();
         return string.Join("; ", why) + (draft.Told == (now, beside) ? goes ? ". Leave the field once more, and it goes" : ". Leave the field once more to keep yours" : goes ? ". When you leave the field twice, it goes" : ". It is kept when you leave the field twice");
     }
@@ -206,7 +206,7 @@ public sealed class DayPage(IDayHost host)
     private void Settle(Stored now)
     {
         if (Field is not { } draft) return;
-        if (draft.Plan != null && (draft.Text == (now.Said ?? "") || (draft.Sent != null || draft.Why != null) && draft.Text.Trim() == (now.Said ?? ""))) { Drop(draft); return; }
+        if (draft.Text == (now.Said ?? "") || (draft.Sent != null || draft.Why != null) && draft.Text.Trim() == (now.Said ?? "")) { Drop(draft); return; }
         Draft next = draft with { Sent = null, Why = draft.Unknown ? "the solve does not have it" : draft.Why };
         // The solver was told of this line and left the field once more: then Why is what came of that.
         if (draft.Told != Names(draft, now) || draft.Asks != null) next = Asking(draft, now) is { } why ? next with { Why = why, Asks = now } : next with { Why = draft.Asks != null ? null : next.Why, Asks = null };
@@ -227,7 +227,7 @@ public sealed class DayPage(IDayHost host)
         else if (draft is { Told: null, Sent: null } && text.Trim() == (draft.Base?.Said ?? "") && (draft.Base?.Said == null || draft.Base == Sees)) Drop(draft);
         else
         {
-            Draft next = draft with { Text = text, Blind = draft.Blind || Sees == null };
+            Draft next = draft with { Text = text, Blind = draft.Blind || Sees == null, Told = Sees == null ? null : draft.Told };
             Put(draft, next with { Why = draft.Asks is { } named ? Asking(next, named) : null });
         }
         Safe.Raise(Changed);
@@ -247,7 +247,7 @@ public sealed class DayPage(IDayHost host)
         if (waits != null) { Put(first, first with { Why = RowWords.Plain(waits), Asks = null }); Safe.Raise(Changed); return; }
         SolveAnswer<DayLine> read = host.Read(DayLine.Request(), at);
         if (at != present || Field is not { } draft || draft.Id != left.Id) return;
-        if (See(read, at) is not { } now) { Put(draft, draft with { Why = RowWords.Plain(unread), Asks = null }); Safe.Raise(Changed); return; }
+        if (See(read, at) is not { } now) { due = true; Put(draft, draft with { Why = RowWords.Plain(unread), Asks = null }); Safe.Raise(Changed); return; }
         // Another solve stands here: the draft stays with its own.
         if (draft.Plan != null && draft.Plan != now.Plan) { Safe.Raise(Changed); return; }
         string text = draft.Text.Trim(); int length = text.EnumerateRunes().Count();
