@@ -173,6 +173,11 @@ public sealed partial class KeyMapPanel : PanelContainer
         Callable.From(() => { if (IsInstanceValid(target) && target.IsVisibleInTree()) target.GrabFocus(); }).CallDeferred();
     }
 
+    // W4.9: whose keys these are, in a practice copy (CopyWords), under the title; null elsewhere.
+    public Func<string?>? Copy { get; init; }
+    public const string CopyName = "KeyMapCopy";
+    private readonly Label copy = new() { Name = CopyName, ThemeTypeVariation = "DimLabel" };
+
     public KeyMapPanel(ChromeFrame frame, CommandRegistry registry)
     {
         this.frame = frame; this.registry = registry; if (frame.KeyCaps == null) frame.SetKeyCaps(new KeyRowBar(frame, Hints)); Name = "KeyMap"; ThemeTypeVariation = "KeyMapBody"; Visible = false;
@@ -194,6 +199,7 @@ public sealed partial class KeyMapPanel : PanelContainer
         list.Pressed += () => Safe.Raise(List); top.AddChild(list);
         PinButton = new Button { Text = "Pin", ToggleMode = true, ThemeTypeVariation = "ToolButton", TooltipText = "Keep the key map open. A short press of its key does the same.", Name = "KeyMapPin" };
         PinButton.Pressed += () => Shown.Pin(PinButton.ButtonPressed); top.AddChild(PinButton);
+        copy.Visible = false; column.AddChild(copy);
         board = new Board(this); column.AddChild(board);
         legend = ChromeWidgets.Text(LegendWords, "MicroLabel", true);
         column.AddChild(legend);
@@ -262,6 +268,7 @@ public sealed partial class KeyMapPanel : PanelContainer
     public void Refresh()
     {
         Watch(); Second();
+        (copy.Text, copy.Visible) = (Copy?.Invoke() ?? "", Copy?.Invoke() != null);
         if (Settings?.Invoke() is { } settings && settings != settingsShown) ShowSettings(settings);
         if (frame.Keys is not { } keys) return;
         IReadOnlyList<string> contexts = ContextsOverride ?? frame.KeyContexts();

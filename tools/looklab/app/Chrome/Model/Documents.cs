@@ -399,6 +399,13 @@ public sealed class DocumentSet
     public IReadOnlyList<Document> Documents => opened.Take(1).Concat(opened.Skip(1).OrderByDescending(doc => doc.Pinned)).ToArray();
     public Document Active { get; private set; }
 
+    // W4.12: in a practice copy, the names of the folders that it has files of its own in. Its files are called as the solve's are.
+    public IReadOnlyCollection<string> CopyFolders { get; set; } = Array.Empty<string>();
+    public const string CopyTip = "The practice copy's own file: a save does not touch the solve's", CopyUnread = "Open a script of this copy to see its other files";
+    public bool OfCopy(Document document) => document.Path is { } path && CopyFolders.Contains(path.Split('/')[0]);
+    // The host lists such a folder only once one of its files is open.
+    public string? CopyNote => CopyFolders.Count > 0 && !opened.Any(OfCopy) ? CopyUnread : null;
+
     public bool Activate(string id)
     {
         if (Find(id) is not { } doc) return false;

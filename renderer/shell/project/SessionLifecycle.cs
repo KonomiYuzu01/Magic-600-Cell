@@ -440,7 +440,7 @@ internal sealed class SessionLifecycle
             _ when host == null => SessionRows.NoSession,
             New or Resume or Practice when CopyWindow => CopysWindow,
             New or Resume when Starts => resumes == null ? OpensLast : OpensOne,
-            Practice when given is null or AgainArgument && !Open.Practice && Beside is { Stands: true } => null,
+            Practice when OwnCopy(given) && !Open.Practice && Beside is { Stands: true } => null,
             Reset or Practice when resumes != null => OpensOne,
             Practice when Measured || !Open.IsOpen => Unread ?? NeedsSolve,
             Reset when !Open.IsOpen => Measured ? NoSolve : Unread ?? SessionRows.NoSession,
@@ -449,7 +449,7 @@ internal sealed class SessionLifecycle
             New when given != null && PuzzleOf(given) == null => Puzzles,
             Resume when given == null => Listed == null ? NeedsFolder : null,
             Practice when Open.Copy && !Open.Practice => InACopy,
-            Practice when given is null or AgainArgument && !Open.Practice => Beside == null ? NoWindow : Open.Puzzle is Jumbling or SolveCrossing.JumbleOn ? NeedsJumbleOff : null,
+            Practice when OwnCopy(given) && !Open.Practice => Beside == null ? NoWindow : Open.Puzzle is Jumbling or SolveCrossing.JumbleOn ? NeedsJumbleOff : null,
             _ => null,
         };
     }
@@ -662,10 +662,10 @@ internal sealed class SessionLifecycle
         if (Reason(command, argument) is { } why) return new SolveCall(SolveEnd.Refused, why);
         string? given = Given(argument);
         if (given == ConfirmArgument) return asked is { Kind: "click", Input: QuestionInput } ? Confirmed(command, asked) : new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);
-        if (command == Practice && given is null or AgainArgument && !Open.Practice)
+        if (command == Practice && OwnCopy(given) && !Open.Practice)
             return asked == null ? new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly)
                 : Beside!.Stands ? new SolveCall(SolveEnd.Beside, Beside.Forward())
-                : Copied(given == AgainArgument);
+                : Copied(given);
         // The list says that it is damaged. How much of it is whole is read now, and a solve that has no such number any more opens as
         // any other, which says what it is.
         if (command == Resume && asked != null && given != null && Damaged?.Invoke(given) != null && (Listed?.Invoke(given) ?? given) is var from && Look(from) is { } whole)
@@ -679,13 +679,18 @@ internal sealed class SessionLifecycle
         return Asking(command, given, Array.Empty<HeldDocument>(), later: leaving != null && Question!.Texts.Count > 0);
     }
 
+    // Whether session.practice is about a copy of the open solve, and not of a fixture: a new one with everything or without some kinds
+    // (TakeAlong), or the last one again.
+    private static bool OwnCopy(string? given) => given is null or AgainArgument || TakeAlong.Left(given) != null;
+
     // The last copy opens again, or the host makes a new one while the solve goes on.
-    private SolveCall Copied(bool again)
+    private SolveCall Copied(string? given)
     {
+        bool again = given == AgainArgument;
         SolveOpening of = Open.Opening;
         if (Follow() == null && Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
         string? folder = again ? Beside!.Newest(Open.Folder!) : PracticeWindow.Next(Open.Folder!);
-        string? why = folder == null ? PracticeWindow.Gone : Beside!.Begin(folder, again ? null : Request(Practice, null, folder));
+        string? why = folder == null ? PracticeWindow.Gone : Beside!.Begin(folder, again ? null : Request(Practice, given, folder));
         return why == null ? new SolveCall(SolveEnd.Beside) : new SolveCall(SolveEnd.Refused, Plain(why));
     }
 
@@ -989,7 +994,7 @@ internal sealed class SessionLifecycle
             case Resume when given == null: json.WriteBoolean("last", true); break;
             case Resume: json.WriteString("session", Listed?.Invoke(given!) ?? given); break;
             case Reset: json.WriteString("session", Open.Session); break;
-            case Practice when beside != null: json.WriteString("session", beside); json.WriteBoolean("open", false); break;
+            case Practice when beside != null: json.WriteString("session", beside); json.WriteBoolean("open", false); TakeAlong.Write(json, TakeAlong.Left(given)); break;
             case Practice when Open.Practice: json.WriteString("session", Open.PracticeOf); json.WriteString("fixture", Open.PracticeFixture); break;
             case Practice: json.WriteString("session", PracticeFolder(Open.Folder!)); json.WriteString("fixture", given); break;
         }

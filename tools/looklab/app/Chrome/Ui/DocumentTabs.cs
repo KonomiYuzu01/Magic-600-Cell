@@ -144,12 +144,14 @@ public sealed partial class DocumentRow : PanelContainer
         return mark;
     }
 
-    private static string Tooltip(Document document, DocumentSignature signature)
+    private string Tooltip(Document document, DocumentSignature signature)
     {
         string tip = document.Name + "\n" + signature.Tip;
         string? reason = document.Reason;
         if (reason == null && signature.Lamp == CompileLamp.Problems) reason = document.Compile?.Problems.FirstOrDefault();
         if (reason != null) tip += "\n" + reason;
+        if (documents.OfCopy(document)) tip += "\n" + DocumentSet.CopyTip;
+        if (document.Kind == DocumentKind.Session && documents.CopyNote is { } note) tip += "\n" + note;
         if (document.Dirty) tip += "\nUnsaved changes";
         if (document.Pinned) tip += "\nPinned";
         return tip;
@@ -195,6 +197,7 @@ public sealed partial class DocumentRow : PanelContainer
     private void FilterOverflow()
     {
         foreach (Node child in matches.GetChildren()) { matches.RemoveChild(child); child.QueueFree(); }
+        if (documents.CopyNote is { } note) matches.AddChild(new Label { Name = "CopyNote", Text = note, ThemeTypeVariation = "DimLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart });
         var hidden = buttons.Where(item => !item.Tab.Visible).Select(item => item.Of).ToHashSet();
         foreach (Document document in documents.Search(query.Text).Where(document => every || hidden.Contains(document)))
         {

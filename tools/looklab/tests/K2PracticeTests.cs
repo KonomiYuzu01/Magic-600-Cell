@@ -50,7 +50,7 @@ internal static partial class Program
     private sealed class K2PracticeHost : ICopyHost
     {
         public readonly List<string> Requests = new();
-        public int Busy; public string? Refuses, Breaks, Makes;
+        public int Busy; public string? Refuses, Breaks, Makes, Things; public bool Places;
         public (ulong Job, string? Why) Begin(string request)
         {
             Requests.Add(request); JsonElement args = Last;
@@ -58,13 +58,19 @@ internal static partial class Program
             return Refuses is { } why ? (0, why) : ((ulong)Requests.Count, null);
         }
         public JsonElement Last => JsonDocument.Parse(Requests[^1]).RootElement.GetProperty("args");
-        public (string? Folder, string? Why) Take(ulong job)
+        // Things: what the answer says beside the folder. Places: the copy has its place by the first look, as in the host, and stays there
+        // whatever becomes of the job.
+        public (string? Folder, string? Why, CameAlong? Things) Take(ulong job)
         {
             Equal(job, (ulong)Requests.Count, "another copy is asked for");
-            if (Busy-- > 0) return (null, null);
-            if (Breaks is { } why) return (null, why);
-            string folder = Makes ?? Last.GetProperty("session").GetString()!; Directory.CreateDirectory(folder); File.WriteAllText(Path.Combine(folder, "journal"), "copy");
-            return (folder, null);
+            string folder = Makes ?? Last.GetProperty("session").GetString()!;
+            void Stands() { Directory.CreateDirectory(folder); File.WriteAllText(Path.Combine(folder, "journal"), "copy"); }
+            if (Places) Stands();
+            if (Busy-- > 0) return (null, null, null);
+            if (Breaks is { } why) return (null, why, null);
+            Stands();
+            string answer = $$"""{"made":{"folder":{{JsonSerializer.Serialize(folder)}}}{{(Things == null ? "" : ",\"things\":" + Things)}}}""";
+            return (PracticeWindow.Made(answer), null, PracticeWindow.Things(answer));
         }
     }
 
@@ -168,7 +174,7 @@ internal static partial class Program
             copy.Shows = row != "hangs"; copy.Ended = row == "crashes" ? unchecked((int)0xC0000005) : row == "closed" ? 0 : row == "kept" ? SessionLifecycle.UnsavedExit : null; copy.Refused = row == "refused" ? "the file is not there" : null;
             desk.Steps(); CopyAt at = row switch { "hangs" => CopyAt.Open, "crashes" => CopyAt.Lost, "closed" or "kept" => CopyAt.Closed, _ => CopyAt.Refused };
             Equal((desk.Beside.At, desk.Beside.Stands), (at, row == "hangs"), row);
-            Sequence(desk.Said.Skip(said), row switch { "crashes" => new[] { PracticeWindow.LostWords }, "kept" => new[] { PracticeWindow.UnsavedWords }, "refused" => new[] { "The practice copy did not open: the file is not there" }, _ => Array.Empty<string>() });
+            Sequence(desk.Said.Skip(said), row switch { "crashes" => new[] { PracticeWindow.LostWords }, "kept" => new[] { PracticeWindow.UnsavedWords }, "refused" => new[] { "The practice copy did not open: the file is not there. The practice copy is kept as one-practice-1" }, _ => Array.Empty<string>() });
             // Every row of the solve is as it was.
             Equal((desk.Life.Open.Folder, desk.Life.Question), (desk.Solve, null)); foreach (string other in new[] { SessionLifecycle.New, SessionLifecycle.Reset, SessionLifecycle.Practice, SessionLifecycle.Exit }) Equal(desk.Life.Reason(other, null), null, row + ": " + other);
             Equal(desk.Life.Reason(SessionLifecycle.Resume, @"C:\solves\two"), null);
@@ -324,7 +330,7 @@ internal static partial class Program
         Sequence(arguments, new[] { "--path", @"C:\build\project", "--rendering-driver", "d3d12", "--render-thread", "safe", "--windowed", "--log-file", Path.Combine(@"C:\run\practice-1", "godot.log"), "--resolution", "1000x700", "--position", "1300,40" });
         Check(!PracticeWindow.Arguments(null, null, default).Any(argument => argument is "--path" or "--log-file"), "a program that holds its project gets a folder");
         // A start that cannot be prepared is said, and the solve goes on.
-        using var desk = new K2PracticeDesk(); var full = new PracticeWindow(_ => throw new IOException("the disk is full"), _ => throw new InvalidOperationException()) { Host = desk.Copies, Says = desk.Said.Add }; desk.Life.Beside = full; desk.Press(); for (int i = 0; i < 20; i++) full.Step(); Equal((full.At, desk.Said.Single()), (CopyAt.Refused, "The practice copy did not open: the disk is full"));
+        using var desk = new K2PracticeDesk(); var full = new PracticeWindow(_ => throw new IOException("the disk is full"), _ => throw new InvalidOperationException()) { Host = desk.Copies, Says = desk.Said.Add }; desk.Life.Beside = full; desk.Press(); for (int i = 0; i < 20; i++) full.Step(); Equal((full.At, desk.Said.Single()), (CopyAt.Refused, "The practice copy did not open: the disk is full. The practice copy is kept as one-practice-1"));
         Equal((PracticeWindow.Made("""{"folder":"C:\\solves\\one","made":{"folder":"C:\\solves\\one-practice-1","session":"s","fixture":"f"}}"""), PracticeWindow.Made("""{"folder":"C:\\solves\\one"}""")), (@"C:\solves\one-practice-1", null));
     }
 

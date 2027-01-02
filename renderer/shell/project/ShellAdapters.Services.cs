@@ -159,6 +159,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         services.Macros.Changed += () => ShowMacroSheet(services, seat);
         services.Field.Edited += ShellAdapters.Lifecycle.ScriptEdited;
         services.Exits = ShellAdapters.Lifecycle.Exits;
+        services.Copy = () => ShellAdapters.Lifecycle.Open is { Copy: true } copy ? copy.Folder : null;
         services.Drops = () => AtStake(false);
         Solve = new SolveTexts(services);
         Edits(_code);
