@@ -88,6 +88,7 @@ public partial class Shell : Control
     private Vector2I _size;
     /// <summary>The 3D frame submitted in this process frame, for the next ui_frame row.</summary>
     private ulong? _submittedThisFrame;
+    private readonly Magic600.Chrome.OwnPicture _own = new();
     private long _preDrawQpc;
     private bool _uiFrames;
     // SF6 (27 Nov 2026): the frame thread's marks in one Godot frame, noted only while the event log is on. A frame whose
@@ -665,6 +666,8 @@ public partial class Shell : Control
             D02.ShellGrip.CancelGesture();
             arm = D02.ShellTurn.ArmFor(chord);
         }
+        // A key may open another solve: what was arranged by hand in this one goes before it.
+        ShellAdapters.Overlay.Session.KeepArrangement();
         var code = library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, key.Facts, out var ticket);
         if (code != HostLibrary.Ok)
         {
@@ -1588,16 +1591,22 @@ public partial class Shell : Control
         _submittedThisFrame = null;
         var submitted = EventLog.Now();
         var drawing = Magic600.Chrome.Laps.In("the core");
-        var code = library.Frame(_host, out var frame);
+        // A commit is written within its press, and the core takes 15 ms for the first picture of its state: that is the next picture.
+        var takes = _own.Takes();
+        var frame = default(HostLibrary.Submitted);
+        var code = takes ? library.Frame(_host, out frame) : HostLibrary.Ok;
         drawing.Dispose();
         var returned = EventLog.Now();
-        if (_log is { } tintLog && _tintAdoptedAt is long adoptedAt)
+        if (takes && _log is { } tintLog && _tintAdoptedAt is long adoptedAt)
         {
             D02.ShellTint.Adopted(tintLog, _adoptedRevision, adoptedAt,
                 code == HostLibrary.Ok && frame.EngineRevision == _adoptedRevision);
             _tintAdoptedAt = null;
         }
-        if (code == HostLibrary.Ok)
+        if (!takes)
+        {
+        }
+        else if (code == HostLibrary.Ok)
         {
             _log?.Frame(frame, submitted, returned);
             _submittedThisFrame = frame.Sequence;

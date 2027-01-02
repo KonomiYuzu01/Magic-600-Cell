@@ -145,8 +145,6 @@ public sealed partial class OverlaySession
         else if (!_busy!() && !_dragging!()) Within(FlushLayout);
     }
 
-    /// <summary>The row that keeps an arrangement in the open solve.</summary>
-    internal const string KeepsLayout = "work.layout.set";
     internal const int Rest = 2;
     private int _rests;
 
@@ -169,7 +167,7 @@ public sealed partial class OverlaySession
             string? data = !hand ? Pack(tracker.Current, step) : Pack(step, step) is { } kept ? HandMark + kept : null;
             LayoutParts parts = LayoutTracker.Changed(was, step.State);
             TellsStore?.Invoke(by, parts != 0 && back ? parts | LayoutParts.Back : parts);
-            var sent = data == null ? null : Send(KeepsLayout, JsonSerializer.Serialize(new { layout = new { hand1 = data } }), press);
+            var sent = data == null ? null : Send("work.layout.set", JsonSerializer.Serialize(new { layout = new { hand1 = data } }), press);
             if (sent?.Receipt?.KeptLayout(hand) != true)
             {
                 _pending.Clear();

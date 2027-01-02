@@ -616,7 +616,11 @@ public partial class Shell
         var library = _hostLibrary!;
         _command = _answer = null;
         _runs = _kept = false;
-        if (library.Act(_host, expect, row, args, out var job, out var ticket) != HostLibrary.Ok)
+        var writes = Laps.In("the session's row");
+        var taken = library.Act(_host, expect, row, args, out var job, out var ticket) == HostLibrary.Ok;
+        writes.Dispose();
+        if (_chrome?.Registry.Commands.TryGetValue(row, out var command) == true && command.Kind == "commit") _own.Wrote();
+        if (!taken)
         {
             var why = library.LastError(_host);
             FollowSolve();

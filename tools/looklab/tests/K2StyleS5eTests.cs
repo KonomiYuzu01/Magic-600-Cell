@@ -79,10 +79,13 @@ internal static partial class Program
         window.Overlay.Drawn(); Equal(window.Called(row), 1, "it is not kept"); window.Frame(); Equal(window.Called(row), 1, "it is kept twice");
         window.Arrange(.7); window.Overlay.KeepArrangement(); Equal(window.Called(row), 2, "the end comes before it"); window.Overlay.KeepArrangement(); window.Frame(); Equal(window.Called(row), 2, "it is kept twice");
         busy = true; window.Arrange(.65); window.Overlay.KeepArrangement(); window.Frame(); Equal(window.Called(row), 2, "it is kept in a turn"); busy = false; window.Frame(); Equal((window.Called(row), HandWindow(host.Reopened()).Model.PairRatio), (3, .65), "what waited for the turn");
-        // The window asks for it before any other row of the session, and before its own end, while the solve is still open.
-        string results = Repo("renderer/shell/project/Shell.Results.cs"), shell = Repo("renderer/shell/project/Shell.cs"); const string keeps = "ShellAdapters.Overlay.Session.KeepArrangement();";
-        int asks = results.IndexOf("row != OverlaySession.KeepsLayout) " + keeps, StringComparison.Ordinal), begins = shell.IndexOf("private void BeginClose()", StringComparison.Ordinal), kept = shell.IndexOf(keeps, StringComparison.Ordinal), then = shell.IndexOf("if (ClosesThen()) return;", StringComparison.Ordinal);
-        Check(asks > 0 && results.IndexOf("library.Invoke(_host, row, args", StringComparison.Ordinal) > asks && begins > 0 && kept > begins && then > kept, "a row or the end comes before the arrangement is kept"); Equal(OverlaySession.KeepsLayout, row);
+        // Any other row comes after it, whatever it is for and however it goes to the session, and so does the end of the window.
+        SessionFeed feed = K2P1Feed(); feed.Take(new K2P1Session().Open()); var order = new List<string>(); SessionGate? gate = null;
+        gate = new SessionGate(LabRegistry(), feed, new K2P1Host()) { First = () => { order.Add("kept"); gate!.Send(row, "{}", UserEvent.Click("layout")); } };
+        feed.Jobs.Changed += () => order.Add("job"); gate.Send("session.undo", "{}", UserEvent.Click("undo")); gate.Send("session.undo", "{}", UserEvent.Click("undo"), null); Equal((string.Join(" ", order), gate.Calls), ("kept kept", 4L), "a row comes before the arrangement is kept");
+        string results = Repo("renderer/shell/project/Shell.Results.cs"), shell = Repo("renderer/shell/project/Shell.cs"); const string keeps = "ShellAdapters.Overlay.Session.KeepArrangement";
+        int begins = shell.IndexOf("private void BeginClose()", StringComparison.Ordinal), kept = shell.IndexOf(keeps + "();", begins, StringComparison.Ordinal), then = shell.IndexOf("if (ClosesThen()) return;", StringComparison.Ordinal);
+        Check(results.Contains("this) { First = " + keeps + " };", StringComparison.Ordinal) && begins > 0 && kept > begins && then > kept, "the gate or the end does not ask for it");
     }
 
     // A part that is not seen costs a press nothing, and is never old once it is seen.

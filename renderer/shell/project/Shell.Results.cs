@@ -49,7 +49,7 @@ public partial class Shell : ISessionHost
     /// <summary>The frame stands: the receipts so far are read, and each package's adapter gets its seat.</summary>
     private void AttachResults(ShellChrome chrome)
     {
-        Gate = new SessionGate(chrome.Registry, chrome.Feed, this);
+        Gate = new SessionGate(chrome.Registry, chrome.Feed, this) { First = ShellAdapters.Overlay.Session.KeepArrangement };
         // K2 P3: a text that the session refused is not left behind, and the documents' rows go through this gate.
         ShellAdapters.Services.Follows(Gate, Losses);
         chrome.Feed.Jobs.ViewEnd = ViewEnded;
@@ -181,8 +181,6 @@ public partial class Shell : ISessionHost
         var settles = Magic600.Chrome.Laps.In("the keys before it");
         ((ISessionHost)this).SettleKeys();
         settles.Dispose();
-        // The row may close this solve: what was arranged by hand in it is kept first.
-        if (_openRevision == opened && row != OverlaySession.KeepsLayout) ShellAdapters.Overlay.Session.KeepArrangement();
         if (_openRevision != opened)
         {
             return (false, 0, SessionRows.OtherSession);
@@ -190,6 +188,7 @@ public partial class Shell : ISessionHost
         var writes = Magic600.Chrome.Laps.In("the session's row");
         var taken = library.Invoke(_host, row, args, out var job) == HostLibrary.Ok;
         writes.Dispose();
+        if (_chrome?.Registry.Commands.TryGetValue(row, out var command) == true && command.Kind == "commit") _own.Wrote();
         _command = taken ? CommandReceipt.CommandOf(library.Answer(_host)) : null;
         var why = taken ? null : Told(library.LastError(_host));
         FollowSolve();
