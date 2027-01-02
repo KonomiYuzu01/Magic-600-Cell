@@ -17,125 +17,15 @@ internal static partial class ShellAdapters
     /// <summary>K2 gap 9: which of the four surfaces stands in the second window, and the one way there and back.</summary>
     public static Surfaces Surfaces { get; } = new();
 
-    /// <summary>What a pane or a panel of the frame holds for a surface: its place, with the control in it. <paramref name="tells"/> gives
-    /// the control's text to its document.</summary>
-    public static Control Seat(string surface, Control control, Action? tells = null)
+    /// <summary>What a pane or a panel of the frame holds for a surface that no package has built as a part yet: its place, with the
+    /// control in it. <paramref name="label"/> is how the main window calls it. <paramref name="tells"/> gives the control's text to its
+    /// document.</summary>
+    public static Control Seat(string surface, string label, Control control, Action? tells = null)
     {
         Surfaces.Put(surface, null);
-        var body = new SurfaceBody(surface, control, tells);
-        Surfaces.Put(surface, body);
-        return body.Seat;
-    }
-}
-
-/// <summary>
-/// One of the four surfaces (K2 gap 9): its one control, and its place in the main window. The frame holds the place, which it takes out
-/// and puts back at each rebuild, so that a rebuild leaves a control in the second window alone. While the control is there, its place says
-/// so and has the button that brings it back.
-/// </summary>
-internal sealed class SurfaceBody : ISurfaceBody
-{
-    private readonly Control _control;
-    private readonly Action? _tells;
-    private readonly VBoxContainer _away = new() { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
-
-    public SurfaceBody(string surface, Control control, Action? tells)
-    {
-        (_control, _tells) = (control, tells);
-        _away.AddChild(ChromeBody.PaneState("notdrawn", Surfaces.Label(surface) + " is in the second window"));
-        var back = ChromeWidgets.Tool("Bring it back", "Closes the second window. Its text comes along.");
-        back.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
-        back.Pressed += () => ShellDocuments.Run?.Invoke(Surfaces.CloseRow, surface, UserEvent.Click(surface));
-        _away.AddChild(back);
-        Seat.AddChild(_away);
-        Leave();
-        Home();
-    }
-
-    public VBoxContainer Seat { get; } = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill };
-
-    public void Settle()
-    {
-        switch (Field())
-        {
-            case TextEdit text when text.HasImeText(): text.ApplyIme(); break;
-            case LineEdit line when line.HasImeText(): line.ApplyIme(); break;
-        }
-        _tells?.Invoke();
-    }
-
-    public void Leave()
-    {
-        // A field that loses the focus gives up its selection, and a control that is taken out loses the focus.
-        var field = Field();
-        Deselects(field, false);
-        ChromeWidgets.Detach(_control);
-        Deselects(field, true);
-        _away.Visible = true;
-    }
-
-    private static void Deselects(Control? field, bool alone)
-    {
-        switch (field)
-        {
-            case TextEdit text: text.DeselectOnFocusLossEnabled = alone; break;
-            case LineEdit line: line.DeselectOnFocusLossEnabled = alone; break;
-        }
-    }
-
-    public bool Home()
-    {
-        Seat.AddChild(_control);
-        _away.Visible = _control.GetParent() != Seat;
-        return !_away.Visible;
-    }
-
-    // The control's own field that has the keys of the window where it stands, or null.
-    private Control? Field() =>
-        _control.IsInsideTree() && _control.GetViewport().GuiGetFocusOwner() is { } owner && _control.IsAncestorOf(owner) ? owner : null;
-}
-
-/// <summary>
-/// The keys of the second window, below its surface, so that they come here first. A key belongs to the window in which it went down: what
-/// one of the puzzle's still does here writes nothing. One that the surface's text does not take has its row by the main window's key map,
-/// under the rule of the surface (<see cref="Surfaces.Refuses"/>): nothing here turns, checks, previews, commits, undoes or travels.
-/// </summary>
-internal sealed partial class SurfaceWindowKeys : Node
-{
-    public Func<string, Binding?>? RowOf { get; init; }
-    /// <summary>Says why a key does nothing here.</summary>
-    public Action<string>? Says { get; init; }
-    private readonly HeldInput _keys = new();
-
-    /// <summary>The window lost the focus.</summary>
-    public void LetGo() => _keys.LetGo();
-
-    public override void _Input(InputEvent @event)
-    {
-        if (@event is InputEventKey key && !_keys.Counts((long)key.PhysicalKeycode, key.Pressed, key.Echo))
-        {
-            GetViewport().SetInputAsHandled();
-        }
-    }
-
-    public override void _UnhandledKeyInput(InputEvent @event)
-    {
-        if (@event is not InputEventKey { Pressed: true, Echo: false } key || ShellAdapters.Surfaces.Second is not { } surface)
-        {
-            return;
-        }
-        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
-        if (RowOf?.Invoke(name) is not { } row)
-        {
-            return;
-        }
-        GetViewport().SetInputAsHandled();
-        if (ShellAdapters.Surfaces.Refuses(surface, row.Command, row.Argument) is { } why)
-        {
-            Says?.Invoke(why);
-            return;
-        }
-        ShellDocuments.Run?.Invoke(row.Command, row.Argument, UserEvent.Key(name));
+        var seat = new LeavingSeat(control, () => label, () => ShellDocuments.Run?.Invoke(Surfaces.CloseRow, surface, UserEvent.Click(surface)), tells: tells);
+        Surfaces.Put(surface, seat, label);
+        return seat;
     }
 }
 
@@ -143,7 +33,7 @@ internal sealed partial class SurfaceWindowKeys : Node
 /// The live editor's place in the window (K2 gap package 10). The shell opens the panel with the core, before its frame; the frame
 /// takes the place of the panel's body as the content of its pane <see cref="EditorPlace.Pane"/>. The body is one for as long as the core
 /// is open: the frame takes its place out and puts it back at each rebuild, a closed pane keeps it, and it may stand in the second
-/// window (<see cref="SurfaceBody"/>).
+/// window (<see cref="LeavingSeat"/>).
 /// </summary>
 internal sealed class EditorAdapter
 {
@@ -233,7 +123,7 @@ internal sealed class EditorAdapter
             Take = (key, name, row) => (panel.Context.Root as Shell)?.OwnKey(key, name, row),
             Refused = () => panel.Say(Surfaces.MainOnly),
         });
-        return ShellAdapters.Seat(Surfaces.Editor, panel.Body, ShellAdapters.Services.Typed);
+        return ShellAdapters.Seat(Surfaces.Editor, "Editor", panel.Body, ShellAdapters.Services.Typed);
     }
 }
 

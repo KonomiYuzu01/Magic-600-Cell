@@ -43,8 +43,18 @@ pub fn parse(bytes: &[u8]) -> ParsedFile {
     file.digest = Some(sha256_hex(bytes));
     let (tokens, trivia) = lex_trivia(source);
     file.trivia = trivia;
-    let mut p =
-        Parser { tokens, pos: 0, trail: Vec::new(), scopes: Vec::new(), closures: 0, partial: Partial::default() };
+    let mut p = Parser {
+        tokens,
+        pos: 0,
+        depth: 0,
+        types: 0,
+        height: 0,
+        lets: 0,
+        trail: Vec::new(),
+        scopes: Vec::new(),
+        closures: 0,
+        partial: Partial::default(),
+    };
     if let Err(problem) = p.header(source, &mut file) {
         file.diagnostics.push(problem.into());
         return file;
@@ -99,9 +109,29 @@ fn is(t: &Token, text: &str) -> bool {
     matches!(t.kind, Kind::Id | Kind::Punct) && t.text == text
 }
 
+/// The deepest nesting of expressions that is read: how far the parser calls itself, and how high the tree is that
+/// every later walk goes down. A text that somebody sent could end the program otherwise. The scripts that ship nest 12 deep.
+/// In a release build the lowering and the checker take about 14 KiB of the stack for each level and 1 KiB for each `let`
+/// line, and a program of both measures fits in 1 MiB (1 January 2027).
+const DEPTH: usize = 48;
+/// The same for a type, which takes far less of the stack. An answer of the host may have one of 64 levels
+/// (`TYPE_DEPTH` in `c600-run`), and a text must be able to name it.
+const TYPE_LEVELS: usize = 80;
+/// The most `let` lines that lead up to one place, those of the closures around it included: the program holds each inside
+/// the one before it.
+const LETS: usize = 400;
+
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    /// How many expressions the parser is inside.
+    depth: usize,
+    /// How many types the parser is inside. No type has an expression inside it.
+    types: usize,
+    /// How high the highest tree is that was read at this depth.
+    height: usize,
+    /// How many `let` lines lead up to this place.
+    lets: usize,
     /// The names bound so far in the item being parsed, each visible to `usize::MAX` while its scope is open (EV1.2).
     trail: Vec<RecoveredBinding>,
     /// The open scopes, each the length of `trail` when it opened.
@@ -131,6 +161,7 @@ impl Parser {
         }
         self.scopes.clear();
         self.closures = 0;
+        self.lets = 0;
         RecoveredDecl { hole, stopped, kind: partial.kind, exported: partial.exported, name: partial.name, bindings }
     }
 
@@ -150,6 +181,42 @@ impl Parser {
             for b in &mut self.trail[start..] {
                 b.to = b.to.min(end);
             }
+        }
+    }
+
+    /// Reads an expression, or the value of a `let` line, inside what is being read.
+    fn deeper<T>(&mut self, read: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if self.depth == DEPTH {
+            return Err(self.too_deep("this", DEPTH));
+        }
+        self.depth += 1;
+        let out = self.beside(read);
+        self.depth -= 1;
+        out
+    }
+
+    /// Reads a tree that stands beside those read before it at this depth: the highest of them counts.
+    fn beside<T>(&mut self, read: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let before = std::mem::take(&mut self.height);
+        let out = read(self)?;
+        self.height = self.height.max(before);
+        Ok(out)
+    }
+
+    /// What was read at this depth stands inside one more part of the tree.
+    fn higher(&mut self) -> R<()> {
+        self.height += 1;
+        if self.height > DEPTH {
+            return Err(self.too_deep("this", DEPTH));
+        }
+        Ok(())
+    }
+
+    fn too_deep(&self, what: &str, levels: usize) -> Problem {
+        Problem {
+            code: UNEXPECTED_TOKEN,
+            span: self.tok().span,
+            message: format!("{what} is nested more than {levels} deep"),
         }
     }
 
@@ -336,6 +403,7 @@ impl Parser {
         self.trail.clear();
         self.scopes.clear();
         self.closures = 0;
+        self.lets = 0;
         self.partial = Partial::default();
         let start = self.tok().span;
         if start.column != 1 {
@@ -473,26 +541,48 @@ impl Parser {
     fn block(&mut self) -> R<Block> {
         let start = self.expect("{")?.span;
         self.open();
+        let outside = self.lets;
         let mut lets = Vec::new();
         while self.at("let") {
+            if self.lets == LETS {
+                let message = format!("more than {LETS} `let` lines lead up to this one");
+                return Err(Problem { code: UNEXPECTED_TOKEN, span: self.tok().span, message });
+            }
             let at = self.take().span;
             let name = self.name()?;
             self.expect("=")?;
-            let value = self.expr()?;
+            // The line is a level of the tree too: a closure inside it that binds another one goes two levels down.
+            let value = self.deeper(|p| {
+                let value = p.expr()?;
+                p.higher()?;
+                Ok(value)
+            })?;
             self.expect(";")?;
             let loc = Loc(self.since(at));
             self.bind(&name, BindingKind::Let, None, loc.0.end);
             lets.push(LetStmt { name, value, loc });
+            self.lets += 1;
         }
         self.expect("return")?;
         let result = self.expr()?;
         self.expect(";")?;
         self.expect("}")?;
         self.close();
+        self.lets = outside;
         Ok(Block { lets, result, loc: Loc(self.since(start)) })
     }
 
     fn ty(&mut self) -> R<TypeExpr> {
+        if self.types == TYPE_LEVELS {
+            return Err(self.too_deep("this type", TYPE_LEVELS));
+        }
+        self.types += 1;
+        let ty = self.type_here();
+        self.types -= 1;
+        ty
+    }
+
+    fn type_here(&mut self) -> R<TypeExpr> {
         let start = self.tok().span;
         if self.at("fn") && is(self.peek(1), "(") {
             self.take();
@@ -528,6 +618,10 @@ impl Parser {
     }
 
     fn expr(&mut self) -> R<Expr> {
+        self.deeper(Self::expr_here)
+    }
+
+    fn expr_here(&mut self) -> R<Expr> {
         if !self.at("match") {
             return self.postfix(false);
         }
@@ -540,6 +634,7 @@ impl Parser {
             self.expect(";")?;
         }
         self.expect("}")?;
+        self.higher()?;
         Ok(Expr { kind: ExprKind::Match { scrutinee, arms }, loc: Loc(self.since(start)) })
     }
 
@@ -603,6 +698,10 @@ impl Parser {
 
     /// An atom followed by field accesses and calls. In a match scrutinee, `record {` is not a record literal.
     fn postfix(&mut self, scrutinee: bool) -> R<Expr> {
+        self.beside(|p| p.postfix_here(scrutinee))
+    }
+
+    fn postfix_here(&mut self, scrutinee: bool) -> R<Expr> {
         let start = self.tok().span;
         let mut e = self.atom(scrutinee)?;
         loop {
@@ -615,6 +714,7 @@ impl Parser {
                 return Ok(e);
             };
             e = Expr { kind, loc: Loc(self.since(start)) };
+            self.higher()?;
         }
     }
 
@@ -727,6 +827,7 @@ impl Parser {
             },
             _ => return Err(self.unexpected("expected an expression")),
         };
+        self.higher()?;
         Ok(Expr { kind, loc: Loc(self.since(start)) })
     }
 

@@ -15,7 +15,7 @@ namespace Magic600.Chrome;
 
 // What the frame shows, as far as a layout change goes: the layout in use, its stored arrangement, the pair's
 // arrangement, the cells (the boxes of a layout's schematic), and the frame-wide switches.
-public sealed record LayoutFacts(string Layout, string Name, string Arrangement, string Pair, IReadOnlyList<LayoutBox> Cells, bool Focus, bool Maximised, string Density, bool Labels);
+public sealed record LayoutFacts(string Layout, string Name, string Arrangement, string Pair, IReadOnlyList<LayoutBox> Cells, bool Focus, bool Maximised, string Density, bool Labels, bool Corner = false);
 
 // The line: the kind of change, the last change, how many other changes its burst holds and the key that caused the
 // last one.
@@ -25,7 +25,7 @@ public sealed class LayoutChanges
 {
     public const string Slot = "layout.change";
     public const string LayoutKind = "Layout", FocusKind = "Focus", MaximiseKind = "Maximise", DensityKind = "Density", LabelsKind = "Labels";
-    public const string Rearranged = "panes rearranged", SideBySide = "views side by side", Stacked = "views stacked", Window = "the window";
+    public const string Rearranged = "panes rearranged", SideBySide = "views side by side", Stacked = "views stacked", InCorner = "views in the corner", Large = "views at full size", Window = "the window";
     // Changes that follow one another within BurstSeconds are one burst. A changed cell's mark shows once, for
     // MarkSeconds, and clears with no curve.
     public const double BurstSeconds = 2, MarkSeconds = 3;
@@ -133,6 +133,7 @@ public sealed class LayoutChanges
         string[] opened = shown.Except(was).ToArray(), closed = was.Except(shown).ToArray();
         if (opened.Length > 0) return "opened " + Titles(opened);
         if (closed.Length > 0) return "closed " + Titles(closed);
+        if (now.Corner != before.Corner) return now.Corner ? InCorner : Large;
         if (now.Pair != before.Pair) return now.Pair == "side" ? SideBySide : Stacked;
         return Rearranged;
     }

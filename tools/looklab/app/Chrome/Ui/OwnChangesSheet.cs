@@ -45,7 +45,7 @@ public sealed partial class OwnChangesSheet : ChromeOverlay
         (Changes, state) = (changes, standing);
         TokenSet t = Tokens(); SessionWidgets.Clear(Panel);
         var column = new VBoxContainer();
-        column.AddChild(ChromeWidgets.Text(OwnChanges.Title, "TitleLabel", true));
+        column.AddChild(ChromeWidgets.Text(OwnChanges.Title, "SheetTitle", true));
         if (standing != null) { Label line = ChromeWidgets.Text(standing, "DimLabel", true); line.Name = StateName; column.AddChild(line); }
         var rows = new VBoxContainer { Name = RowsName, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         rows.AddChild(Line("", "", "Now", "Before", null, null, "Row"));

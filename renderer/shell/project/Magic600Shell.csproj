@@ -6,5 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <NuGetAudit>false</NuGetAudit>
+    <!-- S5e: the code that the window runs is compiled as for a release, also in the folder that the engine calls Debug. -->
+    <Optimize>true</Optimize>
   </PropertyGroup>
 </Project>

@@ -76,7 +76,7 @@ internal static partial class Program
         // From everywhere the solver gets out: they leave, and decide where they are asked.
         static string? Leaves(K2P3World world)
         {
-            for (int press = 0; press < 4 && !world.Quit; press++) { world.Do(world.Asked ? K2P3Act.Confirm : K2P3Act.Leave); world.Look(); }
+            for (int press = 0; press < 5 && !world.Quit; press++) { world.Do(world.Asked ? K2P3Act.Confirm : K2P3Act.Leave); world.Look(); }
             return world.Broken ?? (world.Quit ? null : "the solver cannot leave");
         }
         var seen = new HashSet<Guid> { make().State }; var front = new List<K2P3Act[]> { Array.Empty<K2P3Act>() }; long walks = 0;
@@ -183,14 +183,15 @@ internal static partial class Program
         // The refused text, with the document that the field shows with it. Next: what the solver's yes asks the host for, where the
         // exit before was for another state.
         private (string Text, bool Copied, string Of)? refused;
-        private (string Now, string?[] Texts, bool Unread, (int Opening, K2P3Rules.Doc[] Unsaved)? Next)? question;
+        // First: nothing was asked of the host yet, and a yes to what no exit keeps does so.
+        private (string Now, string?[] Texts, bool Unread, (int Opening, K2P3Rules.Doc[] Unsaved)? Next, bool First)? question;
         private (int Opening, K2P3Rules.Doc Of, string File)? file;
         private bool quit;
         public K2P3Model(K2P3Wrong wrong = K2P3Wrong.None) { this.wrong = wrong; host.Foreign = over => Writes("f", over); Read(); }
         public override bool Quit => quit;
         public override bool Asked => question != null;
         protected override string Host => $"{host.Opening}{host.Solve}{host.Numbers}[{string.Join(' ', host.Docs)}]{string.Join(' ', host.Files)}[{string.Join(' ', host.Kept)}]{string.Join(' ', host.Posted)}{host.Crash}{host.Refuse}";
-        protected override string Window => $"{Now}{active}{refused}{question?.Now}{question?.Unread}{question?.Next?.Opening}[{string.Join<K2P3Rules.Doc>(' ', question?.Next?.Unsaved ?? Array.Empty<K2P3Rules.Doc>())}]{file}[{string.Join(' ', question?.Texts ?? Array.Empty<string?>())}]{quit}{string.Join(' ', told.Order(StringComparer.Ordinal))}";
+        protected override string Window => $"{Now}{active}{refused}{question?.Now}{question?.Unread}{question?.First}{question?.Next?.Opening}[{string.Join<K2P3Rules.Doc>(' ', question?.Next?.Unsaved ?? Array.Empty<K2P3Rules.Doc>())}]{file}[{string.Join(' ', question?.Texts ?? Array.Empty<string?>())}]{quit}{string.Join(' ', told.Order(StringComparer.Ordinal))}";
         protected override IEnumerable<string> Documents => host.Docs.Select(doc => doc.Text);
         protected override IEnumerable<string> Files => host.Files.Values;
         protected override IEnumerable<string> Kept => host.Kept;
@@ -253,22 +254,24 @@ internal static partial class Program
         // The one way out. Next and gone: the yes to a question whose exit was for another state, and the refused text that it named.
         private void Leave((int Opening, K2P3Rules.Doc[] Unsaved)? next = null, string? gone = null)
         {
-            (question, file) = (null, null);
-            var (at, unsaved) = next ?? (opening, shown.Where(doc => doc.Dirty).ToArray()); var answer = host.Exit(at, unsaved); bool kept = Ran(answer); string? own = Stopped ? refused!.Value.Text : null;
+            (question, file) = (null, null); string? own = Stopped ? refused!.Value.Text : null;
+            if (own != null && own != gone) { question = (Now, new[] { own }, false, null, true); return; }
+            var (at, unsaved) = next ?? (opening, shown.Where(doc => doc.Dirty).ToArray()); var answer = host.Exit(at, unsaved); bool kept = Ran(answer);
             if (kept && (own == null || own == gone)) { GivesUp(own); quit = true; return; }
             Read();
             if (wrong == K2P3Wrong.WaitsForTheAnswer && answer.Kind == "unread") return;
             // The session is another one than the solver was shown: they see what is unsaved now, and their yes asks for the exit again.
-            question = answer.Now is { } now ? ("", new[] { own }, false, now)
-                : (Now, (kept ? Array.Empty<string?>() : shown.Where(doc => doc.Dirty).Select(doc => (string?)doc.Text)).Append(own).ToArray(), unread, null);
+            question = answer.Now is { } now ? ("", new[] { own }, false, now, false)
+                : (Now, (kept ? Array.Empty<string?>() : shown.Where(doc => doc.Dirty).Select(doc => (string?)doc.Text)).Append(own).ToArray(), unread, null, false);
         }
 
         // The second decision is for exactly this answer. Where the window shows something else by now, they are asked anew.
         private void Confirm()
         {
             if (question is not { } asked) { if (file is { } there) Replace(there); return; }
+            if (asked.First && wrong != K2P3Wrong.ASecondCloseIsConsent) { Leave(null, asked.Texts[0]); return; }
             if (asked.Next is { } next && wrong != K2P3Wrong.AnOldYesIsForTheNextExit) { Leave(next, asked.Texts[0]); return; }
-            if (asked.Next == null && asked.Now != Now && wrong != K2P3Wrong.ASecondCloseIsConsent) { Leave(); return; }
+            if (asked.Next == null && asked.Now != Now && wrong != K2P3Wrong.ASecondCloseIsConsent) { Leave(null, asked.Texts[^1]); return; }
             GivesUp(asked.Texts); if (asked.Unread) GivesUpAll();
             quit = true;
         }
@@ -315,7 +318,7 @@ internal static partial class Program
             box = new K2P3Box(host); this.late = late; Check(box.Text == "s1" && box.Editable, "the field of the walk: " + box.Text);
         }
         public override bool Quit => quit;
-        public override bool Asked => host.Question?.Mark != null;
+        public override bool Asked => host.Question != null;
         protected override string Host => host.Picture;
         // Everything that the window's classes keep, whatever it is for, so that two states are one only where they are alike.
         protected override string Window => $"{Fields(host.Services)}{Fields(host.Services.Field)}{host.Feed.Latest}{host.Feed.Last?.Opening}{box.Text}{box.View}{box.History}{host.Asked}{host.Set.Active.Id}[{Join(host.Set.Documents.Select(doc => doc.Held))}]{host.Question?.Mark}[{Join(named)}]{more}{quit}{Join(Told)}{Join(host.Did)}";
@@ -363,7 +366,7 @@ internal static partial class Program
         // The question's own words say what the solver gives up with it.
         private void Leave(Func<string> closes, ToldUnsaved? next = null)
         {
-            string asked = closes(); quit = host.Question == null; if (next != null && host.Saw != Expect.Unsaved(next.Opening, next.Documents)) Breaks("the yes is not for what the question named");
+            int sent = host.Sent.Count; string asked = closes(); quit = host.Question == null; if (next != null && host.Sent.Count > sent && host.Saw != Expect.Unsaved(next.Opening, next.Documents)) Breaks("the yes is not for what the question named");
             if (quit) { GivesUp(named); if (more) GivesUpAll(); return; }
             // Where the session was another one, their yes asks for the exit again, and the documents go nowhere without its answer.
             named = host.Question!.Losses.Where(loss => !loss.Saved).Select(loss => loss.SaveAs is { } id ? host.Doc(id).Text : host.Services.Field.Kept!.Value.Text).ToArray(); more = asked.Contains("more may be unsaved", StringComparison.Ordinal);

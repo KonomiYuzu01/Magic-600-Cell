@@ -23,6 +23,8 @@
 //! - [`edit_declared_part`] gives the source edits for one field of a part its source declares editable, a
 //!   parameter, layout or default, and the edited draft's check (EV3.5, EV3.7; LP4-7); [`declared_parts`] lists those
 //!   parts. Any other part is `EV3:input.round_trip_undeclared`.
+//! - [`notebook`] is the notebook of ADR-D01.59 as data: its file, read and written byte for byte, and its edits, each with
+//!   the one that takes it back.
 //! - Every diagnostic and refusal is an [`Envelope`]: the code, the service, a typed [`Reason`] and a typed
 //!   [`NextAction`] (EV1.12). Handling never reads its summary.
 //!
@@ -39,10 +41,12 @@ mod document;
 mod envelope;
 mod index;
 mod navigate;
+pub mod notebook;
 mod parse;
 mod rename;
 mod round_trip;
 
+pub use c600_check::StageLimits;
 pub use complete::{complete, Candidate, CandidateKind, Completion, CompletionContext, DeclIdentity, Missing};
 pub use context::{Dependency, IdentityField, ModelIdentity, ModuleContext, Obligation, ObligationRole};
 pub use diagnose::{diagnose, CheckedCandidate, Diagnosis, Stage, Verdict};

@@ -1,6 +1,6 @@
 //! K2's wiring package P8 through the host's C interface, over the bridge's C shim and the fake core:
 //! a separate in-process research session (`Profile::Research`), complete isolation from the solving session,
-//! all eleven built rows live, revision + research-data digest staleness, off-frame-thread execution with
+//! all thirteen rows live, revision + research-data digest staleness, off-frame-thread execution with
 //! cancellation keeping earlier valid results, reopen restoration with reproducible checks, and negative tests
 //! for profile and provenance.
 
@@ -19,6 +19,7 @@ use c600_render::FakeCore;
 use c600_research::panel;
 use c600_session::disk::FsDisk;
 use c600_session::JournalStore;
+use c600_shell_host::lessons::m6h_lesson;
 use c600_shell_host::research::*;
 use c600_shell_host::results::*;
 use c600_shell_host::*;
@@ -379,6 +380,19 @@ impl Run {
         self.answer()
     }
 
+    /// What the check of LJ6 says; `None` without a research session.
+    fn reached(&self) -> Option<bool> {
+        let request = json::object([("check", string("LJ6")), ("answer", json::object([]))]).canonical();
+        // SAFETY: a live handle and readable bytes.
+        match unsafe { m6h_lesson(self.host, request.as_ptr(), request.len()) } {
+            M6H_E_SESSION => None,
+            code => {
+                self.ok(code);
+                Some(field(&self.answer(), "passed") == Value::Bool(true))
+            }
+        }
+    }
+
     fn research_palette(&self) -> Value {
         // SAFETY: live handle.
         self.ok(unsafe { m6h_research_palette(self.host) });
@@ -665,7 +679,8 @@ fn solving_and_research_sessions_are_isolated_and_every_crossing_is_refused() {
     }
 }
 
-/// Item 2: all eleven built rows run through the live C interface; unbuilt rows explain themselves in plain words.
+/// Item 2: the eleven rows of the output panel run through the live C interface; unbuilt rows explain themselves in plain
+/// words. The two rows of a claim run in the next test.
 #[test]
 fn all_eleven_built_rows_run_live_and_unbuilt_rows_say_so_plainly() {
     let mut run = Run::new();
@@ -673,11 +688,11 @@ fn all_eleven_built_rows_run_live_and_unbuilt_rows_say_so_plainly() {
     run.research_open(&folder, false);
     let scratch = run.grant_exported_files("eleven-files");
 
-    // Palette lists all 11 built rows available and session.branch.select as not built.
+    // Palette lists all 13 rows available, and session.branch.select as not built.
     let palette = run.research_palette();
     let entries = array(&palette, "entries");
     for row in &panel::ROWS {
-        let e = entries.iter().find(|e| field(e, "row") == string(row.id)).expect("built row");
+        let e = entries.iter().find(|e| field(e, "row") == string(row.id)).expect("the panel's row");
         assert_eq!(field(e, "available"), Value::Bool(true), "{}", row.id);
     }
     let branch = entries.iter().find(|e| field(e, "row") == string("session.branch.select")).expect("branch");
@@ -687,7 +702,7 @@ fn all_eleven_built_rows_run_live_and_unbuilt_rows_say_so_plainly() {
     );
 
     // Unbuilt rows say so in plain words.
-    for unbuilt in ["session.branch.select", "research.unbuilt.row", "evidence.unbuilt"] {
+    for unbuilt in ["session.branch.select", "research.unbuilt.row", "evidence.unbuilt", "research.claim.delete"] {
         let (code, job) = run.research_invoke_raw(unbuilt, json::object([]));
         assert_eq!((code, job), (M6H_E_HOST, 0));
         assert!(run.error().contains("KN5:input.row_not_built"), "{}", run.error());
@@ -774,6 +789,285 @@ fn all_eleven_built_rows_run_live_and_unbuilt_rows_say_so_plainly() {
     let anchors = array(&obligations, "answer/answer/rows");
     assert!(anchors.iter().any(|r| field(r, "group") == string(GLOBAL_OPEN)));
     assert_eq!(array(&obligations, "answer/answer/exports").len(), 1);
+}
+
+/// A claim of the solver's own through the C interface (ADR-D02.44, package P9-H): made with a picture that the window
+/// grants, edited, listed and read, and all of it again after a reopen. No function and no row of its own reads it, no
+/// path is in an answer, and the solving session beside it knows neither row.
+#[test]
+fn a_claim_with_a_picture_is_made_edited_and_read_through_the_c_interface() {
+    // One grey point; its check bytes are the format's own.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\
+        \x00\x00\x00\x0aIDAT\x78\xda\x63\x68\x00\x00\x00\x82\x00\x81\xda\x45\x08\x3b\x00\x00\x00\x00IEND\xae\x42\x60\x82";
+    let mut run = Run::new();
+    let solving = run.open_solving("claim-solving", M6H_PUZZLE_JUMBLE_OFF);
+    let folder = fresh("claim");
+    run.research_open(&folder, false);
+    let scratch = fresh("claim-files");
+    std::fs::create_dir_all(&scratch).unwrap();
+    run.temp_dirs.push(scratch.clone());
+    let chosen = scratch.join("chosen.png");
+    std::fs::write(&chosen, PNG).unwrap();
+    let digest = c600_digest::sha256_hex(PNG);
+    let picture = json::object([("digest", string(&digest)), ("caption", string("what the window showed"))]);
+    let make = json::object([(
+        "claim",
+        json::object([("sentence", string("N falls by one")), ("pictures", Value::Array(vec![picture]))]),
+    )]);
+    let own = |run: &Run| run.research_run(panel::rows::CLAIMS, json::object([("stage", int(99))]));
+    let page = |run: &Run| run.research_run(panel::rows::CLAIMS, json::object([("group", string("claim/c1"))])).1;
+    let edit = |version: i64, sentence: &str| {
+        let claim = json::object([("record", string("claim/c1")), ("version", int(version))]);
+        json::object([("claim", claim), ("edit", json::object([("sentence", string(sentence))]))])
+    };
+
+    let (listed, read) = own(&run);
+    assert_eq!((field(&read, "state"), array(&read, "answer/answer/own")), (string("empty"), Vec::new()));
+    let (_, refused) = run.research_run(panel::rows::CLAIM_MAKE, make.clone());
+    assert_eq!(
+        (field(&refused, "status"), field(&refused, "code")),
+        (string("failed"), string("LG3:capability.not_granted"))
+    );
+    assert_eq!(field(&run.research_read(&listed), "state"), string("empty"), "a refusal moves nothing");
+
+    assert_eq!(field(&run.research_grant_read(&format!("picture/{digest}"), &chosen), "state"), string("ready"));
+    std::fs::remove_file(&chosen).unwrap();
+    let (_, made) = run.research_run(panel::rows::CLAIM_MAKE, make);
+    assert_eq!(field(&made, "state"), string("current"), "{}", made.canonical());
+    let reference = json::object([("record", string("claim/c1")), ("version", int(1))]);
+    assert_eq!(field(&made, "answer/answer/claim"), reference);
+    assert_eq!(field(&run.research_read(&listed), "state"), string("stale"));
+    assert_eq!(std::fs::read(folder.join(format!("research/pictures/{digest}.png"))).unwrap(), PNG);
+
+    // Nothing in the claim's lists but the picture, and nothing at all in the next one's: both pages say something.
+    let read = page(&run);
+    assert_eq!(
+        (field(&read, "state"), field(&read, "answer/answer/pictures")),
+        (string("current"), Value::Array(vec![string("there")]))
+    );
+    assert_eq!(field(&read, "answer/answer/verdict/kind"), string("not_checked"));
+    let bare = json::object([("claim", json::object([("sentence", string("nothing else"))]))]);
+    run.research_run(panel::rows::CLAIM_MAKE, bare);
+    let (_, read) = run.research_run(panel::rows::CLAIMS, json::object([("group", string("claim/c2"))]));
+    assert_eq!(field(&read, "state"), string("current"));
+
+    let (_, edited) = run.research_run(panel::rows::CLAIM_EDIT, edit(1, "N falls by one at every repair"));
+    assert_eq!(field(&edited, "answer/answer/claim/version"), int(2));
+    let (_, late) = run.research_run(panel::rows::CLAIM_EDIT, edit(1, "the second edit"));
+    assert_eq!(field(&late, "code"), string("KN5:stale.revision_changed"));
+    assert_eq!(field(&late, "detail"), string("c1 is at revision 2; this edit was made at revision 1"));
+
+    // The solving session beside it refuses both as it refuses every research row, and has nothing of the claim.
+    let (_, receipt, _) = run.invoke_solving(panel::rows::RUNS, json::object([]));
+    let refused = field(&receipt, "status/error/code");
+    let bare = json::object([("claim", json::object([("sentence", string("x"))]))]);
+    for (row, args) in [(panel::rows::CLAIM_MAKE, bare), (panel::rows::CLAIM_EDIT, edit(2, "x"))] {
+        let (code, receipt, job) = run.invoke_solving(row, args);
+        assert_eq!((code, job), (M6H_OK, 0), "{row}");
+        assert_eq!(field(&receipt, "status/error/code"), refused, "{row}");
+    }
+    assert!(!solving.join("research").exists());
+
+    let before = page(&run);
+    run.research_close();
+    run.research_open(&folder, true);
+    let after = page(&run);
+    assert_eq!(field(&after, "answer/answer"), field(&before, "answer/answer"));
+    let private = path_str(scratch);
+    assert!(!after.canonical().contains(&private) && !run.research_status().canonical().contains(&private));
+    std::fs::remove_file(folder.join(format!("research/pictures/{digest}.png"))).unwrap();
+    assert_eq!(field(&page(&run), "answer/answer/pictures"), Value::Array(vec![string("missing")]));
+    let (_, read) = own(&run);
+    assert_eq!(field(&read, "state"), string("current"), "an own claim is something to list");
+    assert_eq!(array(&read, "answer/answer/own").len(), 2);
+}
+
+/// `args` for R01's check, started from the solver's own claim `id`.
+fn check_from_claim(id: &str) -> Value {
+    let Value::Object(mut args) = r01_check_args() else { panic!("no object") };
+    args.insert("group".into(), string(&format!("claim/{id}")));
+    Value::Object(args)
+}
+
+fn edit_of(id: &str, version: i64, edit: Value) -> Value {
+    let claim = json::object([("record", string(&format!("claim/{id}"))), ("version", int(version))]);
+    json::object([("claim", claim), ("edit", edit)])
+}
+
+/// The edit that makes the run of a check's answer the check of the text that it was started for.
+fn attach(answer: &Value) -> Value {
+    let check = json::object([
+        ("kind", string("run")),
+        ("run", field(answer, "record")),
+        ("claims", field(answer, "claim/claims")),
+    ]);
+    json::object([("check", check)])
+}
+
+/// A check that is started from a claim says for which text it was started, and is the check of that text alone, also
+/// after a reopen: the window attaches what the check's own answer names.
+#[test]
+fn a_run_that_is_started_from_a_claim_is_the_check_of_that_text_alone() {
+    let mut run = Run::new();
+    let folder = fresh("claim-check");
+    run.research_open(&folder, false);
+    run.grant_exported_files("claim-check-files");
+    let page = |run: &Run| {
+        let read = run.research_run(panel::rows::CLAIMS, json::object([("group", string("claim/c1"))])).1;
+        assert_eq!(field(&read, "state"), string("current"), "{}", read.canonical());
+        field(&read, "answer/answer")
+    };
+    let edit = |run: &Run, version: i64, edit: Value| {
+        run.research_run(panel::rows::CLAIM_EDIT, edit_of("c1", version, edit)).1
+    };
+    let claim = json::object([("claim", json::object([("sentence", string("text A"))]))]);
+    run.research_run(panel::rows::CLAIM_MAKE, claim);
+    let (_, checked) = run.research_run(panel::rows::CHECK, check_from_claim("c1"));
+    let checked = field(&checked, "answer/answer");
+    let text = json::object([
+        ("record", string("claim/c1")),
+        ("claims", field(&page(&run), "claims")),
+        ("started_by", string("solver")),
+    ]);
+    assert_eq!((field(&checked, "claim"), field(&checked, "group")), (text.clone(), Value::Null));
+
+    let sentence = |text: &str| json::object([("sentence", string(text))]);
+    edit(&run, 1, sentence("text B"));
+    let mut of_b = attach(&checked);
+    let Value::Object(members) = &mut of_b else { unreachable!() };
+    let Some(Value::Object(check)) = members.get_mut("check") else { unreachable!() };
+    check.insert("claims".into(), field(&page(&run), "claims"));
+    let refused = edit(&run, 2, of_b.clone());
+    assert_eq!(field(&refused, "code"), string("KN5:input.argument_form"));
+    let detail = "check: this run was started for another text of c1; start it again for the present one";
+    assert_eq!(field(&refused, "detail"), string(detail));
+
+    edit(&run, 2, sentence("text A"));
+    assert_eq!(field(&edit(&run, 3, attach(&checked)), "answer/answer/claim/version"), int(4));
+    assert_eq!(field(&page(&run), "verdict/kind"), string("pass"));
+    assert_eq!(field(&page(&run), "started_by"), string("solver"));
+    run.research_close();
+
+    run.research_open(&folder, true);
+    let (_, runs) = run.research_run(panel::rows::RUNS, json::object([]));
+    assert_eq!(field(&array(&runs, "answer/answer/rows")[0], "claim"), text);
+    run.research_run(panel::rows::REPRODUCE, json::object([("run", field(&checked, "run"))]));
+    assert_eq!(field(&page(&run), "verdict/kind"), string("pass"));
+    assert_eq!(field(&page(&run), "checked/started_by"), string("solver"));
+    edit(&run, 4, sentence("text B"));
+    assert_eq!(field(&edit(&run, 5, of_b), "detail"), string(detail));
+}
+
+/// Release cost measurement (run explicitly with `--release -- --ignored --nocapture`): 200 claims, each with a run of its
+/// own text as its check, and one claim with 17 pictures of 16 MiB. For the list, for that claim's page and for its making
+/// it prints how long the job took on the worker and the longest single call on the frame's thread meanwhile.
+#[test]
+#[ignore]
+fn measure_two_hundred_claims_and_a_page_with_all_its_pictures() {
+    const PICTURE: usize = 16 << 20;
+    let mut run = Run::new();
+    let folder = fresh("claim-cost");
+    run.research_open(&folder, false);
+    let scratch = run.grant_exported_files("claim-cost-files");
+    // A row's job, with the longest call of the frame's thread from the press to the answer.
+    let timed = |run: &Run, row: &str, args: Value| {
+        let (mut longest, begun) = (("", Duration::ZERO), Instant::now());
+        let mut call = |name: &'static str, one: &mut dyn FnMut() -> Value| {
+            let at = Instant::now();
+            let value = one();
+            longest = if at.elapsed() > longest.1 { (name, at.elapsed()) } else { longest };
+            value
+        };
+        let receipt = call("invoke", &mut || run.research_invoke(row, args.clone()).0);
+        loop {
+            call("pump", &mut || {
+                run.ok(run.pump());
+                Value::Null
+            });
+            let read = call("read", &mut || run.research_read(&receipt));
+            if field(&read, "state") != string("loading") {
+                let (took, text) = (begun.elapsed(), read.canonical().len());
+                call("status", &mut || run.research_status());
+                call("palette", &mut || run.research_palette());
+                return (read, took, longest, text);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let print = |what: &str, (_, took, longest, text): &(Value, Duration, (&str, Duration), usize)| {
+        println!(
+            "{what}: job {took:?}; longest call of the frame's thread {} {:?}; {text} bytes read",
+            longest.0, longest.1
+        );
+    };
+    for n in 1..=200 {
+        let id = format!("c{n}");
+        let sentence = format!("{n}: {}", "N falls by one at every repair of this kind. ".repeat(4));
+        let claim = json::object([("claim", json::object([("sentence", string(sentence.trim()))]))]);
+        run.research_run(panel::rows::CLAIM_MAKE, claim);
+        let (_, checked) = run.research_run(panel::rows::CHECK, check_from_claim(&id));
+        let done =
+            run.research_run(panel::rows::CLAIM_EDIT, edit_of(&id, 1, attach(&field(&checked, "answer/answer")))).1;
+        assert_eq!(field(&done, "state"), string("current"), "{}", done.canonical());
+    }
+    for _ in 0..3 {
+        let list = timed(&run, panel::rows::CLAIMS, json::object([("stage", int(99))]));
+        let own = array(&list.0, "answer/answer/own");
+        assert!(own.len() == 200 && own.iter().all(|row| field(row, "verdict/kind") == string("pass")));
+        print("list of 200 claims", &list);
+    }
+
+    let names: Vec<String> = (0..17u8)
+        .map(|n| {
+            // One grey point, and a chunk that holds the rest.
+            let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+            let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+                let mut crc = u32::MAX;
+                for byte in kind.iter().chain(data) {
+                    crc ^= u32::from(*byte);
+                    (0..8).for_each(|_| crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg()));
+                }
+                png.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
+                png.extend(kind);
+                png.extend(data);
+                png.extend((!crc).to_be_bytes());
+            };
+            chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]);
+            chunk(b"ruNd", &vec![n; PICTURE - 82]);
+            chunk(b"IDAT", &[0x78, 0x01, 0x01, 0x02, 0x00, 0xfd, 0xff, 0x00, 0x80, 0x00, 0x82, 0x00, 0x81]);
+            chunk(b"IEND", &[]);
+            assert_eq!(png.len(), PICTURE);
+            let (digest, file) = (c600_digest::sha256_hex(&png), scratch.join("chosen.png"));
+            std::fs::write(&file, png).unwrap();
+            assert_eq!(field(&run.research_grant_read(&format!("picture/{digest}"), &file), "state"), string("ready"));
+            digest
+        })
+        .collect();
+    let shown = |digest: &String| json::object([("digest", string(digest)), ("caption", string("a picture"))]);
+    let origin = json::object([
+        ("from", string("solve")),
+        ("value", string("N = 14")),
+        ("state", string(&"0".repeat(64))),
+        ("turns", int(1)),
+        ("step", int(1)),
+        ("jumble", Value::Bool(true)),
+        ("picture", string(&names[16])),
+        ("taken", int(1)),
+    ]);
+    let pictures = Value::Array(names[..16].iter().map(shown).collect());
+    let claim = |text: &str| json::object([("sentence", string(text)), ("pictures", pictures.clone())]);
+    let make = json::object([("claim", claim("all of them")), ("origin", origin)]);
+    let made = timed(&run, panel::rows::CLAIM_MAKE, make);
+    assert_eq!(field(&made.0, "state"), string("current"), "{}", made.0.canonical());
+    print("a claim made with 17 pictures of 16 MiB", &made);
+    for _ in 0..3 {
+        let page = timed(&run, panel::rows::CLAIMS, json::object([("group", string("claim/c201"))]));
+        assert!(array(&page.0, "answer/answer/pictures").iter().all(|state| *state == string("there")));
+        print("its page", &page);
+    }
+    let again = timed(&run, panel::rows::CLAIM_MAKE, json::object([("claim", claim("the same pictures again"))]));
+    print("another claim with 16 of them", &again);
+    print("list of 202 claims", &timed(&run, panel::rows::CLAIMS, json::object([("stage", int(99))])));
 }
 
 /// Item 3: every answer is bound to both command revision and research-data digest; changed data marks it stale.
@@ -895,15 +1189,20 @@ fn jobs_run_off_frame_thread_with_cancel_and_earlier_result_stays() {
 fn reopen_restores_imports_and_runs_reproduces_equally_and_rejects_bad_evidence_or_provenance() {
     let mut run = Run::new();
     let folder = fresh("reopen-c");
+    // LJ6 is reached by a run that came out the same again, and by nothing before it.
+    assert_eq!(run.reached(), None, "no research is open");
     run.research_open(&folder, false);
+    assert_eq!(run.reached(), Some(false));
     let _scratch = run.grant_exported_files("reopen-files");
 
     run.research_run(panel::rows::IMPORT, four_members_args());
     let (_, check1) = run.research_run(panel::rows::CHECK, r01_check_args());
     let run1 = field(&check1, "answer/answer");
     let sha = field(&run1, "run").as_str().expect("sha").to_owned();
+    assert_eq!(run.reached(), Some(false), "a run alone reaches nothing");
     let (_, repro1) = run.research_run(panel::rows::REPRODUCE, json::object([("run", string(&sha))]));
     assert_eq!(field(&repro1, "answer/answer/answer/kind"), string("same"));
+    assert_eq!(run.reached(), Some(true));
     let payload_sha_1 = field(&repro1, "answer/answer/answer/payload");
     run.research_close();
 
@@ -960,6 +1259,7 @@ fn reopen_restores_imports_and_runs_reproduces_equally_and_rejects_bad_evidence_
     assert_eq!(field(missing_row, "reading/code"), string("LG4:input.repro_input_missing"));
     let (_, repro_missing) = run.research_run(panel::rows::REPRODUCE, json::object([("run", string(&sha))]));
     assert_eq!(field(&repro_missing, "answer/answer/answer/kind"), string("not_run"));
+    assert_eq!(run.reached(), Some(false), "it did not run again");
     run.research_close();
 
     // Negative provenance test: tamper provenance & digest of the stored workspace record in the journal.

@@ -18,7 +18,18 @@ use c600_render_ffi::{CoreFunctions, DllCore};
 #[path = "../../../../rust/c600-render/tests/support/mod.rs"]
 pub mod support;
 
+pub mod stages;
+
 pub use support::Driver;
+
+/// The bytes of a file in the folder of a solve that may be open. Windows lets nobody read a file that the open solve
+/// has locked (its lock, and the index of the store's log). Such a file holds no data of the solve: it counts as empty.
+pub fn bytes_beside_an_open_solve(file: &std::path::Path) -> Vec<u8> {
+    match std::fs::read(file) {
+        Err(why) if cfg!(windows) && why.raw_os_error() == Some(33) => Vec::new(),
+        read => read.unwrap(),
+    }
+}
 
 /// What a context points to.
 pub struct Shim {

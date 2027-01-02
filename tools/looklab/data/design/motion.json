@@ -20,8 +20,8 @@
     },
     {
       "id": "twist.preview",
-      "meaning": "A preview twist goes out and comes back: it is not committed.",
-      "duration": "slow",
+      "meaning": "The shadow of a turn goes to its end and stands there: it is not made yet.",
+      "duration": "twist",
       "curve": "enter",
       "static": "The preview mark on the frame and the pending chip.",
       "cue": null
@@ -148,8 +148,8 @@
     },
     {
       "id": "jumble.half_turn",
-      "meaning": "A half-turn cuts to its end pose and outlines its moving set for one fixed time.",
-      "duration": "flash",
+      "meaning": "A half-turn goes to its end pose, or cuts to it and outlines its moving set, for one fixed time.",
+      "duration": "half",
       "curve": "exit",
       "static": "The pieces at their end poses, the moved set outlined.",
       "cue": "cue.jumble_twist"

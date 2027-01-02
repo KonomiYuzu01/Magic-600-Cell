@@ -52,7 +52,7 @@ internal static partial class Program
         Equal((places.Of(7)!.Revision, places.Of(7)!.Home, places.Of(7)!.SlotOf(7001)), (6UL, false, (int?)7434));
         // The window takes no place but at the revision that it asks for, for each of the things that it shows.
         string pick = Repo(K2P4Shell + "D02/ShellPick.cs"), jumble = Repo(K2P4Shell + "D02/ShellJumble.cs"), cards = Repo(K2P4Shell + "D02/ShellCards.cs"), status = Repo(K2P4Shell + "D02/ShellStatus.cs");
-        K2P4InOrder(pick, "the selection of now", "public static Picked? NowAt(ulong revision) => Selection is not { } picked ? null", ": picked.Revision == revision ? picked", "is { } place && place.Revision == revision", ": null;");
+        K2P4InOrder(pick, "the selection of now", "public static Picked? NowAt(ulong revision) => Selection is not { } picked ? null", ": picked.Revision == revision && !picked.InPreview ? picked", "is { } place && place.Revision == revision", ": null;");
         Equal(jumble.Split("ShellPick.NowAt((ulong)Feed.State.Revision) is not { } picked").Length - 1, 2, "the inspector and the Target take the selection of now");
         Check(cards.Contains("var place = placed(piece) is { } stands && stands.Revision == revision() ? PinnedCards.Followed(stands, (int?)pick?.Sticker)", StringComparison.Ordinal), "the card takes a place of another revision");
         Check(status.Contains("ShellPick.NowAt(lastFrame.EngineRevision) is not { } picked)", StringComparison.Ordinal), "the protection takes a place of another revision");
@@ -166,15 +166,15 @@ internal static partial class Program
         // Meanwhile another piece is selected, a turn came, or the buttons went away and came back.
         foreach ((int, ulong)? other in new (int, ulong)?[] { (8, 4), (7, 5), null })
         {
-            buttons = Shown(); buttons.Down(PieceButton.Protect); buttons.Follow(other, 1, false, true, 11, There); Equal(buttons.Up(PieceButton.Protect), null, "the press took another piece or another picture");
-            buttons = Shown(); buttons.Down(PieceButton.Protect); buttons.Follow(other, 1, false, true, 11, There); buttons.Follow((7, 4), 1, false, true, 12, There); if (other == null) Equal(buttons.Up(PieceButton.Protect), null, "the press outlived its button");
+            buttons = Shown(); buttons.Down(PieceButton.Lock); buttons.Follow(other, 1, false, true, 11, There); Equal(buttons.Up(PieceButton.Lock), null, "the press took another piece or another picture");
+            buttons = Shown(); buttons.Down(PieceButton.Lock); buttons.Follow(other, 1, false, true, 11, There); buttons.Follow((7, 4), 1, false, true, 12, There); if (other == null) Equal(buttons.Up(PieceButton.Lock), null, "the press outlived its button");
         }
-        buttons = Shown(); buttons.Clear(); Equal(buttons.Up(PieceButton.Protect), null);
+        buttons = Shown(); buttons.Clear(); Equal(buttons.Up(PieceButton.Lock), null);
         // Always these five, in this order, each with a row that the table has; the row runs, and asks and refuses, as it does without the button.
-        Sequence(PieceButtons.All.Select(one => one.Id), new[] { PieceButton.Turn, PieceButton.Target, PieceButton.Follow, PieceButton.Pin, PieceButton.Protect });
-        Sequence(PieceButtons.All.Select(one => one.Row + " " + PieceButtons.Argument(one.Id, 7)), new[] { "twist.radial ", "target.current.set ", "card.track 7", "card.pin ", "protection.position.protect " });
+        Sequence(PieceButtons.All.Select(one => one.Id), new[] { PieceButton.Turn, PieceButton.Target, PieceButton.Follow, PieceButton.Pin, PieceButton.Lock });
+        Sequence(PieceButtons.All.Select(one => one.Row + " " + PieceButtons.Argument(one.Id, 7)), new[] { "twist.radial ", "target.current.set ", "card.track 7", "card.pin ", "protection.layer.save " });
         // Protect has no build that carries it out: it stands in its place, off, and the reason is the window's own.
-        Sequence(PieceButtons.All.Where(one => SampleRows.Has(one.Row)).Select(one => one.Id), new[] { PieceButton.Protect }); K2P4InOrder(Repo(K2P4Shell + "ShellChrome.cs"), "a row without a build", "_ when ShellJumble.Solving && SampleRows.Has(command) => NotHere,", "if (gated(command, argument) is { } why)", "frame.Say($\"{registry.Commands[command].Label}: {why}\", true);", "return;");
+        Equal(PieceButtons.All.Count(one => SampleRows.Has(one.Row)), 0); K2P4InOrder(Repo(K2P4Shell + "ShellChrome.cs"), "a row without a build", "_ when ShellJumble.Solving && SampleRows.Has(command) => NotHere,", "if (gated(command, argument) is { } why)", "frame.Say($\"{registry.Commands[command].Label}: {why}\", true);", "return;");
         // Pin takes the cell where the piece is now, never the one where it was picked, and never a cap that was named before it.
         K2P4InOrder(Repo(K2P4Shell + "D02/ShellCards.cs"), "the cap of a card", "private int? Picked => !ShellJumble.Solving ? ShellPick.Selection?.Cell ?? _host.Naming.Named", ": ShellPick.Selection == null ? _host.Naming.Named : ShellPick.NowAt((ulong)ShellJumble.Feed.State.Revision)?.Cell;", "\"card.pin\" => _cards.CapReason(argument, Picked),", "case \"card.pin\": _cards.Pin(PickedCap(argument)); break;");
         string shell = Repo(K2P4Shell + "ShellAdapters.Piece.cs"), strip = Read("app/Chrome/Ui/PieceButtonsUi.cs");
@@ -227,14 +227,14 @@ internal static partial class Program
     private static void K2PieceThePointerStaysThePuzzles()
     {
         string input = Repo(K2P4Shell + "Shell.Input.cs"), strip = Read("app/Chrome/Ui/PieceButtonsUi.cs");
-        K2P4InOrder(input, "a press on a button", "var beside = down.ButtonIndex == MouseButton.Left && Besides(down.Position);", "InputRoutes.On(", "beside || _frame.Keyless(down.Position)", "if (on == PressOn.View) Choose(", "else if (InputRoutes.EndsChoice(on)) Views.End();", "_routes.Press((long)down.ButtonIndex, on, drawn,");
+        K2P4InOrder(Read("app/Chrome/Ui/PointerGate.cs"), "a press on a button", "PointerWord.Away", "private bool Press(", "frame.OwnerAt(down.Position)", "if (owner.On == PressOn.View) frame.Choose(", "else if (InputRoutes.EndsChoice(owner.On)) views.End();", "routes.Press((long)down.ButtonIndex, owner.On, drawn,");
         // Such a press belongs to no view up to its release, whatever the pointer does; the next one is the view's again.
         var routes = new InputRoutes(); Check(!routes.Press(1, PressOn.Keyless, "Global", false) && !routes.Dragging, "the view turns under a button"); Equal(routes.Release(1), null, "the release is a click in the view"); Check(routes.Press(1, PressOn.View, "Global", false) && routes.Dragging, "the view lost its own press"); Equal(routes.Release(1), "Global");
-        // The wheel and the other buttons are not asked about it.
-        K2P4InOrder(input, "the wheel", "MouseButton.WheelUp or MouseButton.WheelDown", "others = routes.Covered(wheel.Position);", "case InputEventMouseMotion move:", "others = routes.Besides(move.Position);", "if (others) D02.ShellPick.Point(null);"); Check(input.Contains("internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at) || OnCheckList(at);", StringComparison.Ordinal), "the buttons cover the view");
-        Check(strip.Contains("(Name, Visible, MouseFilter) = (\"PieceButtons\", false, MouseFilterEnum.Ignore);", StringComparison.Ordinal) && strip.Contains("button.ButtonMask = MouseButtonMask.Left;", StringComparison.Ordinal) && strip.Contains("buttons.Values.Any(button => button.GetGlobalRect().HasPoint(at))", StringComparison.Ordinal), "the strip takes more than a left press on a button");
+        // They stand among what is drawn over the pictures, where the frame finds whatever takes the pointer, for the wheel and every button (k0-over).
+        Check(Repo(K2P4Shell + "ShellAdapters.Piece.cs").Contains("Frame.OnViews.AddChild(strip)", StringComparison.Ordinal), "the buttons stand elsewhere"); Check(input.Contains("ShellPick.Point(null);", StringComparison.Ordinal), "the pointer keeps its piece");
+        Check(strip.Contains("(Name, Visible, MouseFilter) = (\"PieceButtons\", false, MouseFilterEnum.Ignore);", StringComparison.Ordinal) && strip.Contains("button.ButtonMask = MouseButtonMask.Left;", StringComparison.Ordinal), "the strip takes more than a left press on a button");
         Check(!strip.Contains("GrabFocus", StringComparison.Ordinal) && !strip.Contains("OwnedButton", StringComparison.Ordinal), "the strip takes the keyboard");
-        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Piece.cs"), "the strip lies under every overlay", "seat.Frame.Overlays.AddChild(strip);", "seat.Frame.Overlays.MoveChild(strip, 0);");
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Piece.cs"), "the strip lies under every overlay", "seat.Frame.OnViews.AddChild(strip);", "seat.Frame.OnViews.MoveChild(strip, 0);");
     }
 
     private static void K2PieceTheButtonsCanBeSwitchedOff()

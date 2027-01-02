@@ -18,6 +18,7 @@ THEORY_BOOK = "research/theory"
 STAGE_RECORDS = "research/jumbling/restoration"
 
 TOOL_MEMBERS = {
+    "c600-k2-judge": "Judges the solver agent's runs; it is no part of the program.",
     "c600-lx2": "Runs LX-2's runtime measurements and fault-injection trials.",
     "c600-lx4": "Generates LX-4's benchmark modules and edit script.",
 }

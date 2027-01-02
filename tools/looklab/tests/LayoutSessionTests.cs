@@ -33,7 +33,7 @@ internal static partial class Program
 
     private static K2C1Window HandWindow(K2C1Host host, Func<bool>? busy = null, Func<bool>? drag = null, bool solve = true, bool safe = false, Action<Appearance>? now = null, TestFolder? settings = null)
     {
-        var w = new K2C1Window(host, safe);
+        var w = new K2C1Window(host, safe) { Pictures = OverlaySession.Rest + 1 };
         if (settings != null) SettingsWorn(w, settings);
         if (now != null) w.Tune(now);
         JsonElement? Page() => JsonSerializer.SerializeToElement(new
@@ -80,7 +80,7 @@ internal static partial class Program
         var host = new K2C1Host();
         var w = HandWindow(host, () => busy);
         var told = new List<long>();
-        w.Overlay.PressNow = () => now; w.Overlay.TellsPress = told.Add; w.Model.Changed += w.Overlay.LayoutChangesNow;
+        w.Overlay.PressNow = () => now; w.Overlay.TellsStore = (by, _) => told.Add(by); w.Model.Changed += w.Overlay.LayoutChangesNow;
         // The window hears of the change while the input is at work, and records the layout when the frame is laid out again.
         void Change(long press, double ratio, string input)
         {

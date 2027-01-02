@@ -114,6 +114,16 @@ internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, I
     /// <summary>What else a yes gives up, as it was when the question named it (<see cref="SessionLifecycle.Drops"/>).</summary>
     public IReadOnlyList<Loss> Drops { get; init; } = Array.Empty<Loss>();
 
+    /// <summary>Whether a yes loses something and settles nothing else: it is asked in the sheet of a close, with the same ways out.
+    /// The choice of a puzzle names what goes with it in its own lines.</summary>
+    public bool Loses => Puzzle == null && Texts.Count + Drops.Count > 0;
+    /// <summary>The answer that has the keyboard at first: the one that keeps everything, where another loses something.</summary>
+    public string Begins => Texts.Count + Drops.Count > 0 ? Stays : Answers[0];
+
+    /// <summary>Whether the first answer may be the one bright key: a new solve that gives nothing up. An answer that loses or
+    /// replaces something never is.</summary>
+    public bool Leads => Puzzle != null && Texts.Count + Drops.Count == 0;
+
     /// <summary>The answer that leaving the question gives.</summary>
     public string Stays { get => _stays ?? Answers[^1]; init => _stays = value; }
     private readonly string? _stays;
@@ -189,7 +199,7 @@ internal sealed class SessionLifecycle
     public const string ConfirmArgument = "confirm", QuestionInput = "session question";
     public const string ConfirmWord = "Confirm", CancelWord = "Cancel", CloseWord = "Close";
     /// <summary>The words of a mix: its stop, and the one button of a mix that ended before it was whole.</summary>
-    public const string StopWord = "Stop", MixWord = "Mix it", ClearWord = "Clear the draft";
+    public const string StopWord = "Stop", MixWord = "Mix it", ClearWord = "Empty the steps";
     /// <summary>The argument of session.practice that opens the last copy once more. Without one it makes a new copy.</summary>
     public const string AgainArgument = "again";
     /// <summary>The host's names of the two puzzles of a new solve.</summary>
@@ -302,7 +312,7 @@ internal sealed class SessionLifecycle
     public Func<string, string> Label { get; set; } = row => row;
     /// <summary>The window's texts, or null while no part of it holds documents.</summary>
     public Func<ISolveTexts?> Texts { get; set; } = () => null;
-    /// <summary>What else a switch would lose: words that the solver typed and did not enter. A yes is for these very words
+    /// <summary>What else a switch would lose, as a close names it (<see cref="AtStake"/>). A yes is for these very things
     /// (<see cref="Loss.Of"/>).</summary>
     public Func<IReadOnlyList<Loss>> Drops { get; set; } = () => Array.Empty<Loss>();
     /// <summary>The folder of a solve in the list of the user's solves, by its name there, or null where the list has none. Null: the
@@ -527,8 +537,8 @@ internal sealed class SessionLifecycle
     /// Runs a row. session.resume begins to open its solve (<see cref="Step"/>), or shows the list of solves where it names none, and
     /// app.exit asks the window for its close, at the solver's own key or click. A new solve and a reset ask first, and only the press of the question's own button
     /// sends one, with the confirmation the host asks for: no other call can confirm. Where the open solve has unsaved texts, that
-    /// one question names them too, also for session.resume and a practice fixture, which ask nothing else. Only a new solve whose puzzle was not named with the row asks for that
-    /// first (<see cref="Choose"/>), and about the texts after it. A practice copy without a fixture leaves nothing, so nothing is
+    /// one question names them too, also for session.resume and a practice fixture, which ask nothing else; and so it does where something else would be lost (<see cref="Drops"/>). Only a new solve whose puzzle was not named with the row asks for that
+    /// first (<see cref="Choose"/>), and where there are texts about all that is lost after it. A practice copy without a fixture leaves nothing, so nothing is
     /// asked: the copy opens in <see cref="Beside"/>, and while it is there the row brings it forward.
     /// </summary>
     public SolveCall Run(string command, string? argument, UserEvent? asked)
@@ -545,7 +555,8 @@ internal sealed class SessionLifecycle
         SolveCall? leaving = Leaving(command, given, Array.Empty<Loss>());
         if (command == Practice)
             return leaving ?? (asked == null ? new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly) : Send(command, given));
-        return leaving == null || command == New && given == null && leaving.End == SolveEnd.Asked ? Asking(command, given, Array.Empty<HeldDocument>()) : leaving;
+        if (leaving != null && (command != New || given != null || leaving.End != SolveEnd.Asked)) return leaving;
+        return Asking(command, given, Array.Empty<HeldDocument>(), later: leaving != null && Question!.Texts.Count > 0);
     }
 
     // The last copy opens again, or the host makes a new one while the solve goes on.
@@ -558,10 +569,11 @@ internal sealed class SessionLifecycle
         return why == null ? new SolveCall(SolveEnd.Beside) : new SolveCall(SolveEnd.Refused, Plain(why));
     }
 
-    private SolveCall Asking(string command, string? given, IReadOnlyList<HeldDocument> texts)
+    // later: another question follows, which names what would be lost.
+    private SolveCall Asking(string command, string? given, IReadOnlyList<HeldDocument> texts, bool later = false)
     {
         questioned = command == New ? PuzzleOf(given) ?? Standard : given;
-        IReadOnlyList<Loss> drops = command == Reset ? Array.Empty<Loss>() : Drops().ToArray();
+        IReadOnlyList<Loss> drops = later || command == Reset ? Array.Empty<Loss>() : Drops().ToArray();
         Question = new SolveQuestion(SolveAsks.Row, command, Label(command), Tells(command, given, drops), new[] { ConfirmWord, CancelWord }) { Texts = texts, Drops = drops, Puzzle = command == New && texts.Count == 0 ? questioned : null };
         return new SolveCall(SolveEnd.Asked);
     }
@@ -614,7 +626,7 @@ internal sealed class SessionLifecycle
         if (read != null && Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
         if ((read?.Refused ?? Texts()?.Waits) is { } held) return new SolveCall(SolveEnd.Refused, held);
         IReadOnlyList<HeldDocument> unsaved = read?.Unsaved ?? Array.Empty<HeldDocument>();
-        return unsaved.Count > 0 || !Drops().All(agreed.Contains) ? Asking(command, given, unsaved) : null;
+        return unsaved.Count > 0 || !AtStake.Covers(agreed, Drops()) ? Asking(command, given, unsaved) : null;
     }
 
     // The session has other texts than the solver was asked about. They are asked about what it has now, and are told why.
@@ -646,7 +658,7 @@ internal sealed class SessionLifecycle
         get
         {
             if (Mix is not { } mix || mix is { At: MixAt.Mixed, Left: null }) return null;
-            string? why = mix.Why is { } said ? Plain(said) : null, still = mix.UsesDraft ? "The scramble still stands in the draft" : "The staged scramble could not be cleared",
+            string? why = mix.Why is { } said ? Plain(said) : null, still = mix.UsesDraft ? "The scramble still stands in the steps" : "The staged scramble could not be cleared",
                 left = mix.Left is not { } kept ? mix.Staged ? "A scramble is staged." : null : kept.Length == 0 ? still + "." : still + ": " + Plain(kept);
             var (title, lines, answers) = mix.At switch
             {
@@ -673,7 +685,12 @@ internal sealed class SessionLifecycle
         {
             looks = window.Now + SolveMix.Patience;
             // While the host takes no step for now, it is looked at again.
-            if (window.Head() is { } head && !SolveMix.Paused(head)) (looks, Mix) = (null, SolveMix.Found(window, head));
+            if (window.Head() is { } head && !SolveMix.Paused(head))
+            {
+                // A staged scramble stands on the desk; a mixed solve, and what an earlier build staged, with the moves.
+                SolveTold<SolveHistoryPage>? desk = window.Desk();
+                if (desk == null || !SolveMix.Paused(desk)) (looks, Mix) = (null, SolveMix.Found(window, head) ?? (desk == null ? null : SolveMix.Found(window, desk)));
+            }
         }
         Mix?.Step();
     }
@@ -739,7 +756,7 @@ internal sealed class SessionLifecycle
     public string? Passes(Parting parting)
     {
         if (!Measured) return null;
-        if (parting.Losses.Any(loss => loss.Text)) _exitCode = UnsavedExit;
+        if (parting.Losses.Any(loss => loss is { Text: true, Saved: false })) _exitCode = UnsavedExit;
         return string.Join("; ", parting.Words.Concat(parting.Losses.Select(loss => loss.Words)));
     }
 

@@ -1,12 +1,13 @@
 //! The window lends the layer permission for one direct view command. Neither a
 //! runtime command id nor a recorded command can confer that permission.
-use crate::films::{Film, Job};
+use crate::films::{Film, Job, Journal};
 use crate::services::text;
 use crate::turns::Turns;
 use c600_command::{
     code, CommandLayer, Error, MemoryStore, Secret, Shell, Status, ViewSourceRef, Views, VIEW_CLOSE_ROW, VIEW_OPEN_ROW,
 };
 use c600_kernel::json::{self, Value};
+use c600_kernel::ProtectedSet;
 use c600_session::JournalStore;
 use c600_tools::views::SessionViews as Modules;
 use std::sync::{Arc, Mutex};
@@ -46,7 +47,7 @@ impl SessionViews {
     pub fn install(layer: &mut Layer) -> Result<Self, String> {
         // SessionViews installs its handler on a layer. Isolate that dispatch from the live journal.
         let (k, table, key) = (layer.kernel().clone(), layer.table().clone(), Secret::fixed([0; 32]));
-        let (store, start, guard) = (MemoryStore::default(), layer.snapshot().clone(), layer.protected().clone());
+        let (store, start, guard) = (MemoryStore::default(), layer.snapshot().clone(), ProtectedSet::none());
         let mut dispatch = Box::new(CommandLayer::new(k, table, key.clone(), store, "views", start, guard));
         let mut modules = Modules::install(&mut dispatch)?;
         modules.follow(layer)?;
@@ -109,13 +110,13 @@ pub(crate) fn for_hand(turns: &mut Turns, row: &str, args: &Value) -> Option<Han
         Ok(None)
     } else {
         let name = args.get("source").and_then(|v| v.get("built_in")).and_then(Value::as_str);
-        prepare(name.unwrap_or_default(), layer, folder)
+        prepare(name.unwrap_or_default(), layer, &folder)
     });
     drop(open);
     Some(hand)
 }
 
-fn prepare(name: &str, layer: &Layer, folder: std::path::PathBuf) -> Result<Option<Job>, Error> {
+fn prepare(name: &str, layer: &Layer, folder: &std::path::Path) -> Result<Option<Job>, Error> {
     let bad = || Error::new(code::ARGUMENT_FORM, "Choose a solve's record, a range of its steps or its map of orbits.");
     let number =
         |n: &str| n.bytes().all(|b| b.is_ascii_digit()).then(|| n.parse::<u64>().ok()).flatten().ok_or_else(bad);
@@ -137,19 +138,12 @@ fn prepare(name: &str, layer: &Layer, folder: std::path::PathBuf) -> Result<Opti
     if parts[0] == "orbits" {
         return Ok(None);
     }
-    let unread = || Error::new(code::READ_ONLY_RECOVERY, "The solve's record could not be read.");
-    let prefix = c600_command::replay::Prefix::capture(&folder, &mut || false).map_err(|_| unread())?;
-    if prefix.session != layer.revision().session || prefix.actions != layer.position().order {
-        return Err(unread());
-    }
-    let history = layer.store().history_reader().history().map_err(|_| unread())?;
-    if history.damaged.is_some() || history.transactions.len() as u64 != prefix.actions {
-        return Err(unread());
-    }
     let steps = record.get("finished").and_then(Value::as_array).into_iter().flatten();
     let finishes = steps.filter_map(|s| s.get("entry")?.as_i64().map(|n| n as u64)).collect();
-    let inputs = c600_command::view::film_inputs(layer, history);
-    Ok(Some(Job { inputs, finishes, solve, from, to }))
+    let unread = || Error::new(code::READ_ONLY_RECOVERY, "The solve's record could not be read.");
+    // The steps as they stand now. What is as long as the solve, its journal on the disk too, the film's thread reads.
+    let journal = Journal::of(layer, folder).ok_or_else(unread)?;
+    Ok(Some(Job { read: Arc::new(move |stop| journal.read(stop)), finishes, solve, from, to }))
 }
 
 impl Views for SessionViews {

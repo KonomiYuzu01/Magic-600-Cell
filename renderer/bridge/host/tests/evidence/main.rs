@@ -5,6 +5,10 @@
 
 #[path = "../../../tests/common/mod.rs"]
 mod common;
+#[path = "../clock/mod.rs"]
+mod clock;
+#[path = "../../../tests/older/mod.rs"]
+mod older;
 mod scenes;
 
 use std::collections::BTreeMap;
@@ -138,9 +142,12 @@ fn works(told: &Told) -> Vec<Work> {
             "stop" => &["lost"],
             "press" => &["id"],
             "pressed" => &["id", "press"],
-            "dispatch" if row.get("layout_press").is_some() => {
-                assert_eq!(word(row, "row"), sha256_hex(b"work.layout.set"), "only a stored layout names the input that changed it");
-                &["id", "press", "events", "row", "previews", "look", "decision", "layout_press"]
+            "dispatch" if row.get("layout_press").or(row.get("layout_parts")).is_some() => {
+                assert_eq!(word(row, "row"), sha256_hex(b"work.layout.set"), "only a stored layout says what changed, and by which input");
+                match row.get("layout_press") {
+                    Some(_) => &["id", "press", "events", "row", "previews", "look", "decision", "layout_press", "layout_parts"],
+                    None => &["id", "press", "events", "row", "previews", "look", "decision", "layout_parts"],
+                }
             }
             "dispatch" => &["id", "press", "events", "row", "previews", "look", "decision"],
             "refused" => &["id", "work", "command", "press", "actions"],
@@ -261,8 +268,11 @@ fn journal(told: &Told, folder: &Path) {
             found.push(format!("epoch {}", epoch.canonical()));
         } else if let Some(tx) = frame.get("transaction") {
             let command = word(tx, "command");
-            let command =
-                if word(tx, "row") == "session.rollback" { command.rsplit_once('#').unwrap().0 } else { command };
+            let command = match word(tx, "row") {
+                "session.rollback" => command.rsplit_once('#').unwrap().0,
+                "file.box.set" => command.strip_suffix("#box").unwrap_or(command),
+                _ => command,
+            };
             let command = sha256_hex(command.as_bytes());
             found.push(format!("{} {command} {}", number(tx, "order"), word(tx, "post")));
         }
@@ -420,7 +430,7 @@ fn a_solve_that_a_row_makes_has_every_command_of_its_first_epoch() {
     let told = told("made", &place);
     let works = whole(&told);
     receipts(&told, &works);
-    ["a", "b", "c", "fixture/session"].iter().for_each(|solve| journal(&told, &place.0.join(solve)));
+    ["a", "b", "c", "d", "fixture/session"].iter().for_each(|solve| journal(&told, &place.0.join(solve)));
 }
 
 /// Never: a pause that no row tells, or one that is told twice, when a solve that was left with its time running is opened
@@ -677,10 +687,25 @@ fn what_was_found_shown_and_saved_has_a_row() {
     let views: Vec<_> = of("view").iter().map(|row| (word(row, "row").to_owned(), number(row, "look"))).collect();
     assert_eq!(views, [(sha256_hex(b"analyse"), 1), (sha256_hex(b"solve"), 0)]);
     assert_eq!(["press", "was", "now"].map(|name| number(one("density"), name)), [502, 1, 0]);
-    // The first stored layout names the input that changed it, long over by then. Of the second nobody knew one, nor of the third.
-    let layouts: Vec<_> = of("dispatch").into_iter().filter(|row| word(row, "row") == sha256_hex(b"work.layout.set"))
-        .map(|row| (number(row, "press"), row.get("layout_press").and_then(Value::as_i64))).collect();
-    assert_eq!(layouts, [(0, Some(502)), (0, None), (0, None)]);
+
+    // Never: the record is lost because a file came into the box, an action of its own that the receipt does not name.
+    for (row, actions) in [("file.document.save_as", 1), ("file.document.save", 0), ("file.document.open", 1)] {
+        let (work, id) = (word(end(row)[0], "work"), at(end(row)[0], "id"));
+        assert_eq!(of("action").iter().filter(|action| (word(action, "work"), at(action, "id")) == (work, id)).count(), actions, "{row}");
+    }
+    journal(&told, &place.0.join("a"));
+}
+
+/// Never: a stored arrangement without what the window told of it, with what it told of another one, or with a press that is long over as
+/// its own. What the window tells is in no other row, and nobody guesses it where the window told nothing.
+#[test]
+fn a_stored_arrangement_says_what_changed() {
+    let told = told("arranged", &Place::new("arranged"));
+    whole(&told);
+    let stored = sha256_hex(b"work.layout.set");
+    let rows: Vec<_> = told.lines.iter().filter(|row| row.get("row").and_then(Value::as_str) == Some(&stored)).collect();
+    let layouts: Vec<_> = rows.iter().map(|row| (word(row, "kind"), number(row, "press"), ["layout_press", "layout_parts"].map(|name| row.get(name).and_then(Value::as_i64)))).collect();
+    assert_eq!(layouts, [("dispatch", 0, [Some(502), Some(4)]), ("dispatch", 0, [Some(502), Some(36)]), ("dispatch", 0, [None, None]), ("dispatch", 0, [None, Some(0)])]);
 }
 
 #[test]
@@ -763,27 +788,27 @@ fn the_program_says_the_same_with_the_record_on() {
     }
 }
 
-/// Never 5: a reader that never reads delays the end of the program by at most two seconds, and the frame's calls not
-/// at all: the scene sends more rows than the pipe and the queue hold. A busy machine only adds to the time of an end,
-/// so one end of a few within the limit shows that the program waits no longer.
+/// Never 5: a reader that never reads does not hang the end of the program, and the frame's calls do not wait at all:
+/// the scene sends more rows than the pipe and the queue hold. Exact patience bounds are verified with a synthetic
+/// clock in `evidence::tests::a_full_queue_loses_the_record_and_keeps_nobody_waiting`; here we wait for the child's
+/// exit event under the shared hang guard rather than a wall-clock cap.
 #[test]
 fn a_reader_that_never_reads_delays_the_end_by_two_seconds_at_most() {
-    let mut ends = Vec::new();
-    while ends.last().is_none_or(|&milliseconds| milliseconds > 2000) {
-        assert!(ends.len() < 5, "the ends took {ends:?} ms");
-        let place = Place::new(&format!("silent-{}", ends.len()));
-        let (child, reader) = start("silent", &place, true);
-        let begun = Instant::now();
-        let (said, code) = heard(child);
-        assert_eq!(code, Some(0));
-        assert!(begun.elapsed() < Duration::from_secs(120));
-        ends.push(number(&said[0], "destroy"));
-        assert!(ends.iter().all(|&milliseconds| milliseconds >= 1000), "an end did not wait: {ends:?} ms");
-        // What came through before is no record: it has no last row.
-        let mut rest = String::new();
-        reader.expect("a pipe").read_to_string(&mut rest).expect("the rows that fit");
-        assert!(!rest.is_empty() && !rest.contains(r#""kind":"stop""#));
-    }
+    let place = Place::new("silent-0");
+    let (child, reader) = start("silent", &place, true);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = tx.send(heard(child));
+    });
+    let (said, code) = clock::recv_before(&rx, "silent child ends without a reader");
+    waiter.join().expect("waiter thread");
+    assert_eq!(code, Some(0));
+    let waited = number(&said[0], "destroy");
+    assert!(waited >= 1000, "an end did not wait for its patience: {waited} ms");
+    // What came through before is no record: it has no last row.
+    let mut rest = String::new();
+    reader.expect("a pipe").read_to_string(&mut rest).expect("the rows that fit");
+    assert!(!rest.is_empty() && !rest.contains(r#""kind":"stop""#));
 }
 
 /// The judge's own reader over the stream of a scene, if its built program is named.

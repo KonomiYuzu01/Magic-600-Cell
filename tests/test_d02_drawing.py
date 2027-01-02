@@ -113,12 +113,12 @@ class CoreFocus(unittest.TestCase):
 class HostFocus(unittest.TestCase):
     """The host library's version 12: m6h_set_view_focus, the same on the Rust and C# sides."""
 
-    def test_the_host_and_the_shell_speak_version_18(self):
+    def test_the_host_and_the_shell_speak_version_19(self):
         lib = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lib.rs")
         host = text(PROJECT / "HostLibrary.cs")
-        self.assertIn("pub const M6H_ABI_VERSION: u32 = 18;", lib)
-        self.assertIn("public const uint AbiVersion = 18;", host)
-        self.assertIn("assert_eq!(m6h_abi_version(), 18);", text(ROOT / "renderer" / "bridge" / "host" / "tests" / "turns.rs"))
+        self.assertIn("pub const M6H_ABI_VERSION: u32 = 19;", lib)
+        self.assertIn("public const uint AbiVersion = 19;", host)
+        self.assertIn("assert_eq!(m6h_abi_version(), 19);", text(ROOT / "renderer" / "bridge" / "host" / "tests" / "turns.rs"))
         self.assertRegex(lib, r'pub unsafe extern "C" fn m6h_set_view_focus\(\s*handle: \*mut ShellHost,\s*view: u64,\s*'
                               r'projection: u32,\s*focus_cell: u32,\s*focus_cos: f32,\s*spread: f32,\s*\) -> i32')
         self.assertIn("public int SetViewFocus(IntPtr host, ulong view, uint projection, uint focusCell, float focusCos, float spread)",
@@ -315,17 +315,19 @@ class ShellPanes(unittest.TestCase):
         self.assertIn("chrome.Frame.LocalOpeningShown = cell != HostLibrary.FocusNone;", body)
 
     def test_the_panes_are_global_then_local_inside_the_surface(self):
-        self.assertIn("var copies = D02.ShellSlice.Panes(layout.Panes[1]);", self.shell)
-        self.assertIn('new Magic600.Chrome.PaneSpec("Global",', self.shell)
-        self.assertIn('new Magic600.Chrome.PaneSpec("Local",', self.shell)
+        # K0: one table of panes (ViewSeats.cs; its order and its calls are tested in K2ViewSeatsTests.cs).
+        panes = (ROOT / "renderer/shell/project/HostPanes.cs").read_text(encoding="utf-8")
+        self.assertIn("D02.ShellSlice.Panes(opening)", panes)
+        self.assertIn('new ViewSeat("Global", HostLibrary.View, At(global), 1), () => local = LocalPanes(', panes)
         # The panes are set after the surface's move and viewport, and only for the rectangle the surface has.
         process = self.shell[self.shell.index("FollowLocalCap(library);\n"):]
         self.assertLess(process.index('library.SetViewport(_host, (uint)size.X, (uint)size.Y)'),
                         process.index("SetPanes(library, global, layout);"))
         self.assertIn("if (_localOpen && area == _area)\n        {\n            SetPanes(library, global, layout);", self.shell)
         # Local's zoom follows its pane's aspect and keeps the wheel's factor.
+        self.assertIn("SetPanes(HostLibrary library, Rect2I global, PaneLayout? layout)", panes)
         self.assertIn("D02.ShellShape.ApplyZoom(library, _host, HostLibrary.Local, D02.ShellJumble.Zoom.Factor(HostLibrary.Local))",
-                      self.shell)
+                      panes)
 
     def test_a_point_resolves_to_its_pane(self):
         self.assertIn('Magic600.Chrome.ViewPanes.Hit(layout, (int)point.X, (int)point.Y) is { View: "Local" }', self.shell)
@@ -437,7 +439,7 @@ class SweepShell(unittest.TestCase):
         self.assertIn('seconds <= 0 ? "static" : half ? "flash" : "sweep"', self.turn)
         motion = json.loads(text(CHROME.parent.parent / "data" / "design" / "motion.json"))
         rows = {row["id"]: row for row in motion["motions"]}
-        self.assertEqual((rows["jumble.sweep"]["duration"], rows["jumble.half_turn"]["duration"]), ("twist", "flash"))
+        self.assertEqual((rows["jumble.sweep"]["duration"], rows["jumble.half_turn"]["duration"]), ("twist", "half"))
 
     def test_the_flash_draws_on_the_overlay_entry_and_the_sweep_on_the_row(self):
         style = text(PROJECT / "D02" / "ShellStyle.cs")
@@ -454,7 +456,7 @@ class SweepShell(unittest.TestCase):
         motions = []
         for revision, kind in enumerate(kinds, 3):
             motion = {"kind": kind, "revision": revision, "angle": math.pi if kind == "flash" else 1.2566, "moving": 1909,
-                      "duration_ms": {"flash": 320, "sweep": 220}.get(kind, 0), "ended": "static", "popped": False,
+                      "duration_ms": {"flash": 250, "sweep": 200}.get(kind, 0), "ended": "static", "popped": False,
                       "shown_ms": 0, "ms": [], "phases": []}
             if kind == "flash":
                 motion.update(ended="done", shown_ms=336.4)
@@ -609,7 +611,7 @@ class ChromeOpening(unittest.TestCase):
         self.assertIn("foreach (Rect2 open in new[] { last, lastLocal })", frame)
         self.assertIn("foreach (PaneRect piece in ViewPanes.Ground(all, holes))", frame)
         chrome = text(PROJECT / "ShellChrome.cs")
-        self.assertIn("{ OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions }", chrome)
+        self.assertIn("{ OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions, PlansOf = PlanSet.From(folder, Safe.Report) }", chrome)
         # ADR-D03 C23: a drawn Local has its own line; one that is not drawn says so and names no gesture.
         self.assertIn('        if (Frame.LocalDrawn)\n            Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session), ViewLines.Zoom(HostLibrary.Local));\n'
                       '        else\n            Frame.Local.SetStatus("not drawn yet", Array.Empty<ViewGesture>(), null);\n', chrome)
@@ -759,8 +761,9 @@ class Picks(unittest.TestCase):
         self.assertIn("D02.ShellStyle.Apply(library, _host, _adoptedRevision, _boundRevision);", shell)
         # Global's pane draws with style slot 1 and Local's with slot 2 (B20: 3 for the split's inside copy), so both
         # views show the outlines.
-        self.assertIn("g.X, g.Y, (uint)g.Width, (uint)g.Height, 1));", shell)
-        self.assertIn("r.X, r.Y, (uint)r.Width, (uint)r.Height, slot));", shell)
+        panes = text(PROJECT / "HostPanes.cs")
+        self.assertIn('new ViewSeat("Global", HostLibrary.View, At(global), 1)', panes)
+        self.assertIn('new ViewSeat("Local", HostLibrary.Local, half.Pane.Rect, half.Layer == SliceLayer.Inside ? 3u : 2u)', panes)
         pick = text(PROJECT / "D02" / "ShellPick.cs")
         self.assertIn("public static Picked? Selection { get; private set; }", pick)
         self.assertIn("public static Picked? Hover { get; private set; }", pick)

@@ -80,7 +80,7 @@ public sealed partial class LibraryPanel : VBoxContainer
     // The filter takes the keyboard: focused and in edit mode, so typing filters at once.
     public void Focus()
     {
-        if (!Filter.IsInsideTree()) return;
+        if (!Filter.IsVisibleInTree()) return;
         Filter.GrabFocus(); Filter.Edit();
     }
 

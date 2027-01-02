@@ -49,7 +49,8 @@ The checker depends on the IR crate only, and the syntax crate on the IR and dig
 also run the checker. The interpreter depends on the IR and digest crates and the big-integer crates, not on the
 checker; its tests run checked source programs, so the checker and the syntax crate are its dev-dependencies. The
 kernel depends on the digest crate only. The session crate depends on the kernel, the interpreter, the IR, digest and
-evidence crates and on the command layer; its job tests run checked source programs too, and its jumbling tests read
+evidence crates and on the command layer, and for the compile of an open script on the editor, checker and module
+crates; its job tests run checked source programs too, and its jumbling tests read
 the twist menu through the jumbling crate, a dev-dependency. The evidence library depends on the digest crate only.
 The builder depends on the interpreter, the IR and digest crates: it is the host envelope that reads captured inputs
 and writes the build cache and the published files, so the interpreter itself keeps no file-system call (CT-KN4-01).
@@ -3944,18 +3945,28 @@ LG5.6).
     layouts and focus loss suppress dispatch and clear held keys). Not run: CT-EV4-05 itself, a windows test with
     actual Windows IME, text undo and focus loss, on the owner's machine.
 - Not built:
-  - the key-map rows `keymap.edit`, `keymap.save`, `keymap.defaults`, `keymap.name` and `file.keymap.*`, and the
-    persisted binding and key-map forms of chapter 05 (CT-PS1-13's round trip); the shell's map is built in code;
+  - the key-map rows `keymap.edit`, `keymap.save`, `keymap.defaults` and `keymap.name` (the three rows `file.keymap.*` are
+    built since K2, over the bindings of the overlay file: `c600-overlay/src/keys.rs`), and the persisted binding and
+    key-map forms of chapter 05 (CT-PS1-13's round trip); the shell's map is built in code;
   - the other `macro.*` rows (`macro.base.open`, `macro.select`, `macro.add`, `macro.replace`, `macro.compare`,
     `macro.variant.create`, `macro.metadata.set`, `macro.filter`, `macro.library.check`, `macro.compose`,
     `macro.operand.set`, `macro.reference.check`) and `file.macro.*`; a macro's use, where a jumble letter is refused
-    with Jumble off, waits for `macro.add` and `macro.replace`;
+    with Jumble off, waits for `macro.add` and `macro.replace`. `macro.compose`, `macro.variant.create` and the later
+    row `macro.socket.set` are built since 31 December 2026, for 600-cell-Full alone but the last one:
+    `c600-command/src/layer/compose.rs`, `variants.rs` and `sockets.rs` say what each writes, and
+    `c600-command/tests/making.rs` has a test for each case that must never happen. `macro.compare`, `macro.library.check`,
+    `macro.reference.check`, `reference.set` and `file.certificate.export` are built since 2 January 2027, for 600-cell-Full alone: `c600-command/src/layer/compare.rs`, `reference.rs` and `certificate.rs` say what each answers, and
+    `c600-command/tests/compare.rs` and `c600-session/tests/certificate.rs` have the tests;
+  - the window's shelf of the last buffer (P6.27). Its rows `endgame.choices`, `endgame.check` and `endgame.configure` are
+    built since 2 January 2027 for 600-cell-Full alone: `c600-command/src/layer/endgame.rs` says what each answers, and
+    `c600-command/tests/endgame.rs` compares 452 constructions with what 0.4's library answered;
   - named spans with `same_as` and `inverse_of` relations (JI.21), chunked storage and streaming (JI.20, JI.22) and
     DT-J1 X3's expansion bound. `macro.save` of a `{"record": name}` word is built since 24 November 2026: the
     macro keeps the record's block (BND.32), its source pins the record's content digest, and a reopen admits the
     write only against that record as the journal holds it, with the record's letters;
   - the word and trace keys themselves: they are the interpreter's primitives, and `c600-command` keeps no path to it
-    (ONE.48), so the layer records their contracts and `macro.compare`'s job will compute them;
+    (ONE.48), so the layer records their contracts. `macro.compare` compares no keys: the kernel plays both words, and the
+    answer compares where every sticker goes;
   - `grip.select`, `grip.anchor.set` and the transport of frames from an anchor (the map is stored as the rebind gives
     it); `FrameRef` has no settled form, so a frame is kept as given;
   - the renderer bridge's rebind: it keeps its one default slot and sends no `grip.rebind`.
@@ -4728,6 +4739,17 @@ amend them; owner, 23 November 2026), a draft.
   `PS1:input.digest_mismatch` for changed bytes). The checkpoint is the session's log before the import, at
   `<session file>.checkpoint-<n>.c600log`, the first number no file holds. `c600-session` now depends on
   `c600-log` and `c600-editor`; `c600-log` still has no path to `c600-run`, `c600-command` or `c600-session`.
+- The compile of a script (`c600_session::documents::scripts`; K2, P7.12): an open `.6cs` or a cell of a notebook is
+  diagnosed with the modules that its imports name, as the editor does. `DocumentStore::set_modules` gives the solver's
+  copies and the versions of their library as they are at that moment; without it only the shipped modules are there.
+  Each problem is `{"code", "line", "message"}`, in a notebook with its `cell` too. `line` is counted in the script, and
+  is null for a problem in the text of an imported module, which its message names with the line there, and for one that
+  the editor services give no place.
+- The record of a solve (`c600_command::layer::solve_record`, the reading `solve.record`; K2, SM-03 and P3.27): beside
+  `complete`, which is of the line that the record is of, `finished_on` is `{"line", "name", "entry", "utc"}` while that
+  line is not finished and the solve stands finished at the end of another one, neither the line that counts nor the one
+  where the solver is; otherwise it is null. Of several lines it is the one that was finished first, and a hidden one only
+  when all of them are. Tests: `c600-command/tests/solve_record.rs`.
 - Tests: `c600-command/tests/documents.rs` (a fake service: every row `row_not_built` without one; opening, saving,
   compiling, checking and exporting change no live state; the gates come before the token's authentication; one
   undoable entry after the checkpoint that a reopen replays; protection, model, start and state refusals; playback
@@ -4753,9 +4775,11 @@ amend them; owner, 23 November 2026), a draft.
     `.log`); a new log document is an empty log of the model.
   - A partial undo and a rollback step convert as what the journal holds: a commit of the retained word and cursor
     moves, not the log's `partial_undo` form.
-- Not built: a session with Jumble on converts to no log (`KN5:input.row_not_built`); MPUlt check and export without
-  the host's native profile; a range inside the session's journal; the rows' keys, dialogs and tabs; a host that
-  installs the service (the renderer bridge is outside this work).
+- Since W13 a session that had Jumble on converts to a log as any other (the log's extension `solve.jumble`:
+  `docs/progress/1.0/wiring-2/W13.md`). An import and the exports to other programs refuse a way that leads through
+  Jumble.
+- Not built: MPUlt check and export without the host's native profile; a range inside the session's journal; the rows'
+  keys, dialogs and tabs; a host that installs the service (the renderer bridge is outside this work).
 - Evidence kind: source and synthetic. No Windows, input, display or timing claim.
 
 ## Status of LP4, LP4-11: soft disclosure (`c600-command`)

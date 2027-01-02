@@ -10,6 +10,8 @@
 //! 7. What the solver named (the working orbit, the Target with its wanted piece, the buffers) or a phase of the draft is
 //!    missing in the copy or is another one, a Target that the puzzle has turned away from is a fresh one there, or an undo
 //!    in the copy takes one of them. Whose the words of the draft are: the layer's `tests/setups.rs`.
+//! 8. A turn that a closed layer of the solve refuses passes in the copy, a layer holds something else there, or what is
+//!    opened in the copy is open in the solve.
 //!
 //! And practice ends where it began: nothing takes a copy back past the state that it was made with.
 
@@ -17,29 +19,29 @@ use super::*;
 use c600_command::{CommandLayer, HeadlessFrames, Secret, Shell, Status, Table, TransactionKind};
 use c600_session::JournalStore;
 use c600_shell_host::readings::m6h_solve_read;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What an undo at the start of a copy is answered.
 const START: &str = "the practice starts here";
 
-fn number(n: u64) -> Value {
+pub(super) fn number(n: u64) -> Value {
     Value::Int(n as i64)
 }
 
-fn word(moves: &[i64]) -> Value {
+pub(super) fn word(moves: &[i64]) -> Value {
     let moves = Value::Array(moves.iter().copied().map(Value::Int).collect());
     json::object([("kind", text("word")), ("moves", moves)])
 }
 
 /// The request for a copy of the open solve in `folder`; with `beside` nobody goes there.
-fn copy(folder: &Path, beside: bool) -> Value {
+pub(super) fn copy(folder: &Path, beside: bool) -> Value {
     let mut args = vec![("session", path(folder)), ("confirm", Value::Bool(true))];
     args.extend(beside.then_some(("open", Value::Bool(false))));
     request("session.practice", Value::Object(args.into_iter().map(|(name, value)| (name.to_owned(), value)).collect()))
 }
 
 /// The return from the copy whose report is `copied`.
-fn back(copied: &Value) -> Value {
+pub(super) fn back(copied: &Value) -> Value {
     let Value::Object(mut args) = at(copied, "practice").clone() else { panic!("no return in {copied:?}") };
     args.insert("confirm".into(), Value::Bool(true));
     request("session.practice", Value::Object(args))
@@ -125,16 +127,21 @@ fn names_and_drafts(run: &Run, place: &str) {
     edit(run, "Prepare", &[&[9][..], &way].concat());
 }
 
-/// Why the row is refused.
+/// Why the row is refused: the call itself is, or its receipt says so.
 fn refused(run: &Run, row: &str, args: Value) -> String {
     let args = args.canonical();
     let code = unsafe { m6h_invoke(run.0, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut 0) };
+    if code == M6H_OK {
+        let status = at(&run.answer(), "status").clone();
+        assert_eq!(at(&status, "name"), &text("refused"), "{row} {args} is not refused");
+        return at(&status, "error").canonical();
+    }
     assert_eq!(code, M6H_E_SESSION, "{row} {args} is not refused");
     run.error()
 }
 
 /// The rows of the solve in `folder`, and the turns that lead to its head, letter for letter.
-fn written(folder: &Path) -> (Vec<String>, Vec<i64>) {
+pub(super) fn written(folder: &Path) -> (Vec<String>, Vec<i64>) {
     let history = SessionDisk::read_only(folder).unwrap().inspect().unwrap();
     assert!(history.damaged.is_none());
     let mut commits: Vec<Vec<i64>> = Vec::new();
@@ -240,6 +247,112 @@ fn a_copy_has_the_state_the_locks_and_the_policy_of_its_solve_and_leaves_it_alon
     }
 }
 
+/// Every layer of locks with its name, its switch and the slots that it holds, or would hold if it were closed.
+fn layers(run: &Run) -> Vec<(Value, Value, Value)> {
+    let read = |asked: Value| {
+        let asked = asked.canonical();
+        run.ok(unsafe { m6h_solve_read(run.0, asked.as_ptr(), asked.len()) });
+        at(&run.answer(), "value").clone()
+    };
+    let all = read(json::object([("read", text("solve.locks"))]));
+    let held = |layer: &Value| {
+        let asked =
+            [("read", text("solve.locks")), ("layer", at(layer, "layer").clone()), ("slots", Value::Bool(true))];
+        let slots = at(&read(json::object(asked)), "slots").clone();
+        (at(layer, "name").clone(), at(layer, "on").clone(), slots)
+    };
+    let layers = at(&all, "layers").as_array().unwrap().iter();
+    layers.filter(|layer| at(layer, "orbit") == &Value::Null).map(held).collect()
+}
+
+/// Never 8: the copy holds what each layer of the solve holds, closed or open as there, whatever
+/// the layer names, and it opens and closes its own. A layer that holds a set or a block of the solve's holds the same
+/// places and pieces in the copy, also where the block was listed before the last turns.
+#[test]
+fn a_copy_has_the_layers_of_its_solve_and_opens_and_closes_its_own() {
+    let tmp = Temp::new("layers");
+    let run = Run::new();
+    let solve = tmp.0.join("solve");
+    run.create(&solve);
+    let list = |members: &[u64]| Value::Array(members.iter().map(|&n| number(n)).collect());
+    let save = |name: &str, [places, pieces, orbits]: [&[u64]; 3], groups: &[&str], on: bool| {
+        let groups = Value::Array(groups.iter().map(|group| text(group)).collect());
+        let holds = [("places", list(places)), ("pieces", list(pieces)), ("groups", groups), ("orbits", list(orbits))];
+        let args = [("name", text(name)), ("holds", json::object(holds)), ("on", Value::Bool(on))];
+        run.invoke("protection.layer.save", json::object(args));
+    };
+    // Two places that the key's turn takes pieces through: listed before it, their pieces stand elsewhere afterwards.
+    let exact = c600_kernel::Kernel::load(&repo().join("assets")).unwrap();
+    presses(&run, 1);
+    let moved: Vec<u64> = {
+        let way: Vec<i64> = written(&solve).1;
+        let effect = exact.effect(&exact.word(&way).unwrap()).unwrap();
+        let slots = effect.source().iter().zip(effect.destination()).filter(|(from, to)| from != to);
+        let places: std::collections::BTreeSet<u64> =
+            slots.map(|(from, _)| exact.slot_positions()[*from as usize] as u64).collect();
+        places.into_iter().take(40).collect()
+    };
+    run.invoke("session.undo", step(&run.status(), "undo"));
+    let block = |row: &str, places: &[u64], mode: &str| {
+        let mut args = vec![("positions", list(places)), ("mode", text(mode))];
+        if row == "block.add_current" {
+            args.push(("revision", at(&run.status(), "revision").clone()));
+        }
+        run.invoke(row, Value::Object(args.into_iter().map(|(name, value)| (name.to_owned(), value)).collect()));
+    };
+    block("block.add_current", &moved[..3], "exact");
+    block("block.add_home", &moved[3..5], "position");
+    for (name, kind, members) in [("Cross", "position", &moved[5..9]), ("Mine", "identity", &moved[9..12])] {
+        let set = [("name", text(name)), ("kind", text(kind)), ("members", list(members))];
+        run.invoke("set.save", json::object(set));
+    }
+    presses(&run, 1);
+    save("Gone", [&[7], &[], &[]], &[], false);
+    save("Ring", [&moved[12..14], &moved[14..15], &[7]], &["set/Cross", "block/current"], true);
+    save("Ring", [&[], &moved[15..16], &[]], &["set/Mine", "set/Cross", "block/home"], false);
+    save("Orbits", [&[], &[], &[3, 30]], &[], true);
+    save("Empty", [&[], &[], &[]], &[], true);
+    let gone = at(&reading(&run, "solve.locks"), "layers").as_array().unwrap()[0].get("layer").unwrap().clone();
+    run.invoke("protection.layer.remove", json::object([("layer", gone)]));
+    let (kept, before) = (layers(&run), contents(&solve));
+    assert_eq!(kept.len(), 4);
+    let turn = json::object([("cap", number(58)), ("rotation", number(2))]);
+    let refused = |what: &str| {
+        let (args, mut job) = (turn.canonical(), 0);
+        let row = "twist.apply";
+        run.ok(unsafe { m6h_invoke(run.0, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        let (answer, before) = (run.answer(), run.status());
+        assert_eq!(at(&answer, "status/name"), &text("refused"), "{what}: {}", answer.canonical());
+        let code = at(&answer, "status/error/code");
+        assert_eq!(code, &text("KN2:protection.piece_would_move"), "{what}");
+        same_state(&before, &run.status());
+    };
+    refused("the solve");
+
+    for beside in [true, false] {
+        let practice = tmp.0.join(if beside { "beside" } else { "practice" });
+        run.request(copy(&practice, beside));
+        assert_eq!(layers(&run), kept, "beside {beside}");
+        refused(if beside { "the solve beside its copy" } else { "the copy" });
+    }
+    assert!(contents(&solve) == before, "the solve's folder changed");
+    // What is opened in the copy stays closed in the solve.
+    let all = reading(&run, "solve.locks");
+    for layer in at(&all, "layers").as_array().unwrap().iter().filter(|layer| at(layer, "on") == &Value::Bool(true)) {
+        let args = [("layer", at(layer, "layer").clone()), ("on", Value::Bool(false)), ("confirm", Value::Bool(true))];
+        run.invoke("protection.layer.switch", json::object(args));
+    }
+    run.invoke("twist.apply", turn.clone());
+    run.request(back(&run.status()));
+    assert_eq!(layers(&run), kept);
+    refused("the solve after its copy");
+    run.close();
+    let alone = run.resume(&tmp.0.join("beside"));
+    assert_eq!(at(&alone, "copy"), &Value::Bool(true));
+    assert_eq!(layers(&run), kept, "the copy opens by itself with its layers");
+    run.close();
+}
+
 /// Makes both copies of the open solve in `solve`, one beside it and one that practice goes on in, checks that they have
 /// what the solver named and the draft of it, that the solve keeps its own, and that nothing in the copy takes them away.
 fn copies_have_what_was_named(run: &Run, tmp: &Temp, solve: &Path, name: &str) {
@@ -253,16 +366,21 @@ fn copies_have_what_was_named(run: &Run, tmp: &Temp, solve: &Path, name: &str) {
         assert_eq!(named(run), kept, "{what}");
         if !beside {
             assert_eq!(at(&answer, "revision/digest"), at(&before, "revision/digest"), "{what}");
-            assert_eq!((at(&answer, "mechanical/cursor"), at(&answer, "mechanical/undo")), (&number(0), &Value::Null));
+            for side in ["mechanical", "desk"] {
+                let stands = ["cursor", "undo"].map(|what| at(&answer, &format!("{side}/{what}")).clone());
+                assert_eq!(stands, [number(0), Value::Null], "{what}");
+            }
             assert_eq!(notes(&practice), [""; 0], "{what}: what made the copy is no action of the solver's");
             // Practice changes the copy, and an undo gives back what it began with and no more.
             edit(run, "Cleanup", &[]);
             run.invoke("orbit.switch", json::object([("orbit", number(6))]));
             assert_ne!(named(run), kept, "{what}");
-            run.invoke("session.undo", step(&run.status(), "undo"));
-            run.invoke("session.undo", step(&run.status(), "undo"));
+            run.invoke("desk.undo", desk(&run.status(), "undo"));
+            run.invoke("desk.undo", desk(&run.status(), "undo"));
             assert_eq!(named(run), kept, "{what}: after two undos");
-            assert_eq!(at(&run.status(), "mechanical/undo"), &Value::Null, "{what}");
+            for side in ["mechanical", "desk"] {
+                assert_eq!(at(&run.status(), &format!("{side}/undo")), &Value::Null, "{what}");
+            }
             same(&before, &run.request(back(&answer)));
             assert_eq!(named(run), kept, "{what}: back in the solve");
             bytes = contents(solve);
@@ -454,7 +572,7 @@ fn a_copy_beside_the_solve_waits_for_no_unsaved_text() {
 }
 
 /// Practice ends where it began, for a copy of the present state and for one of a fixture, also when it is opened again
-/// by itself: an undo, a part of an undo, a rollback and a jump stop there and say so.
+/// by itself: an undo, a part of an undo, a rollback, a jump and a way to another step stop there and say so.
 #[test]
 fn nothing_goes_back_past_the_start_of_a_copy() {
     let tmp = Temp::new("floor");
@@ -489,9 +607,15 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
         let the_start = |run: &Run, what: &str| {
             let now = run.status();
             assert_eq!(at(&now, "revision/digest"), at(&start, "revision/digest"), "{name}: {what}");
-            assert_eq!(at(&now, "mechanical/undo"), &Value::Null, "{name}: {what}");
-            assert_eq!(at(&now, "mechanical/cursor"), &Value::Int(0), "{name}: {what}");
+            for side in ["mechanical", "desk"] {
+                assert_eq!(at(&now, &format!("{side}/undo")), &Value::Null, "{name}: {what}");
+                assert_eq!(at(&now, &format!("{side}/cursor")), &Value::Int(0), "{name}: {what}");
+            }
             now
+        };
+        let ways = |step: u64| {
+            let to = json::object([("head", number(step)), ("confirm", Value::Bool(true))]);
+            [("session.branch.select", to), ("session.branch.open", json::object([("at", number(step))]))]
         };
         let ends = |run: &Run, what: &str| {
             let now = the_start(run, what);
@@ -500,7 +624,7 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
             for target in 0..=made {
                 // The host's reading names no target here: a caller that names one made it up.
                 let hint = json::object([("order", number(made)), ("target", number(target))]);
-                for row in ["session.undo", "session.rollback"] {
+                for row in ["session.undo", "session.rollback", "desk.undo"] {
                     let why = refused(run, row, json::object([("hint", hint.clone()), ("confirm", Value::Bool(true))]));
                     assert!(why.contains(START), "{name}: {what}: {row} to {target}: {why}");
                 }
@@ -508,6 +632,14 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
                     let part = json::object([("entry", number(target)), ("move", number(0))]);
                     let why = refused(run, "session.undo.partial", part);
                     assert!(why.contains(START), "{name}: {what}: a part of {target}: {why}");
+                }
+                for (row, args) in ways(target) {
+                    // What the copy was made with ends at the start itself, where the solver is.
+                    if target == 0 || row == "session.branch.select" {
+                        let why = refused(run, row, args);
+                        let there = target > 0 && why.contains("You are there already.");
+                        assert!(there || why.contains(START), "{name}: {what}: {row} to {target}: {why}");
+                    }
                 }
             }
             let (undo, mut key) = ("Ctrl+KeyZ", M6hKey::default());
@@ -543,8 +675,9 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
         // A change that turns nothing leaves the head inside what the copy was made with.
         protect(&run, "strict", &[]);
         assert!(refused(&run, "session.undo.partial", inside).contains(START), "{name}");
-        run.invoke("session.undo", step(&run.status(), "undo"));
-        ends(&run, "after the undo of a change of the policy");
+        // The policy stands in no history, so there is still nothing to take back.
+        ends(&run, "after a change of the policy");
+        run.invoke("protection.policy.set", json::object([("confirm", Value::Bool(true)), ("policy", text("net"))]));
         run.key();
         let left = run.status();
         run.request(back(&start));
@@ -555,13 +688,26 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
         same_state(&left, &alone);
         other.invoke("session.undo", step(&alone, "undo"));
         ends(&other, "opened again by itself");
+        // The solver's own two turns are still there. A way leads to them and back to the start, and no further.
+        for (step, state) in [(made + 2, &ahead), (made, &start)] {
+            let [(row, args), _] = ways(step);
+            other.invoke(row, args);
+            assert_eq!(at(&other.status(), "revision/digest"), at(state, "revision/digest"), "{name}: to {step}");
+            assert!(ways(0).into_iter().all(|(row, args)| refused(&other, row, args).contains(START)), "{name}: {step}");
+        }
+        let [_, (row, args)] = ways(made);
+        other.invoke(row, args);
+        (0..3).for_each(|_| {
+            other.invoke("session.undo", step(&other.status(), "undo"));
+        });
+        ends(&other, "after ways to other steps");
         other.close();
     }
     run.close();
 }
 
 /// Never 1 and 4: whatever happens at a step of the making, the program's end included, the solve's folder stays as it
-/// was, and what stands is a whole copy or a folder that is named and that nobody opens.
+/// was, and what stands is a whole copy, with the solver's things, or a folder that is named and that nobody opens.
 fn walk_a_copy(beside: bool, steps: &str, part: (usize, usize)) {
     let tmp = Temp::new(&format!("copy-walk-{beside}-{}", part.0));
     let (solve, above) = (tmp.0.join("solve"), tmp.0.join("above"));
@@ -570,7 +716,8 @@ fn walk_a_copy(beside: bool, steps: &str, part: (usize, usize)) {
     run.create(&solve);
     presses(&run, 2);
     protect(&run, "strict", &[3]);
-    let before = run.status();
+    run.save_macro("m", &[3, 4]);
+    let (before, library) = (run.status(), run.library());
     let bytes = std::cell::RefCell::new(contents(&solve));
     let other = std::rc::Rc::new(Run::new());
     let rival = other.clone();
@@ -595,8 +742,16 @@ fn walk_a_copy(beside: bool, steps: &str, part: (usize, usize)) {
         },
         rival: std::rc::Rc::new(move |place| rival.shortly("session.new", new_args(place))),
         opens: &|place| {
-            let menu = json::object([("session", path(place)), ("menu", menu())]);
-            other.shortly("session.resume", menu)
+            let asked = json::object([("session", path(place)), ("menu", menu())]);
+            if other.send(request("session.resume", asked)) != M6H_OK {
+                return Err(other.error());
+            }
+            // The rival's are solves of their own.
+            if at(&other.answer(), "copy") == &Value::Bool(true) {
+                assert_eq!(other.library(), library, "a copy without the solver's things opened");
+            }
+            other.close();
+            Ok(())
         },
         still: &|what| {
             same(&before, &run.status());
@@ -620,12 +775,12 @@ fn walk_in_threads(beside: bool, steps: &'static str) {
 
 #[test]
 fn every_step_of_a_copy_of_the_present_state() {
-    walk_in_threads(false, "Barrier 3, Check 4, File 5, Folder 3, Open 1, Publish 1, Sync 10, Write 9");
+    walk_in_threads(false, "Barrier 3, Check 4, File 7, Folder 3, Open 1, Publish 1, Sync 13, Write 12");
 }
 
 #[test]
 fn every_step_of_a_copy_beside_the_solve() {
-    walk_in_threads(true, "Barrier 3, Check 4, File 5, Folder 3, Publish 1, Sync 10, Write 9");
+    walk_in_threads(true, "Barrier 3, Check 4, File 7, Folder 3, Publish 1, Sync 13, Write 12");
 }
 
 /// Never 1 and 4, for a stop by the solver at each step of the worker, and at the end before anybody took the copy.
@@ -663,10 +818,164 @@ fn a_stopped_copy_leaves_nothing() {
         }
         let job = run.opens(&asked);
         run.stands();
-        run.ok(run.take(job));
+        run.ok(run.enters(job));
         assert!(tmp.0.join("copy").exists());
         assert_eq!(run.receipts(job).len(), 1);
         run.close();
+    }
+}
+
+/// What the window is told while the worker gives the solve of its opening `job` its place.
+fn is_placed(run: &Run, job: u64) {
+    assert_eq!(run.take(job), M6H_E_SESSION);
+    assert!(run.error().starts_with(LANE_FULL), "{}", run.error());
+}
+
+/// Never 5, at the end too: the window's thread gives a copy its place, where each of its files is read again, or waits for
+/// that.
+#[test]
+fn a_copy_gets_its_place_beside_the_frame() {
+    for beside in [false, true] {
+        let tmp = Temp::new("copy-place");
+        let (run, folder) = (Run::new(), tmp.0.join("copy"));
+        run.create(&tmp.0.join("solve"));
+        presses(&run, 2);
+        let (before, hand) = (run.status(), Hand::on(&run));
+        let job = run.opens(&copy(&folder, beside));
+        run.stands();
+        hand.holds(OpeningStep::Standing);
+        is_placed(&run, job);
+        hand.stands();
+        // The solve was asked first, and its answer is told at the end.
+        run.ok(unsafe { m6h_receipts(run.0, 0, ptr::null_mut()) });
+        let word = at(&run.answer(), "receipts").as_array().unwrap().last().unwrap().clone();
+        assert_eq!((at(&word, "row"), at(&word, "job")), (&text("session.practice"), &Value::Null));
+        // The solve goes on while the worker stands still, and nobody asks twice.
+        presses(&run, 1);
+        let turned = run.status();
+        is_placed(&run, job);
+        assert!(!folder.exists());
+        hand.go();
+        run.stands();
+        let here = std::thread::current().id();
+        let steps: Vec<_> =
+            hand.seen().into_iter().filter(|(_, thread)| *thread != here).map(|(step, _)| step).collect();
+        assert_eq!(steps, [OpeningStep::Standing, OpeningStep::Done]);
+        // It stands, the solve is still the open one, and only a copy that the window goes to is held.
+        assert!(folder.join("journal").exists());
+        same(&turned, &run.status());
+        assert_eq!(SessionDisk::existing(&folder).is_ok(), beside);
+        run.ok(run.take(job));
+        let answer = run.answer();
+        assert_eq!(at(&answer, "receipt/command") == at(&word, "command"), beside);
+        let digest = if beside { at(&answer, "made/fixture") } else { at(&answer, "revision/digest") };
+        assert_eq!(digest, at(&before, "revision/digest"));
+        assert_eq!(run.receipts(job).len(), 1);
+        if !beside {
+            run.request(back(&answer));
+        }
+        same(&turned, &run.status());
+        run.close();
+    }
+}
+
+/// Never 4, at the end too: after a stop a copy that has no place yet is left, or the window goes to one that got its
+/// place meanwhile. That one stays there, whole and free, and its opening says so.
+#[test]
+fn a_stop_while_a_copy_gets_its_place() {
+    let tmp = Temp::new("copy-place-stop");
+    let (run, solve) = (Run::new(), tmp.0.join("solve"));
+    run.create(&solve);
+    presses(&run, 2);
+    let (open, hand, all) = (run.status(), Hand::on(&run), contents(&tmp.0));
+    for beside in [false, true] {
+        let job = run.opens(&copy(&tmp.0.join("copy"), beside));
+        run.stands();
+        hand.holds(OpeningStep::Standing);
+        is_placed(&run, job);
+        hand.stands();
+        assert!(run.stop(job));
+        assert_eq!((at(&run.ends(job), "outcome"), run.take(job)), (&text("cancelled"), M6H_E_SESSION), "{beside}");
+        assert!(run.error().contains(BY_USER), "{}", run.error());
+        assert!(contents(&tmp.0) == all, "beside {beside}: something is left");
+        same(&open, &run.status());
+    }
+    // It has its place: once while the worker is not back yet, and once while it waits for the window.
+    for waits in [false, true] {
+        let folder = tmp.0.join(format!("stands {waits}"));
+        let job = run.opens(&copy(&folder, false));
+        run.stands();
+        hand.holds(if waits { OpeningStep::Reading } else { OpeningStep::Done });
+        is_placed(&run, job);
+        if waits {
+            run.stands();
+        } else {
+            hand.stands();
+        }
+        assert!(folder.join("journal").exists());
+        run.stop(job);
+        let receipt = run.ends(job);
+        assert_eq!((at(&receipt, "outcome"), run.take(job)), (&text("cancelled"), M6H_E_SESSION), "{waits}");
+        assert!(run.error().contains("was made, but it is not open"), "{}", run.error());
+        same(&open, &run.status());
+        let other = Run::new();
+        assert_eq!(at(&other.resume(&folder), "revision/digest"), at(&open, "revision/digest"));
+        other.close();
+    }
+    run.close();
+}
+
+/// The handle of `run` ends, as when its window closes. Another thread does that, so that an end which never comes fails.
+fn window_closes(run: Run, when: &str) {
+    struct Sent(Run);
+    // SAFETY: nothing else has the handle, and no thread of its own uses it.
+    unsafe impl Send for Sent {}
+    let (sent, (told, ended)) = (Sent(run), std::sync::mpsc::channel());
+    std::thread::spawn(move || {
+        let sent = sent;
+        drop(sent);
+        let _ = told.send(());
+    });
+    assert!(ended.recv_timeout(Duration::from_secs(60)).is_ok(), "{when}: the window does not close");
+}
+
+/// Never 4 and 5, when the window closes before it went to the copy: its end waits for a worker that has nothing to do, a
+/// copy that has no place yet stays, or one that has its place is not whole and free.
+#[test]
+fn the_window_closes_before_it_goes_to_the_copy() {
+    for when in ["no place yet", "the worker is not back", "it waits in its place", "an unsaved text is in the way"] {
+        let tmp = Temp::new("copy-window-closes");
+        let (run, solve, folder) = (Run::new(), tmp.0.join("solve"), tmp.0.join("copy"));
+        run.create(&solve);
+        presses(&run, 2);
+        let (open, hand) = (run.status(), Hand::on(&run));
+        let job = run.opens(&copy(&folder, false));
+        run.stands();
+        if when != "no place yet" {
+            hand.holds(OpeningStep::Done);
+            is_placed(&run, job);
+            hand.stands();
+        }
+        if when.starts_with("it waits") || when.starts_with("an unsaved") {
+            hand.go();
+            run.stands();
+            assert_eq!(at(&run.opening().unwrap(), "state"), &text("waiting"), "{when}");
+        }
+        if when.starts_with("an unsaved") {
+            run.draft();
+            assert_eq!(run.take(job), M6H_E_SESSION);
+            assert!(run.error().contains(CONFIRMATION_REQUIRED), "{}", run.error());
+        }
+        window_closes(run, when);
+        let placed = when != "no place yet";
+        let mut left: Vec<_> = fs::read_dir(&tmp.0).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, if placed { vec!["copy", "solve"] } else { vec!["solve"] }, "{when}");
+        for folder in [Some(&solve), placed.then_some(&folder)].into_iter().flatten() {
+            let other = Run::new();
+            assert_eq!(at(&other.resume(folder), "revision/digest"), at(&open, "revision/digest"), "{when}");
+            other.close();
+        }
     }
 }
 
@@ -687,7 +996,7 @@ fn a_turn_that_is_made_meanwhile_is_not_in_the_copy() {
         assert_ne!(at(&turned, "revision/digest"), at(&before, "revision/digest"));
         hand.go();
         run.stands();
-        run.ok(run.take(job));
+        run.ok(run.enters(job));
         let answer = run.answer();
         assert_eq!(written(&tmp.0.join("copy")).1, asked, "beside {beside}");
         if beside {
@@ -719,7 +1028,7 @@ fn a_long_way_is_copied_letter_for_letter_beside_the_frame() {
     run.pump();
     hand.go();
     run.stands();
-    run.ok(run.take(job));
+    run.ok(run.enters(job));
     same(&before, &run.answer());
     assert!(contents(&solve) == bytes);
     let (rows, copied) = written(&tmp.0.join("copy"));
@@ -805,7 +1114,7 @@ fn the_time_of_a_copy_by_length() {
             lap(0);
             run.stands();
             lap(1);
-            run.ok(run.take(job));
+            run.ok(run.enters(job));
             lap(2);
         }
         let middle = times.map(|mut all| {

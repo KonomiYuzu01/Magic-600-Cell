@@ -9,7 +9,7 @@ internal sealed partial class RoleEntry : VBoxContainer
 {
     public const string FieldName = "RoleName", UseName = "RoleUse", NamesName = "RoleNames";
     private readonly IStripRoles roles; private readonly string slot;
-    private readonly LineEdit field; private readonly HFlowContainer names = new() { Name = NamesName };
+    private readonly LineEdit field; private readonly Button use; private readonly string takes; private readonly HFlowContainer names = new() { Name = NamesName };
     // What the role was when the typed name was sent.
     private string? sent; private string value = "";
 
@@ -21,23 +21,26 @@ internal sealed partial class RoleEntry : VBoxContainer
         PlainField.Search(field); line.AddChild(field);
         field.TextChanged += _ => { sent = null; Complete(); }; field.FocusEntered += Later;
         field.TextSubmitted += text => { sent = value; roles.TypeName(slot, text); };
-        var use = new OwnedButton(UseName, "Use chosen", slot == "target" ? "The chosen piece is wanted at its home" : $"{word} is the place of the chosen piece"); use.Pressed += () => roles.Use(slot); line.AddChild(use);
+        takes = slot == "target" ? "The chosen piece is wanted at its home" : $"{word} is the place of the chosen piece"; use = new OwnedButton(UseName, "Use chosen", takes); use.Pressed += () => roles.Use(slot); line.AddChild(use);
     }
 
     public string Typed { get => this.field.Text; init => this.field.Text = value; }
 
-    // The swap and the clearing of the roles, under the last of them.
-    public static Control Tools(IStripRoles roles)
+    // The swap and the clearing of the roles, under the last of them. Follows: a change of the strip, after which a button that cannot
+    // act is off and says why.
+    public static (Control Line, Action Follows) Tools(IStripRoles roles)
     {
-        var line = new HFlowContainer { Name = "RoleTools" };
-        var swap = new OwnedButton("RoleSwap", "Swap A and B", "The two buffers change places"); swap.Pressed += roles.Swap; line.AddChild(swap);
-        var clear = new OwnedButton("RoleClear", "Clear", "The Target and both buffers go; the working orbit stays. Undo brings them back"); clear.Pressed += roles.Clear; line.AddChild(clear);
-        return line;
+        var line = new HFlowContainer { Name = "RoleTools" }; const string swaps = "The two buffers change places", clears = "The Target and both buffers go; the working orbit stays. Undo brings them back";
+        var swap = new OwnedButton("RoleSwap", "Swap A and B", swaps); swap.Pressed += roles.Swap; line.AddChild(swap);
+        var clear = new OwnedButton("RoleClear", "Clear", clears); clear.Pressed += roles.Clear; line.AddChild(clear);
+        return (line, () => { Offer(swap, roles.NoRole, swaps); Offer(clear, roles.NoRole, clears); });
     }
+
+    private static void Offer(Button button, string? why, string tip) { button.Disabled = why != null; button.TooltipText = why ?? tip; }
 
     public void Show(StripCell cell, bool open)
     {
-        value = cell.Value;
+        value = cell.Value; Offer(use, roles.NoRole, takes);
         if (sent != null && sent != value) { sent = null; field.Clear(); Complete(); }
         if (Visible != open) { Visible = open; Complete(); }
     }

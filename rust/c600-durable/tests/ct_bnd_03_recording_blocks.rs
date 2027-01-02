@@ -55,8 +55,8 @@ fn ct_bnd_03_a_word_keeps_its_block_through_a_recording_and_its_conversions() {
     assert!(matches!(f.shell.send(&mut f.layer, press).status, Status::Committed(_)));
     let stop = f.shell.invoke(&mut f.layer, RECORDING_STOP_ROW, named("recording", "p")).unwrap();
     assert!(completed(&stop));
-    let p = f.layer.recording("p").unwrap().clone();
-    assert_eq!(p.steps[1].block(), Some(text(&own).as_str()), "the word step carries the record's block");
+    let p = f.layer.recording("p").unwrap();
+    assert_eq!(p.steps[0].block(), Some(text(&own).as_str()), "the word step carries the record's block");
 
     assert!(completed(&convert(&mut f, "p", "draft")));
     let draft = block_of(&f, "draft/recording/p");
@@ -190,8 +190,8 @@ fn ct_ps1_17_a_state_derived_word_keeps_its_labels() {
     let press = f.press(id);
     assert!(matches!(f.shell.send(&mut f.layer, press).status, Status::Committed(_)));
     assert!(completed(&f.shell.invoke(&mut f.layer, RECORDING_STOP_ROW, named("recording", "p")).unwrap()));
-    let p = f.layer.recording("p").unwrap().clone();
-    assert_eq!(p.steps[1].block(), Some(text(&derived).as_str()), "the word step carries the block");
+    let p = f.layer.recording("p").unwrap();
+    assert_eq!(p.steps[0].block(), Some(text(&derived).as_str()), "the word step carries the block");
     for target in ["draft", "source"] {
         let name = format!("{target}/recording/p");
         assert!(completed(&convert(&mut f, "p", target)), "{target}");
@@ -212,7 +212,7 @@ fn ct_ps1_17_a_state_derived_word_keeps_its_labels() {
     let mut g = Fixture::open(Box::new(disk.clone()));
     let recorder = g.layer.store().recorder();
     g.layer.set_recorder(Box::new(recorder)).unwrap();
-    let step = g.layer.recording("p").map(|p| p.steps[1].block().map(str::to_owned));
+    let step = g.layer.recording("p").map(|p| p.steps[0].block().map(str::to_owned));
     assert_eq!(step, Some(Some(text(&derived))), "the recording's word step, after a reopen");
     for target in ["draft", "source"] {
         assert_eq!(field::parts(&block_of(&g, &format!("{target}/recording/p"))), vec![sha256(&derived)], "{target}");

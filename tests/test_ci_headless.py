@@ -66,29 +66,32 @@ class SelectChecksTests(unittest.TestCase):
         rust |= {p for p in rh.HEAVY_AREAS if "rust_" in p or "command_route" in p}
         cuts = "tests/test_ci_rust_cuts.py"
         rust.remove(cuts)
-        j1 = set(rh.HEAVY_AREAS) - {"tests/test_language_rust.py", "tests/test_language_rust_checkers.py", ffi, core,
-                                    looklab, path_b, build, k2, cuts}
+        player = "tests/test_stage3_player.py"
+        j1 = set(rh.HEAVY_AREAS) - {"tests/test_language_rust.py", "tests/test_language_rust_checkers.py",
+                                    "tests/test_language_rust_judge.py", ffi, core, looklab, path_b, build, k2, cuts, player}
         self.assertEqual(heavy(["rust/c600-kernel/src/lib.rs"]), rust)
         self.assertEqual(heavy(["rust/c600-checkers/tests/kn6_s14.rs"]), rust | {cuts})
         self.assertEqual(heavy(["research/jumbling/differential/x.py"]), j1)
-        self.assertEqual(heavy(["docs/wiki/log.md", "core.py"]), j1 | {path_b})
+        # The importer compiles core.py and session.py in, and the shell's host imports with it.
+        self.assertEqual(heavy(["docs/wiki/log.md", "core.py"]), j1 | {ffi, path_b})
         self.assertEqual(heavy(["assets/census.json"]), j1 | {ffi, core, looklab, path_b, k2})
         # The path B driver also follows the 0.4 engine's session modules and the frozen reader.
-        self.assertEqual(heavy(["session.py"]), {path_b})
+        self.assertEqual(heavy(["session.py"]), {ffi, path_b})
         self.assertEqual(heavy(["docs/architecture/1.0/language/format-packet/check_vectors.py"]), {path_b})
         self.assertEqual(heavy(["research/jumbling/fixtures/wj-S4.json"]), j1 | {ffi, core, k2})
         self.assertEqual(heavy(["tests/test_jumbling_x1_witness.py"]), {"tests/test_jumbling_x1_witness.py"})
         self.assertEqual(heavy(["docs/progress/1.0/jumbling-midstage.md"]), {"tests/test_jumbling_word_check.py"})
         self.assertEqual(heavy(["rusty/a.rs", "core.pyx"]), set())
         # The renderer's two native halves and LookLab follow their own trees and the inputs they read.
-        self.assertEqual(heavy(["renderer/bridge/host/src/lib.rs"]), {ffi, k2})
+        self.assertEqual(heavy(["renderer/bridge/host/src/lib.rs"]), {ffi, k2, player})
+        self.assertEqual(heavy(["tools/stage3/sample_arguments.json"]), {ffi, player})
         self.assertEqual(heavy(["renderer/core/include/sa2_interop.h"]), {ffi, core})
         self.assertEqual(heavy(["renderer/core/src/interop.cpp"]), {core})
         self.assertEqual(heavy(["work/experiments/renderer-wj/ref_x.json"]), {core})
         self.assertEqual(heavy(["work/experiments/renderer-sb/cameras.json"]), {core, looklab})
         self.assertEqual(heavy(["tools/tastelab/page/geometry.js"]), {looklab})
         # The command table is also compiled into crates that renderer/bridge builds.
-        self.assertEqual(heavy(["docs/progress/1.0/command-table.json"]), {looklab, k2, ffi})
+        self.assertEqual(heavy(["docs/progress/1.0/command-table.json"]), {looklab, k2, ffi, player})
         self.assertEqual(heavy(["renderer/shell/k2_reference/fixtures.py"]), {k2})
         self.assertEqual(heavy(["tools/looklab/data/design/command-labels.json"]), {looklab, k2, ffi})
         self.assertEqual(heavy(["renderer/shell/x.cs", "tools/looklabx/a.py", "renderer/corex/a.cpp"]), set())
@@ -103,7 +106,7 @@ class SelectChecksTests(unittest.TestCase):
         # The slowest checks of the run on main are heavy.
         for path in ("tests/test_jumbling_store_j1.py", "tests/test_jumbling_j1_replay.py",
                      "tests/test_jumbling_x1_witness.py", "tests/test_language_rust.py",
-                     "tests/test_language_rust_checkers.py"):
+                     "tests/test_language_rust_checkers.py", "tests/test_language_rust_judge.py"):
             self.assertIn(path, rh.HEAVY_AREAS)
 
     def test_markdown_that_a_full_check_reads_runs_the_pull_request_checks(self):
@@ -283,6 +286,7 @@ class FastTierTests(unittest.TestCase):
             self.assertIn([path], deferred)
         for part in ("1", "2", "3"):
             self.assertIn(["tests/test_language_rust.py", "--part", part], deferred)
+            self.assertIn(["tests/test_language_rust_judge.py", "--part", part], deferred)
 
     def test_packaging_changes_run_the_packaging_suite_in_the_fast_tier(self):
         # LP6-18: the language inventory and the build-record checker run on a packaging or Rust change.
@@ -369,7 +373,8 @@ class BridgePartsTests(unittest.TestCase):
                          [["--part", str(part)] for part in range(1, self.ffi.PARTS + 1)])
         for check in listed:
             self.assertIn(" ".join(check), rh.SECONDS)
-            self.assertLess(rh.seconds_of(check), self.ffi.TIME_LIMIT_SECONDS)
+            self.assertLess(1.5 * rh.seconds_of(check), self.ffi.TIME_LIMIT_SECONDS)
+            self.assertLess(self.ffi.TIME_LIMIT_SECONDS, rh.LONG_CHECK_SECONDS[check[0]])
         changed = rh.plan(["renderer/bridge/host/src/lib.rs"], set())[2]
         homes = [part for part in rh.shards(changed, rh.FULL_SHARDS) if any(check in part for check in listed)]
         self.assertEqual(len(homes), len(listed))
@@ -392,24 +397,56 @@ class BridgePartsTests(unittest.TestCase):
 
 
 class LanguagePartsTests(unittest.TestCase):
-    """The tests of the Rust workspace run in parts by crate: together with the checker crate's own check, all of it."""
+    """The tests of the Rust workspace run in parts by crate, and the judge's by its programs: together with the checker
+    crate's own check, all of it."""
 
     def setUp(self):
         spec = importlib.util.spec_from_file_location("language_rust", rh.ROOT / "tests/test_language_rust.py")
         self.rust = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.rust)
-        self.without = frozenset({self.rust.CHECKERS})
+        self.without = self.rust.APART
+        with mock.patch.dict(sys.modules, {"test_language_rust": self.rust}):
+            spec = importlib.util.spec_from_file_location("rust_judge", rh.ROOT / "tests/test_language_rust_judge.py")
+            self.judge = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(self.judge)
 
     def test_every_part_is_a_check_with_a_time_and_a_shard_of_its_own(self):
-        listed = [check for check in rh.CHECKS if check[0] == "tests/test_language_rust.py"]
-        self.assertEqual([check[1:] for check in listed],
-                         [["--part", str(part)] for part in range(1, self.rust.PARTS + 1)])
-        for check in listed:
-            self.assertIn(" ".join(check), rh.SECONDS)
-            # A part that takes twice its recorded time still ends before its limit.
-            self.assertLess(2 * rh.seconds_of(check), self.rust.TIME_LIMIT_SECONDS)
-        homes = [part for part in rh.shards(rh.CHECKS, rh.FULL_SHARDS) if any(check in part for check in listed)]
-        self.assertEqual(len(homes), len(listed))
+        for path, script in (("tests/test_language_rust.py", self.rust), ("tests/test_language_rust_judge.py", self.judge)):
+            listed = [check for check in rh.CHECKS if check[0] == path]
+            self.assertEqual([check[1:] for check in listed],
+                             [["--part", str(part)] for part in range(1, script.PARTS + 1)])
+            for check in listed:
+                self.assertIn(" ".join(check), rh.SECONDS)
+                # A part that takes twice its recorded time still ends before its limit.
+                self.assertLess(2 * rh.seconds_of(check), script.TIME_LIMIT_SECONDS)
+                self.assertLess(script.TIME_LIMIT_SECONDS, rh.LONG_CHECK_SECONDS[path])
+            homes = [part for part in rh.shards(rh.CHECKS, rh.FULL_SHARDS) if any(check in part for check in listed)]
+            self.assertEqual(len(homes), len(listed))
+
+    @unittest.skipUnless(shutil.which("cargo"), "Cargo names the programs")
+    def test_the_judges_parts_hold_every_program_once_and_are_even(self):
+        package = {package["name"]: package for package in rh.rust_workspace().values()}[self.rust.JUDGE]
+        programs = [target["name"] for target in package["targets"] if target["kind"] == ["test"]]
+        parts = rh.crate_parts(self.rust.JUDGE, self.judge.PARTS, rh.WINDOWS_JUDGE_SECONDS)
+        words = [command for part in parts for command in part]
+        for command in words:
+            self.assertEqual(command[:2], ["-p", self.rust.JUDGE])
+        named = [name for command in words for flag, name in zip(command, command[1:]) if flag == "--test"]
+        self.assertEqual(sorted(named), sorted(programs))
+        for flag in ("--lib", "--bins", "--doc"):
+            self.assertEqual(sum(command.count(flag) for command in words), 1, flag)
+        self.assertLessEqual(set(rh.WINDOWS_JUDGE_SECONDS) - {"unit_programs"}, set(programs))
+        loads = [sum(rh.WINDOWS_JUDGE_SECONDS.get(name, 0) for command in part for name in command) for part in parts]
+        self.assertLess(max(loads), 1.25 * min(loads))
+        # A crate that Cargo does not have, and a Cargo that cannot say, are no list.
+        self.assertIsNone(rh.crate_parts("gone", 2, {}))
+        with mock.patch.object(rh, "rust_workspace", return_value=None):
+            self.assertIsNone(rh.crate_parts(self.rust.JUDGE, 2, {}))
+
+    def test_the_times_of_the_linux_parts_change_no_check(self):
+        self.assertEqual(rh.select_checks(["tools/ci/linux_rust_timings.json"], set())[0], "pr")
+        for path in ("tools/ci/run_headless.py", ".github/workflows/linux-rust.yml"):
+            self.assertEqual(rh.select_checks(["tools/ci/linux_rust_timings.json", path], set())[0], "full")
 
     @unittest.skipUnless(shutil.which("cargo"), "Cargo names the crates")
     def test_the_parts_hold_every_crate_once_and_are_even(self):
@@ -418,7 +455,10 @@ class LanguagePartsTests(unittest.TestCase):
         self.assertEqual(sorted(name for part in parts for name in part), sorted(members - self.without))
         self.assertLessEqual(set(rh.WINDOWS_RUST_SECONDS), members)
         loads = [sum(rh.WINDOWS_RUST_SECONDS.get(name, rh.DEFAULT_RUST_CRATE_SECONDS) for name in part) for part in parts]
-        self.assertLess(max(loads), 1.25 * min(loads))
+        # No part cuts a crate, so the longest one may be a part by itself and longer than the others.
+        shared = [load for load, part in zip(loads, parts) if len(part) > 1]
+        self.assertGreaterEqual(len(shared), self.rust.PARTS - 1)
+        self.assertLess(max(shared), 1.25 * min(shared))
 
     def test_crates_that_need_one_call_stay_together_and_no_crate_is_lost_unseen(self):
         def crate(name, asks=()):
@@ -440,7 +480,9 @@ class RustPackagesTests(unittest.TestCase):
     """The fast tier's cargo test runs the workspace members that hold a changed file."""
 
     def test_one_crate_changed(self):
-        self.assertEqual(rh.rust_packages(["rust/c600-kernel/src/lib.rs"]), ["c600-jumble", "c600-kernel"])
+        # c600-command's test of the locks reads the kernel's library.
+        self.assertEqual(rh.rust_packages(["rust/c600-kernel/src/lib.rs"]),
+                         ["c600-command", "c600-jumble", "c600-kernel"])
         # A member whose name starts like another's is told apart, and each package is named once.
         self.assertEqual(rh.rust_packages(["rust/c600-jumble-tool/src/a.rs", "rust/c600-jumble/src/b.rs",
                                            "rust/c600-jumble/tests/c.rs", "server.py"]),
@@ -496,10 +538,11 @@ class RustPackagesTests(unittest.TestCase):
         self.assertEqual(rh.linux_jobs("full", None, rh.CHECKS),
                          {"rust": "true", "packages": "--workspace", "rust_shards": full_shards,
                           "j1": json.dumps(everything)})
-        # c600-jumble's tests read the kernel's sources (no floating point in either), so a change there runs both.
+        # c600-jumble's tests read the kernel's sources (no floating point in either), so a change there runs both, and
+        # c600-command's test of the locks reads its library.
         for changed, rust, packages, expected_pkgs, j1 in (
-                (["rust/c600-kernel/src/lib.rs"], "true", "-p c600-jumble -p c600-kernel",
-                 ["c600-jumble", "c600-kernel"], fast),
+                (["rust/c600-kernel/src/lib.rs"], "true", "-p c600-command -p c600-jumble -p c600-kernel",
+                 ["c600-command", "c600-jumble", "c600-kernel"], fast),
                 (["rust/c600-ir/src/a.rs", "rust/c600-kernel/src/b.rs"], "true",
                  "-p c600-ir -p c600-jumble -p c600-kernel", ["c600-ir", "c600-jumble", "c600-kernel"], fast),
                 (["rust/Cargo.lock"], "true", "--workspace", None, fast),
@@ -589,10 +632,11 @@ class OutsideInputTests(unittest.TestCase):
     def test_the_bridge_follows_only_the_crates_that_it_builds(self):
         linked = rh.linked_crates()
         self.assertIn("rust/c600-command/", linked)
-        self.assertNotIn("rust/c600-migrate/", linked)
-        # c600-migrate compiles core.py in, and renderer/bridge does not build it.
+        self.assertNotIn("rust/c600-k2-judge/", linked)
+        # c600-migrate compiles core.py in, and the host of renderer/bridge imports 0.4 solves with it.
+        self.assertIn("rust/c600-migrate/", linked)
         self.assertIn("c600-migrate", self.packages("core.py"))
-        self.assertFalse(self.bridge("core.py"))
+        self.assertTrue(self.bridge("core.py"))
 
     def test_paths_named_in_compiled_in_data_count(self):
         for path in ("docs/architecture/1.0/language/claim-matrix/matrix.json", "research/jumbling/sim/kernel.py",

@@ -23,8 +23,10 @@ internal sealed record ToldInventory(HeldDocument Session, string? Active, IRead
 internal sealed record ToldRow(HeldDocument Of, bool Made, bool Discarded, string Without = "");
 
 /// <summary>What an exit kept: the log that has every unsaved document, or null where the session converts to no log and keeps
-/// every open document with the solve, how many documents were open, and the log that it could not write, with the reason.</summary>
-internal sealed record ToldExit(string? File, long Documents, string? Unwritten, string? Why);
+/// every open document with the solve, how many documents were open, and the log that it could not write, with the reason.
+/// NoLog: that the log which the solver chose is behind, with the reason: no log can be made of this solve, which keeps itself.
+/// Where no log was chosen nothing is behind, and the exit has nothing to say.</summary>
+internal sealed record ToldExit(string? File, long Documents, string? Unwritten, string? Why, bool Unconfirmed = false, string? NoLog = null);
 
 /// <summary>What is unsaved now, as the host says it to an exit that was for another state: what the next exit has to say.</summary>
 internal sealed record ToldUnsaved(string Opening, IReadOnlyList<UnsavedMark> Documents);
@@ -62,11 +64,20 @@ internal static class ServiceAnswers
     public static ToldRow? Row(CommandReceipt? receipt) => receipt?.Document is not { } json ? null
         : Read(json, of => new ToldRow(Document(of, receipt.Opening), IsTrue(of, "made"), IsTrue(of, "discarded"), Without(of)));
 
-    /// <summary>What the line of a saved file says beside its name: the solver's own texts that a log leaves out, and that the
-    /// folder did not confirm the file, which was written and read back. Nothing where neither is so.</summary>
+    /// <summary>What the line of a saved file says beside its name: the solver's own texts and the closed locks that it leaves
+    /// out, the locks that do not read, that no log can be made, and that the folder did not confirm the file, which was written
+    /// and read back. Nothing where none of it is so.</summary>
     public static string Without(JsonElement of) =>
-        (of.TryGetProperty("left_out", out var texts) && texts.ValueKind == JsonValueKind.Number && texts.TryGetInt64(out long count) && count > 0 ? $", without your words on solves and macros ({count})" : "")
+        Left(of, "left_out", ", without your words on solves and macros") + Left(of, "closed_locks", ", without its closed locks") + Left(of, "unread_locks", ", with closed locks that this version cannot read")
+        + (NoLog(of) is { } none ? "; " + none : "")
         + (of.TryGetProperty("unconfirmed", out var why) && why.ValueKind == JsonValueKind.String ? Unconfirmed : "");
+
+    private static string Left(JsonElement of, string name, string words) =>
+        of.TryGetProperty(name, out var left) && left.ValueKind == JsonValueKind.Number && left.TryGetInt64(out long count) && count > 0 ? $"{words} ({count})" : "";
+
+    // No log can be made of a solve that is too long for one: the solve keeps everything itself, and the log that was chosen stays as it was.
+    private static string? NoLog(JsonElement of, bool chosen = false) => of.TryGetProperty("no_log", out var why) && why.ValueKind == JsonValueKind.Object && why.GetProperty("file").GetString() is var file && (file != null || !chosen)
+        ? (file != null ? $"`{file}` was not written" : "no log was written") + ": " + Plain(why.GetProperty("message").GetString()) : null;
 
     /// <summary>What an exit kept, by its own receipt, or null where that is not the answer of one.</summary>
     public static ToldExit? Exited(CommandReceipt? receipt) => receipt?.Document is not { } json ? null : Read(json, of =>
@@ -79,8 +90,10 @@ internal static class ServiceAnswers
         {
             return null;
         }
+        bool unconfirmed = of.TryGetProperty("unconfirmed", out var unc) && unc.ValueKind == JsonValueKind.String;
         return of.GetProperty("unwritten") is { ValueKind: JsonValueKind.Object } left
-            ? new ToldExit(file, of.GetProperty("documents").GetInt64(), left.GetProperty("file").GetString()!, Plain(left.GetProperty("message").GetString())) : new ToldExit(file, of.GetProperty("documents").GetInt64(), null, null);
+            ? new ToldExit(file, of.GetProperty("documents").GetInt64(), left.GetProperty("file").GetString()!, Plain(left.GetProperty("message").GetString()), unconfirmed)
+            : new ToldExit(file, of.GetProperty("documents").GetInt64(), null, null, unconfirmed, NoLog(of, true));
     });
 
     /// <summary>Whether a Save As or an export did nothing because the file that it names is there, and nobody said that it goes.</summary>

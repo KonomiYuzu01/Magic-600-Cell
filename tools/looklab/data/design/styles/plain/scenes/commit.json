@@ -1,0 +1,14 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "commit", "point": "in", "move": "control.press", "ms": 60, "for": []},
+    {"at": 0, "part": "timeline", "point": "now", "move": "reward.mark", "ms": 180, "for": []},
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "orbit.complete", "ms": 180, "for": ["PiecePlaced", "BlockJoined"]}
+  ],
+  "full": [
+    {"at": 0, "part": "commit", "point": "in", "move": "control.press", "ms": 60, "for": []},
+    {"at": 0, "part": "timeline", "point": "now", "move": "reward.mark", "ms": 180, "for": []},
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "orbit.complete", "ms": 180, "for": ["PiecePlaced", "BlockJoined"]}
+  ]
+}

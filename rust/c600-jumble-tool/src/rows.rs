@@ -33,7 +33,9 @@
 //!   admissible, and is null with the reason in `undefined` when it is not (`cap_not_admissible`). A cap outside 0..599
 //!   is `KN2:input.named_object_invalid` (JI.45). The row answers for the cap it is asked about; it never surveys,
 //!   ranks or selects caps. With `"all"` it scans every seam once (`Scope::All`), and `totals` holds total N with its
-//!   on-grip and off-grip mismatches and the aligned count: one total, not a row for each cap.
+//!   on-grip and off-grip mismatches and the aligned count: one total, not a row for each cap. A run may read a cap's
+//!   totals in that form too, the command table's: the cap's mismatches are all on its grip, and total N is the
+//!   state's, from one whole scan (`Rows::table_totals`).
 //! - `rim_summary`, no argument: KN2.4's rim summary at the state (`observe::cuts::rim_summary` of every cap), as a
 //!   record `{ status, digest, rows, complete, uncertain_caps, grip_n, grip_n_undefined }`. `rows` holds one row for
 //!   each cap in cap-ID order, `{ cap, status, blocked, N_c, In_c, Out_c, A_c, F_c, at_floor, undefined }`; a blocked
@@ -268,7 +270,7 @@ impl<'a> Rows<'a> {
     /// off every read refuses with `KN5:input.menu_word_needs_jumble_on`; under another engine than the head's
     /// identity, with `KN1:input.identity_mismatch`. Derivations use the layer's protection (T2 draft, Astra IR-04).
     pub fn at_head<S: Store>(ctx: &'a Context, layer: &'a CommandLayer<S>) -> Rows<'a> {
-        Rows::layer_head(ctx, layer.jumbled(), layer.revision(), layer.policy(), layer.tower_protected_pieces())
+        Rows::layer_head(ctx, layer.jumbled(), layer.revision(), layer.locks())
     }
 
     /// The rows on a witnessed base: a snapshot or a derived value.
@@ -357,6 +359,24 @@ impl<'a> Rows<'a> {
         }
         let menu = state.menu().ok_or(INCOMPATIBLE_ALPHABET)?;
         word::letters(self.ctx, menu, &flat_letters(word)?).map_err(|_| code::ARGUMENT_FORM)
+    }
+
+    /// Writes the totals of a named cap in the command table's form too, which counts mismatches by their side and has no
+    /// N_c: every cell of a cap's cut lies on the cap's grip, so N_c is the on-grip count and the off-grip one is 0.
+    /// Total N is the state's and not the cap's (JI.8). It is counted, by one whole scan, only for a type that declares
+    /// it as a number: declared as a list it stays the empty one of an undefined count, as it always was.
+    fn table_totals(&mut self, facts: &mut Value, ty: &QTy) -> Result<(), &'static str> {
+        let Value::Object(facts) = facts else { return Ok(()) };
+        let Some(Value::Object(totals)) = facts.get_mut("totals") else { return Ok(()) };
+        let Some(n_c) = totals.get("N_c").cloned() else { return Ok(()) };
+        totals.insert("on_grip_mismatches".to_owned(), n_c);
+        totals.insert("off_grip_mismatches".to_owned(), Value::Int(0));
+        if matches!(total_field(ty), Some(Ty::Nat | Ty::Int)) {
+            let all = self.answer("seam_facts", Some(&Json::text("all")))?;
+            let total = all.get("totals").and_then(|all| all.get("total_N")).cloned();
+            totals.insert("total_N".to_owned(), total.ok_or(code::STATE_HASH_MISMATCH)?);
+        }
+        Ok(())
     }
 
     /// The answer of row `query` with `arg`, before its conversion to the declared type.
@@ -683,10 +703,13 @@ impl Host for Rows<'_> {
             // the bridge.
             return Err(TYPE_MISMATCH);
         }
-        let answer = match Portion::of(query, arg.as_ref())? {
+        let mut answer = match Portion::of(query, arg.as_ref())? {
             Some(portion) => self.portion(query, portion)?,
             None => self.answer(query, arg.as_ref())?,
         };
+        if query == "seam_facts" {
+            self.table_totals(&mut answer, ty)?;
+        }
         convert(&answer, ty)
     }
 
@@ -808,6 +831,16 @@ fn served_replay(mut replay: Value) -> Value {
         }
     }
     replay
+}
+
+/// The type that a declared answer of `seam_facts` gives total N, in its totals or in a list of them.
+fn total_field(ty: &QTy) -> Option<&Ty> {
+    fn field<'t>(ty: &'t Ty, name: &str) -> Option<&'t Ty> {
+        let Ty::Record(fields) = ty else { return None };
+        fields.iter().find(|(field, _)| field == name).map(|(_, ty)| &ty.ty)
+    }
+    let totals = field(&ty.ty, "totals")?;
+    field(if let Ty::List(item) = totals { &item.ty } else { totals }, "total_N")
 }
 
 /// The seam facts of one cap as the `seam_facts` row serves them: [`SEAM_FIELDS`], null where the engine's answer

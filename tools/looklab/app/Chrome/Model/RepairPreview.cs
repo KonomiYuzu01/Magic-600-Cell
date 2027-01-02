@@ -193,15 +193,19 @@ public sealed class RepairPreview
     // made once that one stands on the screen takes them away. The answer is why this one did not, or null.
     public string? Cancel()
     {
-        if (back is { } since && Foreign == null && !Model.Done)
-        {
-            // The host counts the frames of a preview that it holds. One that it refused is in the window alone.
-            bool unseen = Model.Pending is { Status: PreviewStatus.Ready } ? Model.CommitRefusal(now()) is { } why && (PreviewWords.Settles(why) || why == HostPreview.KeysFirst)
-                : now() - since < PreviewModel.Settle;
-            if (unseen) return PreviewModel.JustChanged;
-        }
+        if (Unseen() is { } why) return why;
         Close();
         return null;
+    }
+
+    // Why a press takes nothing away yet: the staged letters have only just come back behind another word's preview. Null otherwise.
+    public string? Unseen()
+    {
+        if (back is not { } since || Foreign != null || Model.Done) return null;
+        // The host counts the frames of a preview that it holds. One that it refused is in the window alone.
+        bool unseen = Model.Pending is { Status: PreviewStatus.Ready } ? Model.CommitRefusal(now()) is { } why && (PreviewWords.Settles(why) || why == HostPreview.KeysFirst)
+            : now() - since < PreviewModel.Settle;
+        return unseen ? PreviewModel.JustChanged : null;
     }
 
     // The shown preview goes. Staged letters behind another word's have their own again, also after that word's commit: a build and no
@@ -316,7 +320,12 @@ public sealed class RepairPreview
         _ when first != Model.Scrub => OtherPart,
         _ => first > 0 && first < Model.Pending.Moves.Count ? null : NoPart,
     };
-    public string PartArgs(int first) => $"{{\"draft\":{{\"part\":{{\"first\":{first.ToString(CultureInfo.InvariantCulture)},\"preview\":{Facts!.Id.ToString(CultureInfo.InvariantCulture)}}}}}}}";
+    public string PartArgs(int first) => PreviewWords.PartArgs(Facts!.Id, first);
+
+    // The shown preview as the two views take it (PreviewPair): another word as the host gave it, or the staged letters' own, which
+    // the host built as a repair and which commits as a whole. Null where there is nothing to draw.
+    public HostWord? Shown => Foreign ?? (Facts is { Refusal: null, Id: > 0 } facts && Model.Pending is { } pending && CommitArgs() is { } args
+        ? new HostWord(facts, Letters.Count, pending.Source, CommitRow, args, Gate()) { Whole = pending.Source == Staged ? WholeStaged : WholeRepair } : null);
 
     // A word that the host previewed has its own call.
     public string CommitRow => Foreign?.Row ?? WordCommit.Row;

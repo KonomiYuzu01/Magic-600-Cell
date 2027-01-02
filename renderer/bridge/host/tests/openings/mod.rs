@@ -5,7 +5,12 @@
 //! Nor do these: a close that fails takes the opening with it, although the open solve stays; an opening that ended without
 //! its solve stands in the checker's lines as a command.
 
+mod customised;
+mod frame;
+pub mod leaving;
 mod practice;
+mod scripts;
+mod things;
 
 use super::*;
 use c600_command::code::{BY_USER, CONFIRMATION_REQUIRED, LANE_FULL};
@@ -23,10 +28,10 @@ thread_local! {
 }
 
 /// While it lives, [`Run::send`] opens beside the frame whatever can, and takes it over once it stands.
-struct Beside;
+pub struct Beside;
 
 impl Beside {
-    fn on() -> Beside {
+    pub fn on() -> Beside {
         BESIDE.set(true);
         Beside
     }
@@ -91,6 +96,15 @@ impl Run {
     fn take(&self, job: u64) -> i32 {
         unsafe { m6h_lifecycle_take(self.0, job) }
     }
+    /// Takes the opening `job` over as the window does, which asks again once a new solve has its place.
+    fn enters(&self, job: u64) -> i32 {
+        let code = self.take(job);
+        if code == M6H_OK || !self.error().ends_with("the solve is getting its place") {
+            return code;
+        }
+        self.stands();
+        self.take(job)
+    }
     fn pump(&self) {
         self.ok(unsafe { m6h_pump(self.0) });
     }
@@ -140,13 +154,16 @@ impl Run {
     pub fn sends_beside(&self, request: &Value) -> i32 {
         // A refusal that the solver can answer left the last one waiting; these tests ask anew.
         if let Some(waits) = self.opening() {
-            assert!(self.stop(at(&waits, "job").as_i64().unwrap() as u64));
+            let job = at(&waits, "job").as_i64().unwrap() as u64;
+            assert!(self.stop(job));
+            // The worker takes a new solve back before the next one is opened.
+            self.ends(job);
         }
         match self.start(request) {
             (M6H_OK, 0) => self.sends(request),
             (M6H_OK, job) => {
                 self.stands();
-                self.take(job)
+                self.enters(job)
             }
             (code, _) => code,
         }
@@ -211,10 +228,20 @@ impl Hand {
 
     /// Starts the opening of `request` and returns once the worker stands at `step`; the opening's number.
     fn hold(&self, run: &Run, request: &Value, step: OpeningStep) -> u64 {
-        *self.steps.0.lock().unwrap() = Steps { holds: Some(step), ..Steps::default() };
+        self.holds(step);
         let job = run.opens(request);
-        drop(self.steps.1.wait_while(self.steps.0.lock().unwrap(), |now| !now.stands).unwrap());
+        self.stands();
         job
+    }
+
+    /// The worker will stand still when it next comes to `step`.
+    fn holds(&self, step: OpeningStep) {
+        *self.steps.0.lock().unwrap() = Steps { holds: Some(step), ..Steps::default() };
+    }
+
+    /// Returns once the worker stands still.
+    fn stands(&self) {
+        drop(self.steps.1.wait_while(self.steps.0.lock().unwrap(), |now| !now.stands).unwrap());
     }
 
     fn go(&self) {
@@ -349,7 +376,7 @@ fn an_opening_writes_nothing_before_it_is_taken_over_nor_after_a_stop() {
         }
         let job = run.opens(&request);
         run.stands();
-        run.ok(run.take(job));
+        run.ok(run.enters(job));
         assert_ne!(at(&run.answer(), "session"), at(&open, "session"), "{way:?}");
         assert_eq!(run.receipts(job).len(), 1);
     }
@@ -429,6 +456,39 @@ fn only_the_solve_that_was_asked_for_is_taken_over() {
     run.close();
 }
 
+/// Never 2, too: the solve that is taken over is not the one that the worker replayed, since another program changed its
+/// journal meanwhile. Nothing is written then, no step of the way there in the open solve either. Windows lets nobody change
+/// it ([`c600_session::disk::Mark`]).
+#[test]
+fn a_solve_that_changed_since_the_replay_is_taken_over_on_no_way() {
+    for way in [Way::Resume, Way::Torn, Way::Return, Way::Undo] {
+        let tmp = Temp::new(&format!("changed-{way:?}"));
+        let run = Run::new();
+        let request = ways(&tmp, &run, way);
+        let (open, journal) = (run.status(), target(&tmp, way).join("journal"));
+        let whole = fs::read(&journal).unwrap();
+        let job = run.opens(&request);
+        run.stands();
+        let mut changed = whole.clone();
+        let last = changed.len() - 30;
+        changed[last] ^= 1;
+        if fs::write(&journal, changed).is_err() {
+            assert!(run.stop(job));
+            continue;
+        }
+        let all = contents(&tmp.0);
+        assert_eq!(run.take(job), M6H_E_SESSION, "{way:?}");
+        assert!(run.error().contains("the journal changed while it was being opened"), "{way:?}: {}", run.error());
+        assert!(contents(&tmp.0) == all, "{way:?}: something was written");
+        same(&open, &run.status());
+        fs::write(&journal, whole).unwrap();
+        let job = run.opens(&request);
+        run.stands();
+        run.ok(run.enters(job));
+        assert_ne!(at(&run.answer(), "session"), at(&open, "session"), "{way:?}");
+    }
+}
+
 /// Never 3: something that the solver did in the open solve while the other one was being opened is lost, or the open
 /// solve is asked as it was at the request.
 #[test]
@@ -462,7 +522,7 @@ fn what_the_solver_does_meanwhile_is_kept_and_asked_at_the_taking_over() {
         // A key that is not routed yet is the open solve's too.
         let key = "KeyJ";
         run.ok(unsafe { m6h_key_post(run.0, key.as_ptr(), key.len(), 0, 0, 0, 0, &mut 0) });
-        let taken = run.take(job);
+        let taken = run.enters(job);
         let (words, answer) = (run.error(), (taken == M6H_OK).then(|| run.answer()));
         if way == Way::Undo {
             // The undo named the start of the solve, which is no longer its newest action.

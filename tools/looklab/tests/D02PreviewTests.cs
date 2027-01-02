@@ -84,16 +84,4 @@ internal static partial class Program
         Equal(ViewPanes.Comparison(PreviewSide.Both, 3), PreviewSide.After);
         Equal(ViewPanes.Comparison(PreviewSide.Before, 3), PreviewSide.Before);
     }
-
-    private static void D02PreviewOverlayRowIsDraft()
-    {
-        using var design = JsonDocument.Parse(Read("data/design/command-rows-d02.json"));
-        var row = design.RootElement.GetProperty("preview").EnumerateArray().Single();
-        const string id = "preview.overlay.script.toggle";
-        Equal(row.GetProperty("id").GetString(), id);
-        Equal(row.GetProperty("kind").GetString(), "view");
-        Equal(row.GetProperty("request").GetString(), "ADR-D01.10");
-        var table = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
-        Check(!table.Commands.ContainsKey(id), "the preview overlay draft is in the command table");
-    }
 }

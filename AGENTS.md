@@ -34,6 +34,7 @@ Tests run in tiers (owner, 26 November 2026): a commit runs the fast checks of w
 - Per step, for a build or plan step that ends in a usable change: that step's own end-to-end or product-window script, once, when the step is done, not after each commit. Rebuild an export only when that script needs it.
 - Per pull request: CI's fast tier (the path-selected checks within a time budget, and the tests of the changed Rust crates) passes on the final head. CI's full tier runs on every push to main, nightly and on request (`workflow_dispatch` with `tier: full`), and nobody waits for it. A red full run on main is fixed first by the line that caused it, before more work in that area merges.
 - Stage 3, and a freeze or release gate that names a full run: the full regression, run together: every product-window script, the gate rows, the slow and full-replay suites, and the owner-machine runs, with the two-minute look at the frame rate in place of the long performance and long-session runs (owner, 31 December 2026).
+- After a join of two branches, run `python tools/ci/renew.py`, settle what it names and read its diff before you push; `--check` only looks, and `--answers` also runs what needs cargo.
 - Do not rerun a passing suite on an unchanged area, run the whole Rust workspace for a change to one crate, or run a product-window script on every commit.
 - Compile and run `tests/native/NativeHostRegression.cs` before actual native regressions. Never run regression fixtures during normal user startup.
 - Native builds of the retained 0.4/0.4.1 host need Windows, 64-bit CPython, NumPy, the .NET Framework 4.x x86 compiler and Managed DirectX. On Linux or in a cloud session, run only the headless Python checks and say which native checks were not run.
@@ -60,7 +61,7 @@ Sprint rules (owner, 30 November 2026, revised 23 December 2026; until 1.0 is re
 - Simple work goes to `gpt-6.2-sol` or to `gemini-helium`, each at the effort its tool sets.
 - Claude, Astra and Gemini work in parallel where they can and check each other: each reaches its own conclusion first, then they exchange and cross-check. Evidence or an experiment settles a disagreement, never a vote.
 - The Antigravity app may take tasks at any time, driven from the desktop. It opens only a clean task folder made for it outside every checkout, never the repository. No external model or app, Codex and Antigravity included, gets anything from `work/loop-memory/`, a personal database, a private Taste Lab image or a key.
-- Fable is no longer used.
+- Fable (`claude-fable-5-2`) is used again from 4 January 2027 (owner, 1 January 2027): Claude's builders and readers run on it first, until its share of the week is used up. Opus stays the integrator.
 - A code change on a critical path gets one read before its pull request merges, by a fresh Claude subagent on a smaller model, by Astra or by Gemini, never by its author. Give it the diff and the acceptance check, not the author's conclusion. The commit message or pull request body names the checks that ran.
 - Reads and repairs (owner, 25 December 2026):
   1. Design the hard parts first. For anything that touches saves, concurrency or recovery after a restart, write down before starting which cases must never happen, and write their tests first.

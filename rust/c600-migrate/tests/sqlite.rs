@@ -1,5 +1,5 @@
 use c600_kernel::json::{self, Value as Json};
-use c600_migrate::sqlite::{Database, SqliteError, Value};
+use c600_migrate::sqlite::{Database, SqliteError, Value, LATER_COMMIT};
 use std::fs;
 use std::path::Path;
 
@@ -9,16 +9,17 @@ const FRAME_HEADER: usize = 24;
 const FRAME_SIZE: usize = FRAME_HEADER + PAGE_SIZE;
 const REUSED: &str = "Cycle or reused page in SQLite table or overflow chain";
 const ROWID_RANGE: &str = "SQLite B-tree rowid out of order or outside its child range";
-const CASES: [&str; 9] = [
+const CASES: [&str; 10] = [
     "plain",
     "overflow",
     "interior",
     "wal-only",
     "wal-torn",
-    "wal-bad-checksum",
     "wal-uncommitted",
     "wal-big-endian",
     "wal-mixed",
+    "wal-rolled-back",
+    "wal-restarted",
 ];
 
 struct Fixture {
@@ -196,15 +197,32 @@ fn rejects_btree_cycle() {
     assert_eq!(error, SqliteError("Cycle or reused page in SQLite table or overflow chain"));
 }
 
+/// SQLite ends its reading at a damaged frame and says nothing of the commits behind it, as `expected.json` shows for two of
+/// them. An import that did the same would leave turns out in silence.
 #[test]
-fn wal_salt_mismatch_discards_frame_and_suffix() {
+fn a_damaged_frame_before_a_later_commit_is_refused() {
+    assert_eq!(Fixture::load("wal-bad-checksum").open().err(), Some(LATER_COMMIT));
+    let whole = Fixture::load("wal-only");
+    let wal = whole.wal.as_ref().unwrap();
+    // The last commit has more than one frame, and its mark is in the last.
+    let frame = wal.len() - 2 * FRAME_SIZE;
+    assert_eq!(&wal[frame + 4..frame + 8], &[0; 4]);
+    for (what, at) in [("page number", 3), ("salt", 8), ("checksum", 16), ("page", FRAME_HEADER + 100)] {
+        let mut wal = wal.clone();
+        wal[frame + at] ^= if what == "page number" { wal[frame + at] } else { 1 };
+        let fixture = Fixture { main: whole.main.clone(), wal: Some(wal), expected: Json::Null };
+        assert_eq!(fixture.open().err(), Some(LATER_COMMIT), "{what}");
+    }
+}
+
+/// The last frame alone may be one that was being written when the machine stopped, so it is left out as SQLite does.
+#[test]
+fn a_damaged_last_frame_ends_the_log() {
     let mut fixture = Fixture::load("wal-only");
     let wal = fixture.wal.as_mut().unwrap();
-    let frame = wal.len() - 2 * (PAGE_SIZE + 24);
-    assert_eq!(&wal[frame + 4..frame + 8], &[0; 4]);
-    wal[frame + 8] ^= 1;
-    let retained = Fixture::load("wal-torn");
-    compare("WAL salt mismatch", &fixture.open().unwrap(), &retained.expected);
+    let last = wal.len() - FRAME_SIZE;
+    wal[last + 8] ^= 1;
+    compare("damaged last frame", &fixture.open().unwrap(), &Fixture::load("wal-torn").expected);
 }
 
 #[test]

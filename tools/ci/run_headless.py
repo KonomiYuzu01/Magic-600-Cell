@@ -66,6 +66,9 @@ CHECKS: list[list[str]] = [
     ["tools/skills/sync.py", "--check"],
     ["tests/test_checkout_bytes.py"],
     ["tests/test_ci_headless.py"],
+    # Every derived file of the repository is up to date, and nothing waits for a verdict (tools/ci/renew.py renews them).
+    ["tools/ci/renew.py", "--check"],
+    ["tests/test_renew.py"],
     ["tests/test_ci_rust_cuts.py"],
     ["tests/test_core.py"],
     ["tests/test_reference_maps.py"],
@@ -122,6 +125,7 @@ CHECKS: list[list[str]] = [
     # launch (ADR-D03 build framework, finding F13).
     ["tests/test_shared_chrome.py"],
     ["tests/test_colour_meanings.py"],
+    ["tests/test_check_signs.py"],
     ["tests/test_d02_close.py"],
     ["tests/test_d02_drawing.py"],
     ["tests/test_d02_harness_only.py"],
@@ -141,6 +145,8 @@ CHECKS: list[list[str]] = [
     ["tests/test_d03_sitting.py"],
     # Stage 3's scenario catalogue (tools/stage3): whole, up to date with the command table, no outcome without a source.
     ["tests/test_stage3_scenarios.py"],
+    # Its player over the real host (S3-05, lane A), with made entries: it says what happened and cannot be talked into green.
+    ["tests/test_stage3_player.py"],
     # ADR-D03's gate rows D11, D24 and D13 (gate_d02.py and the PresentMon route): their scripts and workload checks.
     ["tests/test_d03_gate_rows.py"],
     ["tests/test_solve_test.py"],
@@ -159,6 +165,14 @@ CHECKS: list[list[str]] = [
     ["tests/test_k2_handoff.py"],
     # The solver's start beside the watched one: a verdict on every place that asks which start this is.
     ["tests/test_k2_start.py"],
+    # The arrangements of the six styles are what their tool writes from the parts file.
+    ["tests/test_style_plans.py"],
+    ["tests/test_style_sounds.py"],
+    # The plays of the seven styles: every name known, every time within its limit.
+    ["tests/test_check_plays.py"],
+    # The times of the plays: what is not as smooth as the page is never told as smooth.
+    ["tests/test_play_times.py"],
+    ["tests/test_walk.py"],
     # The start states of that benchmark, made twice by the shell's host from legal turns (c600-k2-fixtures).
     ["tests/test_k2_fixtures.py"],
     # The hidden states of the Jumbling unit's judge: what one call for a person does and says, on fakes.
@@ -199,10 +213,14 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     [_LANGUAGE + "claim-matrix/check_matrix.py"],
     [_LANGUAGE + "kernel-interface/check_annex.py"],
     # The Rust workspace of the language (LP2): cargo test --locked --offline in rust/, without LP5's KN6 checker
-    # crate, whose tests run in a check of their own, and in three parts by crate, so that they land on different shards.
+    # crate and K2's judge, whose tests run in checks of their own, and in three parts by crate, so that they land on
+    # different shards. The judge runs in three parts by its test programs.
     ["tests/test_language_rust.py", "--part", "1"],
     ["tests/test_language_rust.py", "--part", "2"],
     ["tests/test_language_rust.py", "--part", "3"],
+    ["tests/test_language_rust_judge.py", "--part", "1"],
+    ["tests/test_language_rust_judge.py", "--part", "2"],
+    ["tests/test_language_rust_judge.py", "--part", "3"],
     ["tests/test_language_rust_checkers.py"],
     # C9's foreign bridge half and the shell's native host library outside that workspace (CT-RPI-01): cargo test
     # --locked --offline --workspace in renderer/bridge, in five parts, each on a shard of its own in a pull request.
@@ -263,16 +281,32 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     ["tests/test_language_docs.py"],
 ]
 
+# The Python tests in tests/ that no check above names, as they were on 1 January 2027 when this list was made: some need a
+# native profile, a built package, Qt or the Taste Lab's environment. It says only that no CI run plays them. A new test
+# goes into CHECKS or here; tools/ci/renew.py names one that is in neither.
+NOT_RUN = frozenset(f"tests/test_{name}.py" for name in """
+    browser_ui cell_views color_inspection d03_agent dispositions_check gate_d02_checks gate_row http_boundary
+    inspection_focus jumbling_sim mpult_log native_auxiliary_controls native_selection_http native_snapshot
+    native_snapshot_cache portable_package recovery_camera tastelab tastelab_bundle tastelab_canary
+    tastelab_cards tastelab_clip tastelab_clip_reference tastelab_images tastelab_learn tastelab_licence_sync
+    tastelab_publish_bundles tastelab_rate_ui tastelab_rounds tastelab_screen tastelab_sources tastelab_store
+    tastelab_sync_public tastelab_tastemap workbench_cli workbench_home workbench_runs workbench_ui
+    workbench_watch
+""".split())
+
 TIME_LIMIT_SECONDS = 1200
 # A check that needs longer, with its own limit. `cargo test` on the whole Rust workspace took 1045 s on the
 # Windows runner on 17 November 2026 (main e5cbf494) and about 2250 s on 20 November 2026, and it grows with every
 # crate and test file. LP5's checker crate took about 1,800 s of it in a debug build on 24 November 2026, so it
 # runs as a check of its own with the same limit. The rest went over that limit on 26 December 2026 and runs in three
-# parts since (rust_parts), each with the same limit. The shard job's own limit is 120 minutes.
+# parts since (rust_parts), each with the same limit. K2's judge alone went over it on 2 January 2027 and runs in three
+# parts of its own since (crate_parts). The shard job's own limit is 120 minutes.
 LONG_CHECK_SECONDS = {
     "tests/test_language_rust.py": 3600,
     "tests/test_language_rust_checkers.py": 3600,
-    "tests/test_render_ffi.py": 2100,  # each of its parts builds the bridge first
+    "tests/test_language_rust_judge.py": 3600,
+    "tests/test_render_ffi.py": 3600,  # each of its parts builds the bridge first
+    "tests/test_stage3_player.py": 2100,  # it builds the bridge first too
     "tests/test_k2_fixtures.py": 3000,  # the EJ test may take 2100 s, and the rest runs beside it
 }
 # Extra environment variables passed to a check only in the full tier.
@@ -301,6 +335,8 @@ LIGHT_CHECKS: list[list[str]] = [
     ["tools/skills/sync.py", "--check"],
     ["tests/test_checkout_bytes.py"],
     ["tests/test_ci_headless.py"],
+    ["tools/ci/renew.py", "--check"],
+    ["tests/test_renew.py"],
     ["tests/test_agent_rules_sync.py"],
     ["tests/test_codex_review.py"],
     ["tests/test_stop_gate.py"],
@@ -334,6 +370,7 @@ HEAVY_AREAS: dict[str, tuple[str, ...]] = {
     "tests/test_language_rust.py": _RUST,
     "tests/test_language_package_build.py": _RUST + ("tools/release/",),
     "tests/test_language_rust_checkers.py": _RUST,
+    "tests/test_language_rust_judge.py": _RUST,
     # The long test program that the Linux shards cut by its tests' names (tools/ci/linux_rust_timings.json).
     "tests/test_ci_rust_cuts.py": ("rust/c600-checkers/", "tools/ci/"),
     # LP6's path B driver: the importer in the Rust workspace, the 0.4 engine and model that write its sessions, and
@@ -347,6 +384,8 @@ HEAVY_AREAS: dict[str, tuple[str, ...]] = {
     # model, fixtures and inputs they read when they run.
     "tests/test_render_ffi.py": ("renderer/bridge/", "renderer/core/include/", "research/jumbling/fixtures/",
                                  "assets/") + _RUST,
+    "tests/test_stage3_player.py": ("renderer/bridge/", "tools/stage3/", "docs/progress/1.0/stage3-scenarios.json",
+                                    "docs/progress/1.0/command-table.json"),
     "tests/test_k2_fixtures.py": ("renderer/bridge/", "renderer/shell/k2_reference/", "research/jumbling/fixtures/",
                                   "assets/", "docs/progress/1.0/command-table.json",
                                   "tools/looklab/data/design/command-labels.json") + _RUST,
@@ -589,8 +628,10 @@ def _bridge_reads(outside: tuple[str, ...], root: Path) -> bool:
         return True
 
 
-# A change under these trees changes the CI itself and runs every check.
+# A change under these trees changes the CI itself and runs every check. The times of the Linux parts change nothing of
+# what runs: they only deal the same programs out to the runners (rust_shards), and tests/test_ci_headless.py checks them.
 CI_TREES = ("tools/ci/", ".github/")
+CI_TIMES = frozenset({"tools/ci/linux_rust_timings.json"})
 
 
 def _in(path: str, entry: str) -> bool:
@@ -640,7 +681,7 @@ def select_checks(changed: list[str] | None, literals: set[str]) -> tuple[str, s
     if not changed:
         return "full", "no pull-request diff", CHECKS
     for path in changed:
-        if path.startswith(CI_TREES):
+        if path.startswith(CI_TREES) and path not in CI_TIMES:
             return "full", f"{path} changes the CI", CHECKS
     for path in changed:
         reason = ""
@@ -679,8 +720,8 @@ def plan_base(tier: str, base: str) -> str:
 # the full run on main of 3 November 2026; "median" marks the median of the five full runs on main of 27 to 30 November
 # 2026 (runs 45924562777, 46093329629, 46155476016, 46203033422 and 46328812291), and estimates say so.
 SECONDS = {
-    "tests/test_language_package_build.py": 600,  # estimate: a clean release build of the product on Windows
-    "tests/test_jumbling_store_j1.py": 667, "tests/test_jumbling_j1_replay.py": 646,  # medians
+    "tests/test_language_package_build.py": 292,  # the full run of 1 January 2027, as all "1 January" below
+    "tests/test_jumbling_store_j1.py": 871, "tests/test_jumbling_j1_replay.py": 625,  # 1 and 2 January
     "tests/test_jumbling_x1_witness.py": 559, "tests/test_jumbling_observations.py": 249,
     "tests/test_jumbling_nu.py": 241, "tests/test_jumbling_straddlers.py": 172,
     "tests/test_jumbling_leads_repair.py": 165, "tests/test_jumbling_leads_covers.py": 150,
@@ -693,17 +734,19 @@ SECONDS = {
     "tests/test_stop_gate.py": 16, "tests/test_checkout_bytes.py": 15,
     "tests/test_print_identity.py": 14, "tests/test_b412_fixture.py": 13,
     "tests/test_log_workflow.py": 13, "tests/test_core.py": 12,
-    # Estimates until a CI run measures them: a third of the 2,700 s that the tests of the workspace without c600-checkers
-    # took on 26 December 2026, and 500 s of building each.
-    "tests/test_language_rust.py --part 1": 1400, "tests/test_language_rust.py --part 2": 1400,
-    "tests/test_language_rust.py --part 3": 1400,
-    # Median of the checker crate on its own (1120 to 2052 s).
-    "tests/test_language_rust_checkers.py": 1557,
+    # The full run of 2 January 2027, as the times of test_render_ffi.py below.
+    "tests/test_language_rust.py --part 1": 1539, "tests/test_language_rust.py --part 2": 1003,
+    "tests/test_language_rust.py --part 3": 1443,
+    # Estimates until a CI run measures them: a third of 3,400 s of tests (WINDOWS_JUDGE_SECONDS) and a build of 180 s.
+    "tests/test_language_rust_judge.py --part 1": 1340, "tests/test_language_rust_judge.py --part 2": 1340,
+    "tests/test_language_rust_judge.py --part 3": 1340,
+    # The checker crate on its own took 964 to 2052 s.
+    "tests/test_language_rust_checkers.py": 1350,
     "tests/test_ci_rust_cuts.py": 240,  # an estimate: one cold debug build of the checker crate
     "tests/test_kernel_oracle.py": 90,  # an estimate until a CI run measures it
     "tests/test_oracle.py": 35,  # an estimate: 28 to 30 s locally since the invalid-recipe family
     "tests/test_lp3_loop.py": 120,  # an estimate until a CI run measures it
-    "tests/test_lp3_source_route.py": 244,  # median (the estimate was 120 s), so the fast tier defers it
+    "tests/test_lp3_source_route.py": 413,  # 2 January 2027 (244 s as a median before), so the fast tier defers it
     "tests/test_jumbling_rust_candidate.py": 420,  # an estimate until a CI run measures it
     "tests/test_jumbling_command_route.py": 88,  # median (the estimate was 240 s), so the fast tier runs it
     "tests/test_jumbling_rust_attacks.py": 15,  # median: 14.5 s
@@ -713,16 +756,18 @@ SECONDS = {
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
     "tests/test_k2_cuts.py": 15,  # an estimate: 15 s locally
     "tests/test_k2_drill.py": 55,  # an estimate: 52 s locally beside other builds; the whole drill (k2_drill.py) is no part of CI
-    "tests/test_k2_driver.py": 90,  # an estimate: 83 s locally beside other builds
-    "tests/test_k2_fixtures.py": 900,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
+    "tests/test_k2_driver.py": 143, "tests/test_k2_reference.py": 66,  # 1 January
+    "tests/test_k2_rehearse.py": 175,  # 191 s on 1 January; it stays in the fast tier
+    "docs/architecture/1.0/language/claim-matrix/check_matrix.py": 59,
+    "tests/test_k2_fixtures.py": 1755,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
     "tests/test_path_b_import.py": 135,
-    # Estimates until a CI run measures them: a debug build of 245 s to 314 s and a fifth of 1,900 s of tests, by the runs
-    # of 26 December 2026. The parts are even (tests/test_render_ffi.py), so they grow together.
-    "tests/test_render_ffi.py --part 1": 680, "tests/test_render_ffi.py --part 2": 680,
-    "tests/test_render_ffi.py --part 3": 680, "tests/test_render_ffi.py --part 4": 680,
-    "tests/test_render_ffi.py --part 5": 680,
+    # The parts are even by the number of their tests (tests/test_render_ffi.py), so they grow together.
+    "tests/test_render_ffi.py --part 1": 1085, "tests/test_render_ffi.py --part 2": 1931,
+    "tests/test_render_ffi.py --part 3": 1347, "tests/test_render_ffi.py --part 4": 1322,
+    "tests/test_render_ffi.py --part 5": 1314,
+    "tests/test_stage3_player.py": 400,  # an estimate until a CI run measures it: that build, and about a minute of play
     # Estimates until a CI run measures them: three times their time on the owner's machine on 30 November 2026, the
     # ratio test_render_ffi.py showed that day (58 s there, 172 s on the runner). The core's self-test took
     # 53 s there, and LookLab's core check 111 s.
@@ -730,8 +775,9 @@ SECONDS = {
     "tools/looklab/check.py": 330,
 }
 DEFAULT_SECONDS = 5
-# Parallel Windows jobs for a full run; the longest check (the checker crate, about 26 minutes) bounds the gain.
-FULL_SHARDS = 5
+# Parallel Windows jobs for a full run. With five the slowest one took 86 minutes (1 January 2027) although the checks sum up
+# to 322; the longest check (tests/test_k2_fixtures.py, 29 minutes) bounds the gain, so more than ten bring little.
+FULL_SHARDS = 10
 
 # The fast tier's budget per check (owner, 26 November 2026): in pr mode a selected check whose recorded time above
 # exceeds it waits for the full tier, so no fast check holds a shard for more than three minutes. A check with no
@@ -1039,12 +1085,42 @@ def _split_crate_shards(pkg: str, targets: dict, timings: dict, budget: float) -
     return raw_shards
 
 
-# Seconds of a crate's tests in a debug build on the Windows runner, by the full run on main of 26 December 2026; a crate
+# Seconds of a crate's tests in a debug build on the Windows runner, by the full run on main of 1 January 2027; a crate
 # that is not here counts as DEFAULT_RUST_CRATE_SECONDS. The times only balance the parts.
 WINDOWS_RUST_SECONDS = {
-    "c600-command": 650, "c600-jumble": 336, "c600-session": 246, "c600-k2-judge": 1100, "c600-jumble-tool": 227,
-    "c600-research": 177, "c600-library": 167, "c600-tools": 157, "c600-display": 153, "c600-migrate": 45,
+    "c600-command": 913, "c600-jumble": 313, "c600-session": 341, "c600-jumble-tool": 246,
+    "c600-research": 175, "c600-library": 166, "c600-tools": 405, "c600-display": 152, "c600-migrate": 46,
 }
+# The same of each test program of K2's judge, by the run of 2 January 2027; `unit_programs` are the tests within its sources.
+WINDOWS_JUDGE_SECONDS = {
+    "evidence": 1161, "unit_programs": 34, "unit": 788, "replay": 351, "lines": 243, "es": 237, "m6": 135, "locks": 129,
+    "workspace": 120, "m5": 100, "setups": 70, "stretches": 15,
+}
+
+
+def crate_parts(crate: str, count: int, seconds: dict[str, float], root: Path = ROOT) -> list[list[list[str]]] | None:
+    """The `cargo test` commands of one crate in `count` parts of similar time by its test programs, as Cargo lists them,
+    each program in one part. `seconds` has their times by name, and under `unit_programs` that of the tests within the
+    sources; one that is not there counts as DEFAULT_RUST_PROGRAM_SECONDS. None if Cargo cannot say which programs there
+    are, or if the crate must run whole or together with others."""
+    by_name = {package["name"]: package for package in (rust_workspace(root) or {}).values()}
+    groups = _feature_groups(by_name, sorted(by_name)) if crate in by_name else None
+    targets = rust_crate_targets(by_name[crate]) if groups is not None and [crate] in groups else None
+    if targets is None:
+        return None
+    within = [flag for flag, there in (("--lib", targets["lib"]), ("--bins", targets["bins"])) if there]
+    programs = [(name, ["--test", name]) for name in targets["tests"]] + ([("unit_programs", within)] if within else [])
+    parts: list[list[str]] = [[] for _ in range(count)]
+    loads = [0.0] * count
+    weighed = [(seconds.get(name, DEFAULT_RUST_PROGRAM_SECONDS), name, flags) for name, flags in programs]
+    for time, _, flags in sorted(weighed, key=lambda one: (-one[0], one[1])):
+        index = min(range(count), key=lambda k: (loads[k], k))
+        parts[index].extend(flags)
+        loads[index] += time
+    commands = [[["-p", crate, *flags]] if flags else [] for flags in parts]
+    if targets["doc"]:
+        commands[-1].append(["-p", crate, "--doc"])
+    return commands
 
 
 def rust_parts(count: int, without: frozenset[str], root: Path = ROOT) -> list[list[str]] | None:

@@ -262,6 +262,34 @@ impl<C: CoreAbi> RenderBackend<C> {
         self.core.reference_retire(slot).map_err(|status| self.error(status))
     }
 
+    /// ABI 12: begins to draw the reference `slot` off screen, as `camera` turns it, `width` by `height` pixels. `None` while
+    /// an earlier drawing has its place still.
+    pub fn render_reference(
+        &mut self,
+        slot: u64,
+        camera: &[f32; 16],
+        width: u32,
+        height: u32,
+    ) -> Result<Option<u64>, Error> {
+        match self.core.reference_render(slot, camera, width, height) {
+            Err(Status::UNAVAILABLE) => Ok(None),
+            drawn => drawn.map(Some).map_err(|status| self.error(status)),
+        }
+    }
+
+    /// Takes the picture `ticket` into `rgba`, four bytes a pixel and the top row first; false while it is being drawn.
+    pub fn read_reference(&mut self, ticket: u64, rgba: &mut [u8]) -> Result<bool, Error> {
+        match self.core.reference_read(ticket, rgba) {
+            Err(Status::UNAVAILABLE) => Ok(false),
+            read => read.map(|()| true).map_err(|status| self.error(status)),
+        }
+    }
+
+    /// Lets go of the picture `ticket`, also while it is being drawn.
+    pub fn stop_reference(&mut self, ticket: u64) -> Result<(), Error> {
+        self.core.reference_stop(ticket).map_err(|status| self.error(status))
+    }
+
     /// ABI 8: each pane's view, view generation and vertex evaluations of a produced composite frame, in pane order.
     pub fn read_pane_rows(&mut self, frame: u64) -> Result<Vec<Sa2PaneRow>, Error> {
         let mut rows = vec![Sa2PaneRow::new(); PANES_MAX as usize];

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Godot;
 using Magic600.Chrome;
 
 namespace Magic600.Shell.D02;
@@ -47,8 +48,27 @@ internal sealed class ShellCards
 
     private static ShellCards? _shown;
 
-    /// <summary>K2: the pieces that the cards follow.</summary>
-    internal static IEnumerable<int> Followed => _shown?._cards.Cards.Where(c => c.Kind == PinnedCardKind.TrackedPiece).Select(c => c.Subject) ?? [];
+    /// <summary>K2: the pieces that the cards and the pages follow.</summary>
+    internal static IEnumerable<int> Followed => (_shown?._cards.Cards.Where(c => c.Kind == PinnedCardKind.TrackedPiece).Select(c => c.Subject) ?? []).Concat(ShellAdapters.Piece.Followed);
+
+    /// <summary>P5: the cards for the part that shows them from now on (<see cref="PiecePageView.Caps"/>). Out of their dock before that
+    /// part takes its place, since the dock frees what it held.</summary>
+    internal static PinnedCardsPanel? Hand => _shown is { _panel: { } panel } && GodotObject.IsInstanceValid(panel) ? panel : null;
+
+    internal static bool HasReference => _shown?._cards.Reference != null;
+    /// <summary>The stored state of the cards: this moment's under a name, or (false) none.</summary>
+    internal static void Refer(string? name, bool on = true)
+    {
+        if (_shown is not { } cards) return;
+        if (!on) cards._cards.ClearReference();
+        else if (cards.Unavailable("card.reference.set", name) is null) cards.Store(name);
+    }
+
+    private void Store(string? name)
+    {
+        ObservePicks();
+        _cards.SetReference(_current.Freeze(string.IsNullOrWhiteSpace(name) ? _current.Name : name.Trim()));
+    }
 
     /// <summary>K2 P2: another solve is open. The pinned cards, the reference state and the places of the picked pieces were
     /// the earlier one's; the cap on the cards is the solver's setting and stays.</summary>
@@ -100,13 +120,10 @@ internal sealed class ShellCards
             case "card.pin": _cards.Pin(PickedCap(argument)); break;
             case "card.track": _cards.Track(PickedPiece(argument)); break;
             case "card.unpin": _cards.Unpin(ToUnpin(argument)!.Id); break;
-            case "card.reference.set":
-                ObservePicks();
-                _cards.SetReference(_current.Freeze(string.IsNullOrWhiteSpace(argument) ? _current.Name : argument.Trim()));
-                break;
+            case "card.reference.set": Store(argument); break;
             case "card.reference.clear": _cards.ClearReference(); break;
         }
-        _frame.Model.RevealDock(DockSide.Right, PinnedCardsPanel.PanelId, _frame.Folds(DockSide.Right));
+        _frame.ShowPart(Parts.Piece);
     }
 
     // A pick stays with its piece when the pointer leaves. The driver also checks the selection each frame,

@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using Magic600.Chrome;
 using Magic600.Shell;
 
@@ -16,6 +18,7 @@ internal static partial class Program
     {
         ("SettingsAreTheSolversHandOnly", SettingsAreTheSolversHandOnly),
         ("SettingsAFileThatDoesNotReadIsPutAside", SettingsAFileThatDoesNotReadIsPutAside),
+        ("SettingsNoPressWaitsForTheDisk", SettingsNoPressWaitsForTheDisk),
         ("SettingsAMarkHidesADrawingOnly", SettingsAMarkHidesADrawingOnly),
         ("SettingsStandInSafeModeAndAfterAReset", SettingsStandInSafeModeAndAfterAReset),
         ("SettingsKeepWhatALaterVersionWrote", SettingsKeepWhatALaterVersionWrote),
@@ -101,18 +104,45 @@ internal static partial class Program
         Appearance again = SettingsLook(); new OwnSettings(folder.Path).Lay(again); Check(again.HighContrast && !again.PieceButtons && again.ReducedMotion, "a value of the file that was not read is lost: " + again.Store());
     }
 
+    // Never 2b: a press waits for the disk, or what was changed while a write was on its way is lost.
+    private static void SettingsNoPressWaitsForTheDisk()
+    {
+        using var folder = new TestFolder(); string path = SettingsFile(folder); Appearance look = SettingsLook(); var disk = new List<Task<OwnSettings.Written>>();
+        var own = new OwnSettings(folder.Path) { Beside = put => { var write = new Task<OwnSettings.Written>(put); disk.Add(write); return write; } }; own.Lay(look);
+        bool Has(string word) => File.Exists(path) && File.ReadAllText(path).Contains(word, StringComparison.Ordinal);
+        Equal(own.KeepBeside(look), null); Equal((disk.Count, own.Owes), (0, false), "a write without a change");
+        look.ButtonNames.Use("workspace.solve"); Equal(own.KeepBeside(look), null); Check(own.Owes && disk.Count == 1 && !File.Exists(path), "the press writes the file itself");
+        // Two more changes while the first is on its way: no second write beside it, and both go with the next.
+        look.HighContrast = true; own.KeepBeside(look); look.Rewards = false; own.KeepBeside(look); Equal(own.Told(look), null); Equal(disk.Count, 1, "two writes at a time");
+        disk[0].RunSynchronously(); Check(Has("workspace.solve") && !Has("\"high_contrast\": true"), "the first write has what was asked of it"); Equal(own.Told(look), null); Equal((disk.Count, own.Owes), (2, true), "what changed meanwhile is not sent");
+        disk[1].RunSynchronously(); Equal(own.Told(look), null); Check(!own.Owes && Has("\"high_contrast\": true") && Has("\"all\": false"), "what changed meanwhile is lost"); Equal((own.Told(look), disk.Count), (null, 2), "a picture without a change writes");
+        // The end waits for the one on its way, and has the last change too. The window asks for it there.
+        own = new OwnSettings(folder.Path) { Beside = put => Task.Run(() => { Thread.Sleep(60); return put(); }) }; look = SettingsLook(); own.Lay(look); look.HighContrast = false; own.KeepBeside(look); look.PieceButtons = false; own.KeepBeside(look);
+        Equal(own.Keep(look), null); Check(!own.Owes && Has("\"high_contrast\": false") && Has("\"piece_buttons\": false"), "the end loses a change");
+        string rows = Repo(SettingsWindow + "D03/RowsSettings.cs"); Check(rows.Contains("own.KeepBeside(appearance.Look, !waits)", StringComparison.Ordinal) && rows.Contains("own.Told(appearance.Look, !waits)", StringComparison.Ordinal) && rows.Contains("if ((waits || own.Owes || own.Why != null) && own.Keep(appearance.Look)", StringComparison.Ordinal), "the window waits for the disk, or ends without it");
+        // A file that cannot be written is said when the answer comes, once, and the change is asked again with the next one.
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            look.ReducedMotion = true; Equal(own.KeepBeside(look), null); string? said = null; for (int n = 0; n < 200 && own.Owes; n++) { Thread.Sleep(10); said ??= own.Told(look); }
+            Check(said?.StartsWith(OwnChanges.NotKept, StringComparison.Ordinal) == true && own.Why != null, "it is not said: " + said); Equal(own.Told(look), null, "it is said twice");
+        }
+        Equal((own.Keep(look), own.Why), (null, null)); Check(Has("\"reduced_motion\": true"), "a change that could not be written is lost");
+    }
+
     // Never 3: a switch of a mark hides the fact.
     private static void SettingsAMarkHidesADrawingOnly()
     {
         Appearance look = SettingsLook(); foreach (var (occasion, _) in Occasions.Each) { Check(look.Marks(occasion), occasion + " is hidden by itself"); look.SetMark(occasion, false); Check(!look.Marks(occasion) && look.Rewards, occasion); }
         // Whoever reads a switch draws. Nothing that records, counts or lists a completion knows of one.
-        string[] draws = { "Appearance.cs", "Settings.cs", "Gallery.cs", "AppearancePanel.cs", "LearnPane.cs", "SessionPanels.cs", "ShellChrome.cs", "OwnSettings.cs", "ShellAdapters.Record.cs" };
+        // Movements.cs says which switch a moment has, and ShellParts.cs asks it whether the moment's scene plays (S7.8), and nothing else.
+        string[] draws = { "Movements.cs", "ShellParts.cs", "Appearance.cs", "Settings.cs", "SettingsBack.cs", "Gallery.cs", "AppearancePanel.cs", "LearnPane.cs", "SessionPanels.cs", "ShellChrome.cs", "OwnSettings.cs", "ShellAdapters.Record.cs" };
         string[] read = new[] { SettingsWindow, "tools/looklab/app/Chrome/" }.SelectMany(at => Directory.GetFiles(Path.Combine(Root, at), "*.cs", SearchOption.AllDirectories)).Where(file => !Regex.IsMatch(file, @"[\\/](obj|bin|\.godot)[\\/]"))
             .Where(file => Regex.IsMatch(File.ReadAllText(file), @"\bRewards\b|\bMarkOn\(|\bMarks\(Occasions?\b|\blook\.Marks\b")).Select(file => Path.GetFileName(file)).Distinct().OrderBy(name => name, StringComparer.Ordinal).ToArray();
         Sequence(read, draws.OrderBy(name => name, StringComparer.Ordinal), "who reads a switch of a mark: " + string.Join(", ", read));
         // The history's mark is its orbit's, and with it off the entry and the mark's place stay (D03B9UndoWithdrawsTheCompletion has the entries).
         string chrome = Repo(SettingsWindow + "ShellChrome.cs"), panel = Read("app/Chrome/Ui/SessionPanels.cs"), learn = Read("app/Chrome/Ui/LearnPane.cs");
         Check(chrome.Contains("history.Rewards = look.Marks(Occasions.Orbit);", StringComparison.Ordinal) && chrome.Contains("learnPane.Marks = look.Marks;", StringComparison.Ordinal), "a switch of one occasion reaches no drawing");
+        string parts = Repo(SettingsWindow + "ShellParts.cs"); Equal((Regex.Matches(parts, @"(?<!static bool )\bMarks\(").Count, Regex.Matches(parts, @"Plays\.Allows = of => [^;]*\bMarks\(occasion\)[^;]*;").Count), (2, 1), "a switch of a mark decides more than whether a scene plays");
         Check(panel.Contains("if (!drawn) return moment;", StringComparison.Ordinal) && learn.Contains("reward.Visible = line != null;", StringComparison.Ordinal), "a mark that is off has no place");
         Sequence(LearnLadder.RewardSlots.Select(Occasions.Of), new[] { Occasions.Insertion, Occasions.Block, Occasions.Whole }, "the occasions of the Learn pane's places");
     }
@@ -259,7 +289,7 @@ internal static partial class Program
         string before = File.ReadAllText(SettingsFile(folder)); w.Tune(a => a.SetDisplayScale(1.1)); own.Keep(w.Look, rests: false); Equal(File.ReadAllText(SettingsFile(folder)), before, "each step of a slider is written");
         w.Tune(a => a.PieceButtons = false); own.Keep(w.Look, rests: false); Check(!(bool)SettingsJson(folder)["piece_buttons"]! && SettingsLines(folder).Contains("scale=1.75"), "a setting waits for the slider"); own.Keep(w.Look); Check(SettingsLines(folder).Contains("scale=1.1"), "the slider was let go");
         string rows = Repo(SettingsWindow + "D03/RowsSettings.cs");
-        foreach (string wired in new[] { "Given = () => overlay.InForce == null ? shipped : overlay.Look, Plain = overlay.InForce == null,", "own.Keep(appearance.Look, !waits)", "if (waits && !Held()) Kept?.Invoke();", "overlay.Changed += () => Kept?.Invoke();" }) Check(rows.Contains(wired, StringComparison.Ordinal), "the window does not have: " + wired);
+        foreach (string wired in new[] { "Given = () => overlay.InForce == null ? shipped : overlay.Look, Plain = overlay.InForce == null,", "own.KeepBeside(appearance.Look, !waits)", "if (waits && !Held()) Kept?.Invoke();", "overlay.Changed += () => Kept?.Invoke();" }) Check(rows.Contains(wired, StringComparison.Ordinal), "the window does not have: " + wired);
     }
 
     // Never: the first start or safe mode comes up otherwise than the program ships it.

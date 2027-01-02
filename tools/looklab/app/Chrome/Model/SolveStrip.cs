@@ -27,6 +27,20 @@ public interface IStripSource
     string Tip(string slot) => "";
     ISetupSource? Setup => null;
     IStripRoles? Roles => null;
+    IStripNext? Bookmark => null;
+}
+
+// Next at the strip's end: the piece that the solver keeps for afterwards. KeepsNext: whether the host says anything of it.
+public interface IStripNext
+{
+    bool KeepsNext { get; }
+    StripNext? Next { get; }
+    string NextWords { get; }
+    PressQuestion? Question { get; }
+    void KeepNext();
+    void ActivateNext();
+    void AnswerNext(bool yes);
+    void ClearNext();
 }
 
 // What the solver chose last: a piece and the place where it stands, or a place of the opened orbit's page alone. Stands: whether
@@ -43,6 +57,8 @@ public interface IStripRoles
     NameChoices Names(string slot, string typed);
     void Swap();
     void Clear();
+    // Why none can be named now, or null.
+    string? NoRole => null;
 }
 
 // The demo session behind the strip.
@@ -63,8 +79,9 @@ public interface ISetupSource
     // What the list is for, and why there is none.
     string? Head { get; }
     string? Reason { get; }
-    // Why no way can be used now, or null.
+    // Why no way can be used now, or null, and why none can be looked for.
     string? NoUse { get; }
+    string? NoSearch => null;
     void Search(string named);
     void Preview(StripWay way);
     void Use(StripWay way);
@@ -74,7 +91,15 @@ public interface ISetupSource
 public sealed record StripPlace(int Position, int? Piece);
 // Current: whether the Target was named for the puzzle as it is now.
 public sealed record StripTarget(StripPlace Place, int Wanted, int? WantedAt, bool Current);
-public sealed record StripRoles(int? Orbit, StripTarget? Target, StripPlace? A, StripPlace? B);
+// The round of the ADR changes, P5 (ADR-D01.63): Next, the piece that the solver keeps for afterwards, with the place where they
+// want it, its orbit and where it is now. Version is the record's, which the rows name.
+public sealed record StripNext(int Piece, int Destination, int? Orbit, int? At, long Version)
+{
+    public string Bookmark => $"{{\"bookmark\":{{\"record\":\"solving/next\",\"version\":{Version.ToString(CultureInfo.InvariantCulture)}}}}}";
+}
+
+// Keeps: whether the host says anything of Next. One that does not has no rows for it either.
+public sealed record StripRoles(int? Orbit, StripTarget? Target, StripPlace? A, StripPlace? B, StripNext? Next = null, bool Keeps = false);
 
 // A way as the host gave it: its row, which goes back unchanged, and its turns.
 public sealed record StripWay(string Row, IReadOnlyList<int> Word)
@@ -96,7 +121,8 @@ public static class SolveStripRequests
         static StripPlace? Place(JsonElement of) => of.ValueKind == JsonValueKind.Null ? null : new(of.GetProperty("position").GetInt32(), Known(of, "occupant"));
         static int? Known(JsonElement of, string field) => of.GetProperty(field) is { ValueKind: not JsonValueKind.Null } number ? number.GetInt32() : null;
         return new StripRoles(Known(value, "orbit"), Place(target) is { } place ? new(place, target.GetProperty("wanted").GetInt32(), Known(target, "wanted_at"), target.GetProperty("current").GetBoolean()) : null,
-            Place(buffers.GetProperty("a")), Place(buffers.GetProperty("b")));
+            Place(buffers.GetProperty("a")), Place(buffers.GetProperty("b")), value.TryGetProperty("next", out JsonElement next) && next.ValueKind != JsonValueKind.Null
+                ? new(next.GetProperty("piece").GetInt32(), next.GetProperty("destination").GetInt32(), Known(next, "orbit"), Known(next, "at"), next.GetProperty("version").GetInt64()) : null, next.ValueKind != JsonValueKind.Undefined);
     });
 
     // named: "target" or "wanted", as in the row of the search.
@@ -152,7 +178,7 @@ public sealed class StripPlaces
 // The strip of the open solve: the Target, the wanted piece and the two buffers as the host tells them (solve.roles), and the
 // ways of the last search that the solver pressed. After a change the places stand as the earlier state's until the next
 // reading. It names what is where and no step that would follow, corrects no role, and asks for nothing without a press.
-public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStripSource, ISetupSource, IStripRoles
+public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStripSource, ISetupSource, IStripRoles, IStripNext
 {
     public const string TargetRow = "target.current.set", BufferRow = "buffer.assign", PreviewRow = "operation.preview", ToTarget = "target", ToWanted = "wanted";
     /// <summary>Where a typed search goes: to the Target without a word or with its own, to the wanted piece's place with
@@ -167,8 +193,10 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
         BothFirst = "name both buffers first", NoneNamed = "nothing is named", OrbitFirst = "work in an orbit first: press it on the rail";
     // The role of buffer.assign that exchanges the two (roles.rs).
     public const string SwapRole = "swap";
-    // The host's own sentence (setups.rs), said before the press where the draft shows it.
-    public const string EmptyCore = "put your macro into Core first";
+    // The host's own sentences (setups.rs), said before the press where the draft and the mode show them.
+    public const string EmptyCore = "put your macro into Core first", WaysOff = "the ways to a place need Jumble off";
+    private const string OnALine = "press Use on one of the ways under the Target";
+    public const string KeepRow = "target.next.set", ActivateRow = "target.next.activate", ClearNextRow = "target.next.clear", NoNext = "no Next is kept";
 
     private readonly SolveOne<StripRoles> roles = new(SolveStripRequests.Roles);
     private readonly SolveOne<SolvePhases> draft = new(SolveRequests.Phases);
@@ -185,6 +213,8 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     private int waited;
     // A-44: alias lines waiting for the receipt of their running role call, cleared on solve switch.
     private readonly List<(ulong? Job, string Row, string Words)> aliases = new();
+    // The question before Next takes the solver to another orbit, and the Next that it is about.
+    private (PressQuestion Question, StripNext Next)? asked;
 
     private bool Off => present is { Mode: not "jumble_off" };
     // Whether the rows of the roles are this solve's: with Jumble on the key of the Target names a cap (ShellJumble).
@@ -219,7 +249,7 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
             else if (refused != null) refused = PressAgain;
             placed &= now.Workspace == was.Workspace;
         }
-        present = now;
+        (present, asked) = (now, null);
         if (now == null) roles.Fail(new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable));
         Safe.Raise(Changed);
     }
@@ -228,7 +258,7 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     // The table of the orbits is there, which says whether a role stands in another one.
     public void Placed() => Safe.Raise(Changed);
 
-    private void Forget() { (present, ways, refused, typed, Pressed, placed, Opened) = (null, null, null, null, null, false, false); aliases.Clear(); roles.Forget(); draft.Forget(); }
+    private void Forget() { (present, ways, refused, typed, Pressed, placed, Opened, asked) = (null, null, null, null, null, false, false, null); aliases.Clear(); roles.Forget(); draft.Forget(); }
 
     // Once a frame, after it was drawn: at most one reading, only after a change or a search, and none while the strip is out
     // of sight (seen), a turn moves or a key is on its way (waits). The draft matters only beside a list.
@@ -406,6 +436,66 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
         TryName();
     }
 
+    // Next as the host tells it, or null where the solver keeps none. Whether the strip has a place for it: not with Jumble on, and not
+    // where the host says nothing of it.
+    public IStripNext? Bookmark => this;
+    public bool KeepsNext => !Off && roles.Shown?.Keeps == true;
+    public StripNext? Next => Off ? null : roles.Shown?.Next;
+    public PressQuestion? Question => asked?.Question;
+    public string NextWords => !KeepsNext ? SolveRail.NotKnown : Next is not { } next ? "none kept" : PlaceNames.Piece(next.Piece) + (next.Destination == next.Piece ? " home" : " to " + PlaceNames.Place(next.Destination))
+        + (roles.Wants ? ", " + SolveRail.EarlierState : next.At is not { } at ? ", place " + SolveRail.NotKnown : at == next.Destination ? ", there now" : ", now at " + PlaceNames.Place(at));
+
+    // Keeps the chosen piece for its home, or what belongs at the chosen place. It takes the place of the one before, and only this
+    // press fills it.
+    public void KeepNext()
+    {
+        if (Choice?.Invoke() is not { } chosen) { if (ReadyFor(KeepRow) == null) host.Say(KeepRow, ChooseFirst); return; }
+        if (Nexts(KeepRow) == null) return;
+        if (!chosen.Stands()) host.Say(KeepRow, SolveRail.Moved);
+        else if ((chosen.Piece ?? chosen.Position) is { } piece) Send(KeepRow, TargetArgs(piece, piece));
+        else host.Say(KeepRow, ChooseFirst);
+    }
+
+    // Next becomes the Target. Where it is of another orbit, the host goes there and lets the roles go, which is asked first.
+    public void ActivateNext()
+    {
+        if (Nexts(ActivateRow) is not { } now) return;
+        if (now.Next is not { } next) { host.Say(ActivateRow, NoNext); return; }
+        if (now.Orbit is { } works && next.Orbit == works) { Send(ActivateRow, next.Bookmark); return; }
+        string to = next.Orbit is { } orbit ? OrbitAtlas.Name(orbit) : "its orbit", goes = new SolveRoles(now.Orbit, now.Target != null, now.A != null, now.B != null, []).LetGo() is { } roles ? " " + roles : "";
+        asked = (new($"Go to {to} with {PlaceNames.Piece(next.Piece)} as the Target?{goes}", ["Go"], "Stay"), next);
+        Safe.Raise(Changed);
+    }
+
+    // The answer is to what was asked: a solve that changed meanwhile took the question away, and then nothing is sent.
+    public void AnswerNext(bool yes)
+    {
+        if (asked is not { } question) return;
+        if (!yes) { asked = null; Safe.Raise(Changed); return; }
+        if (Nexts(ActivateRow) is { } now)
+        {
+            if (asked != question || now.Next != question.Next) host.Say(ActivateRow, SolveRail.Moved);
+            else { asked = null; Send(ActivateRow, question.Next.Bookmark); }
+        }
+        asked = null;
+        Safe.Raise(Changed);
+    }
+
+    public void ClearNext()
+    {
+        if (Nexts(ClearNextRow) is not { } now) return;
+        if (now.Next is { } next) Send(ClearNextRow, next.Bookmark); else host.Say(ClearNextRow, NoNext);
+    }
+
+    // The roles as they stand, of a host that has Next.
+    private StripRoles? Nexts(string row)
+    {
+        if (Settled(row) is not { } now) return null;
+        if (now.Keeps) return now;
+        host.Say(row, RowWords.NotBuilt);
+        return null;
+    }
+
     // The argument of a key that steps to the next place of a list in the sample.
     public static bool Steps(string? argument) => argument != null && argument.Split(CallLine.Join)[^1] == SolvingDemo.NextWord;
 
@@ -457,6 +547,13 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
         host.Say(row, SolveRail.Moved);
         return false;
     }
+
+    public string? NoSearch => present == null ? SessionRows.NoSession : Off ? WaysOff : null;
+    public string? NoRole => present == null ? SessionRows.NoSession : Off ? SolveRail.JumbleOff : null;
+
+    // Why one of the strip's rows cannot run now, or null: the window, the palette and the keys ask here.
+    public string? Why(string command, string? argument) => command is TargetRow or BufferRow ? NoRole ?? (!Steps(argument) ? null : command == BufferRow ? ChooseOne : PickOne)
+        : NoSearch ?? (command == SetupSearch.Use ? NoUse ?? OnALine : Way(argument) == null ? "nothing to do for " + argument : null);
 
     private string? ReadyFor(string row)
     {

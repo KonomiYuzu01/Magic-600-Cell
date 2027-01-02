@@ -25,7 +25,7 @@ internal static partial class Program
         K2P3AResultIsWhollyItsJobs, K2P3AnAnswerThatIsNoneIsNotActedOn, K2P3AListThatIsNoneChangesNothing, K2P3AChoiceIsForTheListedTexts,
         K2P3TheWindowLeavesOnTheSolversWord, K2P3ASaveWithoutALogSaysWhereTheTextsAre, K2P3TheWayBackEndsWithItsScript, K2P3ACopiedTextStopsTheRowsOfItsScript, K2P3AFileIsReplacedOnTheSolversYes,
         K2P3ARefusedExitAsksAnew, K2P3TheQuestionsAnswersStayInView, K2P3TheWindowsOwnPartKeepsTheOrder, K2P3TheRowsScriptSaysWhatTheSessionSays, K2P3TheHostIsCalledInOnePlace,
-        K2P3NoSampleOutsideSampleMode, K2P3ASaveThatNothingConfirmsSaysSo, K2P3TextsThatWereNotReadAreTold,
+        K2P3NoSampleOutsideSampleMode, K2P3ASaveThatNothingConfirmsSaysSo, K2P3TextsThatWereNotReadAreTold, K2P3UnconfirmedExitWarnsBeforeClosing,
         K2P3TextsThatCameBackAreNamedOnce, K2P3TroubleWithTheUnsavedTextsIsToldOnce, K2P3TheTextsAreKeptWhenTheWindowLosesTheFront,
     }.Select(run => (run.Method.Name, run));
 
@@ -94,9 +94,9 @@ internal static partial class Program
         foreach (var (typed, format) in new[] { ("b.c600log", "c600log"), ("b.c600.json", "c600"), ("b.c600.json.gz", "c600"), ("b.log", "mpult"), ("b", "c600log") })
         {
             Equal(host.Run("file.log.export", K2P3Path(typed)), null);
-            Equal(host.Sent[^1], $$"""file.log.export {"history":"session","format":"{{format}}","destination":"solves/{{typed}}"}"""); host.Finish(++jobs); Equal(host.Said[^1], "saved " + typed, "an export's end");
+            Equal(host.Sent[^1], $$"""file.log.export {"history":"session","format":"{{format}}","destination":"solves/{{typed}}","notebooks":false}"""); host.Finish(++jobs); Equal(host.Said[^1], "saved " + typed, "an export's end");
         }
-        host.Run("file.log.export", "session:mpult:solves/c.txt"); Equal(host.Sent[^1], """file.log.export {"history":"session","format":"mpult","destination":"solves/c.txt"}""", "an echoed export"); host.Finish(++jobs);
+        host.Run("file.log.export", "session:mpult:solves/c.txt"); Equal(host.Sent[^1], """file.log.export {"history":"session","format":"mpult","destination":"solves/c.txt","notebooks":false}""", "an echoed export"); host.Finish(++jobs);
         Equal(host.Run("file.log.export", null), null); Equal((host.Said[^1], host.Run("file.log.check", null)), ("refused: give a path", "give a path"));
         host.File("m.c600log", "a good log"); host.Run("file.log.check", "solves/m.c600log"); Equal(host.Sent[^1], """file.log.check {"file":"solves/m.c600log"}"""); host.Finish(++jobs);
     }
@@ -662,6 +662,16 @@ internal static partial class Program
         var (host, box) = Typed(); Equal((host.Leaves(), host.Sent[^1], host.Own), ("", "app.exit {}", own), "an exit"); host.Switch("s1"); Equal(host.Texts, "typed", "the solve's next opening");
         // With Jumble on there is no log: the texts are kept with the solve, so nothing is lost and the window says nothing of a loss.
         (host, box) = Typed(); host.Jumble = true; Equal((host.Leaves(), host.Sent[^1], host.Own, string.Join("|", host.Logged)), ("", "app.exit {}", null, "typed"), "an exit without a log"); host.Switch("s1"); Equal(host.Texts, "typed", "the next opening of a solve without a log");
+        // No log can be made of a solve that is too long for one. A log that was chosen is behind then, and the exit says so; otherwise nothing is behind.
+        foreach (string? chosen in new[] { null, "solves/far.c600log" })
+        {
+            (host, box) = Typed(); host.Jumble = true; host.NoLog = new { code = "KN2:resource_limit.log_size", file = chosen, message = "KN2:resource_limit.log_size: the log would be too large" };
+            string left = host.Leaves(); Equal(left.Contains("The solve itself is saved; `solves/far.c600log` was not written: the log would be too large", StringComparison.Ordinal), chosen != null, left); Equal(left.Length > 0, chosen != null, left);
+        }
+        JsonElement Answer(string json) => JsonDocument.Parse(json).RootElement;
+        Equal(ServiceAnswers.Without(Answer("""{"left_out":2,"closed_locks":1,"unread_locks":3}""")), ", without your words on solves and macros (2), without its closed locks (1), with closed locks that this version cannot read (3)");
+        Equal(ServiceAnswers.Without(Answer("""{"no_log":{"code":"KN2:resource_limit.log_size","file":null,"message":"the log would be too large"}}""")), "; no log was written: the log would be too large");
+        Equal(ServiceAnswers.Without(Answer("""{"left_out":0,"closed_locks":0,"unread_locks":null,"no_log":null}""")), "");
         Equal((new K2P3Host().Leaves(), new K2P3Host(false).Leaves()), ("", ""), "nothing is unsaved, or no solve is open");
         // Why the session did not say that it keeps the text.
         foreach (var (what, make, words) in new (string, Action<K2P3Host>, string)[]
@@ -690,7 +700,7 @@ internal static partial class Program
         // The log that the solver chose: with nothing unsaved the session's own is enough, and they hear of the other.
         host = new K2P3Host(); host.Run("file.document.save_as", K2P3Path("x.c600log")); host.Unwritable["solves/x.c600log"] = "the disk is full"; Equal((host.Leaves(), host.Decides()), ("`solves/x.c600log` was not written: the disk is full", ""), "the chosen log");
         // The other parts' own, and a session without its documents.
-        var job = new Loss("A running job: Compile"); (host, box) = Typed(); Equal((host.Leaves(job), host.Decides(job, new Loss("A preview")), host.Decides(job)), (job.Words, job.Words + " | A preview", job.Words), "what the other parts lose"); Equal((host.Decides(job), host.Leaves()), ("", ""), "the decision on it");
+        var job = new Loss("A running job: Compile"); (host, box) = Typed(); Equal((host.Leaves(job), host.Decides(job, new Loss("A preview")), host.Rows("app.exit")), (job.Words, job.Words + " | A preview", 0), "what the other parts lose"); Equal((host.Decides(job), host.Rows("app.exit"), host.Leaves()), ("", 1, ""), "the decision on it, where one thing ended since");
         host = new K2P3Host(); host.Absent["documents"] = "the folder of the documents does not open"; host.Switch("s2"); Equal((host.Leaves(), host.Sent.Count), ("", 0), "a session without its documents");
     }
 
@@ -790,10 +800,10 @@ internal static partial class Program
         // The exit that the yes asks for may fail. What it does not keep is asked about by its name, and then they leave.
         (host, box) = Typed(); host.Writes("solves/a.6cs", "another's"); host.Leaves(); host.Refuses = "the lane is full"; Equal(host.Decides(), "The session was not saved: the lane is full" + lost, "an exit that failed"); Equal((host.Decides(), host.Logged.Length), ("", 0), "the decision on it");
         // The yes is for the refused text and the other parts' losses too, as the question named them.
-        var job = new Loss("A running job: Compile"); (host, box) = K2P3Script(); host.NoEdit = "the store is busy"; box.Type("typed"); host.Writes("solves/a.6cs", "another's"); Equal(host.Leaves(job), $"{moved}{a} | {text} | {job.Words}", "all of it"); Equal((host.Decides(job, new Loss("A preview")), host.Decides(job)), ($"{text} | {job.Words} | A preview", $"{text} | {job.Words}"), "another loss since"); Equal(host.Decides(job), "", "the decision on it");
-        (host, box) = K2P3Script(); host.NoEdit = "the store is busy"; box.Type("typed"); host.Writes("solves/a.6cs", "another's"); host.Leaves(job); Equal((host.Decides(job), host.Logged[0]), ("", "another's"), "one yes for all of it");
+        var job = new Loss("A running job: Compile"); (host, box) = K2P3Script(); host.NoEdit = "the store is busy"; box.Type("typed"); host.Writes("solves/a.6cs", "another's"); Equal((host.Leaves(job), host.Rows("app.exit")), ($"{text} | {job.Words}", 0), "what no exit keeps"); Equal(host.Decides(job), $"{moved}{a} | {text} | {job.Words}", "all of it"); Equal((host.Decides(job, new Loss("A preview")), host.Rows("app.exit")), ($"{text} | {job.Words} | A preview", 0), "another loss since"); Equal(host.Decides(job), "", "the decision on it");
+        (host, box) = K2P3Script(); host.NoEdit = "the store is busy"; box.Type("typed"); host.Writes("solves/a.6cs", "another's"); host.Leaves(job); host.Decides(job); Equal((host.Decides(job), host.Logged[0]), ("", "another's"), "one yes for all of it");
         // Each thing stands under what the yes really does with it: the exit writes the documents, and nothing keeps the rest.
-        (host, box) = K2P3Script(); host.NoEdit = "the store is busy"; box.Type("typed"); host.Writes("solves/a.6cs", "another's"); host.Leaves(job); string Sheet() => string.Join(" / ", Loss.Under(host.Question!.Losses).Select(part => $"{part.Heading} {string.Join(", ", part.Things.Select(loss => loss.Words))}"));
+        (host, box) = K2P3Script(); host.NoEdit = "the store is busy"; box.Type("typed"); host.Writes("solves/a.6cs", "another's"); host.Leaves(job); host.Decides(job); string Sheet() => string.Join(" / ", Loss.Under(host.Question!.Losses).Select(part => $"{part.Heading} {string.Join(", ", part.Things.Select(loss => loss.Words))}"));
         Equal(Sheet(), $"This would be lost: {text[..^7]}, {job.Words} / This would be saved: a.6cs", "the headings after a refused exit"); host.Refuses = "the lane is full"; host.Decides(job); Equal(Sheet(), $"This would be lost: a.6cs, {text[..^7]}, {job.Words}", "the headings after one that failed"); Equal(Loss.Under(Array.Empty<Loss>()).Count(), 0, "a heading of nothing");
         // The next exit says the host's own marks, also where the documents do not read. An answer that has none is an exit that did nothing.
         (host, box) = Typed(); host.Writes("solves/a.6cs", "another's"); host.Fail("documents"); Equal(host.Leaves(), moved + a, "documents that do not read"); Equal((host.Decides(), host.Logged[0]), ("", "another's"), "the yes for them");
@@ -822,7 +832,7 @@ internal static partial class Program
         }
         string shell = Repo("renderer/shell/project/Shell.cs"), results = Repo("renderer/shell/project/Shell.Results.cs"), adapter = Repo("renderer/shell/project/ShellAdapters.Services.cs"), editor = Repo("renderer/shell/project/Editor/EditorPanel.cs"), services = Repo("renderer/shell/project/SessionServices.cs");
         InOrder(Body(shell, "private void BeginClose()"), "the one way out", "if (!ShellAdapters.Services.Leaves(BeginClose))", "return;", "_closeBegun = true;", "GetTree().Quit(ShellAdapters.Lifecycle.ExitCode);", "HideWindow();", "library.CloseSession("); InOrder(shell, "the window's close is the shell's", "if (ControlOnClose || ShellAdapters.Lifecycle.Missing is null || ShellAdapters.Services.Missing is null)", "GetTree().AutoAcceptQuit = false;");
-        InOrder(Body(adapter, "public bool Leaves(Action again)"), "the question", "services.Leave(UserEvent.Click(\"window close\"), _losses!(), _decided)", "_decided = null;", "if (parting.Goes || ShellAdapters.Lifecycle.Passes(parting))", "return true;", "Ask(seat, QuestionSheet.Leave, parting.Words, parting.Losses,", "_decided = parting;", "again();", "return false;");
+        InOrder(Body(adapter, "public bool Leaves(Action again)"), "the question", "services.Leave(UserEvent.Click(\"window close\"), AtStake(true), _decided, ShellAdapters.Lifecycle.Passes)", "_decided = null;", "if (parting.Goes)", "return true;", "Ask(seat, QuestionSheet.Leave, parting.Words, parting.Losses,", "_decided = parting;", "again();", "ShellAdapters.Lifecycle.Stays);", "return false;");
         InOrder(Body(adapter, "private void Ask(AdapterSeat seat, string title"), "each thing under its heading", "Sheet(seat).Ask(title, words, Loss.Under(losses).SelectMany(part => part.Things.Select(loss => new QuestionSheet.Row(loss.Words,", "loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null", ".Prepend(new(part.Heading, null))", "yes, left, stay);");
         // A file that is there: the question comes when the row is done, over the palette that says its refusal, or once nothing is open.
         InOrder(Body(adapter, "public void Execute("), "a row that asks", "services.Choose(command, argument", "FileDialogs.Ask(seat, command, question", "services.Run(command, argument, asked);", "Ran(services, command);"); InOrder(Body(adapter, "private void Ran("), "a row that asks", "Show(services", "if (services.Asks)", "Callable.From(AskFile).CallDeferred();"); InOrder(Body(adapter, "public void Step("), "a job that asks", "services.Settle();", "services.Asks && _seat?.Frame.OpenOverlay == null", "AskFile();");
@@ -884,5 +894,22 @@ internal static partial class Program
         Check(!rest.Contains("new MemoryDocumentStore", StringComparison.Ordinal) && rest.Contains("demo != null ? SampleSet(frame, demo.States) : ShellAdapters.Services.Set;", StringComparison.Ordinal), "the window's documents are not the session's");
         DocumentSet set = SessionServices.Documents(); Equal(set.Open("census.6cs"), null, "a sample file is there"); set.New(DocumentKind.Log);
         try { set.CompileDocument(set.Active.Id); throw new Exception("a sample compiler answered"); } catch (InvalidOperationException) { }
+    }
+
+    // Must never happen: an app.exit written to a folder that could not confirm durability closes silently without warning.
+    private static void K2P3UnconfirmedExitWarnsBeforeClosing()
+    {
+        const string unconfirmed = "written and read back, but this place can not confirm that it is durable";
+        foreach (bool jumble in new[] { false, true })
+        {
+            var (host, box) = K2P3Script();
+            host.Jumble = jumble;
+            box.Type("typed");
+            host.Change("receipt app.exit", receipt => receipt["document"]!["unconfirmed"] = unconfirmed);
+            string shown = host.Leaves();
+            Check(shown.Contains(ServiceAnswers.Unconfirmed, StringComparison.Ordinal),
+                $"unconfirmed exit (jumble={jumble}) closed silently: '{shown}'");
+            Equal(host.Decides(), "", $"solver decision after unconfirmed exit (jumble={jumble})");
+        }
     }
 }

@@ -40,9 +40,10 @@ public sealed partial class ValueField : HBoxContainer
         Caption.Pressed += () => model.Reset(field.Id);
         Value = ChromeWidgets.Tool("", "", false, field.IsFact ? "FieldFact" : "FieldValue");
         Value.Alignment = HorizontalAlignment.Right; Value.CustomMinimumSize = new Vector2(tokens().Px("control.height") * (field.IsFact ? 3f : 2.4f), 0);
-        if (!field.IsFact) { Value.MouseDefaultCursorShape = CursorShape.Hsize; Value.GuiInput += Gesture; Value.FocusMode = FocusModeEnum.All; AddChild(Mark); }
-        AddChild(Caption); AddChild(Value);
-        if (!field.IsFact) { AddChild(Ladder); Ladder.Draw += DrawLadder; }
+        if (!field.IsFact) { Value.MouseDefaultCursorShape = CursorShape.Hsize; Value.GuiInput += Gesture; Value.FocusMode = FocusModeEnum.All; Ladder.Draw += DrawLadder; }
+        // A fact has neither mark nor ladder. They stand in it all the same, so that they go when it goes.
+        Mark.Visible = Ladder.Visible = !field.IsFact;
+        AddChild(Mark); AddChild(Caption); AddChild(Value); AddChild(Ladder);
         Refresh();
     }
 
@@ -361,7 +362,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 Input.Text = History.Step(key.Keycode == Key.Up ? -1 : 1); Input.CaretColumn = Input.Text.Length; Input.AcceptEvent();
             };
         }
-        model.Changed += Follow;
+        model.Changed += this.WhenSeen(Follow).Told;
         Refresh();
     }
 
@@ -424,12 +425,13 @@ public sealed partial class FeedbackPanel : VBoxContainer
         Label words = ChromeWidgets.Text(said.What); (words.Name, words.AutowrapMode, words.SizeFlagsHorizontal) = ("RecordWords", TextServer.AutowrapMode.WordSmart, SizeFlags.ExpandFill); line.AddChild(words);
         if (number == Model.Undoable) { var undo = new OwnedButton("RecordUndo", ConsoleRecord.UndoWord, "Take this step back"); undo.Pressed += () => Safe.Raise(Undoes, number); line.AddChild(undo); }
         if (said.Again != null) { var again = new OwnedButton("RecordAgain", ConsoleRecord.AgainWord, "Do this again"); again.Pressed += () => Safe.Raise(Repeats, number); line.AddChild(again); }
+        RowGround.Tells(line, shape, when, words);
         if (open && said.Form is { } form) box.AddChild(new PlainField { Name = "RecordForm", Text = form, Editable = false, TooltipText = form, FocusMode = FocusModeEnum.All, SizeFlagsHorizontal = SizeFlags.ExpandFill });
         return box;
     }
 
     // Nothing moves under the pointer or under the keyboard: the record goes to its newest row once both are elsewhere.
-    private bool Read => Registry != null && IsInsideTree() && (scroll.GetGlobalRect().HasPoint(scroll.GetGlobalMousePosition()) || GetViewport().GuiGetFocusOwner() is { } focus && List.IsAncestorOf(focus));
+    private bool Read => Registry != null && IsVisibleInTree() && (scroll.GetGlobalRect().HasPoint(scroll.GetGlobalMousePosition()) || GetViewport().GuiGetFocusOwner() is { } focus && List.IsAncestorOf(focus));
 
     // The newest line stays in view, and what went is said.
     private void Newest()
@@ -449,6 +451,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
         shape.TooltipText = kind switch { ConsoleKind.Typed => "typed", ConsoleKind.Result => "result", ConsoleKind.Error => "error", ConsoleKind.Lock => "refused", _ => "done in the window" };
         shape.MouseFilter = MouseFilterEnum.Pass; line.AddChild(shape);
         Label words = left == null ? ChromeWidgets.Text(body, "CodeLabel", true) : ChromeWidgets.Clipped(new RunLine(copies!), body, "CodeLabel"); if (kind is ConsoleKind.Echo) words.AddThemeColorOverride("font_color", t.C("text.dim")); line.AddChild(words);
+        RowGround.Says(line, shape, kind);
         if (left == null) return line;
         ((RunLine)words).Holds(left, leads);
         if (leads)

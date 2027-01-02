@@ -108,8 +108,8 @@ fn no_overlay_takes_a_commit_gesture_undo_or_the_way_to_the_settings() {
         ("Space", "command.find"),
         ("Ctrl+Z", "session.undo"),
         ("Ctrl+Y", "session.redo"),
-        ("Ctrl+Alt+Z", "layout.undo"),
-        ("Ctrl+Alt+Y", "layout.redo"),
+        ("Ctrl+Alt+Z", "desk.undo"),
+        ("Ctrl+Alt+Y", "desk.redo"),
         ("Ctrl+Enter", "operation.execute"),
         ("Ctrl+Shift+Enter", "operation.execute"),
         ("J", "twist.apply"),
@@ -147,6 +147,8 @@ fn protected_rows_including_history_and_settings_get_no_new_key() {
         "session.new",
         "session.undo",
         "session.redo",
+        "desk.undo",
+        "desk.redo",
         "layout.undo",
         "layout.redo",
     ] {
@@ -289,6 +291,33 @@ fn registered_tool_bindings_drop_only_the_conflicting_overlay_binding() {
     assert_eq!(after.look.get("scale").map(String::as_str), Some("1.5"));
 }
 
+/// Escape, Shift alone and Alt+F4 are nobody's (P11.14): an overlay that is written by hand neither takes, moves nor empties
+/// one of them, in any context and whatever the row, and the entry is left out by the key's name. The rest of the file holds.
+#[test]
+fn no_overlay_by_hand_takes_a_way_out() {
+    let mut product = product();
+    product.keymap.push(bound("Escape", "global", "transient.close"));
+    product.keymap.push(bound("Escape", "preview", "operation.preview.cancel"));
+    product.commands.insert("transient.close".into(), "view".into());
+    product.commands.insert("tool.mine.see".into(), "query".into());
+    let before = lay(&product, &Overlay::default());
+    for (key, why) in [("Escape", "closes"), ("Shift", "safe mode"), ("Alt+F4", "ends the program")] {
+        for context in ["global", "global-view", "local-view", "editor", "preview"] {
+            for command in ["display.frame.toggle", "tool.mine.see", "no.such.row", ""] {
+                let keymap = vec![bound(key, context, command), bound("F7", "global", "display.frame.toggle")];
+                let after = lay(&product, &Overlay { keymap, ..Overlay::default() });
+                assert_eq!(dropped(&after), [("keymap[0]", "kept-key")], "{key} in {context}: {command}");
+                let message = &after.dropped[0].message;
+                assert!(message.starts_with(key) && message.contains(why), "{message}");
+                let at = (context.to_owned(), key.to_owned());
+                assert_eq!(before.keys.get(&at), after.keys.get(&at), "{key} does what it did in {context}");
+                assert_eq!(routed(&before, key), routed(&after, key), "{key} goes where it went");
+                assert_eq!(after.keymap, [bound("F7", "global", "display.frame.toggle")]);
+            }
+        }
+    }
+}
+
 /// A program of the solver's own has no shipped key, and the window has no such row: the router runs it, or the entry is
 /// left out and says why. Never is it shown and does nothing.
 #[test]
@@ -410,9 +439,9 @@ fn the_products_description_is_read_as_strictly_as_the_overlay() {
 
 #[test]
 fn undo_on_every_declared_keyboard_layout_cannot_be_shadowed_in_any_context() {
-    // On French AZERTY, Ctrl+'z' (session.undo) is Ctrl+KeyW and Ctrl+Alt+'z' (layout.undo) is Ctrl+Alt+KeyW.
+    // On French AZERTY, Ctrl+'z' (session.undo) is Ctrl+KeyW and Ctrl+Alt+'z' (desk.undo) is Ctrl+Alt+KeyW.
     for context in ["editor", "global-view", "local-view", "preview", "global"] {
-        for (key, row) in [("Ctrl+W", "session.undo"), ("Ctrl+Alt+W", "layout.undo")] {
+        for (key, row) in [("Ctrl+W", "session.undo"), ("Ctrl+Alt+W", "desk.undo")] {
             for command in ["help.open", ""] {
                 let after = laid(vec![bound(key, context, command)]);
                 assert_eq!(dropped(&after), [("keymap[0]", "kept-key")], "{key} in {context}");

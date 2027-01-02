@@ -40,8 +40,6 @@ internal static partial class Program
         // Only a press that opens one: a choice without it, and what is done in the open field, take no key away from the turns.
         foreach (var (row, argument) in new (string, string?)[] { (SolveDraft.PhaseRow, "Cleanup"), (SolveDraft.PhaseRow, null), (SolveDraft.EditRow, "drop:Cleanup"), (SolveDraft.RouteRow, "draft") }) Equal(After(row, argument), null, row + " " + argument);
         Equal(After(SolveDraft.EditRow, null), null, "the key that closes the field"); Check(After(SolveDraft.EditRow, null) is { } opened && host.Phase(opened).Open, "the key that opens it");
-        // The adapter: once the field stands; after a click not where a view stays chosen, since a key that turns there would be lost.
-        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Draft.cs"), "the field after a press", "_model?.Press(command, argument);", "_model?.Takes(command, argument) is { } phase", "argument is null || _seat?.Frame.Choice is not { Kept: true }", "line.FocusField(phase);", ".CallDeferred();");
         Check(Read("app/Chrome/Ui/DraftLine.cs").Contains("if ((phase ?? box.Name) == box.Name && box.Entry.IsVisibleInTree()) box.Field.GrabFocus();", StringComparison.Ordinal), "a field out of sight, or another phase's, takes the keys");
     }
 
@@ -52,10 +50,9 @@ internal static partial class Program
         host.Writes("Core", K2DraftHost.Turns(1)); host.Asked.Clear();
         host.Line.Step(false, false); host.Line.Step(false, true, true); Equal(host.Asked.Count, 0, "it reads for no mark, or while a key is on its way");
         int told = 0; host.Line.Changed += () => told++;
-        host.Line.Step(false, false, true); Sequence(host.Asked, new[] { "draft.phases" }); Equal((host.Mark, told), ("Draft · unchecked", 1), "the mark of a draft that is not in sight");
+        host.Line.Step(false, false, true); Sequence(host.Asked, new[] { "draft.phases" }); Equal((host.Mark, told), ("Steps · unchecked", 1), "the mark of a draft that is not in sight");
         for (int i = 0; i < 5; i++) host.Line.Step(false, false, true); Equal((host.Asked.Count, told), (1, 1), "it reads without a change, or more than the mark needs");
         host.Writes("Core"); host.Line.Step(false, false, true); Equal(host.Mark, null, "a draft that went");
-        Check(Repo(K2P4Shell + "ShellAdapters.Draft.cs").Contains("_bar is { Model: { Pending: null, Working: null } } bar && bar.IsVisibleInTree());", StringComparison.Ordinal), "the draft is not told whether its mark has room");
     }
 
     // The field of a long word swallowed every key but Tab and Esc.
@@ -152,7 +149,7 @@ internal static partial class Program
         string says = JsonDocument.Parse(Read("data/design/command-labels.json")).RootElement.GetProperty("help").GetProperty(LibraryModel.SaveRow).GetString()!;
         Check(!says.Contains("preview", StringComparison.Ordinal), "the row saves no previewed word: " + says);
         // The three that it takes in a solve (SolveMacros).
-        foreach ((string argument, string word) in new[] { ("phase:Core", "a phase of the draft"), ("entries:3-5", "a stretch of the History"), ("rec:one", "a recording") }) Check(SolveMacros.Handles(LibraryModel.SaveRow, argument) && says.Contains(word, StringComparison.Ordinal), "it does not say " + word);
+        foreach ((string argument, string word) in new[] { ("phase:Core", "a part of the row of steps"), ("entries:3-5", "a stretch of the History"), ("rec:one", "a recording") }) Check(SolveMacros.Handles(LibraryModel.SaveRow, argument) && says.Contains(word, StringComparison.Ordinal), "it does not say " + word);
         Check(says.EndsWith("Saving does not select, insert or run it.", StringComparison.Ordinal), says);
     }
 

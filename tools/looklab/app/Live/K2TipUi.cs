@@ -25,6 +25,25 @@ internal static partial class K2TipUi
         public override void _GuiInput(InputEvent input) { if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) { Clicks++; AcceptEvent(); } }
     }
 
+    // It has no extent any more when its tooltip gets its place.
+    private sealed partial class Shrinks : Control, ITipPart
+    {
+        public bool Gone;
+        public override string _GetTooltip(Vector2 at) => "It was here";
+        public override GodotObject _MakeCustomTooltip(string words) { Flatten(this); Gone = true; return null!; }
+        public Rect2? TipPartAt(Vector2 local) => new Rect2(local, new Vector2(8, 8));
+    }
+
+    // As a style grows a part: by the transform beside its own, since the engine never lets a control's own scale be nothing.
+    private static void Flatten(Control control) { control.OffsetTransformEnabled = true; control.OffsetTransformVisualOnly = false; control.OffsetTransformScale = Vector2.Zero; }
+
+    // What the engine complains of meanwhile.
+    private sealed partial class ErrorCount : Logger
+    {
+        public readonly List<string> Lines = new();
+        public override void _LogError(string function, string file, int line, string code, string rationale, bool editorNotify, int errorType, Godot.Collections.Array<ScriptBacktrace> scriptBacktraces) { lock (Lines) Lines.Add(rationale.Length > 0 ? rationale : code); }
+    }
+
     private sealed class StubWays : ISetupSource
     {
         public bool Opened => true;
@@ -306,6 +325,16 @@ internal static partial class K2TipUi
         Check(Inside(drawTipBox, win) && !Overlaps(drawTipBox, drawCanvas.GetGlobalRect()) && !Overlaps(drawTipBox, drawBtn.GetGlobalRect()),
             $"A-39 tall drawing canvas: tooltip {drawTipBox} overlaps canvas/button");
         drawBtn.Free(); drawCanvas.Free(); await Frames(1);
+
+        // What a style grows from nothing has no extent and no inverse: no words of its own, and the engine has nothing to complain of. The second one
+        // shrinks between the engine's question for its words and the place of the tooltip.
+        {
+            var wrong = new ErrorCount(); OS.AddLogger(wrong); var holds = new Place { Position = new Vector2(900, 100), Size = new Vector2(200, 100), ZIndex = 100, Says = "The words around it" }; var flat = new Button { TooltipText = "Its own words", MouseFilter = Control.MouseFilterEnum.Pass, Size = new Vector2(80, 28) }; holds.AddChild(flat); frame.AddChild(holds); Flatten(flat); await Frames(1); Check(flat.GetGlobalTransform().Determinant() == 0, "the control has an extent, and this check sees nothing");
+            Check(TipWatch.Now(flat, new Vector2(905, 105)) == "The words around it", "a control without extent speaks for the one around it"); flat.OffsetTransformScale = Vector2.One; Check(TipWatch.Now(flat, new Vector2(905, 105)) == "Its own words", "a control that has grown says nothing"); holds.Free(); await Frames(1); Check(wrong.Lines.Count == 0, "a control without extent: " + string.Join(" | ", wrong.Lines.Take(2)));
+            var shrinks = new Shrinks { Position = new Vector2(900, 100), Size = new Vector2(200, 100), ZIndex = 100 }; frame.AddChild(shrinks); await Frames(1); Vector2 on = shrinks.GetGlobalRect().GetCenter(); Move(on - Vector2.One); Move(on); for (int i = 0; i < 400 && !shrinks.Gone; i++) await Frames(1); Check(shrinks.Gone && shrinks.GetGlobalTransform().Determinant() == 0, "no tooltip was asked for, so it did not shrink"); await Frames(4); shrinks.Free(); await Frames(1);
+            // The engine itself places the tooltip of this one after its question, and complains once in its own code ("det == 0"); ours throws nothing.
+            OS.RemoveLogger(wrong); string[] ours = wrong.Lines.Where(line => line != "Condition \"det == 0\" is true.").ToArray(); Check(ours.Length == 0, "a control that shrinks away: " + string.Join(" | ", ours.Take(2)));
+        }
 
         TipWatch.Clear(frame); await Frames(2);
         if (failures.Count > 0) throw new Exception($"tips: {failures.Count} check(s) failed; first: {failures[0]}");

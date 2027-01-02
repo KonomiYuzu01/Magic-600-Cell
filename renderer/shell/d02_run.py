@@ -1760,12 +1760,13 @@ def expect_sweep(dumps: list[dict], source: dict, state: str | None) -> list[str
     flash, sweep = motions[0], motions[1]
     if abs(flash["angle"] - math.pi) > 1e-5 or flash["moving"] <= 0 or flash["phases"]:
         problems.append(f"the flash turns {flash['angle']} with {flash['moving']} moving and phases {flash['phases']}")
-    if flash["duration_ms"] != 320 or flash["ended"] != "done" or not 320 <= flash["shown_ms"] < 900:
+    half_ms = load(DESIGN / "system.json")["motion"]["durations"]["half"]
+    if flash["duration_ms"] != half_ms or flash["ended"] != "done" or not half_ms <= flash["shown_ms"] < 900:
         problems.append(f"the flash lasts {flash['duration_ms']} ms, ended {flash['ended']!r} after {flash['shown_ms']} ms")
     if chart:
-        if (final.get("outlines_shown"), final.get("outlines_ended")) != (1, 1) or not 320 <= final.get("outline_ms", 0) < 900:
+        if (final.get("outlines_shown"), final.get("outlines_ended")) != (1, 1) or not half_ms <= final.get("outline_ms", 0) < 900:
             problems.append(f"under the chart Global outlined {final.get('outlines_shown')} moved sets ({final.get('outlines_ended')} "
-                            f"ended, the last after {final.get('outline_ms')} ms), not K's once for 320 ms")
+                            f"ended, the last after {final.get('outline_ms')} ms), not K's once for {half_ms} ms")
         for static in motions[1:]:
             if static["phases"] or static["shown_ms"] != 0 or static["ended"] != "static":
                 problems.append(f"a twist swept by no view moved: {static}")
@@ -3933,6 +3934,40 @@ EXPECT["local-hide"] = expect_local_hide
 ON_FIXTURE.add("local-hide")
 IN_SAMPLE_MODE.add("local-hide")
 EVENT_CHECKS["local-hide"] = check_local_hide_events
+
+
+def expect_over_views(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """K0: nothing that stands over a view lets a press, a drag, Ctrl, the right button or the wheel through to the puzzle.
+    The button that moves the two views stands there in the writing room, at both of its places, and a click on it picks nothing."""
+    steps = [dump["do"] for dump in dumps]
+    looks = [(at, step) for at, step in enumerate(steps) if step.startswith("over views ")]
+    if len(looks) != 5:
+        return [f"{len(looks)} of 5 looks over the views were written: {steps}"]
+    problems = []
+    for at, step in looks:
+        if " wrong 0" not in step:
+            problems.append(f"step {at}: {step}")
+        elif step.endswith("no free picture") and at == looks[0][0]:
+            problems.append(f"step {at}: no point of Global's picture is free, so the run proved nothing")
+    for at, step in looks[1:3]:
+        if "PairPlace" not in step:
+            problems.append(f"step {at}: the button that moves the views is not over them: {step}")
+    for at, step in looks[3:]:
+        if step.startswith("over views 0 "):
+            problems.append(f"step {at}: nothing lies over the views, where the Library or the palette should: {step}")
+    clicks = [at for at, step in enumerate(steps) if step == "click PairPlace"]
+    if len(clicks) != 2:
+        problems.append(f"the button that moves the views was clicked {len(clicks)} of 2 times")
+    for at in clicks:
+        before, after = dumps[at - 1], dumps[at + 1]
+        if (before.get("pick") or {}).get("clicked") != (after.get("pick") or {}).get("clicked") or before.get("camera_turns") != after.get("camera_turns"):
+            problems.append(f"step {at}: the click on the button that moves the views was the puzzle's too")
+    print(f"k0-over-views: {'; '.join(step[:120] for _, step in looks)}; {len(problems)} problems")
+    return problems
+
+
+EXPECT["k0-over-views"] = expect_over_views
+ON_FIXTURE.add("k0-over-views")
 
 
 # A hold-for is a repeat of one wait (a held key: "hold" before the block, "release" after it).

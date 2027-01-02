@@ -395,7 +395,7 @@ impl<S: Store> CommandLayer<S> {
         };
         let import = if let Some((entry, _)) = partial {
             self.import_at(entry).map(|_| Import::Parts)
-        } else if let Some(target) = adoption.transaction.target {
+        } else if let Some(target) = adoption.transaction.steps_over() {
             self.import_at(target)
         } else {
             self.slot.as_ref().filter(|s| adoption.preview == Some(s.id)).and_then(|s| s.import)
@@ -440,11 +440,16 @@ impl<S: Store> CommandLayer<S> {
     /// The origin of entry `order`: what its note says. Where the note is missing or knows none, that it is a script's
     /// when the block of the entry's journal record, which is the authority on who made the word, names a program, and
     /// that it is a scramble when the journal says so ([`super::completion`]).
-    pub(super) fn origin_at(&self, order: u64) -> Option<Origin> {
+    pub fn origin_at(&self, order: u64) -> Option<Origin> {
         let noted = self.ledger.notes.get(&order).and_then(|note| note.origin.clone());
         noted
             .or_else(|| self.block_origin(self.ledger.block(order)?).filter(|o| matches!(o, Origin::Script { .. })))
             .or_else(|| self.scramble_at(order).cloned().map(Origin::Scramble))
+    }
+
+    /// When the action `order` was made, to the second, as its note says; `None` without one.
+    pub fn made_at(&self, order: u64) -> Option<SystemTime> {
+        read_utc(&self.ledger.notes.get(&order)?.utc)
     }
 
     /// Remembers the word of an inline draft that the layer hands out, with the block that it was made with and the name
@@ -526,7 +531,7 @@ impl<S: Store> CommandLayer<S> {
         self.ledger.proposed.get(word)?.filter(|maker| self.reads_maker(maker))
     }
 
-    fn reads_maker(&self, maker: &Maker) -> bool {
+    pub(super) fn reads_maker(&self, maker: &Maker) -> bool {
         self.provenance.as_ref().is_none_or(|reader| reader.check(maker.block.as_bytes()).is_ok())
     }
 
@@ -558,7 +563,7 @@ impl<S: Store> CommandLayer<S> {
     /// where the action that it moves over came from, and a word from where the preview that it commits did.
     fn origin_of(&self, adoption: &Adoption) -> Option<Origin> {
         let t = &adoption.transaction;
-        if let Some(target) = t.target {
+        if let Some(target) = t.steps_over() {
             return self.origin_at(target);
         }
         let node = match &adoption.tree {
@@ -969,11 +974,11 @@ mod tests {
                 keys: Alphabet::Full.contracts(),
             };
             let value = RecordValue { payload: kept.to_payload(), provenance: String::new() };
-            (macro_record(name), WorkspaceRecord { version: 3, value: Some(value) })
+            (macro_record(name), WorkspaceRecord { version: 3, value: Some(value.into()) })
         };
         let mut records = BTreeMap::from([saved("a", &[4, 5, 6]), saved("b", &[7])]);
         let list = RecordValue { payload: Value::Array(vec![Value::Int(8)]), provenance: String::new() };
-        records.insert("words/mine".into(), WorkspaceRecord { version: 1, value: Some(list) });
+        records.insert("words/mine".into(), WorkspaceRecord { version: 1, value: Some(list.into()) });
         let origin = |source: Value, letters: &[i64], names: &[&str]| {
             let reads = names.iter().map(|name| RecordRead::of(name, records.get(*name))).collect();
             saved_origin(&ResolvedDraft { source, letters: letters.to_vec(), reads }, &records)

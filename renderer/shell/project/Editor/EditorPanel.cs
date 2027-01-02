@@ -241,6 +241,7 @@ public sealed class EditorPanel : IShellModule
             CustomMinimumSize = new Vector2(0, 96), SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsStretchRatio = 3,
             CodeCompletionEnabled = true, GuttersDrawLineNumbers = true,
         };
+        ScriptMargin.On(_code, line => _places.Any(place => place.Line == line + 1) ? PartStates.Wrong : PartStates.Rest);
         var codeMenu = _code.GetMenu();
         codeMenu.AddSeparator();
         codeMenu.AddItem("Save to Library", SaveWordMenuId);
@@ -1379,6 +1380,7 @@ public sealed class EditorPanel : IShellModule
         {
             var (last, ends) = (_ends.Last, host.Answer(Context.HostHandle));
             D03.DocumentProblems.Ran(_ends.Read(ends), _ends.Left);
+            _voided.Seen(_ends.RefusedJobs);
             endedAny = _ends.Last != last;
             // The newest run says more below. One that is not the newest any more ends its line here.
             foreach (var (row, words) in !endedAny ? [] : EditorWords.Ends(ends))

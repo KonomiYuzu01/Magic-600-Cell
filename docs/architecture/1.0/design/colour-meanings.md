@@ -256,9 +256,9 @@ Two meanings are compared where they can stand in one place.
 | line.region | `border.subtle` |
 | line.strong | `border.strong` |
 | line.grid | `grid.line` |
-| ink.primary | `text.primary`, `slot.tool.ready` |
-| ink.secondary | `text.secondary` |
-| ink.sign | `strip.cell.target_frame`, `strip.next`, `anchor.next`, `rail.cell.id`, `rail.cell.group`, `rail.cell.next`, `rail.status.unknown_frame`, `draft.phase.prepare`, `draft.phase.core`, `draft.phase.cleanup`, `commit.goal.unset`, `commit.goal.unknown`, `commit.bar.whole_only`, `lamp.idle`, `keymap.key.unbound`, `keymap.key.out_of_context`, `numeral.undefined`, `state.exposed_face.unavailable`, `arrow.state`, `arrow.operation`, `orientation.glyph.trivial`, `orientation.glyph.c2`, `orientation.glyph.c5`, `orientation.glyph.d5`, `orientation.glyph.a5`, `set.kind.query`, `set.kind.piece`, `set.kind.position`, `block.mark.attained`, `block.mark.protected`, `block.mark.selected`, `block.outline.home`, `block.outline.referenced` |
+| ink.primary | `text.primary`, `slot.tool.ready`, `step.kept` |
+| ink.secondary | `text.secondary`, `step.bracket.there`, `step.bracket.act`, `step.bracket.back` |
+| ink.sign | `strip.cell.target_frame`, `strip.next`, `anchor.next`, `rail.cell.id`, `rail.cell.group`, `rail.cell.next`, `rail.status.unknown_frame`, `draft.phase.prepare`, `draft.phase.core`, `draft.phase.cleanup`, `commit.goal.unset`, `commit.goal.unknown`, `commit.bar.whole_only`, `lamp.idle`, `keymap.key.unbound`, `keymap.key.out_of_context`, `numeral.undefined`, `state.exposed_face.unavailable`, `arrow.state`, `arrow.operation`, `orientation.glyph.trivial`, `orientation.glyph.c2`, `orientation.glyph.c5`, `orientation.glyph.d5`, `orientation.glyph.a5`, `set.kind.query`, `set.kind.piece`, `set.kind.position`, `block.mark.attained`, `block.mark.protected`, `block.mark.selected`, `block.outline.home`, `block.outline.referenced`, `corner.pair` |
 | ink.off | `text.disabled`, `slot.tool.empty`, `rail.lock.none` |
 | accent.line | `accent.strong`, `focus.ring`, `strip.link`, `rail.cell.working` |
 | accent.fill | `accent.base` |
@@ -271,8 +271,8 @@ Two meanings are compared where they can stand in one place.
 | mark.occupant | `strip.cell.occupant` |
 | mark.protected | `state.protected`, `rail.cell.lock`, `rail.lock.partial`, `rail.lock.whole` |
 | state.committed | `state.committed`, `mark.route.direct`, `keymap.key.bound` |
-| state.preview | `state.preview`, `pattern.preview`, `commit.status.settling` |
-| state.pending | `state.pending`, `slot.tool.pending` |
+| state.preview | `state.preview`, `pattern.preview`, `commit.status.settling`, `mark.preview` |
+| state.pending | `state.pending`, `slot.tool.pending`, `step.loose` |
 | state.stale | `state.stale`, `slot.tool.stale` |
 | state.invalid | `state.invalid`, `slot.tool.refused` |
 | severity.error | `severity.error`, `slot.tool.error` |

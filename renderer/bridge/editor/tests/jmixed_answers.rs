@@ -174,8 +174,18 @@ impl<'a> Play<'a> {
     }
 
     fn keep(&mut self, mut fields: Vec<(&str, Value)>) {
-        let receipts = self.receipts();
-        fields.extend([("jobs", self.jobs()), ("receipts", receipts), ("state", self.host.preview())]);
+        let (receipts, mut jobs) = (self.receipts(), self.jobs());
+        // How far a job is that the press has just begun depends on the machine alone.
+        if fields.iter().any(|(name, _)| *name == "answer") {
+            let Value::Object(of) = &mut jobs else { panic!("the jobs have names") };
+            let Some(Value::Array(running)) = of.get_mut("jobs") else { panic!("the jobs are a list") };
+            for job in running {
+                if let Value::Object(job) = job {
+                    job.insert("progress".to_owned(), Value::Null);
+                }
+            }
+        }
+        fields.extend([("jobs", jobs), ("receipts", receipts), ("state", self.host.preview())]);
         let step = Value::Object(fields.into_iter().map(|(key, value)| (key.to_owned(), value)).collect());
         let step = self.steady(step);
         self.steps.push(step);
@@ -293,7 +303,7 @@ impl<'a> Play<'a> {
     }
 
     fn undo_hint(&self) -> Value {
-        at(&self.host.receipt(), "history/mechanical/undo").clone()
+        at(&self.host.receipt(), "history/desk/undo").clone()
     }
 }
 
@@ -329,7 +339,7 @@ fn a_new_jumbled_solve_is_mixed_as_the_window_asks_for_it() {
     let hint = play.undo_hint();
     let work = play.preview();
     play.call("operation.preview.cancel", object([("preview", Value::Int(work as i64))]));
-    play.call("session.undo", object([("hint", hint)]));
+    play.call("desk.undo", object([("hint", hint)]));
     assert_eq!(says(&host), (solved.0.clone(), solved.1.clone(), home.clone()), "stopped at preview");
     let check_refused = host.invoke_with("operation.preview", r#"{"draft":{"record":"jumble/scramble"}}"#).0;
     assert_eq!(status(&check_refused), "refused", "no staged scramble after preview stop");
@@ -343,7 +353,7 @@ fn a_new_jumbled_solve_is_mixed_as_the_window_asks_for_it() {
     let pid = play.preview();
     play.shown(pid);
     play.call("operation.preview.cancel", object([("preview", Value::Int(pid as i64))]));
-    play.call("session.undo", object([("hint", hint)]));
+    play.call("desk.undo", object([("hint", hint)]));
     assert_eq!(says(&host), (solved.0, solved.1, home.clone()), "stopped when shown");
     let check_refused = host.invoke_with("operation.preview", r#"{"draft":{"record":"jumble/scramble"}}"#).0;
     assert_eq!(status(&check_refused), "refused", "no staged scramble after shown stop");

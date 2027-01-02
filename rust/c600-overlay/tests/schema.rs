@@ -221,6 +221,34 @@ fn the_schema_has_the_readers_fields_and_required_roots() {
     assert_eq!(contexts.iter().filter_map(Value::as_str).collect::<Vec<_>>(), CONTEXTS);
 }
 
+/// K0: where the pair stands is kept as it was said, and an arrangement from before the rooms, which does not say it, is written
+/// without it: that is no other word for the main place.
+#[test]
+fn the_place_of_the_pair_is_kept_as_it_was_said() {
+    let schema = json::parse(SCHEMA.as_bytes()).unwrap();
+    let with = |pair: &str| {
+        format!(
+            r#"{{"format": "magic600-overlay", "version": 1, "layouts": [{{"id": "a", "name": "A", "arrangement": {{"docks": {{"left": null, "right": null, "bottom": null}}, "pair": {pair}, "focus": false, "centre": {{"tabs": ["pair"], "active": 0}}}}}}]}}"#
+        )
+    };
+    let read = |pair: &str| {
+        let text = with(pair);
+        validate(&schema, &schema, &json::parse(text.as_bytes()).unwrap(), "").unwrap();
+        Overlay::parse(text.as_bytes()).unwrap()
+    };
+    let before = read(r#"{"arrangement": "side", "ratio": 0.5}"#);
+    let main = read(r#"{"arrangement": "side", "ratio": 0.5, "place": "main"}"#);
+    let corner = read(r#"{"arrangement": "side", "ratio": 0.5, "place": "corner"}"#);
+    assert!(!before.text().contains("place"));
+    for (said, place) in [(&main, r#""place":"main""#), (&corner, r#""place":"corner""#)] {
+        assert!(said.text().contains(place) && *said != before);
+        assert_eq!(&Overlay::parse(said.text().as_bytes()).unwrap(), said);
+    }
+    assert!(main != corner);
+    let nowhere = with(r#"{"arrangement": "side", "ratio": 0.5, "place": "nowhere"}"#);
+    assert!(validate(&schema, &schema, &json::parse(nowhere.as_bytes()).unwrap(), "").is_err());
+}
+
 #[test]
 fn the_schema_validates_whole_valid_and_invalid_overlay_documents() {
     let schema = json::parse(SCHEMA.as_bytes()).unwrap();

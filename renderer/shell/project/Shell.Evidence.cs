@@ -37,7 +37,7 @@ public partial class Shell
         chrome.DensityChanged = (was, now) => library.Evidence(15, was, (ulong)now);
         var layouts = ShellAdapters.Overlay.Session;
         layouts.PressNow = () => _received != 0 ? _received : _dragged;
-        layouts.TellsPress = by => library.Evidence(17, by);
+        layouts.TellsStore = (by, parts) => library.Evidence(17, by, (ulong)parts);
         chrome.Frame.Model.Changed += layouts.LayoutChangesNow;
         chrome.Frame.LabelsChanged += layouts.LayoutChangesNow;
         // After everybody who hears of the new frame, the layout history among them.

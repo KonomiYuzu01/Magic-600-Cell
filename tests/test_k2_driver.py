@@ -3506,7 +3506,7 @@ class Private(Case):
         said = set(re.findall(r'\(\s*"([a-z_]+)"', rows))
         for name in ("KINDS", "FATES"):
             said |= set(re.findall(r'"([a-z_]+)"', re.search(rf"const {name}: .*?=\s*\[(.*?)\];", source, re.DOTALL)[1]))
-        self.assertLessEqual({"layout_press", "dispatch", "density", "superseded"}, said)
+        self.assertLessEqual({"layout_press", "layout_parts", "dispatch", "density", "superseded"}, said)
         self.assertEqual(said - private_record.WORDS, set())
 
     def test_r5_a_wait_that_is_given_up_is_given_up_once(self):

@@ -216,7 +216,7 @@ impl Filter {
         found
     }
 
-    /// Whether the filter depends on the protected orbits (`protected`).
+    /// Whether the filter depends on what the closed locks hold (`protected`).
     pub fn uses_protected(&self) -> bool {
         let mut found = false;
         self.walk(&mut |atom| {
@@ -708,8 +708,8 @@ pub struct Situation<'s> {
     pub working: Option<usize>,
     /// The selected piece, for `selected`, which chooses nothing without one.
     pub selected: Option<usize>,
-    /// The orbits protected whole, for `protected`.
-    pub protected_orbits: &'s [usize],
+    /// The positions whose pieces a closed lock holds, for `protected`.
+    pub protected: &'s [usize],
     /// The positions that the open preview touches, for `preview`; empty without one.
     pub preview: &'s [usize],
     /// The sets that [`Filter::set_names`] lists, by name.
@@ -914,10 +914,7 @@ impl Names {
                     let orbits = listed(&[now.working.ok_or(ChoiceRefusal::NoWorkingOrbit)?], ORBITS)?;
                     each(&|at| orbits.get(model.orbit_id[at] as usize) == Some(&true))
                 }
-                State::Protected => {
-                    let orbits = listed(now.protected_orbits, ORBITS)?;
-                    each(&|at| orbits.get(model.orbit_id[at] as usize) == Some(&true))
-                }
+                State::Protected => listed(now.protected, NP),
                 State::Selected => Ok(of_homes(listed(now.selected.as_slice(), NP)?)),
                 State::Buffer => {
                     let orbit = now.working.ok_or(ChoiceRefusal::NoWorkingOrbit)?;

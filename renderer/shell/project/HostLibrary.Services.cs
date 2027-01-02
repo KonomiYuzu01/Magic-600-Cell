@@ -15,6 +15,7 @@ public sealed unsafe partial class HostLibrary
         "m6h_services",
         "m6h_open_folder",
         "m6h_documents",
+        "m6h_look_at_box",
         "m6h_document",
         "m6h_document_file",
         "m6h_choose_document_on",
@@ -40,6 +41,10 @@ public sealed unsafe partial class HostLibrary
     /// <summary>Reads the open documents; <see cref="Answer"/> gives {"version", "opening", "folders", "session_file",
     /// "documents", "drafts", "keeping"}; the last is why the unsaved documents cannot be written now, or null.</summary>
     public int Documents(IntPtr host) => ((delegate* unmanaged[Cdecl]<IntPtr, int>)_exports["m6h_documents"])(host);
+
+    /// <summary>Begins a look at the disk for the files in the box, beside the frame; <see cref="Answer"/> gives {"version", "looking"}.
+    /// <see cref="Documents"/> has what it found in "box" once its "looking" is false.</summary>
+    public int LookAtBox(IntPtr host) => ((delegate* unmanaged[Cdecl]<IntPtr, int>)_exports["m6h_look_at_box"])(host);
 
     /// <summary>Reads the open document <paramref name="document"/>; <see cref="Answer"/> gives {"version", "opening",
     /// "document", "number", "kind", "file", "sha256", "edit", "dirty", "readable", "contents"}, with null contents when its

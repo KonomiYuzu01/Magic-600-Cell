@@ -9,15 +9,18 @@
 //! - `solve` is the number of the step that began the solve, and an orbit that was never mixed in it has that one. `of` is
 //!   `solve`, or `step` for the stretch after the finishing step `after` up to the step `step`. Only the file of a solve
 //!   has `solved`, whether every label is at home, and then `step` is the one that did it.
+//! - `turns` are those of the line that the record is of, and `tried` those that only other lines have: in the file of a
+//!   step, those that were tried in the place of a step of the stretch. A file of a build before that field has no such line.
 //! - `macros` lists at most ten, and `macros_omitted` says how many more there are. A file of a build before that field has
 //!   no such line: when it lists ten macros, it does not say whether there were others.
 //! - `orbits` are in the rail's order; one without a `step` is not finished. `state` is the digest of the last state.
 
-use super::solve_record::{number, or_null, text, CompletionRecordRef};
+use super::solve_record::{number, or_null, text, CompletionRecordRef, Counted};
 use super::*;
 use c600_kernel::{ORBITS, PUZZLE_NAME};
 
 use crate::documents::Made;
+use crate::tree::Counts;
 
 /// The orbits as the rail has them: by their stages in `assets/seed_atlas.json`.
 const RAIL: [usize; ORBITS] = [
@@ -57,7 +60,7 @@ fn line(value: &Value) -> String {
     }
 }
 
-fn document(fields: &[(&str, Value)]) -> String {
+pub(super) fn document(fields: &[(&str, Value)]) -> String {
     let fields: Vec<String> = fields
         .iter()
         .map(|(name, value)| match value.as_array() {
@@ -75,39 +78,42 @@ impl<S: Store> CommandLayer<S> {
     /// The record in `args`, of a solve or of a step that orbits are finished since. Words alone make no stretch.
     pub(super) fn filed(&self, args: &Value) -> Result<CompletionRecordRef, Error> {
         let at = args.get("record").and_then(CompletionRecordRef::from_json);
-        let at = at.filter(|at| at.entry.is_none_or(|entry| self.finishes(at.solve, entry)));
+        let at = at.filter(|at| at.entry.is_none() || self.count_of(*at).is_some());
         let at =
             at.ok_or_else(|| Error::new(code::REVISION_GONE, "no orbit of the solve is finished since this step"))?;
         self.on_record(at).map(|()| at)
     }
 
-    /// The digest of the last state of a solve on the line, or of the stretch up to `entry`.
-    fn last_state(&self, solve: u64, entry: Option<u64>) -> Option<&str> {
-        self.finished_in(solve)?;
-        let within = |order: u64, node: &Node| {
-            entry.is_none_or(|entry| order <= entry || node.partial.is_some_and(|(inside, _)| inside == entry))
+    /// The digest of the last state of the record `of`, or of its stretch up to `entry`.
+    fn last_state(&self, of: &Counted, entry: Option<u64>) -> Option<&str> {
+        let within = |step: &u64| {
+            let inside = |node: &Node| node.partial.is_some_and(|(inside, _)| Some(inside) == entry);
+            entry.is_none_or(|entry| *step <= entry) || self.nodes.get(step).is_some_and(inside)
         };
-        let line = std::iter::once(solve).chain(self.line()).filter(|order| self.completion.solve_at(*order) == solve);
-        let states = line.filter_map(|order| self.nodes.get(&order).filter(|node| within(order, node)));
-        states.last().map(|node| node.digest.as_str())
+        let way = self.lines.tree.way_to(of.at.step);
+        way.iter().rfind(|step| within(step)).and_then(|step| self.nodes.get(step)).map(|node| node.digest.as_str())
     }
 
     /// The file of the record in `args`.
     pub(super) fn record_file(&self, args: &Value) -> Result<Made, Error> {
-        let CompletionRecordRef { solve, entry } = self.filed(args)?;
+        let at @ CompletionRecordRef { solve, entry } = self.filed(args)?;
         let chosen = args.get("words") == Some(&Value::Bool(true));
         let read = self.solve_record(solve)?;
         let get = |name: &str| read.get(name).cloned().unwrap_or(Value::Null);
         let day = |order: u64| or_null(self.utc_of(solve, order).and_then(|utc| utc.get(..10)).map(text));
 
-        let (stands, members) = (self.finished_in(solve), self.orbit_members()?);
-        let step = |orbit: usize| stands.flatten().and_then(|rows| rows[1 + orbit]).map(|step| step.max(solve));
+        let (of, members) = (self.count_of(at), self.orbit_members()?);
+        let finished = of.as_ref().and_then(|of| of.finished.as_ref());
+        let step = |orbit: usize| finished.and_then(|rows| rows[1 + orbit]).map(|step| step.max(solve));
         let after = entry.and_then(|entry| (0..ORBITS).filter_map(step).filter(|step| *step < entry).max());
         let after = after.unwrap_or(solve);
-        let mut commits = self.commits_in(solve).0;
+        let Counts { made: mut commits, mut tried } =
+            of.as_ref().map(|of| self.lines.tree.counts(of.at)).unwrap_or_default();
         commits.retain(|order, _| *order > after && entry.is_none_or(|entry| *order <= entry));
+        // What was tried after a step was tried in the place of the next one.
+        tried.retain(|order, _| entry.is_none_or(|entry| (after..entry).contains(order)));
         let first = if entry.is_none() { Some(&solve) } else { commits.keys().next() };
-        let last = stands.and(commits.keys().next_back().or(Some(&solve)));
+        let last = of.as_ref().and(commits.keys().next_back().or(Some(&solve)));
 
         let orbits = RAIL.iter().filter(|orbit| entry.is_none() || step(**orbit) == entry).map(|&orbit| {
             json::object([
@@ -126,7 +132,7 @@ impl<S: Store> CommandLayer<S> {
             Some(_) => said(entry).into_iter().collect(),
             None => std::iter::once(None).chain(self.worded(solve).into_iter().map(Some)).filter_map(said).collect(),
         };
-        let work = self.work(solve, after, &commits, chosen);
+        let work = self.work(solve, after, &commits, tried.values().sum(), chosen);
         // The macros are the only list in it.
         let names: usize = work.iter().filter_map(|(_, value)| value.as_array()).map(<[Value]>::len).sum();
         let texts = if chosen { words.len() + names } else { 0 };
@@ -157,9 +163,9 @@ impl<S: Store> CommandLayer<S> {
         ]);
         fields.extend(work);
         fields.push(("orbits", Value::Array(orbits.collect())));
-        fields.push(("state", or_null(self.last_state(solve, entry).map(text))));
+        fields.push(("state", or_null(of.and_then(|of| self.last_state(&of, entry)).map(text))));
         fields.extend(chosen.then_some(("words", Value::Array(words))));
         fields.push(("program", text(&crate::build())));
-        Ok(Made { format: "solve-record", bytes: document(&fields).into_bytes(), texts })
+        Ok(Made { format: "solve-record", bytes: document(&fields).into_bytes(), holds: ("texts", texts) })
     }
 }

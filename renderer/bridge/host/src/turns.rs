@@ -66,7 +66,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
+use c600_command::documents::BACKUP_ROW;
 use c600_command::keys::{Place, Pressed, Resolution, Route};
+use c600_command::layer::compare;
 use c600_command::receipt::{code, Revision};
 use c600_command::solving::APPEND_ROW;
 use c600_command::{
@@ -87,7 +89,7 @@ use c600_jumble::twist::Menu;
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin};
-use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot};
+use c600_kernel::{Derivation, IdentityBlock, Kernel, ProtectedSet, Snapshot};
 use c600_session::disk::Disk;
 use c600_session::documents::keeper::Pace;
 use c600_session::{Fresh, JournalStore, NotOpen};
@@ -99,8 +101,9 @@ use crate::grip::Grip;
 use crate::preload::load_exact;
 use crate::preview::effect::{Session, Whole};
 use crate::programs::{self, Programs};
-use crate::reads::Reads;
-use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION};
+use crate::jumble::one_seat;
+use crate::reads::{Reads, Slice, Unchecked};
+use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION, TAKEN};
 use crate::services::{self, Services, SessionPlace};
 use crate::{lifecycle, overlay, ENGINE_REVISION};
 
@@ -316,17 +319,21 @@ pub struct Turns {
     reported: Option<(u64, Value)>,
     /// The input that began the row at work, where that was not just now ([`Turns::invoke_pressed`]).
     pressed: Option<u64>,
+    /// What the next key is answered with where it would undo a step: then nothing of it is done, and this is taken.
+    pub(crate) no_undo: Option<String>,
     /// The steps the host has not taken yet; `None` until a host follows the session ([`Turns::follow`]).
     steps: Option<Vec<Step>>,
     services: Services,
     pub(crate) programs: Programs,
     counts: Counts,
-    /// The previews of long words that a worker computes. It stands after `layer`: the layer's end stops the worker.
-    computing: Computing,
+    /// The previews of long words that a worker computes, and the checks beside them. It stands after `layer`: the layer's end
+    /// stops the worker. Boxed so `Turns` stays under its stack bound.
+    computing: Box<Computing>,
     /// Jumbled scrambles computed off the frame thread. Boxed so `Turns` stays under its stack bound; stands after `layer`.
     scrambling: Box<Scrambling>,
-    /// The repair lists and the shared tables of the jumbled puzzle, on a worker of their own. It stands after `layer` too.
-    reads: Reads,
+    /// The repair lists and the shared tables of the jumbled puzzle, on a worker of their own. Boxed for the same bound, and
+    /// it stands after `layer` too.
+    reads: Box<Reads>,
 }
 
 // It is still moved by value in a few places, and a build without optimisation keeps each copy on the stack. What makes it
@@ -427,10 +434,19 @@ fn own_gate(gate: &overlay::Gate, overlay: Option<&overlay::Overlay>) -> Result<
 
 /// `puzzle`'s key bindings ([`specs`]) with the overlay's changes.
 fn session_specs(overlay: Option<&overlay::Overlay>, puzzle: Puzzle) -> Result<Vec<BindingSpec>, String> {
+    specs_with(overlay, None, puzzle)
+}
+
+/// The same with `theirs`, the customisations that a practice copy has of its own.
+fn specs_with(
+    overlay: Option<&overlay::Overlay>,
+    theirs: Option<&overlay::practice::Theirs>,
+    puzzle: Puzzle,
+) -> Result<Vec<BindingSpec>, String> {
     let built_in = specs(puzzle);
     let Some(overlay) = overlay else { return Ok(built_in) };
-    let changed =
-        Refusal::optional(overlay::specs(overlay, puzzle, &built_in)).map_err(|refusal| refusal.to_string())?;
+    let changed = overlay::practice::specs_for(overlay, theirs, puzzle, &built_in);
+    let changed = Refusal::optional(changed).map_err(|refusal| refusal.to_string())?;
     Ok(changed.unwrap_or(built_in))
 }
 
@@ -577,12 +593,29 @@ fn typed(
         ("scramble", value.clone())
     } else if let Some(value) = layer.checked(job) {
         ("check", value.clone())
+    } else if let Some(value) = layer.endgame_checked(job) {
+        ("endgame_check", value.clone())
+    } else if let Some((of, value)) = layer.macro_checked(job) {
+        let kind = match of {
+            compare::COMPARE => "macro_comparison",
+            compare::LIBRARY => "macro_check",
+            _ => "reference_check",
+        };
+        (kind, value.clone())
     } else if let Some(value) = layer.document_result(&digest) {
         ("document", value.clone())
     } else {
         ("program_value", reported.filter(|(of, _)| *of == job)?.1.clone())
     };
     Some(Typed::of(kind, digest, value, open.made.clone()))
+}
+
+/// What `receipt` says of a take-over of the plan: the tool that was taken over.
+fn taken(layer: &CommandLayer<JournalStore>, receipt: &Receipt) -> Option<Typed> {
+    let Status::Completed(done) = &receipt.status else { return None };
+    let digest = &done.result.as_ref()?.digest;
+    let tool = layer.plan_taken(digest)?.get("tool")?.clone();
+    Some(Typed::of(TAKEN, digest.clone(), tool, done.revision.clone()))
 }
 
 /// The steps of the rollback that `command` started, if it did: how many it planned, how many landed, and the status of
@@ -703,14 +736,6 @@ fn kept(rows: &Mutex<Rows>) -> MutexGuard<'_, Rows> {
     rows.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The pieces that carry the protected `orbits`, as the command layer judges a pose move (review finding B18-02).
-fn protected_pieces(exact: &Exact, orbits: &[usize]) -> Vec<u32> {
-    let orbit_id = &exact.model.orbit_id;
-    (0..orbit_id.len() as u32)
-        .filter(|&piece| usize::try_from(orbit_id[piece as usize]).is_ok_and(|orbit| orbits.contains(&orbit)))
-        .collect()
-}
-
 /// `args` with each revision that they name brought up to the count of workspace records, where nothing else of it changed.
 /// A pane that the solver moves is such a record (K2), and a word that the window read or showed before it is still the
 /// word of this state: the layer compares every other field, and a commit's poses, orbits and shown preview besides.
@@ -735,7 +760,7 @@ fn standing(layer: &CommandLayer<JournalStore>, row: &str, mut args: Value) -> V
 
 /// The absolute menu arguments of item `item` at cap `cap` at `revision`: the one builder the fixture's letters, a
 /// read-only preview, its explicit commit and the twist rows (read on the frame thread or ahead) all use.
-fn menu_letter(pin: &MenuPin, item: u64) -> Value {
+pub(crate) fn menu_letter(pin: &MenuPin, item: u64) -> Value {
     let text = |s: &str| Value::String(s.to_owned());
     let request = String::from_utf8_lossy(&menu_request(&pin.set, &pin.order, item)).into_owned();
     json::object([
@@ -751,6 +776,15 @@ fn expand_menu_turn(pin: &MenuPin, row: &str, mut args: Value) -> (Value, bool) 
     let field = match row {
         JUMBLE_TWIST_ROW => "letter",
         TWIST_ROW | APPEND_ROW => "rotation",
+        // The turns of a row of steps with Jumble on. The preview's answer has the word's own call with the letters written out.
+        crate::programs::PREVIEW_ROW => {
+            if let Value::Object(ref mut fields) = args {
+                if let Some(draft) = fields.remove("draft") {
+                    fields.insert("draft".to_owned(), expand_letters(pin, draft));
+                }
+            }
+            return (args, false);
+        }
         _ => return (args, false),
     };
     if let Value::Object(ref mut fields) = args {
@@ -760,6 +794,20 @@ fn expand_menu_turn(pin: &MenuPin, row: &str, mut args: Value) -> (Value, bool) 
         }
     }
     (args, false)
+}
+
+/// A word's `letters` with each menu item's number written out. What is no number, and a word without letters, stays.
+fn expand_letters(pin: &MenuPin, mut word: Value) -> Value {
+    let Value::Object(ref mut fields) = word else { return word };
+    let Some(Value::Array(letters)) = fields.get_mut("letters") else { return word };
+    for turn in letters {
+        if let Value::Object(turn) = turn {
+            if let Some(item) = turn.get("letter").and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok()) {
+                turn.insert("letter".to_owned(), menu_letter(pin, item));
+            }
+        }
+    }
+    word
 }
 
 fn menu_args(pin: &MenuPin, cap: u32, item: u64, revision: Value) -> Value {
@@ -782,9 +830,8 @@ fn twist_row(
     let args = menu_args(pin, cap, item, revision);
     let resolution = rotation::resolve(exact, Some(menu), &binding(&args, field)?)
         .map_err(|refusal| format!("the letter [{cap}, {item}] does not resolve: {refusal:?}"))?;
-    // Review finding B18-02: the pieces that carry the protected orbits are pose-protected, as the command layer
-    // judges a pose move (`jumble::protected_pieces`, read only: the jumbling model's `orbit_id`, a centre piece in
-    // no orbit). For one twist Net and Strict agree (KN2.7): the word's only letter changes a protected piece's
+    // Review finding B18-02: the pieces that the closed locks hold are pose-protected, as the command layer judges a pose
+    // move (`Locks::held`, read only: a centre piece is in no orbit and is never held). For one twist Net and Strict agree (KN2.7): the word's only letter changes a protected piece's
     // pose exactly when its end pose differs from the base's, which is `State::apply`'s test.
     let outcome = state
         .apply(exact, &resolution.twist, None, protect)
@@ -831,7 +878,8 @@ impl Turns {
         }
         own_gate(opening.gate, opening.overlay)?;
         let place = |error: String| format!("the session folder: {error}");
-        let fresh = Fresh::start(opening.folder, crate::research::SOLVE).map_err(|error| place(error.to_string()))?;
+        let fresh = Fresh::start(opening.folder, crate::research::SOLVE)
+            .map_err(|error| place(c600_session::fresh::said(&error)))?;
         let Opening { kernel, exact, folder, menu_file, overlay, gate, .. } = opening;
         let begun = Begun::new(&kernel, exact, folder, menu_file, gate, &session, || JournalStore::fresh(&fresh));
         let held = Held::default();
@@ -1056,15 +1104,16 @@ impl Turns {
             opened: None,
             open: Vec::new(),
             played: 0,
+            no_undo: None,
             reported: None,
             pressed: None,
             steps: None,
             services: services.unwrap_or_default(),
             programs,
             counts: Counts::default(),
-            computing: Computing::default(),
+            computing: Box::default(),
             scrambling: Box::default(),
-            reads: Reads::default(),
+            reads: Box::default(),
         })
     }
 
@@ -1073,14 +1122,26 @@ impl Turns {
     }
 
     /// Gives a session that was opened as pending what belongs to its place and to the moment that it is taken over: its
-    /// documents, in `folder`, and the keys as `overlay` has them now.
-    pub(super) fn settle_in(&mut self, folder: &Path, overlay: &overlay::Overlay) -> Result<(), String> {
+    /// documents, in `folder`, and the keys as `overlay` has them now, or as `theirs` of a practice copy gives them. Such a
+    /// `copy` has files of its own too.
+    pub(super) fn settle_in(
+        &mut self,
+        folder: &Path,
+        overlay: &overlay::Overlay,
+        theirs: Option<&overlay::practice::Theirs>,
+        copy: bool,
+    ) -> Result<(), String> {
         own_gate(&self.gate, Some(overlay))?;
-        self.rebind(session_specs(Some(overlay), self.puzzle)?)?;
+        self.rebind(specs_with(Some(overlay), theirs, self.puzzle)?)?;
         let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
-        services::keep_documents(&mut self.services, layer, &self.kernel, folder);
+        services::keep_documents(&mut self.services, layer, &self.kernel, folder, copy);
         self.folder = folder.to_path_buf();
         Ok(())
+    }
+
+    /// Whether the solver stood after the action `order` before the start of this practice copy.
+    pub(super) fn is_before_the_practice(&self, order: u64) -> bool {
+        self.layer.as_deref().is_some_and(|layer| layer.is_before_the_practice(order))
     }
 
     pub(super) fn layer(&mut self) -> Result<&mut CommandLayer<JournalStore>, String> {
@@ -1135,11 +1196,13 @@ impl Turns {
             (RoutingClass::Text, Resolution::Bound(binding)) => Some(binding.clone()),
             _ => None,
         };
-        // The router says what the key does, and the services whether a document's row may be sent (`Services::key`).
-        let (services, mut stale) = (&self.services, None);
+        // The router says what the key does, the services whether a document's row may be sent (`Services::key`), and the
+        // host whether a step may be undone by it.
+        let (services, no_undo, mut stale) = (&self.services, &mut self.no_undo, None);
         let mut admits = |binding: &c600_input::Binding| {
             route.takes(binding, pressed.route)?;
-            services.key(&binding.command, &binding.args).map_err(|why| {
+            let asked = if binding.command == "session.undo" { no_undo.take() } else { None };
+            asked.map_or_else(|| services.key(&binding.command, &binding.args), Err).map_err(|why| {
                 stale = Some(why.clone());
                 LayerError::new(code::REVISION_CHANGED, why)
             })
@@ -1234,6 +1297,7 @@ impl Turns {
                     step.document = document;
                     step.input = input;
                     step.rollback = step.command.as_deref().and_then(|command| rollback(layer, command));
+                    step.result = answer.as_ref().ok().and_then(|receipt| taken(layer, receipt));
                     steps.push(step);
                     at = after;
                 }
@@ -1320,11 +1384,11 @@ impl Turns {
         }
     }
 
-    /// The session begins in the host that holds `bench`. The texts of the solver's own solves belong to the account
-    /// (`account`); a measured run and a practice copy have theirs in their own folder, apart from the solver's.
-    pub(crate) fn begin(&mut self, bench: &programs::Bench, account: bool) {
+    /// The session begins in the host that holds `bench`, with its texts as `whose` says.
+    pub(crate) fn begin(&mut self, bench: &programs::Bench, whose: programs::Whose) {
         self.follow();
-        self.programs.begin(bench, (!account).then_some(&*self.folder));
+        self.programs.begin(bench, &self.folder, whose);
+        self.services.use_modules(bench.modules());
         bench.came_back(&self.services.scripts());
         self.services.keep_texts(Pace::default());
     }
@@ -1361,15 +1425,16 @@ impl Turns {
     /// The layer's live jobs (`CommandLayer::live_jobs`).
     pub(crate) fn live_jobs(&self) -> Vec<JobRow> {
         let jobs = self.layer.as_deref().map(CommandLayer::live_jobs).unwrap_or_default();
+        let copied = |row: &str| self.services.backup.progress().filter(|_| row == BACKUP_ROW);
         jobs.into_iter()
             .map(|job| JobRow {
                 owner: M6H_JOB_SESSION,
                 job: job.id,
                 command: job.command,
                 request: job.request,
+                progress: job.progress.or_else(|| copied(&job.row)),
                 row: Some(job.row),
                 running: job.running,
-                progress: job.progress,
             })
             .collect()
     }
@@ -1592,17 +1657,46 @@ impl Turns {
     /// An exact release check of the selected menu letter at the current head, which a worker computes on a copy
     /// ([`crate::reads`]): its canonical text, or `None` while it is computed.
     pub(crate) fn release_check(&mut self, cap: u32, item: u64) -> Result<Option<String>, String> {
+        self.slice(cap, item, Reads::check)?
+    }
+
+    /// The selected menu letter is let go at the current head ([`crate::reads::m6h_slice_release`]).
+    pub(crate) fn let_go(&mut self, cap: u32, item: u64) -> Result<(), String> {
+        self.slice(cap, item, Reads::let_go)
+    }
+
+    fn slice<T>(&mut self, cap: u32, item: u64, read: impl FnOnce(&mut Reads, Slice) -> T) -> Result<T, String> {
         let letter = binding(&self.twist_args(cap, item)?, "letter")?;
         let layer = self.layer.as_deref().ok_or("the session is closed")?;
         let jumbled = layer.jumbled().ok_or("a twist check needs Jumble on")?;
-        self.reads.check(&self.exact, layer.revision(), jumbled.state(), letter, item)
+        let slice = Slice { exact: &self.exact, head: layer.revision(), state: jumbled.state(), letter, item };
+        Ok(read(&mut self.reads, slice))
+    }
+
+    /// The newest letter that was let go is taken back before its check was handed out.
+    pub(crate) fn take_back(&mut self) {
+        self.reads.take_back();
+    }
+
+    /// What the lessons ask of the reads of this session: the newest turns that were let go and not checked with whether the
+    /// last of them and the next one are of one seat, and the pairs that the newest repair list without a row had tried.
+    pub(crate) fn lesson_reads(&self) -> (Option<(Unchecked, bool)>, Option<u64>) {
+        let unchecked = self.reads.unchecked().map(|unchecked| {
+            let (cap, then) = unchecked.then;
+            let last = unchecked.items.last().copied();
+            let menu = self.layer.as_deref().and_then(|layer| layer.jumbled()?.state().menu());
+            let seated = menu.zip(last).is_some_and(|(menu, last)| one_seat(&self.exact, menu, [last, then]));
+            let seated = seated && cap == unchecked.cap;
+            (unchecked, seated)
+        });
+        (unchecked, self.reads.tried_in_vain())
     }
 
     /// ADR-D02 B18 (row J03): the certified transform row of item `item` of the pinned menu at cap `cap` at the head,
     /// without committing it: `c600_display::jumble::transform` of the outcome the jumbling engine gives that twist on
     /// a copy of the head's poses, the letter resolved as [`Turns::twist_letter`] sends it and as the control's replay
     /// resolves a press. `None` when the outcome is not admissible (blocked, uncertain, refused, or moving a piece that
-    /// carries a protected orbit, which the command layer refuses with `KN2:protection.piece_would_move`): no moving
+    /// a closed lock holds, which the command layer refuses with `KN2:protection.piece_would_move`): no moving
     /// set is guessed. The row's endpoints are left 0. Jumble on only.
     /// SF (27 Nov 2026): rows are kept per head and `(cap, item)` ([`Rows`]) and read ahead after a commit
     /// ([`Turns::read_ahead`]); a kept row is the row this call reads.
@@ -1616,7 +1710,7 @@ impl Turns {
         if let Some(row) = kept(&self.rows).get(&head, (cap, item)) {
             return Ok(row);
         }
-        let protect = protected_pieces(&self.exact, &head.1);
+        let protect = self.layer.as_deref().ok_or("the session is closed")?.locks().held(&self.exact, state);
         let field = self.puzzle.binding_field();
         let row =
             twist_row(&self.exact, &menu, &self.pin, field, head.0.to_json(), state.clone(), &protect, (cap, item))?;
@@ -1635,7 +1729,18 @@ impl Turns {
         }
         let menu = self.pinned_menu()?;
         let layer = self.layer.as_deref().ok_or("the session is closed")?;
-        let (revision, protect) = (layer.revision().to_json(), protected_pieces(&self.exact, layer.protected().orbits()));
+        let revision = layer.revision().to_json();
+        let args = menu_args(&self.pin, cap, item, revision.clone());
+        let word = rotation::resolve(&self.exact, Some(&menu), &binding(&args, "letter")?)
+            .and_then(|resolution| rotation::retained_word(&self.exact, &resolution));
+        // An item that has no word without Jumble cannot be pressed there, and only its row says what it would move.
+        let protect = match word.ok().filter(|word| !word.is_empty()) {
+            Some(word) if layer.lets_turn(&word).map_err(|error| format!("{}: {}", error.code, error.detail))? => {
+                vec![]
+            }
+            Some(_) => return Ok(None),
+            None => layer.held_places(),
+        };
         let solved = State::new(Some(menu.clone()));
         twist_row(&self.exact, &menu, &self.pin, "letter", revision, solved, &protect, (cap, item))
     }
@@ -1648,7 +1753,7 @@ impl Turns {
         }
         let menu = menu(&self.exact, &self.record)?;
         let (head, state) = self.row_head()?;
-        let protect = protected_pieces(&self.exact, &head.1);
+        let protect = self.layer.as_deref().ok_or("the session is closed")?.locks().held(&self.exact, state);
         let field = self.puzzle.binding_field();
         twist_row(&self.exact, &menu, &self.pin, field, head.0.to_json(), state.clone(), &protect, (cap, item))
     }
@@ -1664,7 +1769,7 @@ impl Turns {
     /// The head a twist row is read at. Copy its poses only when a row actually needs to be built.
     fn row_head(&self) -> Result<(RowHead, &State), String> {
         let layer = self.layer.as_deref().ok_or("the session is closed")?;
-        let orbits = layer.protected().orbits().to_vec();
+        let orbits = layer.locked_orbits().to_vec();
         let jumbled = layer.jumbled().ok_or_else(|| "the head has no poses".to_owned())?;
         Ok(((layer.revision().clone(), orbits), jumbled.state()))
     }
@@ -1701,9 +1806,10 @@ impl Turns {
         }
         let state = state.clone();
         let (rows, exact, pin) = (self.rows.clone(), self.exact.clone(), self.pin.clone());
-        let field = self.puzzle.binding_field();
+        let (field, locks) = (self.puzzle.binding_field(), self.layer.as_deref().map(CommandLayer::locks));
         let worker = move || {
-            let protect = protected_pieces(&exact, &head.1);
+            let Some(locks) = locks else { return };
+            let protect = locks.held(&exact, &state);
             for key in wanted {
                 {
                     let current = kept(&rows);
@@ -1742,6 +1848,12 @@ impl Turns {
         };
         self.menu = Some(menu.clone());
         Ok(menu)
+    }
+
+    /// The model and the pinned menu, as a backup of the solve names them.
+    pub(crate) fn pinned_identity(&mut self) -> Result<IdentityBlock, String> {
+        let menu = self.pinned_menu()?;
+        Ok(self.exact.identity(Some(&menu)))
     }
 
     /// The head's digests as ADR-D02's sample states name them (B5), by which a sample binds to the session: KN0.2's
@@ -1790,7 +1902,8 @@ impl Turns {
     /// `query` row with no argument, since a run commits nothing (ADR-D01.58), with `label` and no grant
     /// (`Registration::labelled`). With `chord` (the checked key map's form, such as `Ctrl+Shift+KeyR`), the one key map
     /// the router and the shell share binds the row in the global routing class, so the palette shows the key. A chord
-    /// that is not one, that the map binds already or that the map refuses under a declared layout (EV4.7), and a row
+    /// that is not one, that is nobody's to take ([`c600_overlay::ways_out`]), that the map binds already or that the map
+    /// refuses under a declared layout (EV4.7), and a row
     /// the layer refuses (`KN5:input.overlay_row_conflict` for a second registration), change nothing. The registration
     /// is not journaled: a reopen registers again. The answer is the row's ID.
     pub fn register_row(
@@ -1803,7 +1916,16 @@ impl Turns {
         let row = row_id(module, entry);
         let mut bound = None;
         if let Some(chord) = chord {
-            if ChordIntent::parse(chord).is_none() {
+            let intent = ChordIntent::parse(chord);
+            // The key by its one name, whatever its spelling. Shift alone is no chord, and has its own reason.
+            let name = match &intent {
+                Some(ChordIntent::Physical(chord)) => chord.to_string(),
+                _ => chord.to_owned(),
+            };
+            if let Some(why) = c600_overlay::ways_out(&name) {
+                return Err(why.to_owned());
+            }
+            if intent.is_none() {
                 return Err(format!("`{chord}` is not a chord"));
             }
             let mut specs = self.specs.clone();
@@ -1912,9 +2034,10 @@ impl Turns {
         Ok(menu_args(&self.pin, cap, item, revision))
     }
 
-    pub(crate) fn preview_basis(&mut self) -> Result<(String, Vec<usize>), String> {
+    /// What a repair's preview was made on: the head, and the count of the changes of what is locked.
+    pub(crate) fn preview_basis(&mut self) -> Result<(String, u64), String> {
         let layer = self.layer()?;
-        Ok((head_digest(layer), layer.protected().orbits().to_vec()))
+        Ok((head_digest(layer), layer.revision().protection))
     }
 
     /// Takes the next program job the layer admitted (a language row's), as the host takes it before it runs the job's
@@ -2200,7 +2323,7 @@ impl Turns {
         let live = self.layer.take().map(|layer| head_digest(&layer));
         self.solve = Solve::default();
         // The layer's end has stopped their workers.
-        (self.computing, self.scrambling, self.reads) = (Computing::default(), Box::default(), Reads::default());
+        (self.computing, self.scrambling, self.reads) = (Box::default(), Box::default(), Box::default());
         self.services = Services::default(); // its documents hold the journal open
         let reopened = self.reopened_digest();
         let strict = self.control == Control::Strict || (self.opened.is_some() && self.others == 0);

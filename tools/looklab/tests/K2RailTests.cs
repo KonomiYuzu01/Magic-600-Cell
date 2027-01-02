@@ -40,7 +40,8 @@ internal static partial class Program
         (nameof(K2RailFinishedIsSaidFromTheExactAnswer), K2RailFinishedIsSaidFromTheExactAnswer),
         (nameof(K2RailAnOrbitThatTheHostToldOfIsSaid), K2RailAnOrbitThatTheHostToldOfIsSaid),
         (nameof(K2RailAPressReadsAsAFrameDoes), K2RailAPressReadsAsAFrameDoes),
-        (nameof(K2RailWithJumbleOnItIsOffAndSaysWhy), K2RailWithJumbleOnItIsOffAndSaysWhy),
+        (nameof(K2RailWithJumbleOnOnlyItsLocksWork), K2RailWithJumbleOnOnlyItsLocksWork),
+        (nameof(K2RailWithoutASolveItsRowsAreOff), K2RailWithoutASolveItsRowsAreOff),
         (nameof(K2RailItReadsOnceForAState), K2RailItReadsOnceForAState),
         (nameof(K2RailTheSampleIsAsItWas), K2RailTheSampleIsAsItWas),
         (nameof(K2RailItsWordsAreFew), K2RailItsWordsAreFew),
@@ -323,13 +324,30 @@ internal static partial class Program
         string adapter = Repo(K2P4Shell + "ShellAdapters.Rail.cs"); K2P4InOrder(adapter, "the stream", "public void Attach(", "ShellAdapters.Lifecycle.Events.Begins(", "events.Happened +=", "one is { Kind: SolveKind.OrbitFinished, Orbit: { } orbit }", "_model?.Done(one.Of, orbit)");
     }
 
-    // Never 6: progress or a row with Jumble on.
-    private static void K2RailWithJumbleOnItIsOffAndSaysWhy()
+    // Never 6: progress or a working orbit with Jumble on. The layer opens the locks there and refuses the switch, and so does the rail.
+    private static void K2RailWithJumbleOnOnlyItsLocksWork()
     {
-        K2RailHost host = K2RailOpen(); host.Mode = "jumble_on"; host.Change(); int reads = host.Reads; K2RailFrames(host); Check(K2RailBlank(host) && !host.Rail.Earlier, "the rail shows progress"); Equal((host.Reads, host.Rail.Note), (reads, SolveRail.JumbleOff));
-        host.Rail.Press(7); host.Rail.Lock(7); host.Rail.Lock(30); Equal((host.Sent.Count, host.Rail.Question, host.Reads), (0, (RailQuestion?)null, reads)); Equal(host.Said.Count, 3); Check(host.Said.All(one => one.EndsWith(": " + SolveRail.JumbleOff, StringComparison.Ordinal)), host.Said[0]);
-        string tip = host.Rail.Tip(30, true)!; Check(tip.Contains("Jumble", StringComparison.Ordinal) && tip.Contains("locks", StringComparison.Ordinal), tip);
-        host.Mode = "jumble_off"; host.Change(); K2RailFrames(host); Check(!K2RailBlank(host) && host.Rail.Note == null, "it stays off");
+        K2RailHost host = K2RailOpen(); host.Mode = "jumble_on"; host.Change(); host.Asked.Clear(); K2RailFrames(host); IRailSource rail = host.Rail;
+        Sequence(host.Asked, new[] { "solve.roles" }, "what it reads"); Equal((rail.Off, rail.Locks, rail.Earlier, rail.Note, rail.BarSummary()), (true, true, false, SolveRail.JumbleOff, null));
+        foreach (RailCell cell in rail.Cells(false)) Equal((cell.Level, cell.Solved, cell.Working, cell.Next, cell.Lock), (null, false, false, false, cell.Orbit is 2 or 30 ? OrbitLock.Whole : OrbitLock.None), cell.Id);
+        foreach (string row in new[] { SolveRail.LockRow, SolveRail.UnlockRow }) Equal((host.Rail.Why(row, "O07"), host.Rail.Why(row, "O99")), (null, BlockKeys.BadOrbit), row); Equal(host.Rail.Why(SolveRail.SwitchRow, "O07"), SolveRail.JumbleOff);
+        host.Rail.Press(7); Equal((host.Sent.Count, host.Said.Single()), (0, SolveRail.SwitchRow + ": " + SolveRail.JumbleOff)); host.Rail.Lock(7); Equal(host.Rail.Question?.Yes, "Lock"); host.Rail.Answer(true); host.Rail.Lock(30); Equal(host.Rail.Question?.Yes, "Unlock"); host.Rail.Answer(true);
+        Sequence(host.Sent, new[] { """protection.orbit.set {"orbits":[2,7,30]}""", """protection.orbit.unlock {"orbit":30,"confirm":true} confirmed""" }); K2RailFrames(host); Sequence(rail.Cells(false).Where(cell => cell.Lock == OrbitLock.Whole).Select(cell => cell.Orbit), new[] { 2, 7 });
+        Equal((rail.Tip(7, true), rail.Tip(7, false), rail.Tip(8, true)), ("O07 · off while Jumble is on\nPress: unlock O07", "O07 · off while Jumble is on\nlocked · its lock works", "O08 · off while Jumble is on\nPress: lock O08"));
+        // The layer's own list of what stays open.
+        Check(Repo("rust/c600-command/src/layer.rs").Contains("| \"protection.orbit.set\" | POLICY_ROW |", StringComparison.Ordinal) && Repo("rust/c600-command/src/layer/roles.rs").Contains("if id == UNLOCK_ROW {\n            return Ok(());", StringComparison.Ordinal), "the layer has another rule");
+        // The drawing asks for what is off, and draws the locks by themselves.
+        string drawn = Read("app/Chrome/Ui/OrbitRail.cs"), map = Read("app/Chrome/Model/OrbitMap.cs"); Check(!Regex.IsMatch(drawn + map, @"Note == SolveRail\.JumbleOff|!source\.Locks"), "a drawing takes the lock for the whole rail"); Check(drawn.Contains("source.Off", StringComparison.Ordinal), "an opened cell stays open");
+        host.Mode = "jumble_off"; host.Change(); K2RailFrames(host); Check(!K2RailBlank(host) && !rail.Off && host.Rail.Note == null, "it stays off");
+    }
+
+    // With no solve there is nothing to switch, to lock or to unlock, and each place that offers it says so.
+    private static void K2RailWithoutASolveItsRowsAreOff()
+    {
+        K2RailHost host = K2RailOpen(); foreach (string row in new[] { SolveRail.SwitchRow, SolveRail.LockRow, SolveRail.UnlockRow }) Equal((host.Rail.Why(row, "O07"), host.Rail.Why(row, "O99")), (null, BlockKeys.BadOrbit), row);
+        host.Rail.Close(); foreach (string row in new[] { SolveRail.SwitchRow, SolveRail.LockRow, SolveRail.UnlockRow }) Equal(host.Rail.Why(row, "O07"), SessionRows.NoSession, row);
+        Equal((host.Rail.Note, host.Rail.Tip(7, false)), (SessionRows.NoSession, "O07 · " + SessionRows.NoSession)); host.Rail.Press(7); host.Rail.Lock(7); Equal(host.Sent.Count, 0); Sequence(host.Said, new[] { SolveRail.SwitchRow + ": " + SessionRows.NoSession, SolveRail.LockRow + ": " + SessionRows.NoSession });
+        Check(Repo(K2P4Shell + "ShellAdapters.Rail.cs").Contains("Unavailable(string command, string? argument) => _model is { } model ? model.Why(command, argument) : SessionRows.NoSession;", StringComparison.Ordinal), "the palette and the keys ask somebody else");
     }
 
     // Never 7: a question to the host in each frame.

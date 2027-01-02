@@ -27,6 +27,20 @@ public partial class Entry : Node
                 if (mode == Live.Sweep.LookMode) { await Live.Sweep.Look(this, args[0], args[1], fault); Magic600.Chrome.ChromeErrors.Remove(); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.Sweep.Mode) { await Live.Sweep.Run(this, args[0], args[1], fault); Magic600.Chrome.ChromeErrors.Remove(); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2NumbersUi.Mode) { await Live.K2NumbersUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.AdrP1Ui.Mode) { await Live.AdrP1Ui.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K0LifeUi.Mode) { await Live.K0LifeUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.P5LocksUi.Mode) { await Live.P5LocksUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K0OverUi.Mode) { await Live.K0OverUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K2BakerUi.Mode) { await Live.K2BakerUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K2ControlsUi.Mode) { await Live.K2ControlsUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K2GraphiteUi.Mode) { await Live.K2GraphiteUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K2GraphiteLinesUi.Mode) { await Live.K2GraphiteLinesUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K2GraphiteListsUi.Mode) { await Live.K2GraphiteListsUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K2BenchUi.Mode) { await Live.K2BenchUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K2SignsUi.Mode) { await Live.K2SignsUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K2StylePlansUi.Mode) { await Live.K2StylePlansUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K2LightUi.Mode) { await Live.K2LightUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K0SeatsUi.Mode) { await Live.K0SeatsUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2NamesUi.Mode) { await Live.K2NamesUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == D03UiChecks.Mode) { D03UiChecks.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (Live.LiveChecks.Handles(mode)) { Live.LiveChecks.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }

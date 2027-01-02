@@ -33,18 +33,18 @@ internal static class SessionWidgets
 
     public static Button Tool(string icon, string tooltip, TokenSet tokens, Action pressed, string? text = null)
     {
-        Button button = ChromeWidgets.Tool("", tooltip);
+        Button button = ChromeWidgets.Tool("", tooltip, false, ControlSlots.SmallKey);
         ChromeIcons.Apply(button, icon, tokens.Px("icon.small"));
-        if (text != null) { button.Text = text; button.RemoveThemeFontOverride("font"); }
+        if (text != null) ChromeIcons.Instead(button, text);
         button.Pressed += pressed;
         return button;
     }
 
-    public static Button FaceTool(string command, string tooltip, TokenSet tokens, Action pressed, string? place = null, string? text = null, string variation = "ToolButton", bool toggle = false, bool textSize = false)
+    public static Button FaceTool(string command, string tooltip, TokenSet tokens, Action pressed, string? place = null, string? text = null, string variation = ControlSlots.SmallKey, bool toggle = false, bool textSize = false)
     {
         Button button = ChromeWidgets.Tool("", tooltip, toggle, variation);
         ChromeIcons.Apply(button, command, tokens, tokens.Px("icon.small"), place, textSize);
-        if (text != null) { IconMark.Drop(button); button.Text = text; button.RemoveThemeFontOverride("font"); }
+        if (text != null) ChromeIcons.Instead(button, text);
         button.Pressed += pressed;
         return button;
     }
@@ -60,7 +60,7 @@ internal static class SessionWidgets
     public static Button FaceToolAt(string command, string place, string tooltip, TokenSet tokens, Action pressed) =>
         FaceTool(command, tooltip, tokens, pressed, place);
 
-    public static Button RowTool(string command, string tooltip, TokenSet tokens, Action<string, string?> send, string? argument = null, string? place = null, string? text = null, string variation = "ToolButton", bool toggle = false, bool textSize = false) =>
+    public static Button RowTool(string command, string tooltip, TokenSet tokens, Action<string, string?> send, string? argument = null, string? place = null, string? text = null, string variation = ControlSlots.SmallKey, bool toggle = false, bool textSize = false) =>
         FaceTool(command, tooltip, tokens, () => send(command, argument), place, text, variation, toggle, textSize);
 
     // ADR-D03 A1: a control whose row the host cannot carry out now is off, with the host's reason (RowGate).
@@ -101,6 +101,9 @@ internal static class SessionWidgets
     }
 
     public static void Clear(Node node) { foreach (Node child in node.GetChildren()) { node.RemoveChild(child); child.QueueFree(); } }
+    // What the last refresh made and put nowhere: a control without a parent goes with no other one.
+    public static void Loose(params Control?[] made)
+    { foreach (Control? one in made) if (one != null && GodotObject.IsInstanceValid(one) && one.GetParent() == null && !one.IsQueuedForDeletion()) one.QueueFree(); }
 
     // The settling lamp (ADR-D01.66, token commit.status.settling): lit while the settle interval of ADR-D01.9 runs, an
     // unlit ring otherwise. The draft line and the commit bar draw the same lamp.
@@ -147,8 +150,6 @@ public sealed partial class CommitBar : PanelContainer
     public bool ShowCheck { get; set; }
     public Func<(CheckMode Mode, CheckResult Net, CheckResult Strict)>? Check { get; set; }
     public Button? CheckChip { get; private set; }
-    // K2 gap package 15: what a check said of the draft, or null where there is none. A preview has a verdict of its own instead.
-    public Func<(string Text, string Tip, string Colour)?>? DraftMark { get; set; }
     public event Action<string, string?>? Command;
     // Inline parameters (ADR-D01.11): the numbers of the staged statement, edited in place. The host rebuilds the
     // preview when one changes; the bar never does.
@@ -299,7 +300,7 @@ public sealed partial class CommitBar : PanelContainer
     public void Refresh()
     {
         if (!IsInstanceValid(this)) return;
-        ChromeWidgets.Detach(Tools); SessionWidgets.Clear(row); Scrub = null; Parameters = Array.Empty<StatementParameter>(); ParameterRow = new HBoxContainer { Name = "InlineParameters" };
+        ChromeWidgets.Detach(Tools); SessionWidgets.Loose(ParameterRow, State, Reason); SessionWidgets.Clear(row); Scrub = null; Parameters = Array.Empty<StatementParameter>(); ParameterRow = new HBoxContainer { Name = "InlineParameters" };
         TokenSet t = tokens();
         CustomMinimumSize = new Vector2(0, t.Px("bar.height"));
         row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.2"), 0) });
@@ -313,15 +314,6 @@ public sealed partial class CommitBar : PanelContainer
         {
             row.AddChild(SessionWidgets.Chip(Model.Working == null ? "no preview" : shownMark.Text, t.C(shownMark.Colour)));
             if (Model.Working != null) row.AddChild(StopWork(t));
-            else if (DraftMark?.Invoke() is { } mark)
-            {
-                Button draft = ChromeWidgets.Tool(mark.Text, mark.Tip); draft.Name = "DraftMark";
-                // The mark keeps its words where a check cannot be asked for: the reason follows them.
-                if (RowGate.Tip(Unavailable, SolveDraft.CheckRow, null) is { } off) { draft.Disabled = true; draft.TooltipText += '\n' + off; }
-                foreach (string part in new[] { "font_color", "font_disabled_color" }) draft.AddThemeColorOverride(part, t.C(mark.Colour));
-                draft.Pressed += () => Send(SolveDraft.CheckRow);
-                row.AddChild(draft);
-            }
             row.AddChild(refusal);
             if (LastCommit != null)
             {
@@ -569,6 +561,7 @@ public sealed partial class PreviewPanel : VBoxContainer
                 flip.ButtonDown += () => Model.Flip(true);
                 flip.ButtonUp += () => Model.Flip(false);
                 flip.TreeExiting += () => Model.Flip(false);
+                flip.VisibilityChanged += () => { if (!flip.IsVisibleInTree()) Model.Flip(false); };
                 head.AddChild(flip);
             }
         }
@@ -829,8 +822,8 @@ public sealed partial class HistoryPanel : VBoxContainer
         head.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
         if (ShowLayout)
         {
-            head.AddChild(Gate(SessionWidgets.FaceTool("layout.undo", "Undo the last layout change (Ctrl+Alt+Z)", t, () => Send("layout.undo")), "layout.undo"));
-            head.AddChild(Gate(SessionWidgets.FaceTool("layout.redo", "Redo the layout change (Ctrl+Alt+Y)", t, () => Send("layout.redo")), "layout.redo"));
+            head.AddChild(Gate(SessionWidgets.FaceTool("layout.undo", "Undo the last layout change", t, () => Send("layout.undo")), "layout.undo"));
+            head.AddChild(Gate(SessionWidgets.FaceTool("layout.redo", "Redo the layout change", t, () => Send("layout.redo")), "layout.redo"));
             for (int i = Layout.Steps.Count - 1; i >= 0; i--)
             {
                 int index = i;

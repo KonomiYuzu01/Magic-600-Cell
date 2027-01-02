@@ -498,8 +498,39 @@ fn header(line: &str) -> Result<Counters, Problem> {
     }
 }
 
-/// Checks an MPUlt log's bytes against a profile and replays it, changing nothing.
-pub fn check(kernel: &Kernel, profile: &NativeProfile, bytes: &[u8]) -> Result<MpultPlan, Problem> {
+/// An MPUlt log as its text says it, before a move of it is replayed.
+struct Parsed<'p> {
+    /// The sequence's entries but the boundary marker, each move with its lab word.
+    entries: Vec<(String, Option<&'p [i32]>)>,
+    colors: Vec<u16>,
+    lseq: u64,
+    shuffle: u64,
+    ptr: u64,
+    timer: u64,
+}
+
+/// How long the solve in an MPUlt log is, by its own words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MpultWork {
+    /// The native moves of at least one letter after the scramble and before the pointer.
+    pub moves: u64,
+    /// Their letters.
+    pub letters: u64,
+    /// The timer, in milliseconds.
+    pub timer: u64,
+}
+
+/// Reads an MPUlt log as [`check`] does and replays nothing, so that a long one is summed up at once. That its moves lead to
+/// its colours only [`check`] says.
+pub fn work(kernel: &Kernel, profile: &NativeProfile, bytes: &[u8]) -> Result<MpultWork, Problem> {
+    let log = parse(kernel, profile, bytes)?;
+    let solve = log.entries.iter().take(log.ptr as usize).skip(log.shuffle as usize);
+    let words: Vec<_> = solve.filter_map(|(_, word)| word.map(|word| word.len() as u64)).filter(|&n| n > 0).collect();
+    Ok(MpultWork { moves: words.len() as u64, letters: words.iter().sum(), timer: log.timer })
+}
+
+/// Reads and checks everything of an MPUlt log but where its moves lead.
+fn parse<'p>(kernel: &Kernel, profile: &'p NativeProfile, bytes: &[u8]) -> Result<Parsed<'p>, Problem> {
     if bytes.is_empty() || bytes.len() > MAX_LOG_BYTES {
         return Err(problem(code::PERSISTENCE_SIZE, "bytes", "MPUlt log must contain 1 byte..16 MiB"));
     }
@@ -595,7 +626,7 @@ pub fn check(kernel: &Kernel, profile: &NativeProfile, bytes: &[u8]) -> Result<M
     }
 
     // The sequence: every entry but the boundary marker, its packed value, and the lab word of each move.
-    let mut entries: Vec<(&str, Option<&[i32]>)> = Vec::new();
+    let mut entries: Vec<(String, Option<&'p [i32]>)> = Vec::new();
     let mut sequence = Vec::new();
     let mut depth = 0i64;
     let mut boundary = None;
@@ -615,7 +646,7 @@ pub fn check(kernel: &Kernel, profile: &NativeProfile, bytes: &[u8]) -> Result<M
                     return Err(format_problem("sequence", "Unbalanced native macro group"));
                 }
                 sequence.push(sequence_entry(token));
-                entries.push((token, None));
+                entries.push((token.to_owned(), None));
                 continue;
             }
             _ => {}
@@ -634,7 +665,7 @@ pub fn check(kernel: &Kernel, profile: &NativeProfile, bytes: &[u8]) -> Result<M
             return Err(format_problem("sequence", "Native move is absent from the verified bridge"));
         };
         sequence.push(pack(parts) as i64);
-        entries.push((token, Some(word)));
+        entries.push((token.to_owned(), Some(word)));
         moves += 1;
         if moves > MAX_MOVES {
             return Err(problem(code::PERSISTENCE_SIZE, "sequence", "MPUlt import is capped at 10,000 native moves"));
@@ -648,14 +679,21 @@ pub fn check(kernel: &Kernel, profile: &NativeProfile, bytes: &[u8]) -> Result<M
         return Err(problem(code::DIGEST_MISMATCH, "checksum", "Native log CRC mismatch"));
     }
 
+    Ok(Parsed { entries, colors, lseq, shuffle, ptr, timer })
+}
+
+/// Checks an MPUlt log's bytes against a profile and replays it, changing nothing.
+pub fn check(kernel: &Kernel, profile: &NativeProfile, bytes: &[u8]) -> Result<MpultPlan, Problem> {
+    let Parsed { entries, colors, lseq, shuffle, ptr, timer } = parse(kernel, profile, bytes)?;
+
     // Replay every move, the redo tail included; select the state at the pointer.
     let none = ProtectedSet::none();
     let mut state = kernel.solved();
     let mut events = Vec::new();
     let mut pending = Vec::new();
     let mut selected = (ptr == 0).then(|| (0, state.clone()));
-    for (index, (token, word)) in entries.iter().enumerate() {
-        pending.push(token.to_string());
+    for (index, (token, word)) in entries.into_iter().enumerate() {
+        pending.push(token);
         if let Some(word) = word.filter(|word| !word.is_empty()) {
             let letters: Vec<i64> = word.iter().map(|&m| i64::from(m)).collect();
             let recipe = kernel.word(&letters).map_err(|r| problem(r.code, "sequence", r.message))?;
@@ -757,14 +795,15 @@ pub fn import(kernel: &Kernel, profile: &NativeProfile, bytes: &[u8]) -> Result<
 // ---------------------------------------------------------------------------------------------------------------
 // Export
 
-/// The line an export writes: the start to the saved cursor, then on along the node added last after each node.
+/// The line an export writes: the start to the saved cursor, then on along the node added last after each node, up to the
+/// first step with Jumble on: an MPUlt log can go no further.
 fn export_line(log: &Log) -> (Vec<&MoveEntry>, usize) {
     let mut line = log.line(log.saved.moves.as_deref());
     let selected = line.len();
     let mut at = log.saved.moves.as_deref();
     loop {
         let next = log.moves.iter().rev().find(|e| e.action.is_node() && e.action.parent() == Some(at));
-        let Some(next) = next else { break };
+        let Some(next) = next.filter(|next| !crate::jumble::stands_in([*next])) else { break };
         line.push(next);
         at = Some(next.id.as_str());
     }

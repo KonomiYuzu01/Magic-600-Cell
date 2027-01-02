@@ -1,0 +1,12 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "orbit.complete", "ms": 320, "for": []}
+  ],
+  "full": [
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "orbit.complete", "ms": 900, "for": []},
+    {"at": 900, "part": "timeline", "point": "goal", "move": "panel.close", "ms": 550, "for": []},
+    {"at": 1450, "part": "stops", "point": "hub", "move": "reward.mark", "ms": 1950, "for": [], "repeat": {"count": 6, "step": 120}}
+  ]
+}

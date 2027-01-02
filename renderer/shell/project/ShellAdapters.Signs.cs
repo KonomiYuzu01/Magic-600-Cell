@@ -7,11 +7,7 @@ using Magic600.Chrome;
 namespace Magic600.Shell;
 
 /// <summary>K2 (Q12.1): the signs of the marks that a view does not show (<see cref="EdgeSigns"/>), and the way to them.</summary>
-internal interface ISignsAdapter : IShellAdapter
-{
-    /// <summary>Whether a sign lies under a point of the window: a left press there is the sign's.</summary>
-    bool Has(Vector2 at);
-}
+internal interface ISignsAdapter : IShellAdapter;
 
 internal static partial class ShellAdapters
 {
@@ -47,8 +43,7 @@ internal sealed class SignsAdapter : ISignsAdapter
         if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero) return;
         _seat = seat;
         var ui = _ui = new EdgeSignsUi(() => seat.Frame.Tokens, () => seat.Frame.Keys?.KeysFor(EdgeSigns.Row, null) ?? "", Go);
-        seat.Frame.Overlays.AddChild(ui);
-        seat.Frame.Overlays.MoveChild(ui, 0);
+        seat.Frame.OnViews.AddChild(ui); seat.Frame.OnViews.MoveChild(ui, 0);
         seat.Frame.Rebuilt += Again;
         seat.Frame.Recoloured += Again;
         D02.ShellPick.PlacesChanged += Again;
@@ -64,8 +59,6 @@ internal sealed class SignsAdapter : ISignsAdapter
     // The words, the colours or the place of a piece are another: the next step looks again.
     private void Again() => _drawn = 0;
     private void Forget() { _last.Clear(); (_glide, _local, _drawn) = (null, null, 0); D02.ShellLocal.Plan.Go(null); }
-
-    public bool Has(Vector2 at) => _ui is { } ui && GodotObject.IsInstanceValid(ui) && ui.Has(at);
 
     public void Step(ulong adopted)
     {
@@ -84,13 +77,13 @@ internal sealed class SignsAdapter : ISignsAdapter
         hash.Add(views); hash.Add(on); hash.Add(adopted); hash.Add(D02.ShellPick.Selection); hash.Add(ShellAdapters.Find.Slots);
         hash.Add(ShellAdapters.Views.Marked); hash.Add(D02.ShellPreview.FewMovingAt(adopted)); hash.Add(seat.Frame.Tokens);
         foreach (var one in ShellAdapters.Strip.Marked) hash.Add(one);
-        foreach (var view in new[] { seat.Frame.Global, seat.Frame.Local }) hash.Add(Badges(view));
+        foreach (var view in new[] { seat.Frame.Global, seat.Frame.Local }) foreach (var box in Standing(seat, view)) hash.Add(box);
         var now = hash.ToHashCode();
         if (now == _drawn) return;
         _drawn = now;
         var signs = new List<(string, EdgeSign)>();
         var marks = on ? Marks(tables) : [];
-        PieceBox[] taken = [.. new[] { seat.Frame.Global, seat.Frame.Local }.Select(Badges).OfType<PieceBox>()];
+        PieceBox[] taken = [.. new[] { seat.Frame.Global, seat.Frame.Local }.SelectMany(view => Standing(seat, view))];
         if (marks.Count > 0)
             foreach (var pane in panes.Where(pane => pane.Name is ViewChoice.Global or ViewChoice.Local))
                 signs.AddRange(EdgeSigns.Put(Away(tables.Core, pane, panes, marks), Box(pane.Rect), seat.Frame.Tokens.Px("space.2"), ui.Room, taken).Select(sign => (pane.Name, sign)));
@@ -103,9 +96,9 @@ internal sealed class SignsAdapter : ISignsAdapter
 
     private static PieceBox Box(Rect2 rect) => new(rect.Position.X, rect.Position.Y, rect.Size.X, rect.Size.Y);
 
-    // The badges that stand in a view's picture.
-    private static PieceBox? Badges(ViewFrame? view) =>
-        view != null && GodotObject.IsInstanceValid(view) && view.Marks.IsVisibleInTree() && view.Marks.GetChildCount() > 0 ? Box(view.Marks.GetGlobalRect()) : null;
+    // What stands in a view's picture.
+    private static IEnumerable<PieceBox> Standing(AdapterSeat seat, ViewFrame? view) =>
+        view != null && GodotObject.IsInstanceValid(view) ? seat.Frame.Standing(view).Select(Box) : [];
 
     private bool Marked => D02.ShellPick.Selection is not null || ShellAdapters.Strip.Marked.Count > 0 || ShellAdapters.Find.Slots is not null
         || ShellAdapters.Views.Marked.Count > 0 || D02.ShellPreview.FewMovingAt(_adopted).Length > 0;

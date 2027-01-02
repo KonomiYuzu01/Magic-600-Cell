@@ -178,8 +178,19 @@ fn the_check_of_a_caller_refuses_the_rights_as_well() {
     assert_eq!((problem.code, problem.entry.as_deref()), (NOT_GRANTED, Some("also")));
 }
 
+/// Runs `test` on a small stack in a release build. The checker of a shipped module takes more than a test's own thread has in
+/// a build without optimization.
+fn on_a_small_stack(test: fn()) {
+    let stack = if cfg!(debug_assertions) { 16 << 20 } else { 1 << 20 };
+    std::thread::Builder::new().stack_size(stack).spawn(test).unwrap().join().unwrap();
+}
+
 #[test]
 fn a_module_that_the_policy_keeps_is_not_replaced() {
+    on_a_small_stack(replaced);
+}
+
+fn replaced() {
     let mine = [copy("words", "mine", &text("mine", POWER))];
     for target in ["linalg", "research_search", "jumble_checker", "full_600_cell", "absent", "trees"] {
         let misfit = fits(&mine, target).err().unwrap_or_else(|| panic!("mine took the place of {target}"));
@@ -361,4 +372,57 @@ fn a_line_of_an_earlier_version_is_copied_anew_with_every_text() {
     assert_eq!(rows(&kept), line, "the one before is as it was");
     let another = kept.copy("words_4").unwrap();
     assert_eq!(rows(&another)[1..], rows(&now));
+}
+
+/// A module that the solver wrote from nothing is a line of one, which begins with [`Origin::new`].
+#[test]
+fn an_own_module_is_kept_as_a_line_of_one() {
+    let text = |name: &str| {
+        let head =
+            format!("edition \"6cs-1\";\nmodule {name} requires [];\nimport c \"cycles@3\";\nimport w \"words\";\n");
+        head + "export fn go() -> Int effects [] { return c.go(); }\n"
+    };
+    for (ingress, class) in
+        [(Ingress::Local, Author::Own), (Ingress::Import, Author::Imported), (Ingress::Clipboard, Author::Unknown)]
+    {
+        let kept = Kept::own(text("mine").as_bytes(), ingress).unwrap();
+        let [(record, bytes)] = kept.line() else { panic!("{kept:?}") };
+        assert_eq!(*record, Origin::new(text("mine").as_bytes(), ingress).unwrap());
+        assert_eq!((kept.with(|doc| doc.author()), &*record.key().module), (class, "mine"));
+        assert_eq!(bytes, text("mine").as_bytes());
+        // It is read back from its record and text, and says the same of itself.
+        let read = Kept::read([(&*record.bytes(), &**bytes)]).unwrap();
+        assert_eq!((read.line(), read.outdated()), (kept.line(), false));
+        // It takes no module's place and is copied under no other name, whatever its class.
+        assert!(kept.fits("mine", "words", contract(), checker()).unwrap_err().words.contains("not made as a copy"));
+        assert!(kept.copy("other").is_err());
+    }
+    let refused = |text: &str| Kept::own(text.as_bytes(), Ingress::Local).unwrap_err().words;
+    let taken = "words was not saved: the program has a module of this name itself; give yours another";
+    assert_eq!(refused(&text("words")), taken);
+    let none = "this text was not saved: line 4: expected a name, found the end of the file";
+    assert_eq!(refused("edition \"6cs-1\";\nmodule mine requires [];\nfn\n"), none);
+    assert_eq!(refused(&"#".repeat(MAX_SOURCE + 1)), "this text was not saved: a module has at most 256 KiB");
+    assert_eq!(
+        refused("edition \"6cs-1\";\n"),
+        "this text was not saved: line 2: expected `module`, found the end of the file"
+    );
+    // A record with another text, and one with another class for a shipped name, is not read.
+    let kept = Kept::own(text("mine").as_bytes(), Ingress::Import).unwrap();
+    let record = kept.line()[0].0.bytes();
+    assert!(Kept::read([(&*record, text("mine2").as_bytes())]).is_err());
+}
+
+/// Never: a text that somebody sent ends the program because the parser calls itself for each of its parts.
+#[test]
+fn a_very_deep_text_of_another_author_is_refused_in_words() {
+    for (text, words) in [
+        (format!("fn f(x: {}", "fn(".repeat(60_000)), "this type is nested more than 80 deep"),
+        (format!("fn f(x: {}", "fn() -> ".repeat(30_000)), "this type is nested more than 80 deep"),
+        (format!("fn f() -> Int effects [] {{ return {}", "(".repeat(200_000)), "this is nested more than 48 deep"),
+    ] {
+        let text = format!("edition \"6cs-1\";\nmodule deep requires [];\n{text}");
+        let why = Kept::own(text.as_bytes(), Ingress::Import).unwrap_err().words;
+        assert_eq!(why, format!("this text was not saved: line 3: {words}"));
+    }
 }

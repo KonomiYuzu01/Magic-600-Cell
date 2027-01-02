@@ -192,6 +192,12 @@ impl Fixture {
         self.execute(preview)
     }
 
+    /// A step over the last change of the draft.
+    fn draft_back(&mut self) {
+        let hint = self.layer.desk_hint(Direction::Undo).expect("a target");
+        self.done("desk.undo", json::object([("hint", hint.to_json())]));
+    }
+
     fn step(&mut self, direction: Direction) -> u64 {
         let hint = self.layer.undo_hint(direction).expect("a target");
         let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
@@ -349,7 +355,8 @@ fn a_scramble_and_the_solver_s_turns_never_share_a_draft() {
     assert_eq!(f.letters("Core"), [5]);
 }
 
-/// A practice copy is made beside the work, so its making is no step of a running recording: a playback makes no copy.
+/// A practice copy is made beside the work, so its making is no step of a running recording, which has commits alone: a
+/// playback makes no copy.
 #[test]
 fn a_recording_leaves_the_making_of_a_practice_copy_out() {
     let mut f = fixture();
@@ -358,8 +365,7 @@ fn a_recording_leaves_the_making_of_a_practice_copy_out() {
     let copy = json::object([("session", text("copy")), ("fixture", text("start")), ("confirm", Value::Bool(true))]);
     f.call("session.practice", copy);
     f.done(RECORDING_STOP_ROW, json::object([("recording", text("r"))]));
-    let recording = f.layer.recording("r").unwrap();
-    assert!(recording.steps.is_empty(), "{:?}", recording.steps);
+    assert_eq!(f.layer.recording("r"), None, "nothing to play");
 }
 
 /// 2. A running recording keeps the solver's own work and leaves the scramble out, as 0.4 left it out of a macro.
@@ -378,7 +384,7 @@ fn a_recording_leaves_the_scramble_out() {
     let rows: Vec<&str> = recording.steps.iter().map(|step| &*step.row).collect();
     assert!(!rows.contains(&SCRAMBLE), "{rows:?}");
     let count = |of: &str| rows.iter().filter(|row| **row == of).count();
-    assert_eq!((count("operation.preview"), count("operation.execute")), (1, 1), "{rows:?}");
+    assert_eq!((rows.len(), count("operation.execute")), (1, 1), "{rows:?}");
     f.done(RECORDING_CONVERT_ROW, json::object([("recording", text("r")), ("target", text("draft"))]));
     let draft = f.layer.record("draft/recording/r").and_then(|value| value.operation());
     assert_eq!(draft, Some(vec![8, -10]));
@@ -574,7 +580,9 @@ fn a_part_of_a_scramble_is_never_undone() {
         // The solver's own word is still taken back turn by turn, and behind it the scramble stands as before.
         let mine = again.commit(&[8, -10]);
         again.done(PARTIAL_UNDO_ROW, part_of(mine, 1));
-        (0..3).for_each(|_| _ = again.step(Direction::Undo)); // the partial undo, the word and the clearing
+        (0..2).for_each(|_| _ = again.step(Direction::Undo)); // the partial undo and the word
+        again.undone_only_whole(order, 12, tag);
+        again.draft_back(); // the clearing
         again.undone_only_whole(order, 12, tag);
         again.step(Direction::Undo);
         assert_eq!(again.solve(), new, "{tag}: undone whole");
@@ -662,10 +670,12 @@ fn another_solve_takes_the_route_back_to_the_puzzle() {
     to_draft(&mut f);
     f.done(APPEND, turn_of("Core"));
     assert_eq!(f.shell.route().destination, Draft, "nor is a turn of the draft");
-    for left in [Draft, Draft, Live] {
-        f.step(Direction::Undo);
-        assert_eq!(f.shell.route().destination, left);
+    for _ in 0..2 {
+        f.draft_back();
+        assert_eq!(f.shell.route().destination, Draft);
     }
+    f.step(Direction::Undo);
+    assert_eq!(f.shell.route().destination, Live);
     assert_eq!(f.solve().0, before);
 }
 

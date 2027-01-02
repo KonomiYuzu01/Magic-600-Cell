@@ -76,7 +76,7 @@ pub mod observations;
 
 /// The binary64 value of an exact number: (a + b√5)/d, each operation rounded. `None` when a coefficient does not
 /// fit binary64 or the value is not finite.
-fn approximate64(x: &Q5) -> Option<f64> {
+pub fn approximate64(x: &Q5) -> Option<f64> {
     let part = |n: String| n.parse::<f64>().ok();
     let (a, b, d) = (part(x.a().to_string())?, part(x.b().to_string())?, part(x.d().to_string())?);
     let value = (a + b * 5f64.sqrt()) / d;

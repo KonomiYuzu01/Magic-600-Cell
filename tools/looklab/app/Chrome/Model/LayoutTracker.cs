@@ -4,6 +4,11 @@ using System.Globalization;
 
 namespace Magic600.Chrome;
 
+// What one arrangement has other than another: the sum that the private record of a run keeps for its judge
+// (rust/c600-k2-judge/README.md, M2). Back says that the press was the one back to the stored layout.
+[Flags]
+public enum LayoutParts { None = 0, Look = 1, Layout = 2, Panels = 4, Names = 8, Keys = 16, Back = 32 }
+
 // The arrangement of the frame (appearance, workspace, pane layout, view labels, key bindings and the maximised pair,
 // FrameLayout's parts). What the solver arranges by hand is no step of any history (owner, 31 December 2026, Q2.3; it
 // was one under ADR-D01.14): a layout is stored under a name and brought back. What a script or an applied preview does
@@ -19,6 +24,15 @@ public sealed class LayoutTracker
     public static string MaximisedPart(FrameModel model) => model.PairMaximised ? Maximised : "";
     // Puts back a step's pane layout and its maximised pair as one change of the frame model.
     public static bool ApplyPanes(FrameModel model, IReadOnlyList<string> parts) => model.Apply(parts[2], parts.Count > 5 && parts[5] == Maximised);
+    // The parts of a step in FrameLayout's order. What a host puts behind them is its own mark, and nothing that the solver arranged.
+    private static readonly LayoutParts[] Says = { LayoutParts.Look, LayoutParts.Layout, LayoutParts.Panels, LayoutParts.Names, LayoutParts.Keys, LayoutParts.Panels };
+    public static LayoutParts Changed(string was, string now)
+    {
+        string[] before = was.Split(Cut), after = now.Split(Cut); LayoutParts changed = LayoutParts.None;
+        // The same panes can be written in two ways.
+        for (int i = 0; i < Says.Length; i++) if (before[i] != after[i] && (i != 2 || !FrameModel.Same(before[i], after[i]))) changed |= Says[i];
+        return changed;
+    }
     public LayoutHistory Layout { get; }
     // A step was put back or a named run recorded: the host draws its History panel again.
     public event Action? Restored;

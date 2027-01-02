@@ -244,13 +244,13 @@ internal static partial class Program
         string viewAt = shell[shell.IndexOf("private ulong? ViewAt(", StringComparison.Ordinal)..shell.IndexOf("private void OpenLocal(", StringComparison.Ordinal)];
         Check(!viewAt.Contains("InPast", StringComparison.Ordinal), "ViewAt must not return a live view for the past pane");
         // SetPane for past uses style 0 (no filter, no live style, no preview flags).
-        Check(pastAdapter.Contains("HostLibrary.View, r.X, r.Y, (uint)r.Width, (uint)r.Height, 0)", StringComparison.Ordinal), "past pane must use style 0");
-        Check(!pastAdapter.Contains("SetPaneFlags", StringComparison.Ordinal), "past pane must not set live preview/filter flags");
+        Check(pastAdapter.Contains("new ViewSeat(\"History\", HostLibrary.View, rect, 0, Record: HistoryViews.Source)", StringComparison.Ordinal), "past pane must use style 0");
+        Check(!pastAdapter.Contains("Flags", StringComparison.Ordinal), "past pane must not set live preview/filter flags");
         // The one way from a further pane leads to Global's camera, pan and zoom and to nothing of the puzzle, and from all of the panes alike.
         string input = shell[shell.IndexOf("public override void _Input(InputEvent @event)", StringComparison.Ordinal)..];
         K2P4InOrder(input, "the further panes", "bool earlier = !OfOpenSolve(@event);", "menuPointer |= RoutePointer(@event, let);", "bool furtherBlocked = ", "earlier || let ||", "FollowFurther(@event, furtherBlocked)", "turned |= further;", "SetInputAsHandled();");
         Equal(Regex.Matches(shell, @"OfOpenSolve\(@event\)").Count, 1, "the answer for a release is asked twice, and the second one ends the drag");
-        Check(pastAdapter.Contains("(InPast(point) || InOwn(point) || InPreview(point)) && _chrome?.Routes.Free(point) != false;", StringComparison.Ordinal), "a further pane has no part in the rule, or a window over it has none");
+        Check(pastAdapter.Contains("(InPast(point) || InOwn(point)) && _chrome?.Frame.Over(point) is null;", StringComparison.Ordinal), "a further pane has no part in the rule, or a window over it has none");
         Check(pastAdapter.Contains("_further.Follow(input, blocked, InFurther, HostLibrary.View, _camera,\n        D02.ShellJumble.Pan, PaneSize, D02.ShellJumble.Zoom.Factor, D02.ShellJumble.Zoom.Follow);", StringComparison.Ordinal), "a further pane does not move Global's view");
         K2P4InOrder(K2P4Body(shell, "private void EndGestures()"), "what ends the gestures", "_camera.LetGo();", "Pan.LetGo();", "_further.LetGo();");
         string own = Repo("renderer/shell/project/ShellAdapters.Own.cs");
@@ -291,7 +291,7 @@ internal static partial class Program
         view.SetRoom(hasSlot: true, fits: true);
         Check(view.CanBindPane && view.ShowsPicture, "must recover when slot frees up");
         // A drag needs the picture and not only its frame, in both further views.
-        Check(Repo("renderer/shell/project/ShellAdapters.Past.cs").Contains("InPast(Vector2 point) => _panedPast is not null &&", StringComparison.Ordinal) && Repo("renderer/shell/project/ShellAdapters.Own.cs").Contains("InOwn(Vector2 point) => _panedOwn is not null &&", StringComparison.Ordinal), "an empty stage takes no drag");
+        Check(Repo("renderer/shell/project/ShellAdapters.Past.cs").Contains("InPast(Vector2 point) => _seats.Shows(\"History\") &&", StringComparison.Ordinal) && Repo("renderer/shell/project/ShellAdapters.Own.cs").Contains("InOwn(Vector2 point) => _seats.Shows(\"Own\") &&", StringComparison.Ordinal), "an empty stage takes no drag");
 
         string pastAdapter = Repo("renderer/shell/project/ShellAdapters.Past.cs");
         Check(!pastAdapter.Contains("Frame.Global", StringComparison.Ordinal) && !pastAdapter.Contains("Frame.Local", StringComparison.Ordinal),

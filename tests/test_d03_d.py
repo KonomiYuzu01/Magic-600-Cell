@@ -361,7 +361,7 @@ class D4CaretAndPicks(unittest.TestCase):
         model = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
         # K2: the pick's own words, with the cells by their names (C1 to C600).
         self.assertIn(": (piece.Where, piece.Named);", model)
-        self.assertIn('public string Where => Cell is int cell ? "cell " + CapNaming.Cell(cell) : "off lattice";', model)
+        self.assertIn('public string Where => InPreview ? "in a preview" : Cell is int cell ? "cell " + CapNaming.Cell(cell) : "off lattice";', model)
         self.assertIn("OrbitAtlas.Name(orbit), rail!.Tip(orbit)", text(PROJECT / "D03" / "RowsD.cs"))
 
     def test_track_d_has_no_focus_none_site(self):
@@ -439,7 +439,7 @@ class D6CommandBar(unittest.TestCase):
     """Part 2, D6 (ADR-D03.36, .37; T4-Q1 (1), T4-Q7 (1)): the command bar opens in the routed view's status line
     without dimming, echoes its call there with its result, and Enter opens it from a view context while F4 stays."""
 
-    def test_the_bar_has_a_row_and_enter_in_the_two_view_contexts(self):
+    def test_the_bar_has_a_row_and_f4_in_the_two_view_contexts(self):
         import json
         design = LAB / "data" / "design"
         rows = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
@@ -450,7 +450,9 @@ class D6CommandBar(unittest.TestCase):
         self.assertIn("if (!registry.Commands.ContainsKey(id)) registry.Add(", scripts)
         over = json.loads(text(design / "keymap-d03.json"))["bindings"]
         self.assertEqual(sorted((b["key"], b["context"]) for b in over if b["command"] == "script.bar"),
-                         [("Enter", "global-view"), ("Enter", "local-view")])
+                         [("F4", "global-view"), ("F4", "local-view")])
+        # ADR round, P1: Enter in a view makes the row of steps.
+        self.assertEqual(sorted(b["context"] for b in over if (b["key"], b["command"]) == ("Enter", "operation.execute")), ["global-view", "local-view"])
         base = json.loads(text(design / "keymap.json"))["bindings"]
         self.assertEqual([b for b in base if b["key"] == "Enter"], [])
         self.assertNotIn('"script.bar"', text(design / "keymap.json"))
@@ -1509,7 +1511,8 @@ class D15Instruments(unittest.TestCase):
         self.assertIn('public static string? Orientation(string? group) => string.IsNullOrEmpty(group) ? null : Glyph(OrientationGroup + "." + group.ToLowerInvariant());', roles)
         self.assertIn('private static string? Glyph(string role) => InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Glyph } ? role : null;', roles)
         placed = roles.split("public static class InstrumentRoles")[1]
-        self.assertEqual(placed.count("_ => null,"), 2)
+        # The two kinds of set, and the signs: a value that is not named has none.
+        self.assertEqual(placed.count("_ => null,"), 3)
         for kind, value in (("LibraryKind.QuerySet", "query"), ("LibraryKind.PieceSet", "piece"), ("LibraryKind.PositionSet", "position"),
                             ("FilterKind.LiveQuery", "query"), ("FilterKind.FixedPieces", "piece"), ("FilterKind.WatchedPositions", "position")):
             self.assertIn(f'{kind} => Glyph(SetKindGroup + ".{value}")', placed)
@@ -1545,12 +1548,12 @@ class D15Instruments(unittest.TestCase):
         # Every other row keeps the kind's icon.
         self.assertIn('Label kind = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(kind, LibraryModel.Glyph(record.Kind), t.Px("icon.small"));', library)
         # The mark draws through the one call, takes no input and says its words in its tooltip.
-        self.assertIn("public override void _Draw() => InstrumentGlyphs.Draw(this, new Vector2(Size.X / 2, GripMarks.Radius(tokens()) + 1), Role, tokens());", mark)
+        self.assertIn("public override void _Draw() => InstrumentGlyphs.Draw(this, new Vector2(Size.X / 2, InstrumentRoles.Sign(Role) != null ? Size.Y / 2 : GripMarks.Radius(tokens()) + 1), Role, tokens());", mark)
         self.assertIn("MouseFilter = MouseFilterEnum.Pass;", mark)
-        self.assertIn("TooltipText = InstrumentRoles.Words(role, word);", mark)
+        self.assertIn("Said = InstrumentRoles.Words(role, word); TooltipText = InstrumentRoles.Sign(role) != null ? word : Said;", mark)
         for word in ("GuiInput", "Pressed", "DrawRect", "DrawString", "DrawLine"):
             self.assertNotIn(word, mark, word)
-        self.assertIn("InstrumentMark mark => mark.TooltipText,", text(LAB / "app" / "Chrome" / "Ui" / "ScreenText.cs"))
+        self.assertIn("InstrumentMark mark => mark.Said,", text(LAB / "app" / "Chrome" / "Ui" / "ScreenText.cs"))
 
     def test_the_focus_layer_editors_kinds_are_led_by_their_glyphs(self):
         editor = text(self.EDITOR)
@@ -1617,20 +1620,20 @@ class D15Instruments(unittest.TestCase):
         self.assertIn(d.INSTRUMENTS, d.IN_SAMPLE_MODE)
         self.assertNotIn(d.INSTRUMENTS, d.ON_FIXTURE)
         self.assertIs(d.EXPECT[d.INSTRUMENTS], d.expect_instruments)
-        # The expectation's sets, words and letters are the sample Library's and the placeholders'.
+        # The expectation's sets and words are the sample Library's, and its signs the placeholders'.
         library, roles = text(LAB / "app" / "Chrome" / "Model" / "Library.cs"), text(self.ROLES)
         kinds = {"Query set": "QuerySet", "Piece set": "PieceSet", "Position set": "PositionSet"}
-        for name, word, letter in d.INSTRUMENTS_SETS:
+        for name, word in d.INSTRUMENTS_SETS:
             self.assertIn(f'R("{name}", LibraryKind.{kinds[word]}, ', library)
             self.assertIn(f'LibraryKind.{kinds[word]} => "{word}"', library)
         self.assertIn('("set.kind", "set-kind-glyphs", PlaceholderForm.Glyph, new[] { ("query", "Q"), ("piece", "P"), ("position", "O") }),', roles)
-        self.assertIn('InstrumentPlaceholders.Resolve(role) is { } glyph ? word + " (placeholder glyph " + glyph.Letter + ")" : word;', roles)
+        self.assertIn('Sign(role) != null ? word + " (sign)" : InstrumentPlaceholders.Resolve(role) is { } glyph ? word + " (placeholder glyph " + glyph.Letter + ")" : word;', roles)
         self.assertIn(f'"{d.INSTRUMENTS_BRANCH}", new[] {{ LibraryKind.QuerySet, LibraryKind.PieceSet, LibraryKind.PositionSet }}', library)
         self.assertIn('{ "Templates", "Sets", "Blocks", "Saved states", "Built-in" };', library)
         groups = ["trivial", "C2", "C5", "D5", "A5"]
         rail = [self.cell(i, groups[i % 5]) for i in range(35)]
-        rows = [line for name, word, letter in d.INSTRUMENTS_SETS
-                for line in (["panel:library", d.set_mark(word, letter)], ["panel:library", name], ["panel:library", word])]
+        rows = [line for name, word in d.INSTRUMENTS_SETS
+                for line in (["panel:library", d.set_mark(word)], ["panel:library", name], ["panel:library", word])]
 
         # C22: the block marks. Global outlines the selected block and Local shows no member of it.
         selected = dict(d.INSTRUMENTS_SELECTED_MARK)
@@ -1658,7 +1661,7 @@ class D15Instruments(unittest.TestCase):
             return out
 
         self.assertEqual(d.expect_instruments(dumps(), {}, None), [])
-        mark = d.set_mark("Piece set", "P")
+        mark = d.set_mark("Piece set")
 
         def marks_of(out, step):
             return out[step]["d03"]["c_views"]["block_marks"]
@@ -2078,16 +2081,19 @@ class D18ViewDrag(unittest.TestCase):
         # The shell says so where it sends each of the three, before the frame the next hover asks on. The read of
         # #516 (minor 1) named four more sends that change a view's picture: Global's view fields, Local's cap and
         # focus, Local's shape and zoom where its panes are laid, and the raw view's clip as it moves.
-        self.assertEqual(shell.count("D02.ShellPick.ViewMoved();\n"), 7)
+        # K0: Local's panes are laid in HostPanes.cs, which the shell calls before the pick's step.
+        panes = text(PROJECT / "HostPanes.cs")
+        self.assertEqual((shell + panes).count("D02.ShellPick.ViewMoved();\n"), 7)
         step = shell.index("D02.ShellPick.Step(library, _host)")
         for sent in ("            _camera.Dirty = false;\n            turning.Dirty = false;\n            D02.ShellPick.ViewMoved();\n",
                      "D02.ShellJumble.Zoom.Factor(view)));\n                D02.ShellPick.ViewMoved();\n",
                      "        _panSent[view] = pan;\n        D02.ShellPick.ViewMoved();\n",
                      "            _globalProjection = projection;\n            // ADR-D03 D18: the view fields changed Global's picture",
                      "cell != HostLibrary.FocusNone && !hidden));\n        D02.ShellPick.ViewMoved();\n",
-                     "D02.ShellJumble.Zoom.Factor(HostLibrary.Local)));\n                D02.ShellPick.ViewMoved();\n"):
+                     "            SetPanes("):
             self.assertIn(sent, shell)
             self.assertLess(shell.index(sent), step)
+        self.assertIn("D02.ShellJumble.Zoom.Factor(HostLibrary.Local)));\n            D02.ShellPick.ViewMoved();\n", panes)
         # The raw clip moves from the motion's own step; a hover in flight then is one asked before the move.
         self.assertIn("                HostLibrary.ProjectionStereographic, (uint)cell, h, shape.Spread));\n            D02.ShellPick.ViewMoved();\n", shell)
         # The release that ends a reference drag is no click.
@@ -2298,7 +2304,7 @@ class OutsideReview(unittest.TestCase):
         # frame's revision as it submits the frame. A grip's click holds its pick to the adopted revision the same way.
         pick = text(PROJECT / "D02" / "ShellPick.cs")
         self.assertIn("    public sealed record Picked(uint Piece, uint Sticker, uint? Slot, bool Lattice, ulong View, ulong Revision)\n", pick)
-        self.assertIn("                    pick.View, pick.EngineRevision)\n", pick)
+        self.assertIn("                    pick.View, pick.EngineRevision) { InPreview = pieceOnly, Seen = pieceOnly ? SeenIn(pick, alone) : null }\n", pick)
         self.assertIn("            _adoptedRevision = frame.EngineRevision;\n", shell)
         self.assertIn("            if (!D02.ShellGrip.ClickHits(pick, revision)) return false;\n", shell)
 

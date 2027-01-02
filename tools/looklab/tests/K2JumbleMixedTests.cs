@@ -25,7 +25,7 @@ internal static partial class Program
         ("K2JumbleTheStopButtonStandsWhileItDraws", K2JumbleTheStopButtonStandsWhileItDraws),
     };
 
-    private const string K2JScramble = "jumble.scramble", K2JCommit = "jumble.word.commit", K2JStop = "job.stop", K2JUndo = "session.undo";
+    private const string K2JScramble = "jumble.scramble", K2JCommit = "jumble.word.commit", K2JStop = "job.stop", K2JUndo = "desk.undo";
 
     // The window's gate and feed over the recorded real host answers for jumble.scramble.
     private sealed class K2JMixHost : ISessionHost, IMixHost
@@ -303,7 +303,7 @@ internal static partial class Program
     // Never 3: A stop, an error or a closed solve leaves a staged scramble or a preview behind that a later press would commit.
     private static void K2JumbleNever3StopErrorCloseLeavesNothingStaged()
     {
-        // 1. Stop during draw -> job.stop only (never session.undo of jumble.on).
+        // 1. Stop during draw -> job.stop only (never an undo of jumble.on).
         (K2JMixHost host, SessionLifecycle life, SolveMix mix, _) = K2JMixBegin("stopped at draw");
         mix.Step(); host.Frame(); host.Now = 1; mix.Step();
         Check(mix.Stop(), "stop during draw");
@@ -311,7 +311,7 @@ internal static partial class Program
         Sequence(host.Calls, new[] { K2JScramble, K2JStop }, "stop at draw");
         Equal(life.Mixing!.Title, "The solve is there and still solved");
 
-        // 2. Race: draw finishes & commits right when Stop sends job.stop -> Take sees commit -> session.undo clears it!
+        // 2. Race: draw finishes & commits right when Stop sends job.stop -> Take sees commit -> desk.undo clears it!
         (host, life, mix, _) = K2JMixBegin("stopped at preview");
         mix.Step(); host.Frame(); // mid-draw
         host.Bends = (row, step) =>
@@ -330,7 +330,7 @@ internal static partial class Program
         Equal(mix.At, MixAt.Stopped);
         Sequence(host.Calls, new[] { K2JScramble, K2JStop, K2JUndo }, "race must undo newly staged scramble");
 
-        // 3. Stop during preview computing & when preview shown -> cancel preview + session.undo.
+        // 3. Stop during preview computing & when preview shown -> cancel preview + desk.undo.
         foreach (var (name, stopAfterFrames) in new[] { ("stopped at preview", 0), ("stopped when shown", 2) })
         {
             (host, life, mix, _) = K2JMixBegin(name);
@@ -372,7 +372,7 @@ internal static partial class Program
             Sequence(life.Mixing!.Answers, new[] { SessionLifecycle.MixWord, SessionLifecycle.CloseWord }, name);
         }
 
-        // 6. If clearing (session.undo) fails, Left reports it and Again clears first before staging anew.
+        // 6. If clearing (desk.undo) fails, Left reports it and Again clears first before staging anew.
         (host, life, mix, _) = K2JMixBegin();
         host.Refuses[K2MixPreview] = "no"; host.Refuses[K2JUndo] = "disk full";
         host.Run(mix);
@@ -503,7 +503,7 @@ internal static partial class Program
         // Standard recorded answers JSON is byte-for-byte unchanged.
         byte[] bytes = File.ReadAllBytes(FileAt("tests/host_mixed_answers.json"));
         string sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-        Equal(sha, "bff3c6dd2611b7bdd8204e1d0553fa26f9dfcb2756d0a622be17606ab53f3fc1", "host_mixed_answers.json changed");
+        Equal(sha, "eba4ff5daa72c8644ec28620d2cc985a4d2de34b128ee89ba267284b8b728f3a", "host_mixed_answers.json changed");
 
         // One SolveMix class serves both puzzles through a small table of the two ways.
         string model = Repo("tools/looklab/app/Chrome/Model/SolveMix.cs");

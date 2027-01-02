@@ -309,9 +309,11 @@ pub(crate) fn own_rows(name: &str, variable: Option<fn(usize) -> String>) -> Vec
     let child = program.stderr(std::process::Stdio::piped()).spawn().unwrap();
     // The command has a copy of the pipe.
     drop(program);
+    // A pipe holds few rows, and the program waits for its reader.
+    let reads = std::thread::spawn(move || rows(reader));
     let ended = child.wait_with_output().unwrap();
     drop(writer);
-    let rows = rows(reader);
+    let rows = reads.join().unwrap();
     assert!(ended.status.success(), "{name}: {}: {}: {rows:?}", ended.status, String::from_utf8_lossy(&ended.stderr));
     rows
 }
@@ -377,6 +379,63 @@ fn presses_behind_runs() {
 fn a_run_keeps_the_press_that_began_it() {
     let rows = own_rows("evidence::tests::presses_behind_runs", None);
     assert_eq!(rows.iter().filter(|row| row.get("kind") == Some(&text("dispatch"))).count(), 6);
+}
+
+/// What the window tells of an arrangement before it stores it: the press that changed it, and the sum of what that changed.
+#[cfg(windows)]
+#[test]
+fn told_arrangements() {
+    own_program("told_arrangements", || {
+        let mut open = Solve { genesis: Some([1; 32]), ..Solve::default() };
+        open.open(1);
+        let sends = |row: &str, args: Value| {
+            let work = open.dispatch(Some("c"));
+            work.route(None, None, row, &args, Some("c"));
+            work.end(Fate::Completed);
+        };
+        let layout = |body: Value| json::object([("layout", body)]);
+        let stores = || sends("work.layout.set", layout(json::object([("hand1", text("AAAAYWJj"))])));
+        let tells = |press: u64, parts: u64| m6h_evidence(17, press, parts);
+        for (press, parts) in [1, 2, 4, 8, 16, 36, 0].into_iter().enumerate() {
+            tells(press as u64 + 11, parts);
+            stores();
+        }
+        // Nobody told of this one.
+        stores();
+        // No press is known of this one, and what it changed is.
+        tells(0, 4);
+        stores();
+        // Another row comes between, and the word before the last one was of an arrangement that never went out.
+        tells(21, 1);
+        tells(22, 36);
+        sends("timer.pause", Value::Null);
+        stores();
+        // A change that was prepared says by itself what it is, and takes nothing that was told of an arrangement.
+        tells(23, 8);
+        sends(
+            "work.layout.set",
+            layout(json::object([("digest", text("d")), ("id", Value::Int(1)), ("revision", Value::Int(1))])),
+        );
+        stores();
+    });
+}
+
+/// Never: a part that the window told and no row has, a press or a part of an earlier arrangement in the row of a later one or in any
+/// other row, and a part of an arrangement of which nobody told.
+#[cfg(windows)]
+#[test]
+fn each_stored_arrangement_has_its_own_parts() {
+    let rows = own_rows("evidence::tests::told_arrangements", None);
+    let has = |row: &Value, name: &str| row.get(name).map(|_| number(row, name));
+    let (parts, press) = ("layout_parts", "layout_press");
+    let routes = rows.iter().filter(|row| row.get("kind") == Some(&text("dispatch")));
+    let told: Vec<_> = routes.map(|row| (has(row, press), has(row, parts))).collect();
+    let each = [1, 2, 4, 8, 16, 36, 0].into_iter().enumerate().map(|(at, parts)| (Some(at as i64 + 11), Some(parts)));
+    let then = [(None, None), (None, Some(4)), (None, None), (Some(22), Some(36)), (None, None), (None, None)];
+    assert_eq!(told, each.chain(then).collect::<Vec<_>>());
+    let others = rows.iter().filter(|row| row.get("kind") != Some(&text("dispatch")));
+    assert!(others.into_iter().all(|row| has(row, parts).is_none() && has(row, press).is_none()));
+    assert_eq!(rows.iter().find_map(|row| row.get("lost")), Some(&Value::Int(0)));
 }
 
 /// Never: a copy that died, was asked to close with the program or never started stands in the record as one that the solver closed.
@@ -536,13 +595,18 @@ impl Timed {
         self.turns.layer().unwrap().set_documents(Box::new(Leave(false)));
     }
 
+    /// Whether the next exit is the end of the session, as the host's own close says it ([`c600_command::CommandLayer::leave`]).
+    fn leaves(&mut self, leaves: bool) {
+        self.turns.layer().unwrap().leave(leaves);
+    }
+
     fn runs(&mut self) -> bool {
         self.turns.layer().unwrap().timer_open()
     }
 }
 
-/// Plays a solve of its own, and gives how its record tells every command: the actions and the end, and
-/// for a refusal whether it changed something. The record lost nothing, and its actions are those of the journal, each once.
+/// Plays a solve of its own, whose exits end the session, and gives how its record tells every command: the actions and the
+/// end, and for a refusal whether it changed something. The record lost nothing, and its actions are those of the journal, each once.
 fn timed(name: &str, play: impl FnOnce(&mut Timed)) -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let (assets, menu) = (root.join("assets"), root.join("research/jumbling/fixtures/wj-I_a.json"));
@@ -556,6 +620,7 @@ fn timed(name: &str, play: impl FnOnce(&mut Timed)) -> Vec<String> {
     let layer = timed.turns.layer().unwrap();
     layer.set_clock(Box::new(Watch(timed.seconds.clone())));
     layer.set_documents(Box::new(Leave(true)));
+    timed.leaves(true);
     play(&mut timed);
     drop(timed);
     record.stop();
@@ -633,6 +698,31 @@ fn an_exit_that_paused_nothing_tells_no_pause() {
         assert!(solve.runs(), "the pause was not written");
     });
     assert_eq!(unwritten, ["1 action 1", "1 completed", "2 completed"]);
+    let asked = timed("asked", |solve| {
+        solve.leaves(false);
+        solve.send(START);
+        solve.send(EXIT);
+        assert!(solve.runs(), "the solver may still stay");
+    });
+    assert_eq!(asked, ["1 action 1", "1 completed", "2 completed"]);
+}
+
+/// Never: a lost record of what the host does with the time by itself: it starts it again behind a close that is refused, and
+/// stops it as it goes behind an exit that no close followed.
+#[test]
+fn the_time_that_the_host_starts_and_stops_by_itself_is_told() {
+    let told = timed("again", |solve| {
+        solve.refuses_exits();
+        solve.send(START);
+        solve.send(EXIT);
+        solve.leaves(false);
+        solve.turns.invoke(START, json::object([])).unwrap();
+        assert!(solve.runs());
+        solve.turns.invoke("session.timer.stop", json::object([])).unwrap();
+    });
+    let (start, exit) = (["1 action 1", "1 completed"], ["2 changed 0", "2 action 2", "2 failed"]);
+    let (again, gone) = (["3 action 3", "3 completed"], ["4 action 4", "4 completed"]);
+    assert_eq!(told, [&start[..], &exit, &again, &gone].concat());
 }
 
 /// Never: a lost record when a command pauses the time first and then lands an action of its own.

@@ -14,16 +14,18 @@ use std::time::{Duration, Instant};
 
 use c600_command::{
     draft_args, CheckedFile, CommandLayer, Completion, CompletionKind, Direction, DocumentKind, Documents, Error,
-    HeadlessFrames, JobEnd, LogFormat, Receipt, RecordValue, RecordWrite, Secret, Shell, Status, Table, Transaction, TransactionKind, DOCUMENT_COMPILE_ROW,
-    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
-    WHOLE_SESSION,
+    HeadlessFrames, JobEnd, LogFormat, Provenance, Receipt, RecordValue, RecordWrite, Secret, Shell, Stands, Status,
+    Store, Table, Transaction, TransactionKind, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW,
+    LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_SAVE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
+use c600_editor::StageLimits;
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
-use c600_log::{CursorAction, DocumentIdentity, LayoutAction, MoveAction};
+use c600_log::{CursorAction, DocumentIdentity, LayoutAction, Log, MoveAction};
+use c600_module::fork::{versioned, Ingress, Kept, Stand, Stands as Modules};
 use c600_session::disk::MemDisk;
 use c600_session::documents::{
-    session_log, DocumentStore, Files, Folders, FsFiles, MemFiles, Place, Places, SharedDocuments,
+    session_log, Agreed, DocumentStore, Files, Folders, FsFiles, MemFiles, Place, Places, SharedDocuments,
 };
 use c600_session::JournalStore;
 
@@ -71,6 +73,15 @@ fn fixture(files: &MemFiles, preferences: &str) -> Fixture {
 }
 
 fn installed(files: &MemFiles, preferences: &str, own: Option<&MemFiles>) -> Fixture {
+    arranged(files, |service| {
+        service.set_preferences(Some(preferences.to_owned()));
+        if let Some(own) = own {
+            service.set_session_files(Box::new(own.clone()));
+        }
+    })
+}
+
+fn arranged(files: &MemFiles, arrange: impl FnOnce(&mut DocumentStore)) -> Fixture {
     let k = common::kernel();
     let store = JournalStore::create(Box::new(MemDisk::new())).expect("an empty disk takes a session");
     let reader = store.history_reader();
@@ -84,10 +95,7 @@ fn installed(files: &MemFiles, preferences: &str, own: Option<&MemFiles>) -> Fix
         ProtectedSet::none(),
     );
     let mut service = DocumentStore::new(k, Table::h08(), reader, Box::new(files.clone()), SESSION_FILE);
-    service.set_preferences(Some(preferences.to_owned()));
-    if let Some(own) = own {
-        service.set_session_files(Box::new(own.clone()));
-    }
+    arrange(&mut service);
     let docs = SharedDocuments::new(service);
     layer.set_documents(Box::new(docs.clone()));
     Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "shell"), frames: HeadlessFrames::new(), docs }
@@ -141,6 +149,106 @@ impl Fixture {
     }
 }
 
+/// A session with a turn and a closed layer of locks.
+fn locked(files: &MemFiles) -> Fixture {
+    let mut f = fixture(files, "{}");
+    f.commit(&[1]);
+    let list = |places: &[i64]| Value::Array(places.iter().copied().map(Value::Int).collect());
+    let holds = [("groups", list(&[])), ("orbits", list(&[])), ("pieces", list(&[])), ("places", list(&[7]))];
+    let layer = [("holds", json::object(holds)), ("name", text("Cross")), ("on", Value::Bool(true))];
+    let kept = f.press("protection.layer.save", json::object(layer));
+    assert!(matches!(kept.status, Status::Completed(_)), "{:?}", kept.status);
+    f
+}
+
+/// Never: a closed lock stays behind in an export and nobody says it. A caller that asks the solver first has the export
+/// refused before anything is written, with the number of the locks, until it has their word for that too. Every other one
+/// reads it in the answer. A log has the locks, and there is nothing to say.
+#[test]
+fn an_export_says_that_it_leaves_closed_locks_behind() {
+    let files = MemFiles::new();
+    let mut f = locked(&files);
+    let export = |file: &str| {
+        let format = if file.ends_with("log") { "c600log" } else { "c600" };
+        let of = [("destination", text(file)), ("format", text(format)), ("history", text(SESSION_DOCUMENT))];
+        json::object(of)
+    };
+    let says = |answer: Value| answer.get("closed_locks").and_then(Value::as_i64);
+    assert_eq!(says(f.job(LOG_EXPORT_ROW, export("a.c600log"))), None);
+    assert_eq!(says(f.job(LOG_EXPORT_ROW, export("a.c600"))), Some(1));
+
+    let docs = f.docs.clone();
+    let mut asked = |file: &str, replace: bool, without_locks: bool| {
+        let receipt = docs.agreed(Agreed { replace, without_locks }, || f.press(LOG_EXPORT_ROW, export(file)));
+        match receipt.status {
+            Status::Refused(error) => {
+                assert_eq!(error.code, c600_command::code::CONFIRMATION_REQUIRED, "{error:?}");
+                Err(docs.with(|store| store.closed_locks()))
+            }
+            _ => {
+                f.layer.run_jobs();
+                let receipt = f.layer.kernel_outcome(&c600_command::Caller::Shell, &receipt.command, &receipt.request);
+                Ok(says(f.answer(&receipt)))
+            }
+        }
+    };
+    assert_eq!(asked("b.c600", false, false), Err(1));
+    assert_eq!(asked("b.c600", true, false), Err(1), "a yes to one question is none to the other");
+    assert!(files.get("b.c600").is_none());
+    assert_eq!(asked("b.c600", false, true), Ok(Some(1)));
+    assert_eq!(asked("b.c600", false, true), Err(0), "the file is there, and that is the question");
+    assert_eq!(asked("b.c600", true, true), Ok(Some(1)));
+    assert_eq!(asked("b.c600log", false, false), Ok(None));
+
+    let off = json::object([
+        ("confirm", Value::Bool(true)),
+        ("layer", json::object([("record", text("lock/1")), ("version", Value::Int(1))])),
+        ("on", Value::Bool(false)),
+    ]);
+    f.press("protection.layer.switch", off);
+    assert_eq!(says(f.job(LOG_EXPORT_ROW, export("c.c600"))), None, "an open one holds nothing");
+}
+
+/// Never: a solver cannot save or leave because a lock of their solve does not read, as one of a later version, or its log
+/// shows the solve as open. The log has the lock as closed, and each answer says how many there are.
+#[test]
+fn a_lock_that_does_not_read_is_closed_in_the_log_and_keeps_nobody_from_leaving() {
+    let files = MemFiles::new();
+    let mut f = locked(&files);
+    let last = f.layer.store().clone_history().transactions.last().unwrap().clone();
+    let later = json::object([("holds", Value::Null), ("name", text("Evening")), ("on", Value::Bool(false))]);
+    let value = RecordValue { payload: later, provenance: "protection.layer.save".into() };
+    let records = vec![RecordWrite { name: "lock/2".into(), value: Some(value) }];
+    let next = Transaction { order: last.order + 1, event: format!("{}-2", last.event), records, ..last };
+    assert!(matches!(f.layer.store_mut().transact(&next), c600_command::Fate::Durable));
+    let says = |answer: &Value, what: &str| answer.get(what).and_then(Value::as_i64);
+    let export = |file: &str, format: &str| {
+        let of = [("destination", text(file)), ("format", text(format)), ("history", text(SESSION_DOCUMENT))];
+        json::object(of)
+    };
+    let answer = f.job(LOG_EXPORT_ROW, export("a.c600log", "c600log"));
+    assert_eq!((says(&answer, "unread_locks"), says(&answer, "closed_locks")), (Some(1), None));
+    let answer = f.job(LOG_EXPORT_ROW, export("a.c600", "c600"));
+    assert_eq!(says(&answer, "closed_locks"), Some(2), "one that does not read holds every turn");
+    let named = json::object([("destination", text("b.c600log")), ("document", text(SESSION_DOCUMENT))]);
+    for (row, args) in [
+        ("file.document.save", json::object([("document", text(SESSION_DOCUMENT))])),
+        ("file.document.save_as", named),
+        (EXIT_ROW, json::object([])),
+    ] {
+        let receipt = f.press(row, args);
+        let answer = f.answer(&receipt);
+        assert_eq!((says(&answer, "unread_locks"), answer.get("no_log")), (Some(1), None), "{row}");
+        let bytes = files.get(answer.get("file").unwrap().as_str().unwrap()).unwrap();
+        let log = c600_log::read(&bytes).unwrap();
+        assert_eq!(log.workspace.get("unread_locks"), Some(&Value::Int(1)), "{row}");
+        let layers: Vec<_> =
+            log.solve.layers.iter().map(|(n, layer)| (*n, layer.on, layer.holds.places.len())).collect();
+        assert_eq!(layers, [(1, true, 1), (2, true, 0)], "{row}");
+        assert!(!String::from_utf8_lossy(&bytes).contains("Evening"), "{row}");
+    }
+}
+
 /// What the journal holds, read through a reader of the same store.
 trait CloneHistory {
     fn clone_history(&self) -> c600_command::History;
@@ -191,6 +299,130 @@ fn the_session_history_converts_to_a_log_that_compiles_to_the_session_state() {
     assert_eq!(compiled_state(&bytes), Some(f.digest()), "the log compiles to the session's state");
 }
 
+/// The records of these tests cite no provenance block that has to be read.
+struct Unchecked;
+
+impl Provenance for Unchecked {
+    fn check(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn admit(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// The log of a solve with several lines follows the solver to each step (ADR-D01.15, revision 7). Never: its cursor
+/// stands on another step than the solver, so that an import would take over another state, or a way makes a turn there.
+#[test]
+fn a_log_follows_the_solver_between_the_lines() {
+    let mut f = fixture(&MemFiles::new(), "{}");
+    let commits = |log: &Log| log.moves.iter().filter(|entry| matches!(entry.action, MoveAction::Commit(_))).count();
+    let looked = |f: &Fixture, turned: usize| {
+        let log = session_log(&common::kernel(), &Table::h08(), &f.layer.store().clone_history()).unwrap();
+        assert_eq!((log.saved.state.as_str(), commits(&log)), (f.digest().as_str(), turned));
+        let bytes = c600_log::write(&log).unwrap();
+        assert_eq!(compiled_state(&bytes), Some(f.digest()), "the log compiles to the session's state");
+        log.saved.moves
+    };
+    let confirm = ("confirm", Value::Bool(true));
+    let go = |f: &mut Fixture, row: &str, args: [(&str, Value); 2]| {
+        let receipt = f.press(row, json::object(args));
+        assert!(matches!(receipt.status, Status::Committed(_)), "{row}: {:?}", receipt.status);
+    };
+    f.commit(&[1, 2]); // 1
+    let parting = looked(&f, 1);
+    f.commit(&[3]); // 2
+    let left = looked(&f, 2);
+    go(&mut f, "session.branch.open", [("at", Value::Int(1)), ("name", text("another way"))]); // 3
+    assert_eq!(looked(&f, 2), parting);
+    f.commit(&[4]); // 4
+    let other = looked(&f, 3);
+    go(&mut f, "session.branch.select", [confirm.clone(), ("head", Value::Int(2))]); // 5
+    assert_eq!(looked(&f, 3), left);
+    f.step(Direction::Undo);
+    assert_eq!(looked(&f, 3), other, "the undo of a way goes back to where the solver stood");
+    f.step(Direction::Undo);
+    assert_eq!(looked(&f, 3), parting);
+    f.step(Direction::Redo);
+    f.step(Direction::Redo);
+    assert_eq!(looked(&f, 3), left);
+    f.step(Direction::Undo);
+    go(&mut f, "session.branch.select", [confirm, ("head", Value::Int(0))]);
+    assert_eq!(looked(&f, 3), None);
+    f.commit(&[5]);
+    looked(&f, 4);
+}
+
+/// Of the desk's history a log holds the results and not the steps (ADR-D01.14, ADR-D01.80). Never: an edit that was taken
+/// back stands in the log, or a step of the desk moves the log's cursor.
+#[test]
+fn a_log_holds_what_the_desk_comes_to_and_none_of_its_steps() {
+    let mut f = fixture(&MemFiles::new(), "{}");
+    f.layer.set_provenance(Box::new(Unchecked));
+    let kinds = |f: &Fixture| {
+        let log = session_log(&common::kernel(), &Table::h08(), &f.layer.store().clone_history()).unwrap();
+        let bytes = c600_log::write(&log).unwrap();
+        assert_eq!(compiled_state(&bytes), Some(f.digest()), "the log compiles to the session's state");
+        let nodes = log.moves.into_iter().map(|entry| match entry.action {
+            MoveAction::Workspace(step) => (step.what, step.value),
+            other => (other.kind().to_owned(), Value::Null),
+        });
+        nodes.collect::<Vec<_>>()
+    };
+    let names = |nodes: &[(String, Value)]| nodes.iter().map(|(what, _)| what.clone()).collect::<Vec<_>>();
+    let write = |f: &mut Fixture, name: &str, letter: i64| {
+        let args = [
+            ("confirm", Value::Bool(true)),
+            ("name", text(name)),
+            ("word", json::object([("recipe", word(&[letter]))])),
+        ];
+        let receipt = f.press(MACRO_SAVE_ROW, json::object(args));
+        assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    };
+    let desk = |f: &mut Fixture, direction: Direction| {
+        let hint = f.layer.desk_hint(direction).expect("a step of the desk");
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        let receipt = f.press(row, json::object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]));
+        assert!(matches!(receipt.status, Status::Committed(_)), "{row}: {:?}", receipt.status);
+    };
+
+    f.commit(&[1]);
+    write(&mut f, "one", 1);
+    write(&mut f, "one", 2);
+    write(&mut f, "two", 3);
+    f.commit(&[2, 3]);
+    desk(&mut f, Direction::Undo);
+    let nodes = kinds(&f);
+    assert_eq!(names(&nodes), ["commit", "commit", "workspace"]);
+    let records = nodes[2].1.get("records").and_then(Value::as_array).unwrap();
+    assert_eq!(records.len(), 1, "the record that was taken back does not stand there: {records:?}");
+    let payload = records[0].get("value").and_then(|value| value.get("payload")).unwrap();
+    assert_eq!(payload.get("name"), Some(&text("one")), "{records:?}");
+    assert_eq!(payload.get("letters"), Some(&Value::Array(vec![Value::Int(2)])), "{records:?}");
+
+    // A lock and its release: the lock stands in the log while it stands in the solve, and its end leaves no lock.
+    let receipt = f.press("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(0)]))]));
+    assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    let nodes = kinds(&f);
+    assert_eq!(names(&nodes), ["commit", "commit", "workspace", "protection"]);
+    assert_eq!(nodes[3].1.get("orbits"), Some(&Value::Array(vec![Value::Int(0)])));
+    let receipt =
+        f.press("protection.orbit.unlock", json::object([("confirm", Value::Bool(true)), ("orbit", Value::Int(0))]));
+    assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    let nodes = kinds(&f);
+    assert_eq!(names(&nodes)[..3], ["commit", "commit", "workspace"]);
+    assert!(nodes[3..].iter().all(|(_, value)| value.get("orbits") == Some(&Value::Array(vec![]))), "{nodes:?}");
+
+    // Everything taken back, and the turns' own undo is the log's cursor as before.
+    desk(&mut f, Direction::Undo);
+    desk(&mut f, Direction::Undo);
+    f.step(Direction::Undo);
+    let nodes = names(&kinds(&f));
+    assert_eq!(nodes[..3], ["commit", "commit", "cursor"]);
+    assert!(!nodes.contains(&"workspace".to_owned()), "nothing of the desk stands: {nodes:?}");
+}
+
 /// ADR-D01.79: `app.exit` saves the live session at its file without a prompt, with every open document's contents,
 /// a dirty one included, and the current preferences. The saved log compiles to the session's state.
 #[test]
@@ -220,7 +452,8 @@ fn the_live_session_is_saved_at_exit_with_its_open_documents() {
 }
 
 /// ADR-D01.81 and revision 6's R-2: opening and compiling a log change no live state; a compile result names the
-/// SHA-256 of the bytes it compiled, and only a log whose compile passed is bound to its saved state.
+/// SHA-256 of the bytes it compiled, and only a log whose compile passed is bound to its saved state. What an opening adds to
+/// the solve is the file's place in the box, one record (ADR-D01.79).
 #[test]
 fn opening_and_compiling_a_log_change_no_live_state_and_bind_only_a_passed_log() {
     let files = MemFiles::new();
@@ -242,7 +475,7 @@ fn opening_and_compiling_a_log_change_no_live_state_and_bind_only_a_passed_log()
 
     let mut b = fixture(&files, "{}");
     b.commit(&[5]);
-    let before = b.live();
+    let mut before = b.live();
     for (file, bound) in [(LOG_FILE, true), ("logs/bad.c600log", false)] {
         let opened = b.press(DOCUMENT_OPEN_ROW, json::object([("file", text(file))]));
         assert_eq!(b.answer(&opened).get("document"), Some(&text(file)));
@@ -252,6 +485,7 @@ fn opening_and_compiling_a_log_change_no_live_state_and_bind_only_a_passed_log()
         assert_eq!(compiled.get("bound"), Some(&Value::Bool(bound)), "{file}");
         let state = if bound { text(&a.digest()) } else { Value::Null };
         assert_eq!(compiled.get("state"), Some(&state), "{file}");
+        (before.1.workspace, before.2) = (before.1.workspace + 1, before.2 + 1);
         assert_eq!(b.live(), before, "{file}");
     }
 }
@@ -356,7 +590,7 @@ fn a_redo_past_a_node_off_the_undo_stacks_converts_as_a_select() {
 }
 
 /// A layout that a script gave has shares such as 0.6, and another record a size such as 1.25: the session's log is written with
-/// them, in either history, and reads back with the same numbers.
+/// them, in either history and in what the desk comes to, and reads back with the same numbers.
 #[test]
 fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
     let files = MemFiles::new();
@@ -367,21 +601,33 @@ fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
     let mut kept = history.transactions[0].clone();
     kept.kind = TransactionKind::Workspace;
     kept.target = None;
-    kept.records = vec![RecordWrite {
-        name: "overlay/change".into(),
-        value: Some(RecordValue { payload: json::parse(payload.as_bytes()).unwrap(), provenance: "overlay.change".into() }),
-    }];
-    for (order, row) in [(1000, "work.layout.set"), (1001, "tool.fixture.inspect")] {
-        history.transactions.push(Transaction { order, row: row.into(), ..kept.clone() });
+    let under = |name: &str, [outer, inner]: [&'static str; 2]| {
+        let payload = json::object([(outer, json::object([(inner, json::parse(payload.as_bytes()).unwrap())]))]);
+        vec![RecordWrite { name: name.into(), value: Some(RecordValue { payload, provenance: "block".into() }) }]
+    };
+    let (theme, rules) = (["after", "theme"], ["definition", "rules"]);
+    for (order, row, records, stands) in [
+        (1000, "theme.select", under("overlay/change", theme), None),
+        (1001, "filter.save", under("filter/saved/a", rules), None),
+        (1002, "filter.save", under("filter/saved/b", rules), Some(Stands::Desk)),
+    ] {
+        history.transactions.push(Transaction { order, row: row.into(), records, history: stands, ..kept.clone() });
     }
     let log = session_log(&common::kernel(), &Table::h08(), &history).unwrap();
     assert_eq!(log.layout_history.len(), 1, "the layout's step stands in its own history");
     let bytes = c600_log::write(&log).unwrap();
     let read = c600_log::read(&bytes).unwrap();
     let LayoutAction::Step(step) = &read.layout_history[0].action else { panic!("no step") };
-    let Some(MoveAction::Workspace(node)) = read.moves.last().map(|entry| &entry.action) else { panic!("no record") };
-    for value in [&step.value, &node.value] {
-        let payload = value.get("records").unwrap().as_array().unwrap()[0].get("value").unwrap().get("payload").unwrap();
+    let [.., MoveAction::Workspace(node), MoveAction::Workspace(desk)] =
+        &read.moves.iter().map(|entry| entry.action.clone()).collect::<Vec<_>>()[..]
+    else {
+        panic!("no record")
+    };
+    assert_eq!((node.value.get("row"), desk.value.get("row")), (Some(&text("filter.save")), Some(&Value::Null)));
+    for (value, [outer, inner]) in [(&step.value, theme), (&node.value, rules), (&desk.value, rules)] {
+        let payload =
+            value.get("records").unwrap().as_array().unwrap()[0].get("value").unwrap().get("payload").unwrap();
+        let payload = payload.get(outer).unwrap().get(inner).unwrap();
         assert_eq!(
             payload.canonical(),
             r#"{"far":{"int":"9007199254740993"},"ratio":{"f64":"3fe3333333333333"},"sizes":[{"f64":"3ff4000000000000"},{"f64":"0000000000000000"},3],"wide":{"int":"123456789012345678901234567890"}}"#
@@ -1037,4 +1283,152 @@ fn a_script_with_windows_line_ends_compiles_as_the_editor_reads_it() {
     assert_eq!(compiled("logs/windows-bad.6cs", script.replace("return 1", "return x").replace('\n', "\r\n")), bad);
     let lone = compiled("logs/lone.6cs", script.replace("return 1;\n", "return 1;\r"));
     assert_eq!(lone.0, Some(Value::Bool(false)));
+}
+
+/// Never: the compile passes a stage that the host's editor refuses. With the host's limits a stage that counts more than
+/// it says is refused, in a script and in the cell of a notebook; without them it is checked as a module is, and a module is
+/// compiled as before either way.
+#[test]
+fn a_stage_is_compiled_under_the_limits_of_the_host() {
+    let stage = |ops: u64| {
+        format!(
+            "edition \"6cs-1\";\nstage vertex s ops {ops} overdraw 1;\n\n\
+             export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>)\n    \
+             -> record {{ x: Approx<P24>, y: Approx<P24>, z: Approx<P24> }} effects [] {{\n    \
+             return record {{ x = approx_add(x, w), y = approx_add(y, w), z = approx_add(z, w) }};\n}}\n"
+        )
+    };
+    let module = "edition \"6cs-1\";\nmodule m requires [];\n\nexport fn f() -> Nat effects [] {\n    return 1;\n}\n";
+    let notebook = |script: &str| {
+        let script = text(script).canonical();
+        format!(
+            "{{\"format\":\"600-cell-notebook-1\",\"title\":\"n\",\"cells\":[\n\
+             {{\"id\":\"a\",\"kind\":\"script\",\"module\":\"s\",\"text\":{script}}}\n],\"unknown\":{{}}}}\n"
+        )
+    };
+    let limits = StageLimits {
+        tier: 1,
+        weights: [("approx_add".to_owned(), 1)].into(),
+        max_ops: 256,
+        max_overdraw: 108,
+        max_loop_count: 8,
+        max_loop_depth: 2,
+    };
+    for limited in [false, true] {
+        let files = MemFiles::new();
+        let mut f = arranged(&files, |service| {
+            if limited {
+                service.set_stage_limits(limits.clone());
+            }
+        });
+        let mut compiled = |name: &str, contents: &str| {
+            files.put(name, contents.as_bytes());
+            f.press(DOCUMENT_OPEN_ROW, json::object([("file", text(name))]));
+            let compiled = f.job(DOCUMENT_COMPILE_ROW, json::object([("document", text(name))]));
+            let problems = compiled.get("problems").and_then(Value::as_array).unwrap();
+            let code = problems.first().map(|one| one.get("code").and_then(Value::as_str).unwrap().to_owned());
+            assert_eq!(compiled.get("passed"), Some(&Value::Bool(code.is_none())), "{}", compiled.canonical());
+            code
+        };
+        assert_eq!(compiled("logs/module.6cs", module), None);
+        assert_eq!(compiled("logs/enough.6cs", &stage(3)), None);
+        let refused = limited.then(|| "LG2:type.stage_rule_violation".to_owned());
+        assert_eq!(compiled("logs/less.6cs", &stage(2)), refused, "with the limits: {limited}");
+        assert_eq!(compiled("logs/enough.6nb", &notebook(&stage(3))), None);
+        assert_eq!(compiled("logs/less.6nb", &notebook(&stage(2))), refused, "a cell, with the limits: {limited}");
+    }
+}
+
+/// A notebook with these scripts, one in each cell after a cell of text.
+fn scripts(cells: &[&str]) -> String {
+    let cell = |(at, script): (usize, &&str)| {
+        let script = text(script).canonical();
+        format!("{{\"id\":\"c{at}\",\"kind\":\"script\",\"module\":\"s{at}\",\"text\":{script}}}")
+    };
+    let cells: Vec<_> = cells.iter().enumerate().map(cell).collect();
+    format!(
+        "{{\"format\":\"600-cell-notebook-1\",\"title\":\"n\",\"cells\":[\n\
+         {{\"id\":\"a\",\"kind\":\"text\",\"text\":\"words\"}},\n{}\n],\"unknown\":{{}}}}\n",
+        cells.join(",\n")
+    )
+}
+
+/// Never (P7.12): a sound script or cell that imports a module is said to have problems, one that imports nothing usable
+/// passes, or a problem stands at another cell or line than its own.
+#[test]
+fn a_compile_reads_the_modules_that_a_script_imports() {
+    let own = |source: &str| {
+        let kept = Kept::own(source.as_bytes(), Ingress::Local).unwrap();
+        Ok(Stand { digest: c600_digest::sha256_hex(source.as_bytes()), kept })
+    };
+    let module = |body: &str| {
+        format!(
+            "edition \"6cs-1\";\nmodule near requires [];\nimport w \"words\";\n\n\
+             export fn twice(x: Word) -> Word effects [] {{\n    return {body};\n}}\n"
+        )
+    };
+    let caller = |import: &str, call: &str| {
+        format!(
+            "edition \"6cs-1\";\nmodule mine requires [];\n\nimport m \"{import}\";\n\n\
+             export fn f() -> Word effects [] {{\n    return {call};\n}}\n"
+        )
+    };
+    let (shipped, mine) = ("m.power(word[1, 3], 2)", "m.twice(word[1, 3])");
+    let stands = Arc::new(std::sync::Mutex::new(Arc::new(Modules::from([
+        (versioned("near", 1), own(&module("w.power(x, 2)"))),
+        (versioned("near", 2), own(&module("w.power(x)"))),
+        (versioned("near", 3), Err("another author wrote it, and you have not agreed to it".to_owned())),
+    ]))));
+    let files = MemFiles::new();
+    let now = stands.clone();
+    let mut f = arranged(&files, |service| {
+        service.set_modules(Arc::new(move || now.lock().unwrap().clone()));
+    });
+    // The problems of a file, each with its cell, its line and its words.
+    let mut count = 0;
+    let mut compiled = |ending: &str, contents: &str| {
+        count += 1;
+        let name = format!("logs/{count}.{ending}");
+        files.put(&name, contents.as_bytes());
+        f.press(DOCUMENT_OPEN_ROW, json::object([("file", text(&name))]));
+        let compiled = f.job(DOCUMENT_COMPILE_ROW, json::object([("document", text(&name))]));
+        let problems = compiled.get("problems").and_then(Value::as_array).unwrap();
+        assert_eq!(compiled.get("passed"), Some(&Value::Bool(problems.is_empty())), "{}", compiled.canonical());
+        let number = |of: &Value, name: &str| of.get(name).expect("the field").as_i64();
+        let all = problems.iter().map(|one| {
+            assert_eq!(one.get("cell").is_some(), ending == "6nb", "{}", one.canonical());
+            let message = one.get("message").and_then(Value::as_str).unwrap().to_owned();
+            (one.get("cell").and_then(Value::as_i64), number(one, "line"), message)
+        });
+        all.collect::<Vec<_>>()
+    };
+
+    for (import, call) in [("words", shipped), ("near@1", mine)] {
+        let source = caller(import, call);
+        assert_eq!(compiled("6cs", &source), [], "{import}");
+        assert_eq!(compiled("6cs", &source.replace('\n', "\r\n")), [], "{import}, with the line ends of Windows");
+        assert_eq!(compiled("6nb", &scripts(&[&source])), [], "{import} in a cell");
+    }
+    // What is wrong stands at the line of the import, or of its use, in the solver's own text.
+    let gone = "there is no version 9 of your module near; the newest is \"near@2\"";
+    let held = "near@3 cannot be used: another author wrote it, and you have not agreed to it";
+    for (source, line, why) in [
+        (caller("near@9", mine), Some(4), gone),
+        (caller("near@3", mine), Some(4), held),
+        (caller("words", "m.powers(word[1, 3], 2)"), Some(7), "powers"),
+        // The fault of an imported text has the name and the line of that one, and no line here.
+        (caller("near@2", mine), None, "near@2, line 6: "),
+    ] {
+        let found = compiled("6cs", &source);
+        assert!(found[0].2.contains(why), "{found:?}");
+        assert_eq!((found[0].0, found[0].1), (None, line), "{found:?}");
+        let in_cells = compiled("6nb", &scripts(&[&caller("words", shipped), &source]));
+        let cell = |(_, line, why): (Option<i64>, Option<i64>, String)| (Some(3), line, why);
+        assert_eq!(in_cells, found.into_iter().map(cell).collect::<Vec<_>>());
+    }
+    // A version that is taken away or given while the service lives counts from the next compile on.
+    *stands.lock().unwrap() = Arc::new(Modules::new());
+    let found = compiled("6cs", &caller("near@1", mine));
+    assert_eq!((found[0].1, found[0].2.as_str()), (Some(4), "you have saved no module near"));
+    assert_eq!(compiled("6cs", &caller("words", shipped)), []);
 }

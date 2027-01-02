@@ -19,14 +19,14 @@ public sealed partial class ChromeFrame
 
     // It lies over the top edge of the views' pictures, below the heads of their panes, so no view moves or shrinks when it comes or goes. What
     // takes a press at that edge, a view's marks and the panel in the place of a closed opening, stands below it meanwhile (ViewFrame.Covered).
-    private void AddBand(Container window, FitColumn centre, int line)
+    private void AddBand(Container window, Control centre, int line)
     {
         ChromeWidgets.Detach(band);
-        var ground = new PanelContainer { ThemeTypeVariation = "BarTop" }; ground.AddChild(band);
+        var ground = new PanelContainer { ThemeTypeVariation = "BandGround" }; ground.AddChild(band);
         bandPart = new FitScroll(ground, "StateBandScroll", line);
         var over = new Container { Name = "BandPlace", MouseFilter = MouseFilterEnum.Ignore }; window.AddChild(over); over.AddChild(bandPart);
         over.SortChildren += PlaceBand; ground.MinimumSizeChanged += PlaceBandAgain;
-        foreach (Control part in new Control[] { centre, Global, Local, Global.Slot, Local.Slot }) part.ItemRectChanged += () => PlaceBandAgain();
+        foreach (Control part in new Control[] { centre, Global, Local, Global.Slot, Local.Slot }.Distinct()) part.ItemRectChanged += () => PlaceBandAgain();
         band.AddThemeConstantOverride("h_separation", Tokens.Px("space.3")); band.AddThemeConstantOverride("v_separation", 0);
         ShowStates();
     }
@@ -36,9 +36,12 @@ public sealed partial class ChromeFrame
     // As wide as the views that stand at the top, without what a drawer covers of them; of many states it scrolls rather than hide a picture.
     private void PlaceBand()
     {
+        using var lap = Laps.In("PlaceBand");
         if (bandPart is not { Visible: true } part) { foreach (ViewFrame view in new[] { Global, Local }) Cover(view, 0); return; }
         ViewFrame[] views = new[] { Global, Local }.Where(view => view.IsVisibleInTree()).OrderBy(view => view.GetGlobalRect().Position.Y).ToArray();
         if (views.Length == 0) return;
+        // In a plan that gives it a line of its own it has that line, and no view moves for it.
+        if (Places is { } places && places.Of(Parts.Band) is { } line && !places.Views.Any(view => view.At.Overlaps(line.At))) { part.GlobalPosition = GetGlobalRect().Position + new Vector2(line.At.X, line.At.Y); part.Size = new Vector2(line.At.Width, line.At.Height); return; }
         Rect2[] row = views.Where(view => view.GetGlobalRect().Position.Y < views[0].GetGlobalRect().End.Y - 1).Select(view => view.Slot.GetGlobalRect()).ToArray();
         float left = row.Min(slot => slot.Position.X), right = row.Max(slot => slot.End.X), top = row.Max(slot => slot.Position.Y), low = row.Min(slot => slot.End.Y);
         if (drawer is { } open && IsInstanceValid(open.Box)) { Rect2 box = open.Box.GetGlobalRect(); if (open.Side == DockSide.Left) left = Math.Max(left, box.End.X); else right = Math.Min(right, box.Position.X); }
@@ -59,9 +62,6 @@ public sealed partial class ChromeFrame
         if (view == Local && localLayout != null && IsInstanceValid(localLayout)) localLayout.QueueSort();
     }
 
-    /// <summary>Whether a point of the window is on the band. A press there is the band's, whatever view lies beneath it.</summary>
-    public bool OnBand(Vector2 window) => bandPart is { } part && IsInstanceValid(part) && part.IsVisibleInTree() && part.GetGlobalRect().HasPoint(Inside(window));
-
     // A press of the pointer on one of its buttons leaves the keyboard with the pane that has it; the keys reach the buttons all the same.
     private void BandByKey(bool key) { foreach (Button leave in band.FindChildren("Leave*", nameof(Button), true, false).OfType<Button>()) leave.FocusMode = key ? FocusModeEnum.All : FocusModeEnum.None; }
 
@@ -75,7 +75,7 @@ public sealed partial class ChromeFrame
         {
             var part = new HBoxContainer { Name = "State" + state.Id, TooltipText = state.Tip, MouseFilter = MouseFilterEnum.Pass }; band.AddChild(part);
             Label words = ChromeWidgets.Text(state.Words, "StatusLabel"); words.AddThemeColorOverride("font_color", Tokens.C(state.Colour)); part.AddChild(words);
-            Button leave = ChromeWidgets.Tool(state.Exit, state.ExitTip); leave.Name = "Leave" + state.Id; leave.FocusMode = FocusModeEnum.All;
+            Button leave = ChromeWidgets.Tool(state.Exit, state.ExitTip); leave.ThemeTypeVariation = ControlSlots.SmallKey; leave.Name = "Leave" + state.Id; leave.FocusMode = FocusModeEnum.All;
             leave.Pressed += () => States.Leave(state.Id); part.AddChild(leave);
             if (held != null && leave.Name == held) { leave.GrabFocus(); held = null; }
         }
@@ -205,16 +205,13 @@ public sealed partial class ChromeFrame
         return row;
     }
 
-    /// <summary>Whether a point of the window is on the open drawer, whatever view lies beneath it.</summary>
-    public bool OnDrawer(Vector2 window) => drawer is { } open && IsInstanceValid(open.Box) && open.Box.Visible && open.Box.GetGlobalRect().Grow(FrameFit.Divider / 2f).HasPoint(Inside(window));
     public bool DrawerOpen => drawer != null;
-    /// <summary>Whether what lies over the views, the drawer or the band, has the pointer there: it is not the view's.</summary>
-    public bool OverViews(Vector2 window) => OnDrawer(window) || OnBand(window);
 
     /// <summary>The drawer goes. It lay over the views, so nothing else is laid out again and nothing moves, unless a pinned panel comes
     /// back beside them. toPuzzle: a click in a view closed it, and that view is chosen.</summary>
     public bool CloseDrawer(bool toPuzzle = false)
     {
+        if (plans != null) { if (!Seating.CloseDrawer()) return false; dirty = true; return true; }
         if (drawer is not { } open) return false;
         drawer = null; stands = null;
         if (!toPuzzle) ChooseBack(open.Box);
@@ -249,8 +246,15 @@ public sealed partial class PaneRing : Control
 
     public override void _Draw()
     {
-        if (!on) return;
+        if (!on || pane is ViewFrame { RingedOutside: true }) return;
         float width = FrameFit.RingWidth(tokens.Px("focus.width"));
+        // A style gives a view another outline than a box: then the ring follows it, as fine as every other ring of the style.
+        string part = (pane as ViewFrame)?.ViewName == "Local" ? Parts.Local : Parts.Global;
+        if (pane is ViewFrame && PartStyles.Stands && PartStyles.Now.Form(part) is GraphiteView form)
+        {
+            width = tokens.Px("focus.width"); Vector2 most = pane.Size - new Vector2(width, width); Vector2[] line = form.Outline(new PartSize((int)most.X, (int)most.Y)).Corners.Select(point => new Vector2(point.X, point.Y) + new Vector2(width, width) / 2 - Position).ToArray();
+            DrawPolyline(line.Append(line[0]).ToArray(), tokens.C("control.focus"), width, true); return;
+        }
         DrawRect(new Rect2(-Position, pane.Size).Grow(-width / 2), tokens.C("control.focus"), false, width);
     }
 }
@@ -259,6 +263,8 @@ public sealed partial class PaneRing : Control
 /// keyboard goes to another pane and after an act, and only where its words are others.</summary>
 public sealed partial class KeyRowBar : PanelContainer
 {
+    // The type of the theme that says how far the words stand from their cap and a key from the next one, where a style has its caps stand out.
+    public const string Part = "KeyPart";
     private readonly Func<IReadOnlyList<KeyHint>> hints;
     private readonly ChromeFrame frame;
     private readonly HBoxContainer row = new() { Name = "KeyRowKeys" };
@@ -279,15 +285,15 @@ public sealed partial class KeyRowBar : PanelContainer
         if (!IsInsideTree() || hints() is not { } now || now.SequenceEqual(Shown)) return;
         Shown = now;
         foreach (Node old in row.GetChildren()) { row.RemoveChild(old); old.QueueFree(); }
-        int between = frame.Tokens.Px("space.3"); row.AddThemeConstantOverride("separation", between);
+        bool stands = HasThemeConstant("separation", Part); int between = stands ? GetThemeConstant("between", Part) : frame.Tokens.Px("space.3"), beside = stands ? GetThemeConstant("separation", Part) : frame.Tokens.Px("space.1"); row.AddThemeConstantOverride("separation", between);
         var parts = now.Select(hint =>
         {
-            var part = new HBoxContainer(); part.AddThemeConstantOverride("separation", frame.Tokens.Px("space.1"));
+            var part = new HBoxContainer(); part.AddThemeConstantOverride("separation", beside);
             part.AddChild(ChromeWidgets.KeyCap(hint.Keys)); part.AddChild(ChromeWidgets.Text(hint.Words, "DimLabel")); row.AddChild(part);
             return (Control)part;
         }).ToArray();
         int fits = KeyRow.Fits(parts.Select(part => (int)Math.Ceiling(part.GetCombinedMinimumSize().X)).ToArray(), between, (int)Size.X - between);
         for (int i = fits; i < parts.Length - 1; i++) parts[i].Visible = false;
-        row.Position = new Vector2(between / 2, 0); row.Size = row.GetCombinedMinimumSize();
+        row.Size = row.GetCombinedMinimumSize(); row.Position = new Vector2(between / 2, stands && row.GetParent() is Control clip ? MathF.Max(0, MathF.Floor((clip.Size.Y - row.Size.Y) / 2)) : 0);
     }
 }

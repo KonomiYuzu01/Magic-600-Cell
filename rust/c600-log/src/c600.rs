@@ -9,6 +9,8 @@
 //! `export` writes what 0.4's `Session.export` writes for the line from the start to the saved cursor, as canonical
 //! JSON (0.4's `canonical`), raw or in a stored gzip member with no time; 0.4's `decode_log` reads both.
 
+use std::collections::BTreeMap;
+
 use c600_kernel::archive::gunzip;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, Recipe, Snapshot, Step};
@@ -134,8 +136,33 @@ fn count(value: Option<&Value>, at: &str, name: &str) -> Result<u64, Problem> {
     }
 }
 
-/// `validate_record` over a decoded value.
-pub fn validate(kernel: &Kernel, record: &Value) -> Result<C600Plan, Problem> {
+/// How long the solve in a 0.4 proof log is, by its own words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct C600Work {
+    /// Its transactions after the last scramble.
+    pub transactions: u64,
+    /// Their letters; `None` when one does not say how many it has.
+    pub letters: Option<u64>,
+}
+
+/// Reads how long the solve in a 0.4 proof log is and replays nothing. That its transactions are legal and have so many
+/// letters only [`check`] says.
+pub fn work(kernel: &Kernel, bytes: &[u8]) -> Result<C600Work, Problem> {
+    let record = decode(bytes)?;
+    let Some(Value::Array(events)) = head(kernel, &record)?.get("events") else {
+        return Err(format_problem("events", TRANSACTION_CAP));
+    };
+    let scramble = |event: &Value| {
+        event.get("assistance").and_then(Value::as_str).is_some_and(|made| made.starts_with("recorded-scramble"))
+    };
+    let solve = &events[events.iter().rposition(scramble).map_or(0, |last| last + 1)..];
+    let letters = solve.iter().map(|event| count(event.get("primitive_count"), "events", "primitive count").ok());
+    let letters = letters.collect::<Option<Vec<_>>>().and_then(|all| all.into_iter().try_fold(0, u64::checked_add));
+    Ok(C600Work { transactions: solve.len() as u64, letters })
+}
+
+/// The fields of a record that says that it is a 0.4 proof log of this model.
+fn head<'a>(kernel: &Kernel, record: &'a Value) -> Result<&'a BTreeMap<String, Value>, Problem> {
     let Value::Object(fields) = record else {
         return Err(format_problem("record", "Session format/model mismatch"));
     };
@@ -149,6 +176,12 @@ pub fn validate(kernel: &Kernel, record: &Value) -> Result<C600Plan, Problem> {
     if fields.get("model_id").and_then(Value::as_str) != Some(kernel.identity().model_id.as_str()) {
         return Err(problem(code::IDENTITY_MISMATCH, "model_id", "Session format/model mismatch"));
     }
+    Ok(fields)
+}
+
+/// `validate_record` over a decoded value.
+pub fn validate(kernel: &Kernel, record: &Value) -> Result<C600Plan, Problem> {
+    let fields = head(kernel, record)?;
     if fields.get("root").and_then(Value::as_str) != Some("labelled_identity") {
         return Err(format_problem("root", "Proof log root must be labelled_identity"));
     }
@@ -345,8 +378,14 @@ pub fn import(kernel: &Kernel, bytes: &[u8]) -> Result<Log, Problem> {
     Ok(log)
 }
 
-/// The first problem of a compile that did not bind its state, or the bound log and state.
+/// What an export to an older form reads: the bound log and state, or the first problem of a compile that did not bind it. A
+/// line to the saved step that has a step with Jumble on is refused: no older form has one, and the turns beside it would
+/// lead elsewhere.
 pub(crate) fn bound(compiled: &Compiled) -> Result<(&Log, &Snapshot), Problem> {
+    if compiled.log().is_some_and(|log| crate::jumble::stands_in(log.line(log.saved.moves.as_deref()))) {
+        let why = "the line to the saved step leads through Jumble, and only a log of this program can hold that";
+        return Err(format_problem("payload.log.history.moves", why));
+    }
     match (compiled.log(), compiled.state()) {
         (Some(log), Some(state)) => Ok((log, state)),
         _ => Err(compiled.problems().first().cloned().unwrap_or_else(|| {

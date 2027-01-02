@@ -68,7 +68,7 @@ fn cell(letter: usize) -> usize {
     (letter - 1) / 2
 }
 
-fn letters(steps: &Value) -> Check<Vec<i32>> {
+pub(super) fn letters(steps: &Value) -> Check<Vec<i32>> {
     let steps = steps.as_array().ok_or(Unprovable)?;
     steps.iter().map(|v| v.as_i64().and_then(|m| i32::try_from(m).ok())
         .filter(|m| (1..=c600_kernel::GENERATORS).contains(&(m.unsigned_abs() as usize))).ok_or(Unprovable)).collect()
@@ -81,8 +81,8 @@ pub(super) fn word(entry: &Value) -> Check<Vec<i32>> {
 
 impl Model {
     pub fn load() -> Result<Self> {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        let kernel = Kernel::load(&assets).map_err(engine)?;
+        let assets = model::root()?.join("assets");
+        let kernel = Kernel::load(&assets).map_err(model::unread)?;
         let full = Full::load(&assets, &kernel)?;
         let mut cells = vec![Vec::new(); SLOTS];
         for letter in 1..=c600_kernel::GENERATORS {
@@ -93,6 +93,11 @@ impl Model {
         let mut touch = vec![vec![false; c600_kernel::GENERATORS / 2]; c600_kernel::GENERATORS / 2];
         for (&a, own) in cells.iter().flat_map(|own| own.iter().map(move |a| (a, own))) { own.iter().for_each(|&b| touch[a][b] = true) }
         Ok(Self { full, kernel, touch })
+    }
+
+    /// The orbit of a piece.
+    pub(super) fn orbit(&self, piece: i64) -> Option<usize> {
+        (0..SLOTS).map(|slot| self.full.owner(slot)).find(|&(_, own)| i64::from(own) == piece).map(|(orbit, _)| orbit)
     }
 
     /// Puts the letters of a word behind a line. A cell has twelve turns, those of a tetrahedron: its first letter exchanges two pairs of
@@ -178,6 +183,25 @@ impl Model {
         Ok(work)
     }
 
+    /// The pieces of these orbits.
+    fn pieces<'b>(&self, bar: impl Iterator<Item = &'b usize>) -> Pieces {
+        let mut slots: BTreeMap<(usize, i32), Vec<usize>> = BTreeMap::new();
+        for slot in 0..SLOTS {
+            slots.entry(self.full.owner(slot)).or_default().push(slot);
+        }
+        let mut orbits: Pieces = bar.map(|&orbit| (orbit, Vec::new())).collect();
+        for ((orbit, _), slots) in slots {
+            if let Some(pieces) = orbits.get_mut(&orbit) { pieces.push(slots); }
+        }
+        orbits
+    }
+
+    /// What a word does that nobody played, as one step.
+    pub(super) fn effect<'b>(&self, letters: &Value, bar: impl Iterator<Item = &'b usize>) -> Check<Work> {
+        let mut labels = (0..SLOTS as i32).collect();
+        self.play(&object([("steps", letters.clone())]), None, &self.pieces(bar), &mut labels, |_, _| {})
+    }
+
     /// Plays what was taken back above the entry `from`, which left the state `labels`.
     fn undone(&self, history: &History, made: &BTreeMap<u64, Made>, orbits: &Pieces, from: u64, labels: &[i32], works: &mut BTreeMap<u64, Work>) -> Check<()> {
         let above = |number: u64| history.undone.get(&number).into_iter().flatten().copied();
@@ -200,14 +224,7 @@ impl Model {
 
     /// Follows the history from the solved puzzle to the state `last`. `made` has the recipes by number.
     pub(super) fn walk(&self, history: &History, made: &BTreeMap<u64, Made>, bar: &[usize], last: &str) -> Check<Walk> {
-        let mut slots: BTreeMap<(usize, i32), Vec<usize>> = BTreeMap::new();
-        for slot in 0..SLOTS {
-            slots.entry(self.full.owner(slot)).or_default().push(slot);
-        }
-        let mut orbits: Pieces = bar.iter().map(|&orbit| (orbit, Vec::new())).collect();
-        for ((orbit, _), slots) in slots {
-            if let Some(pieces) = orbits.get_mut(&orbit) { pieces.push(slots); }
-        }
+        let orbits = self.pieces(bar.iter());
         // The commit and the step that brought each piece home for good so far.
         let mut homes: Vec<Option<(u64, usize)>> = vec![Some((0, 0)); orbits.values().map(Vec::len).sum()];
         let mut labels: Vec<i32> = (0..SLOTS as i32).collect();
@@ -237,5 +254,24 @@ impl Model {
             }
         }
         Ok(Walk { works, undone, orbits: counts })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use c600_kernel::Kernel;
+
+    /// The numbers of the pieces here are those of the program's positions: the two buffers of each orbit are in that orbit.
+    #[test]
+    fn a_piece_is_in_the_orbit_of_its_buffer() {
+        let kernel = Kernel::load(&model::root().unwrap().join("assets")).unwrap();
+        let model = Model::load().unwrap();
+        for orbit in 0..35 {
+            for buffer in kernel.orbit_buffers(orbit).unwrap() {
+                assert_eq!(model.orbit(buffer as i64), Some(orbit));
+            }
+        }
+        assert_eq!([-1, i64::MAX].map(|piece| model.orbit(piece)), [None; 2]);
     }
 }

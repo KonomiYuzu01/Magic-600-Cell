@@ -11,17 +11,20 @@
 use std::ffi::{c_char, c_void};
 use std::ptr::null;
 
+use c600_command::layer::locks::Locks;
 use c600_display::jumble::{self, SweptPlane};
 use c600_display::plan::PosedInput;
 use c600_jumble::rotation;
 use c600_jumble::state::Status;
+use c600_jumble::Context as Exact;
 use c600_render::abi::{PANE_PREVIEW, PANE_PREVIEW_BEFORE, PIECES, RING_SLOTS};
 
 use crate::keys::Wait;
 use crate::turns::{binding, Head, Turns};
 use crate::view::FRAME_NOTES;
 use crate::{
-    json, with_host, Failure, Pane, ShellHost, Value, LOCAL, OWN, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW,
+    json, with_host, Failure, Pane, ShellHost, Value, LOCAL, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, OWN,
+    VIEW,
 };
 
 pub mod effect;
@@ -48,7 +51,9 @@ struct Preview {
     id: u64,
     revision: u64,
     before: String,
-    protected: Vec<usize>,
+    // What was locked, and the count of the changes of it that the command layer had seen.
+    locks: Locks,
+    protection: u64,
     // The command layer's revision the preview was built at, as the menu row's arguments carry it (D02-01).
     layer_revision: Value,
     steps: Vec<Step>,
@@ -74,14 +79,11 @@ impl Preview {
         let Head::Jumbled(exact, mut state) = turns.head()? else {
             return Err("A repair preview needs Jumble on.".to_owned());
         };
-        let (before, protected) = turns.preview_basis()?;
+        let (before, protection) = turns.preview_basis()?;
+        let locks = turns.layer()?.locks();
+        // Nothing that a lock holds leaves its place in the turns before one, so what it holds stays the same pieces.
+        let guard = locks.held(&exact, &state);
         let orbit_ids = &exact.model.orbit_id;
-        let guard: Vec<_> = orbit_ids
-            .iter()
-            .enumerate()
-            .filter(|(_, &orbit)| usize::try_from(orbit).is_ok_and(|orbit| protected.contains(&orbit)))
-            .map(|(piece, _)| piece as u32)
-            .collect();
         let original = state.clone();
         let posed = |state: &c600_jumble::state::State| {
             jumble::posed(&exact, state).map_err(|error| format!("Preview poses: {error:?}"))
@@ -154,7 +156,8 @@ impl Preview {
             id: 0,
             revision,
             before,
-            protected,
+            locks,
+            protection,
             layer_revision,
             steps,
             prefixes,
@@ -206,20 +209,25 @@ impl Preview {
             ("moved", Value::Int(self.moved.iter().map(|&byte| i64::from(byte)).sum())),
             ("net", Value::Int(self.net as i64)),
             ("orbits", Value::Array(self.orbits.clone())),
-            // D02-06: this line speaks for the command layer's protected orbits only; the shell's marked pieces are
-            // checked against the moved set beside it, from the one source the views draw.
+            // D02-06: this line speaks for the command layer's locks only; the shell's marked pieces are checked against
+            // the moved set beside it, from the one source the views draw.
             (
                 "protection",
                 Value::String(
-                    if self.protected.is_empty() {
+                    if self.locks.is_empty() {
                         "No orbit protected in the command layer"
+                    } else if self.locks.has_layers() {
+                        "Command-layer locks unchanged"
                     } else {
                         "Command-layer protected orbits unchanged"
                     }
                     .to_owned(),
                 ),
             ),
-            ("protected_orbits", Value::Array(self.protected.iter().map(|&orbit| Value::Int(orbit as i64)).collect())),
+            (
+                "protected_orbits",
+                Value::Array(self.locks.orbits().iter().map(|&orbit| Value::Int(orbit as i64)).collect()),
+            ),
             ("layer_revision", self.layer_revision.clone()),
         ])
     }
@@ -315,7 +323,12 @@ struct Drawn {
     /// The preview that the frame shows whole, in a visible pane of the state after it.
     whole: Option<u64>,
     flags: Vec<u32>,
+    /// The views whose pane has the preview's own poses, at the step of `preview`; `None` without one or partway to the next.
+    after: (Vec<crate::ViewId>, Option<(u64, usize)>),
 }
+
+/// What a pick's frame drew of a preview: the views that had its poses, and the step, none partway through a letter.
+pub(crate) type Seen = (Vec<crate::ViewId>, Option<(u64, usize)>);
 
 impl PreviewDrawing {
     pub(crate) fn new(context: *mut c_void, last_error: LastError) -> Self {
@@ -346,9 +359,37 @@ impl PreviewDrawing {
         let preview = picture.map(|p| (p.id(), p.shown().0));
         let whole = picture.filter(|_| whole).map(Picture::id);
         let flags = panes.iter().map(|pane| pane.flags).collect();
-        self.frames.push_back(Drawn { sequence, revision, preview, whole, flags });
+        let ahead = panes.iter().filter(|pane| pane.flags & (PANE_PREVIEW | PANE_PREVIEW_BEFORE) == PANE_PREVIEW);
+        let still = picture.filter(|p| p.shown().1 == 0.0).and(preview);
+        let after = (ahead.map(|pane| pane.view).collect(), still);
+        self.frames.push_back(Drawn { sequence, revision, preview, whole, flags, after });
         if self.frames.len() > FRAME_NOTES {
             self.frames.pop_front();
+        }
+    }
+
+    /// What the frame `sequence` drew of a preview, for a pick on it.
+    pub(crate) fn seen(&self, sequence: u64) -> Seen {
+        self.frames
+            .iter()
+            .rev()
+            .find(|frame| frame.sequence == sequence)
+            .map(|frame| frame.after.clone())
+            .unwrap_or_default()
+    }
+
+    /// The slot where the picture at `step` has `sticker`, which the adopted state has in `slot`. `None` where that picture
+    /// is gone, for a repair, and for a piece off the lattice.
+    pub(crate) fn slot(
+        &self,
+        exact: &Exact,
+        step: (u64, usize),
+        sticker: u32,
+        slot: u32,
+    ) -> Result<Option<u32>, String> {
+        match &self.pending {
+            Some(Picture::Word(word)) if (word.id, word.shown_step) == step => word.at.seen(exact, sticker, slot),
+            _ => Ok(None),
         }
     }
 
@@ -559,9 +600,9 @@ impl ShellHost {
     }
 
     /// Whether the screen can show the whole preview now: it is drawn at its end over the adopted revision, and among
-    /// the panes that a frame draws, all inside the window, one shows the state after it through a style and a focus that
-    /// leave no piece out. Two charts that each leave out what the other shows are not counted together. A lost device
-    /// shows nothing. What the host cannot see is not judged: another window over this one, a minimised window, the camera.
+    /// the panes that a frame draws, all inside the window, one shows the state after it and neither a slice nor a focus cuts
+    /// the puzzle there. Two charts that each leave out what the other shows are not counted together. What a filter hides is
+    /// the solver's choice and bars nothing. A lost device shows nothing. What the host cannot see is not judged: another window over this one, a minimised window, the camera.
     pub(crate) fn shows_preview(&self) -> bool {
         let whole = |p: &Picture| {
             p.shown() == (p.steps(), 0.0) && self.shown.as_ref().is_some_and(|pending| pending.id == p.id())
@@ -572,11 +613,11 @@ impl ShellHost {
         {
             return false;
         }
-        let ((live, references), viewport) =
+        let ((live, references, _), viewport) =
             (self.classify_panes(), self.host.view(VIEW).map_or((0, 0), |view| view.viewport));
         let shows = |pane: &Pane| {
             pane.flags & (PANE_PREVIEW | PANE_PREVIEW_BEFORE) == PANE_PREVIEW
-                && (pane.style == 0 || !self.leaving_out[pane.style as usize - 1])
+                && (pane.style == 0 || !self.sliced[pane.style as usize - 1])
                 && !self.cropped.contains(&pane.view)
         };
         live.iter().chain(&references).all(|pane| pane.rect().inside(viewport)) && live.iter().any(shows)
@@ -766,7 +807,7 @@ pub unsafe extern "C" fn m6h_preview_args(handle: *mut ShellHost, id: u64, step:
             if shell.assigned != preview.revision + u64::from(step) {
                 return Err(invalid("The committed revision changed. Stage again."));
             }
-            let expected = (preview.digest(index).to_owned(), preview.protected.clone());
+            let expected = (preview.digest(index).to_owned(), preview.protection);
             let turns = shell.turns()?;
             let actual = turns.preview_basis().map_err(session)?;
             if actual != expected {

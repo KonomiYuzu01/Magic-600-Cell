@@ -76,7 +76,8 @@ public partial class Shell
     // What a call says that the host refused: of a long act the words alone, without the host's code.
     private static string Told(string why) => why.StartsWith(ServiceAnswers.Busy, System.StringComparison.Ordinal) ? ServiceAnswers.Plain(why) : why;
 
-    // A key or a row that the host did not take. What a long act keeps away is said to the solver, and so is a row's own reason.
+    // A key or a row that the host did not take. What a long act keeps away is said to the solver, and so is a row's own reason,
+    // and why an undo does not come: over the start of the solve it would leave the solve, which the key alone cannot agree to.
     private void Refused(string of, string why, bool echo, bool row = false)
     {
         if (row || why != Told(why))

@@ -1068,16 +1068,15 @@ IN_SAMPLE_MODE.add(PREVIEW)
 
 CHANGE = "d03-c-layout-change"
 CHANGE_STEPS = ["start", "chord 3", "chord F", "chord F", "wait 3500 ms", "chord M", "chord M", "wait 2500 ms",
-                "command work.layout.set layout:script", "click LabelsToggle", "chord Ctrl+Alt+Z"]
-CHANGE_UNDO = "Ctrl+Alt+Z"
+                "command work.layout.set layout:script", "click LabelsToggle", "command layout.undo"]
 # The line the bar shows after each step (none where no line stands), and its parts: kind, what, others, key. What the
-# solver arranges is no step (Q2.3, owner, 31 December 2026), so the line names no undo and the last chord changes nothing.
+# solver arranges is no step (Q2.3, owner, 31 December 2026), so the line names no undo and the last row changes nothing.
 CHANGE_LINES = {
-    1: "Layout: Analyse by 3", 2: "Focus: on (+1 more) by F", 3: "Focus: off (+2 more) by F", 4: "Focus: off (+2 more) by F",
-    5: "Maximise: on by M", 6: "Maximise: off (+1 more) by M", 7: "Maximise: off (+1 more) by M", 8: "Layout: Script", 9: None, 10: None,
+    1: "Layout: Research by 3", 2: "Focus: on (+1 more) by F", 3: "Focus: off (+2 more) by F", 4: "Focus: off (+2 more) by F",
+    5: "Maximise: on by M", 6: "Maximise: off (+1 more) by M", 7: "Maximise: off (+1 more) by M", 8: "Layout: Write", 9: None, 10: None,
 }
-CHANGE_PARTS = {1: ("Layout", "Analyse", 0, "3"), 3: ("Focus", "off", 2, "F"), 5: ("Maximise", "on", 0, "M"),
-                8: ("Layout", "Script", 0, None)}
+CHANGE_PARTS = {1: ("Layout", "Research", 0, "3"), 3: ("Focus", "off", 2, "F"), 5: ("Maximise", "on", 0, "M"),
+                8: ("Layout", "Write", 0, None)}
 # The steps whose change marks the two main views, and the steps where no cell carries a mark: before any change,
 # after the long wait, after the pointer's own step and after the undo that has nothing to undo. (After the shorter wait the marks of
 # the step before may or may not have cleared, so that step is not read.)
@@ -1248,8 +1247,8 @@ def expect_view_lines(dumps: list[dict], source: dict, state: str | None) -> lis
                                 f"{line.get('row')!r}), not {shown!r}")
             if line.get("all") != LINES_JOIN.join(every):
                 problems.append(f"step {step}: {view}'s row names {line.get('all')!r} on its tooltip, not every gesture")
-            # With the icon font each gesture has its glyph; without it the words stand alone.
-            if line.get("glyphs") not in (0, len(shown)):
+            # Each gesture has its sign.
+            if line.get("glyphs") != len(shown):
                 problems.append(f"step {step}: {view}'s row draws {line.get('glyphs')!r} glyphs for {len(shown)} gestures")
             on_screen = _RUN.texts(dump, "view:" + view) if _RUN is not None else []
             missing = [words for _, words in shown if words not in on_screen]

@@ -43,7 +43,8 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
-        if (args.Length != 1) { Console.Error.WriteLine("LookLab.Tests: expected repository root"); return 2; }
+        // While a change is made, only its own tests: `LookLab.Tests <root> AdrP2,K2Names` runs those whose names begin so.
+        if (args.Length is < 1 or > 2) { Console.Error.WriteLine("LookLab.Tests: expected repository root, and beginnings of test names"); return 2; }
         Root = System.IO.Path.GetFullPath(args[0]); Lab = System.IO.Path.Combine(Root, "tools/looklab");
         var tests = new List<(string Name, Action Run)>
         {
@@ -115,7 +116,7 @@ internal static partial class Program
             ("D01ExploreArgumentsSetOrToggle", D01ExploreArgumentsSetOrToggle),
             ("A5TokensFileRefusals", A5TokensFileRefusals),
             ("A5AppearanceResolvesStoresAndRefuses", A5AppearanceResolvesStoresAndRefuses),
-            ("A5IconSetNamesGlyphsAndFallbacks", A5IconSetNamesGlyphsAndFallbacks),
+            ("A5IconSetNamesSignsAndLabels", A5IconSetNamesSignsAndLabels),
             ("A5CommandsRegistryKeymapAndPalette", A5CommandsRegistryKeymapAndPalette),
             ("A5SessionPreviewAndTwoHistories", A5SessionPreviewAndTwoHistories),
             ("A5InspectorFieldsAndFeedbackIndex", A5InspectorFieldsAndFeedbackIndex),
@@ -294,7 +295,6 @@ internal static partial class Program
             ("D02PreviewFollowsOnlyTheStagedWord", D02PreviewFollowsOnlyTheStagedWord),
             ("D02PreviewScrubCancelAndCommitRefusals", D02PreviewScrubCancelAndCommitRefusals),
             ("D02PreviewComparisonUsesFourPanes", D02PreviewComparisonUsesFourPanes),
-            ("D02PreviewOverlayRowIsDraft", D02PreviewOverlayRowIsDraft),
             ("D02A1RepairCommitsAsOneTransaction", D02A1RepairCommitsAsOneTransaction),
             ("D02A1WitnessComesFromThePickedTuple", D02A1WitnessComesFromThePickedTuple),
             ("D02A1SecondPickReplacesThePendingRepair", D02A1SecondPickReplacesThePendingRepair),
@@ -476,6 +476,7 @@ internal static partial class Program
         tests.AddRange(K2C1Tests());
         tests.AddRange(K2C5Tests());
         tests.AddRange(HandTests());
+        tests.AddRange(PartsTests());
         // K2 wiring package P2: the solve's lifecycle in the window.
         tests.AddRange(K2P2Tests());
         // K2 wiring package P3: the session's documents, recorder and views in the window.
@@ -494,6 +495,7 @@ internal static partial class Program
         tests.AddRange(K2P4WindowTests());
         // K2's packages SM-07 and SM-12: the choice of the puzzle, and the table of sound events.
         tests.AddRange(K2SmTests());
+        tests.AddRange(K2SoundTests());
         // K2's package SM-02: the one stream of what happened in the open solve.
         tests.AddRange(K2EventsTests());
         // K2 SM-01 and SM-12: the settings of sound and of the small marks, and the file that keeps them.
@@ -535,7 +537,10 @@ internal static partial class Program
         tests.AddRange(K2StripTests());
         // K2: what a solver could not see or read in a small window.
         tests.AddRange(K2RoomTests());
-        tests.AddRange(K2PanelsTests()); tests.AddRange(K2NumbersTests()); tests.AddRange(K2NoticeTests()); tests.AddRange(K2FrameTests());
+        tests.AddRange(K2PanelsTests());
+        tests.AddRange(K2NumbersTests());
+        tests.AddRange(K2NoticeTests());
+        tests.AddRange(K2FrameTests());
         tests.AddRange(A8Tests());
         // K2 gap package 6: one orbit of the open solve, opened on the rail.
         tests.AddRange(K2OrbitPageTests());
@@ -547,9 +552,11 @@ internal static partial class Program
         // K2 gap package 7: the draft of the open solve.
         tests.AddRange(K2DraftTests());
         // K2 gap package 10: the live editor in the frame.
-        tests.AddRange(K2EditorTests()); tests.AddRange(K2EditorPanelTests());
+        tests.AddRange(K2EditorTests());
+        tests.AddRange(K2EditorPanelTests());
         // K2: the inputs of a script are controls, and what was active is active again after a restart.
-        tests.AddRange(K2ScriptInputsTests()); tests.AddRange(K2ScriptsBackTests());
+        tests.AddRange(K2ScriptInputsTests());
+        tests.AddRange(K2ScriptsBackTests());
         // K2 gap package 11: mistakes in a script and what it printed have their places.
         tests.AddRange(K2ProblemsTests());
         tests.AddRange(K2RunLeftTests());
@@ -563,6 +570,8 @@ internal static partial class Program
         tests.AddRange(K2LastTests());
         tests.AddRange(K2ResumeTests());
         tests.AddRange(K2LongActTests());
+        // A close and a switch of the solve ask about the same things, and before anything is done.
+        tests.AddRange(K2LeavingTests());
         // K2 gap package 8a: the fifth layout, Finish, with the plain map of the orbits.
         tests.AddRange(K2FinishTests());
         // K2 gap package 11w: the window of a solve's record.
@@ -595,7 +604,8 @@ internal static partial class Program
         // k2-jturn: jumbling turns by hand in the live window.
         tests.AddRange(K2JTurnTests());
         // K2: small faults of an ordinary solve, before the solver run.
-        tests.AddRange(K2TidyTests()); tests.AddRange(K2WholeWordsTests());
+        tests.AddRange(K2TidyTests());
+        tests.AddRange(K2WholeWordsTests());
         // K2 pose tree in the window.
         tests.AddRange(K2PoseTreeTests());
         // K2 (run 1, A-12 and A-13): no key that Local takes does nothing and says nothing.
@@ -616,15 +626,48 @@ internal static partial class Program
         tests.AddRange(K2NamesTests());
         // k2-b-days: Q13.4, B-41, B-42, B-40, B-22.
         tests.AddRange(K2DaysTests());
+        // K0 of the ADR round: rooms, seats, parts, floor plans and the plain style.
+        tests.AddRange(K2SkeletonTests());
+        tests.AddRange(K2ViewSeatsTests());
+        tests.AddRange(AdrTests());
+        // S1 of the styles: the reader of a style file, its resolver, and plain as data.
+        tests.AddRange(K2StyleS1Tests());
+        tests.AddRange(K2StyleS2Tests());
+        tests.AddRange(K2StyleS3Tests());
+        tests.AddRange(K2StyleGB1Tests());
+        tests.AddRange(K2StyleS4Tests());
+        tests.AddRange(K2StyleS5Tests());
+        tests.AddRange(K2StyleS6Tests());
+        tests.AddRange(K2StyleS7Tests());
+        tests.AddRange(K2StyleG1Tests());
+        tests.AddRange(K2StyleS7bTests());
+        tests.AddRange(K2StyleG1bTests());
+        tests.AddRange(K2StyleG1cTests());
+        // K2 W3: the marks on the pieces that are left when only the colours are restored.
+        tests.AddRange(K2LeftTests());
+        tests.AddRange(PlacesTests());
         tests.AddRange(WindowTests());
-        int passed = 0, failed = 0, skipped = 0;
+        // A list that is added twice runs twice: a join of two lines does that without a word.
+        if (tests.GroupBy(t => t.Item1).FirstOrDefault(g => g.Count() > 1) is { } twice) { Console.WriteLine($"FAIL {twice.Key}: added {twice.Count()} times"); return 1; }
+        int passed = 0, failed = 0, skipped = 0, all = tests.Count;
+        if (args.Length == 2)
+        {
+            string[] begins = args[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            string[] empty = begins.Where(one => !tests.Any(t => t.Name.StartsWith(one, StringComparison.Ordinal))).ToArray();
+            if (begins.Length == 0 || empty.Length > 0) { Console.Error.WriteLine("LookLab.Tests: no test begins with " + string.Join(", ", empty)); return 2; }
+            tests.RemoveAll(t => !begins.Any(one => t.Name.StartsWith(one, StringComparison.Ordinal)));
+        }
+        var times = new List<(string Name, double Seconds)>();
         foreach (var (name, run) in tests)
         {
+            long began = System.Diagnostics.Stopwatch.GetTimestamp();
             try { run(); Console.WriteLine("PASS " + name); passed++; }
             catch (SkipException ex) { Console.WriteLine("SKIP " + name + ": " + ex.Message); skipped++; }
             catch (Exception ex) { Console.WriteLine("FAIL " + name + ": " + ex); failed++; }
+            times.Add((name, System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalSeconds));
         }
-        Console.WriteLine($"LookLab.Tests: {tests.Count} tests; {passed} passed, {skipped} skipped, {failed} failed");
+        Console.WriteLine("Slowest: " + string.Join(", ", times.OrderByDescending(t => t.Seconds).Take(8).Select(t => $"{t.Name} {t.Seconds:F1} s")));
+        Console.WriteLine($"LookLab.Tests: {tests.Count} tests{(tests.Count < all ? $" of {all}" : "")}; {passed} passed, {skipped} skipped, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
 

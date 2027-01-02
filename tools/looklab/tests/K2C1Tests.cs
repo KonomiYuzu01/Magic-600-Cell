@@ -527,6 +527,7 @@ internal static partial class Program
             if (row == "work.layout.set")
             {
                 Calls.Add(row);
+                if (StoreFails != null) return (false, 0, StoreFails);
                 string hand = JsonNode.Parse(args)!["layout"]!["hand1"]!.GetValue<string>();
                 // rust/c600-command (layer.rs, BY_HAND): what is arranged by hand is kept and is no step.
                 if (hand.StartsWith("AAAA", StringComparison.Ordinal)) { record = hand; Receipt(row, null); return (true, 0, null); }
@@ -547,6 +548,8 @@ internal static partial class Program
         /// <summary>What becomes of a step that the window asks for: the call fails, the receipt has another outcome, or the step
         /// runs on under this number until <see cref="Ends"/>.</summary>
         public string? StepFails;
+        /// <summary>Why no arrangement is stored now.</summary>
+        public string? StoreFails;
         public string StepEnds = "committed";
         public ulong StepRuns;
         private int running;
@@ -645,11 +648,11 @@ internal static partial class Program
             sets = over(keys);
             Model.Apply(Layouts.Stored[Layout]);
             Previews = previews ? new LayoutPreviews(Model) { Rest = () => Layout + Look.Density } : null;
-            Func<IReadOnlyList<string>> state = () => new[] { Look.Store(), Layout, Model.Store(), "off", Magic600.Chrome.KeySets.LayoutPart(sets, keySteps), "" };
-            Action<IReadOnlyList<string>> put = parts => { string was = Look.Density; Look.Restore(parts[0]); if (Look.Density != was) Densities.Add((Look.Density, Overlay.TakesUp)); if (OwnArrangement(parts[1]) != null) Pick(parts[1]); Model.Apply(parts[2]); if (Magic600.Chrome.KeySets.Restores(sets, keySteps, parts[4])) UseKeySet(parts[4]); };
+            Func<IReadOnlyList<string>> state = () => new[] { Look.Store(), Layout, Model.Store(), Labels ? "on" : "off", Magic600.Chrome.KeySets.LayoutPart(sets, keySteps), LayoutTracker.MaximisedPart(Model) };
+            Action<IReadOnlyList<string>> put = parts => { string was = Look.Density; Look.Restore(parts[0]); if (Look.Density != was) Densities.Add((Look.Density, Overlay.TakesUp)); if (OwnArrangement(parts[1]) != null) Pick(parts[1]); LayoutTracker.ApplyPanes(Model, parts); Labels = parts[3] == "on"; if (Magic600.Chrome.KeySets.Restores(sets, keySteps, parts[4])) UseKeySet(parts[4]); };
             Tracker.Track(state.With(Overlay), put.With(Overlay));
             Feed = host.Feed = new SessionFeed(registry, () => "12:00");
-            gate = new SessionGate(registry, Feed, host);
+            gate = new SessionGate(registry, Feed, host) { First = Overlay.KeepArrangement };
             Feed.Received += Overlay.Received;
             Overlay.Changed += () => Told = (Overlay.State, Overlay.Own().Count);
             host.Receipt(null, null); host.Read();
@@ -664,6 +667,8 @@ internal static partial class Program
         public IEnumerable<string> PresetNames => new LayoutKeeps.TakenNames(shipped, Layouts);
         private readonly WorkspaceSet shipped;
         public FrameModel Model { get; } = new();
+        /// <summary>The names in the views.</summary>
+        public bool Labels { get; set; }
         public LayoutKeeps? Keeps { get; } = new();
         public LayoutPreviews? Previews { get; }
         public Appearance Look { get; }
@@ -692,7 +697,9 @@ internal static partial class Program
         public (string? State, int Own) Told;
         public void ShowOwn() => Lists++;
         /// <summary>The frame's picture is on the screen, as it was last built.</summary>
-        public void Frame() => Overlay.Drawn();
+        public void Frame() { for (int n = 0; n < Pictures; n++) Overlay.Drawn(); }
+        /// <summary>How many pictures a frame of a test has: an arrangement by hand is kept after some (OverlaySession.Rest).</summary>
+        public int Pictures = 1;
         public string? State => Overlay.State;
         public string ToolKeys => string.Join(", ", Overlay.InForce!.ToolKeys.Select(key => key.Key + " " + key.Value));
         public bool Logged(string line) => Feed.Console.Console.Any(logged => logged.Contains(line));
@@ -960,7 +967,7 @@ internal static partial class Program
         string[] expected =
         {
             "Key F6: Theme: next of the six presets → unbound", "Key F9: unbound → tool.mine.count", "Layout Gallery: views side by side", "Layout Mine: new", "Layout Old: removed", "Layout Learn: views stacked",
-            "Layout Script: panes rearranged", "Layout solve: Solve → Puzzle", "Density: Compact → Comfortable", "Contrast (Graphite): 1.000 → 1.100", "Colour of state.stale (Paper): shipped → 0.5 0.12 80",
+            "Layout Write: panes rearranged", "Layout solve: Solve → Puzzle", "Density: Compact → Comfortable", "Contrast (Graphite): 1.000 → 1.100", "Colour of state.stale (Paper): shipped → 0.5 0.12 80",
             "Key C (with Global chosen): Show or hide 600-cell frame → unbound", "panels.mine: changed",
             // Of the file's entries, those that no line above says: one that stands already, and one that is not in force.
             "Theme: Graphite", "Contrast (Paper): 1.000", "Not in use: tools.residuals: tool replacements are not in this build",
@@ -1281,7 +1288,7 @@ internal static partial class Program
 
         // From the file: a layout of its own and one of the program's, keys, one of them let go, one of a tool; a tool that this
         // build does not have, and a key that the host keeps, by their numbers in the file.
-        var host = new K2C1Host(K2C1Studio with { Keys = new() { ["F8"] = "display.frame.toggle", ["F9"] = "tool.mine.see", ["Q"] = "" , ["Enter"] = "layout.undo" }, Tools = new[] { "residuals" }, Layouts = new() { ["reference"] = ("Learn", K2C1Stacked), ["mine"] = ("Mine", K2C1Stacked) } })
+        var host = new K2C1Host(K2C1Studio with { Keys = new() { ["F8"] = "display.frame.toggle", ["F9"] = "tool.mine.see", ["U"] = "" , ["Enter"] = "layout.undo" }, Tools = new[] { "residuals" }, Layouts = new() { ["reference"] = ("Learn", K2C1Stacked), ["mine"] = ("Mine", K2C1Stacked) } })
             { Dropped = "[{\"place\":\"keymap[3]\",\"code\":\"kept-key\",\"message\":\"Enter stays with twist.commit\"},{\"place\":\"tools[0]\",\"code\":\"not-built\",\"message\":\"tool replacements are not in this build\"}]" };
         host.File.Keys.Remove("Enter"); window = new K2C1Window(host); host.File.Keys["Enter"] = "layout.undo"; window.Overlay.SessionChanged();
         string[] own = window.Own; Sequence(own.Where(line => line.Contains("Not kept")), Array.Empty<string>(), "what the file has is not kept: " + string.Join("; ", own));
@@ -2008,7 +2015,7 @@ internal static partial class Program
         docs.Leaves(Lost()); window.Tune(a => a.SetDisplayScale(1.25)); Equal(docs.Decides(Lost()), both + " | Display scale: 1.25x", "a change since the question"); window.Tune(a => a.SetDisplayScale(1));
         // Another solve loses none of them: they are named at the close and nowhere else. What is asked of no document is no unsaved text.
         window.Switch(); Equal(docs.Leaves(Lost()), both, "after another solve"); Check(Lost().All(loss => !loss.Text && !loss.Saved && !loss.Copies), "a kept text");
-        string adapter = Repo("renderer/shell/project/ShellAdapters.Services.cs"); Equal(Regex.Matches(adapter, @"_losses!\(\)").Count, 1, "the questions that name them"); Check(adapter.Split("private IReadOnlyList<Loss> Losses()")[1].Split("return lost;")[0].Contains("lost.AddRange(ShellAdapters.Overlay.Session.Lost);", StringComparison.Ordinal), "the window's own list has them not");
+        string adapter = Repo("renderer/shell/project/ShellAdapters.Services.cs"); Equal(Regex.Matches(adapter, @"AtStake\(true\)").Count, 1, "the questions that name them"); Check(adapter.Split("private static IEnumerable<Loss> OfTheWindow()")[1].Split("\n    }")[0].Contains("in ShellAdapters.Overlay.Session.Lost)", StringComparison.Ordinal), "the window's own list has them not");
         // Kept: nothing is asked. One that cannot be kept is named beside one that can, and asks nothing alone.
         window.Keep(); Equal((window.Overlay.NotKept.Count, docs.Leaves(Lost())), (0, ""), "after Keep: " + window.Notice); window.Tune(a => a.HighContrast = true); Equal((window.Overlay.NotKept.Count, docs.Leaves(Lost())), (1, ""), "a question that no Keep can end");
         window.Tune(a => a.SetDensity("comfortable")); Equal(docs.Leaves(Lost()), "Density: Comfortable | High contrast: on; Not kept: settings.json is not read", "all of them");
@@ -2022,7 +2029,7 @@ internal static partial class Program
     {
         var host = new K2C1Host(); var window = new K2C1Window(host); FrameModel model = window.Model;
         // A collapsed dock, another panel in a dock, a pane that is closed and one that is moved; the sizes at their limits, and one that a drag gives.
-        window.Pick("analyse"); Check(model.ToggleDock(DockSide.Left, "library") && model.ShowDock(DockSide.Right, "history") && model.Close("canvas") && model.MoveToEdge("research", DropZone.Left), "a panel stays: " + model.Refusal);
+        window.Pick("analyse"); Check(model.ToggleDock(DockSide.Left, "library") && model.ShowDock(DockSide.Right, "history") && model.Drop("reference", "preview", DropZone.Tab) && model.Close("preview") && model.MoveToEdge("research", DropZone.Left), "a panel stays: " + model.Refusal);
         Check(model.Resize(model.Centre, 0) && model.Resize(model.Centre.B!, 1) && model.SetPairArrangement("stacked", .2), "a size stays: " + model.Refusal); window.Tracker.Record();
         window.Pick("gallery"); Check(model.Drop("history", "gallery", DropZone.Tab) && model.SetPairArrangement("side", .8) && model.Resize(model.Centre, 1 / 3.0), "a drag: " + model.Refusal); window.Tracker.Record();
         window.Pick("script"); window.SaveAs("Bl\u00f6cke 4D"); window.UseKeySet("own-keys"); window.Tracker.Record();

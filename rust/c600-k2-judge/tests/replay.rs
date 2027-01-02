@@ -57,6 +57,7 @@ fn full_word_partial_inverse_branch_and_reopens() {
     s.step("session.undo");
     s.word(&[-13, -1200, 67, -12, -1]);
     s.send("protection.orbit.set", object([("orbits", Value::Array(vec![Value::Int(2)]))]));
+    let mut s = s.older(); // whose undo opens the lock
     let hint = s.layer.undo_hint(c600_command::Direction::Undo).unwrap();
     s.send("session.undo", object([("hint", hint.to_json()), ("confirm", Value::Bool(true))]));
     let mut s = s.reopen();
@@ -107,10 +108,17 @@ fn a_mark_and_the_return_to_it_are_replayed() {
 }
 
 /// The working orbit, the buffers and an unlock replay with their steps back and forward, also after a restart, and an
-/// unlock that takes away another set than one orbit proves nothing.
+/// unlock that takes away another set than one orbit proves nothing. In a solve of an earlier build the steps stand
+/// among the moves, and the unlock is one of them.
 #[test]
 fn roles_and_an_unlock_are_replayed() {
-    let copy = Copy::new("roles");
+    for (older, steps) in [(false, ["desk.undo", "desk.redo"]), (true, ["session.undo", "session.redo"])] {
+        roles_and_an_unlock(older, steps);
+    }
+}
+
+fn roles_and_an_unlock(older: bool, [undo, redo]: [&str; 2]) {
+    let copy = Copy::new(if older { "roles-older" } else { "roles" });
     let mut s = Solve::new(&copy.folder);
     let int = |name: &'static str, n: i64| (name, Value::Int(n));
     let assign = |role: &str, position| object([("role", text(role)), int("position", position)]);
@@ -118,19 +126,24 @@ fn roles_and_an_unlock_are_replayed() {
     s.send("target.current.set", object([int("piece", 364), int("destination", 431)]));
     s.send("buffer.assign", assign("A", 115));
     s.send("orbit.switch", object([int("orbit", 30)])); // 4: the Target and buffer A go
-    s.step("session.undo");
+    s.step("desk.undo");
     s.send("buffer.assign", assign("B", 237));
     s.send("protection.orbit.set", object([("orbits", Value::Array([2, 5].map(Value::Int).to_vec()))]));
     s.send("protection.orbit.unlock", object([int("orbit", 5), ("confirm", Value::Bool(true))]));
-    let mut s = s.reopen();
-    s.step("session.undo");
-    let hint = s.layer.undo_hint(c600_command::Direction::Redo).unwrap();
-    s.send("session.redo", object([("hint", hint.to_json()), ("confirm", Value::Bool(true))]));
+    let mut s = if older { s.older() } else { s.reopen() };
+    s.step(undo);
+    let redone = c600_command::Direction::Redo;
+    let hint = if older { s.layer.undo_hint(redone) } else { s.layer.desk_hint(redone) }.unwrap();
+    s.send(redo, object([("hint", hint.to_json()), ("confirm", Value::Bool(true))]));
     let expect = s.close();
     let report = copy.judge(&expect, 0);
+    assert_eq!(v(actions(&report)[8], "target"), &Value::Int(if older { 8 } else { 6 }), "the unlock or buffer B");
     let kinds: Vec<_> = actions(&report).iter().map(|action| v(action, "kind").clone()).collect();
     let told = ["record", "record", "record", "record", "undo", "record", "protection", "protection", "undo", "redo"];
     assert_eq!(kinds, told.map(text));
+    // Only an action that names the work orbit, or takes a name back, says which one it is from there on.
+    let work: Vec<_> = actions(&report).iter().map(|action| action.get("work_orbit").and_then(Value::as_i64)).collect();
+    assert_eq!(work, [Some(33), None, None, Some(30), Some(33), None, None, None, None, None]);
     for orbits in [vec![], vec![2, 5], vec![5, 7]] {
         let orbits = Value::Array(orbits.into_iter().map(Value::Int).collect());
         let said = forged(&copy, &expect, 8, |tx| *change(tx, "orbits") = orbits.clone());
@@ -309,23 +322,6 @@ fn no_output_inside_the_copy_or_over_an_existing_file() {
     assert_eq!(expect.canonical(), fs::read_to_string(path).unwrap());
     let exit = Command::new(env!("CARGO_BIN_EXE_c600-k2-judge")).arg("replay").arg(&copy.folder).output().unwrap();
     assert_eq!(exit.status.code(), Some(4));
-}
-
-/// Rewrites action `order` of a closed copy, with its frame and its note as whole as the product would write them.
-fn forge(copy: &Copy, order: i64, edit: impl Fn(&mut Value)) {
-    let (path, notes) = (copy.folder.join("journal"), copy.folder.join("notes"));
-    let (mut frames, mut lines) = (Vec::new(), fs::read_to_string(&notes).unwrap());
-    for payload in scan(&fs::read(&path).unwrap()).payloads {
-        let mut record = json::parse(&payload).unwrap();
-        if record.get("transaction").is_some_and(|tx| v(tx, "order") == &Value::Int(order)) {
-            edit(change(&mut record, "transaction"));
-            let digest = c600_digest::sha256_hex;
-            lines = lines.replace(&digest(&payload), &digest(record.canonical().as_bytes()));
-        }
-        frames.extend(frame(record.canonical().as_bytes()));
-    }
-    fs::write(path, frames).unwrap();
-    fs::write(notes, lines).unwrap();
 }
 
 /// Judges the copy with action `order` rewritten, puts the copy back, and gives what the judge says is wrong.
@@ -668,10 +664,17 @@ fn a_turn_needs_the_menu_of_the_expectation() {
 }
 
 /// An arrangement by hand is stored in the layout's record and is no step: the undo and the redo of the layout, which a
-/// script's run made, stay what they were (owner, 31 December 2026, Q2.3).
+/// script's run made, stay what they were (owner, 31 December 2026, Q2.3). An earlier build did not say so of the
+/// action.
 #[test]
 fn an_arrangement_by_hand_is_no_step_of_the_layout() {
-    let copy = Copy::new("by-hand");
+    for (older, history) in [(false, "none"), (true, "layout")] {
+        an_arrangement_by_hand(older, history);
+    }
+}
+
+fn an_arrangement_by_hand(older: bool, history: &str) {
+    let copy = Copy::new(if older { "by-hand-older" } else { "by-hand" });
     let mut s = Solve::new(&copy.folder);
     let hand = |layout: &str| object([("layout", object([("hand1", text(layout))]))]);
     s.layout();
@@ -681,13 +684,17 @@ fn an_arrangement_by_hand_is_no_step_of_the_layout() {
     s.step("layout.redo");
     s.send("work.layout.set", hand("AAAAZGVm"));
     s.step("layout.undo");
-    let expect = s.close();
+    let expect = if older { s.older() } else { s }.close();
     let report = copy.judge(&expect, 0);
     let a = actions(&report);
     for at in [3, 5] {
         assert_eq!(v(a[at], "layout"), v(a[at - 1], "layout"), "action {at}");
-        assert_eq!((v(a[at], "stored_layout"), v(a[at], "history")), (&Value::Bool(true), &text("layout")));
-        assert_ne!(v(a[at], "layout_digest"), v(a[at - 1], "layout_digest"));
+        assert_eq!((v(a[at], "stored_layout"), v(a[at], "history")), (&Value::Bool(true), &text(history)));
+        assert_eq!(v(a[at], "layout_digest"), v(a[at - 1], "layout_digest"), "action {at}");
+        assert_ne!(v(a[at], "arranged"), v(a[at - 1], "arranged"), "action {at}");
+    }
+    if !older {
+        return;
     }
     // The same data under another row is a step of that row's history, as the command layer's `hand_record` has it.
     forge(&copy, 4, |tx| *change(tx, "row") = text("workspace.set"));
@@ -696,7 +703,59 @@ fn an_arrangement_by_hand_is_no_step_of_the_layout() {
     assert_ne!(v(a[3], "moves"), v(a[2], "moves"), "a step of another row counts as an arrangement by hand");
 }
 
-/// A write cuts the steps of the other history that wrote the same record, and an undo gives back the value before.
+/// The window writes its record of what stands after every step of the layout, also after an undo and a redo. It has the steps of
+/// this opening in it, so it is another one each time. The steps themselves give the same layout again, and the record is told apart.
+#[test]
+fn the_windows_own_record_changes_no_step_of_the_layout() {
+    let copy = Copy::new("own-record");
+    let mut s = Solve::new(&copy.folder);
+    let kept = |s: &mut Solve, data: &str| _ = s.send("work.layout.set", object([("layout", object([("hand1", text(data))]))]));
+    s.layout(); // 1
+    kept(&mut s, "AAAAYWJj");
+    s.step("layout.undo"); // 3
+    kept(&mut s, "AAAAZGVm");
+    let mut s = s.reopen();
+    s.step("layout.redo"); // 5
+    kept(&mut s, "AAAAZ2hp");
+    // A run of a script that the window keeps is a step in the same record. Its undo puts the window's own one back.
+    kept(&mut s, "YWJj"); // 7
+    kept(&mut s, "AAAAamts");
+    s.step("layout.undo"); // 9
+    kept(&mut s, "AAAAbW5v");
+    s.step("layout.redo"); // 11
+    let report = copy.judge(&s.close(), 0);
+    let a = actions(&report);
+    let of = |order: usize, key: &str| v(a[order - 1], key).clone();
+    assert_eq!([2, 5, 6, 9].map(|order| of(order, "layout_digest")), [1, 1, 1, 1].map(|order| of(order, "layout_digest")));
+    assert_eq!((of(11, "layout_digest"), of(3, "layout_digest")), (of(7, "layout_digest"), of(4, "layout_digest")));
+    assert!(of(1, "layout_digest") != of(3, "layout_digest") && of(7, "layout_digest") != of(6, "layout_digest"));
+    let own = |order: usize| of(order, "arranged");
+    assert_eq!([1, 7, 11].map(own), [1, 1, 1].map(|_| Value::Null));
+    assert_eq!((own(3), own(5), own(9)), (own(2), own(4), own(6)));
+    let all: std::collections::BTreeSet<_> = [2, 4, 6, 8, 10].into_iter().map(|order| own(order).canonical()).collect();
+    assert_eq!(all.len(), 5);
+}
+
+/// The share of a pane and the size of a text are no integers. The solve has such a number as it is, and a log of it as `{"f64": …}`.
+#[test]
+fn a_layout_may_hold_a_number_that_is_no_integer() {
+    let copy = Copy::new("fractions");
+    let mut s = Solve::new(&copy.folder);
+    s.word(&[5]);
+    for payload in [r#"{"ratio":0.6,"sizes":[1.25,-0.5,1e-3,3]}"#, r#"{"ratio":{"f64":"3fe3333333333333"},"sizes":[{"f64":"3ff4000000000000"}]}"#] {
+        s.layout_of(json::parse(payload.as_bytes()).unwrap());
+    }
+    s.step("layout.undo");
+    s.step("layout.redo");
+    let expect = s.reopen().close();
+    let report = copy.judge(&expect, 0);
+    let digests: Vec<_> = actions(&report).iter().map(|e| v(e, "layout_digest")).collect();
+    assert_eq!((digests[1], digests[2]), (digests[3], digests[4]), "an undo and a redo give the numbers back");
+    assert!(digests[1] != digests[2] && digests[0] != digests[1]);
+}
+
+/// A write cuts the steps of the other history that wrote the same record, and an undo gives back the value before. A
+/// solve of an earlier build: every write that is none of the layout is a step among the moves.
 #[test]
 fn writes_cut_the_other_history_and_undo_to_the_value_before() {
     let copy = Copy::new("writes");
@@ -710,6 +769,7 @@ fn writes_cut_the_other_history_and_undo_to_the_value_before() {
     s.set("theme", "mine"); // 6: the layout's redo goes
     s.send("protection.policy.set", policy("net"));
     s.word(&[1]);
+    let mut s = s.older();
     for _ in 0..3 {
         s.step("session.undo");
     }
@@ -867,10 +927,83 @@ fn release_inputs() {
     }
 }
 
-/// A practice copy of the present state, with its locks and policy, turned in, rolled back to its start and taken forward.
+/// The desk of this build beside the moves, and what an earlier build left there. A new change of the desk takes over
+/// the older steps that wrote its records, a lock takes the older locks out of the moves, and each step gives back the
+/// value before.
+#[test]
+fn the_desk_is_replayed_and_takes_over_what_an_earlier_build_left_among_the_moves() {
+    let copy = Copy::new("desk");
+    let mut s = Solve::new(&copy.folder);
+    let policy = |name: &str| object([("policy", text(name)), ("confirm", Value::Bool(true))]);
+    s.set("sample", "a");
+    s.send("protection.policy.set", policy("strict"));
+    s.set("sample", "b");
+    s.set("other", "x");
+    s.word(&[1]);
+    let mut s = s.older();
+    let mut told = Vec::new();
+    let mut note = |s: &Solve| {
+        let top = |hint: Option<c600_command::ActionHint>| hint.map_or(Value::Null, |h| Value::Int(h.target as i64));
+        let both = |undo, redo| object([("undo", top(undo)), ("redo", top(redo))]);
+        let (back, on, layer) = (c600_command::Direction::Undo, c600_command::Direction::Redo, &s.layer);
+        let at = layer.position();
+        let counts = [at.moves.undo, at.moves.redo, at.desk.undo, at.desk.redo, at.layout.undo, at.layout.redo];
+        let moves = both(layer.undo_hint(back), layer.undo_hint(on));
+        told.push((at.order as usize, moves, both(layer.desk_hint(back), layer.desk_hint(on)), counts));
+    };
+    note(&s);
+    s.set("sample", "c"); // 6 takes over 1 and 3
+    note(&s);
+    s.step("desk.undo");
+    s.step("desk.undo"); // 3
+    s.step("session.undo"); // the turn, beneath which 4 and 2 are left
+    note(&s);
+    s.step("desk.redo"); // 3 again
+    s.word(&[2, 5]); // 11: the moves' redo goes and no other
+    note(&s);
+    let mut s = s.reopen();
+    s.send("protection.policy.set", policy("net")); // 12 takes 2 out of the moves and is a step of nothing
+    note(&s);
+    s.layout(); // 13 writes a record of its own
+    s.set("theme", "mine"); // 14 writes the layout's, whose step goes
+    note(&s);
+    s.step("desk.undo");
+    s.step("session.undo");
+    s.step("session.undo"); // 4, which nothing took over
+    note(&s);
+    let expect = s.close();
+    let report = copy.judge(&expect, 0);
+    let a = actions(&report);
+    let counted: Vec<_> = told.iter().map(|one| (one.0, one.3)).collect();
+    let counts = [
+        (5, [5, 0, 0, 0, 0, 0]),
+        (6, [3, 0, 3, 0, 0, 0]),
+        (9, [2, 1, 1, 2, 0, 0]),
+        (11, [3, 0, 2, 1, 0, 0]),
+        (12, [2, 0, 2, 1, 0, 0]),
+        (14, [2, 0, 3, 0, 0, 0]),
+        (17, [0, 2, 2, 1, 0, 0]),
+    ];
+    assert_eq!(counted, counts);
+    for (order, moves, desk, _) in &told {
+        assert_eq!((v(a[order - 1], "moves"), v(a[order - 1], "desk")), (moves, desk), "after action {order}");
+    }
+    let stands: Vec<_> = a[5..].iter().map(|action| v(action, "history").as_str().unwrap()).collect();
+    let (moves, desk) = ("moves", "desk");
+    assert_eq!(stands, [desk, desk, desk, moves, desk, moves, "none", "layout", desk, desk, moves, moves]);
+}
+
+/// A practice copy of the present state, with its locks and policy, turned in, rolled back to its start and taken
+/// forward. In the copy of an earlier build the lock that was opened is a step on the way.
 #[test]
 fn a_practice_copy_of_the_present_state_is_replayed() {
-    let copy = Copy::new("practice");
+    for older in [false, true] {
+        a_practice_copy(older);
+    }
+}
+
+fn a_practice_copy(older: bool) {
+    let copy = Copy::new(if older { "practice-older" } else { "practice" });
     let mut s = Solve::new(&copy.folder).starting();
     let yes = ("confirm", Value::Bool(true));
     s.send("session.practice", object([("session", text("proof-a")), ("fixture", text("digest")), yes.clone()]));
@@ -881,19 +1014,117 @@ fn a_practice_copy_of_the_present_state_is_replayed() {
     s.resume();
     assert_eq!(s.layer.position().moves.undo, 0);
     s.send("protection.orbit.set", object([("orbits", Value::Array(vec![])), ("confirm", Value::Bool(true))]));
+    let opened = s.layer.position().order;
     s.word(&[7]);
     s.word(&[9, 8]);
-    s.rollback(5, false);
+    if older {
+        s = s.older();
+        s.resume();
+    }
+    let steps = if older { 3 } else { 2 };
+    s.rollback(opened + 3 - steps, false);
     s.step("session.redo");
     let mut s = s.reopen();
     s.resume();
-    assert_eq!((s.layer.position().moves.undo, s.layer.position().moves.redo), (2, 1));
+    assert_eq!((s.layer.position().moves.undo, s.layer.position().moves.redo), (2, steps - 2));
     s.rollback(0, false);
-    assert_eq!((s.layer.position().moves.undo, s.layer.position().moves.redo), (0, 3), "at the start of practice");
+    assert_eq!((s.layer.position().moves.undo, s.layer.position().moves.redo), (0, steps), "at the start of practice");
     let expect = s.close();
     let report = copy.judge(&expect, 0);
     let rows: Vec<_> = actions(&report).iter().map(|action| v(action, "kind").as_str().unwrap().to_owned()).collect();
     println!("{rows:?}");
+}
+
+/// The record of a macro in the report's action `action`, by its name.
+fn macro_pin(action: &Value, name: &str) -> Value {
+    let name = format!("macro/{}", c600_digest::sha256_hex(format!("macro/{name}").as_bytes()));
+    v(v(v(action, "records"), &name), "pin").clone()
+}
+
+/// The solver's things in a practice copy: their write is a record that stands in no history and moves nothing. A macro
+/// keeps the version that it has in the solve, so a turn made with it, and a new version of it, are replayed. One that is
+/// of a file, or of entries of the solve's history with nothing that says whose they were, is no word of the solver's, and the
+/// macros beside it stay the solver's own.
+#[test]
+fn the_things_of_a_practice_copy_are_replayed() {
+    let (from, copy) = (Copy::new("things-solve"), Copy::new("things"));
+    let mut s = Solve::new(&from.folder);
+    let foreign = |s: &mut Solve, name: &str, block: &str| {
+        let record = format!("macro/{name}");
+        let value = c600_command::RecordValue { provenance: block.into(), ..s.layer.record(&record).unwrap().clone() };
+        s.layer.fault_replace_record(&record, value);
+        *s.versions.get_mut(name).unwrap() += 1;
+    };
+    let word = |moves: &[i64]| {
+        object([("recipe", Value::Array(vec![object([("kind", text("word")), ("moves", ints(moves))])]))])
+    };
+    s.save("m", word(&[1, 2]));
+    s.save("m", word(&[3, 4]));
+    s.word(&[5]);
+    s.word(&[6]);
+    let run = s.layer.position().order;
+    let entries = object([("first", Value::Int(run as i64 - 1)), ("last", Value::Int(run as i64))]);
+    s.save("walked", object([("history", entries)]));
+    s.save("theirs", word(&[10]));
+    // As a file brings it, and as an older build kept it.
+    let theirs = s.layer.record("macro/m").unwrap().provenance.replace(r#""manual""#, r#""import""#);
+    foreign(&mut s, "theirs", &theirs);
+    foreign(&mut s, "walked", "macro.save");
+    let hand = |layout: &str| object([("layout", object([("hand1", text(layout))]))]);
+    s.send("work.layout.set", hand("AAAAYWJj"));
+    let mut t = Solve::practice_of(&copy.folder, &s);
+    t.word(&[7]);
+    let mut t = t.reopen();
+    t.resume();
+    t.play_saved("m");
+    let played = t.layer.position().order - 1;
+    t.save("m", word(&[9]));
+    t.play_saved("m");
+    let last = t.layer.position().order - 1;
+    t.play_saved("theirs");
+    t.play_saved("walked");
+    t.send("work.layout.set", hand("AAAAZGVm"));
+    let expect = t.close();
+    let report = copy.judge(&expect, 0);
+    let a = actions(&report);
+    assert_eq!((v(a[1], "kind"), v(a[1], "history")), (&text("record"), &text("none")));
+    for same in ["after", "moves", "layout", "desk"] {
+        assert_eq!(v(a[1], same), v(a[0], if same == "after" { "before" } else { same }), "{same}");
+    }
+    assert_eq!(v(&macro_pin(a[1], "m"), "version"), &Value::Int(2));
+    assert_eq!(v(a[played as usize - 1], "origin_digest"), v(&macro_pin(a[1], "m"), "digest"));
+    assert_eq!(v(a[played as usize - 1], "import"), &Value::Null, "the macro beside it makes no word a stranger's");
+    let again = a.iter().rfind(|action| v(action, "row") == &text("macro.save")).unwrap();
+    assert_eq!(v(&macro_pin(again, "m"), "version"), &Value::Int(3));
+    assert_eq!(v(a[last as usize - 1], "origin_digest"), v(&macro_pin(again, "m"), "digest"));
+    assert_eq!(v(a[last as usize - 1], "import"), &Value::Null);
+    let words: Vec<_> = a.iter().filter(|action| v(action, "row") == &text("operation.execute")).collect();
+    let marks: Vec<_> = words.iter().map(|word| v(word, "import").clone()).collect();
+    let own = || Value::Null;
+    assert_eq!(marks, [own(), own(), own(), text("whole"), text("parts")], "each word has its own mark");
+
+    // At no other place, by no other command, and as no step.
+    let row = |tx: &mut Value| *change(tx, "row") = text("session.practice.things");
+    for (order, forge_it) in [
+        (a.len() as i64, row as fn(&mut Value)),
+        (2, |tx| *change(tx, "command") = text("test/99")),
+        (2, |tx| *change(tx, "history") = text("desk")),
+        (2, |tx| *change(tx, "caller") = object([("runtime", text("r1"))])),
+    ] {
+        let why = forged(&copy, &expect, order, forge_it);
+        let known = ["the solver's things come elsewhere", "whose caller is not the shell"];
+        assert!(known.iter().any(|known| why.contains(known)), "{why}");
+    }
+    let plain = Copy::new("things-nowhere");
+    let mut solve = Solve::new(&plain.folder);
+    solve.send("work.layout.set", hand("AAAAZGVm"));
+    solve.save("theirs", word(&[10]));
+    foreign(&mut solve, "theirs", &theirs);
+    let only = Copy::new("things-theirs");
+    let report = only.judge(&Solve::practice_of(&only.folder, &solve).close(), 0);
+    assert_eq!(v(actions(&report)[1], "import"), &text("whole"));
+    let why = forged(&plain, &solve.close(), 1, row);
+    assert!(why.contains("the solver's things come elsewhere"), "in a solve that is no practice copy: {why}");
 }
 
 #[test]
@@ -936,6 +1167,47 @@ fn attack_null_origin() {
     *change(&mut note,"origin") = Value::Null;
     fs::write(&notes, note.canonical()+"\n").unwrap();
     assert_eq!(v(actions(&copy.judge(&expect, 0))[0],"origin"), &Value::Null);
+}
+
+/// The program knows no origin for a draft that names a script's macro beside other turns, or for a word that it gave back and that
+/// somebody then entered. The note tells no import either, and it cannot tell that there is none. The journal before it can.
+#[test]
+fn a_draft_beside_a_scripts_macro_is_proven_free_of_imports_by_the_journal() {
+    use c600_command::macros::{literal_digest, Alphabet};
+    let producer = |kind: &str| object([("kind", text(kind)), ("entry", text("next")), ("module", object([("sha256", text(&c600_digest::sha256_hex(b"a script")))]))]);
+    let block = |kind: &str| object([
+        ("author", text("own")), ("block", text("fp17/1")), ("declassified", Value::Array(vec![])),
+        ("depends", object([("read_state", text("no"))])), ("legacy", Value::Null), ("parts", Value::Array(vec![])), ("pick", Value::Null),
+        ("producer", producer(kind)), ("profile", text("none")),
+    ]).canonical() + "\n";
+    let recipe = |moves: &[i64]| {
+        let moves = Value::Array(moves.iter().copied().map(Value::Int).collect());
+        object([("recipe", Value::Array(vec![object([("kind", text("word")), ("moves", moves)])]))])
+    };
+    let played = |name: &str, kind: &str| {
+        let copy = Copy::new(name);
+        let mut s = Solve::new(&copy.folder);
+        s.layer.run_handed_out(vec![literal_digest(Alphabet::Full, &[1, 3])], &block(kind), None);
+        s.save("tool", recipe(&[1, 3]));
+        // The macro alone is that macro. Two typed turns stand before it in the second draft.
+        s.play_saved("tool");
+        let word = object([("text", text("word[+5, +7]"))]);
+        s.send("operation.phase.edit", object([("phase", text("Prepare")), ("word", word)]));
+        s.play_saved("tool");
+        let expect = s.close();
+        let report = copy.judge(&expect, 0);
+        let words: Vec<Value> = actions(&report).into_iter().filter(|r| v(r, "kind") == &text("word")).cloned().collect();
+        let [alone, beside] = &words[..] else { panic!("{}", report.canonical()) };
+        assert_eq!(v(v(alone, "origin"), "kind"), &text("macro"));
+        (alone.clone(), beside.clone())
+    };
+    let (alone, beside) = played("scripts-macro", "program");
+    assert_eq!([v(&beside, "origin"), v(&beside, "import")], [&Value::Null; 2]);
+    assert_eq!([alone.get("nothing_imported"), beside.get("nothing_imported")], [Some(&Value::Bool(true)); 2]);
+    // The same draft with an imported macro.
+    let (alone, beside) = played("imported-macro", "import");
+    assert_eq!([alone.get("nothing_imported"), beside.get("nothing_imported")], [Some(&Value::Bool(false)); 2]);
+    assert_eq!(v(&beside, "import"), &text("parts"));
 }
 
 #[test]

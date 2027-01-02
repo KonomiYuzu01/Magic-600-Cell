@@ -46,7 +46,7 @@ written on Linux.
 | Step | Package | Where | Size | After | Fits |
 | --- | --- | --- | --- | --- | --- |
 | Before, beside K2 | [S3-01](#s3-01-answer-the-catalogues-open-questions) Answer the catalogue's open questions | headless | small | nothing | Integrator; the owner for the questions that change what a user sees |
-| | [S3-02](#s3-02-the-faults-that-can-wait) The faults that can wait | headless, some GPU | large | the end of run 2 | Integrator lists; Claude subagents or Astra repair, one module each |
+| | [S3-02](#s3-02-the-collected-faults) The collected faults | headless, some GPU | large | the integrator's list; its repairs after stage 2's freeze | Integrator lists; Claude subagents or Astra repair, one place each |
 | | [S3-03](#s3-03-write-the-journeys) Write the journeys | headless | medium | nothing | One Claude subagent |
 | | [S3-04](#s3-04-look-for-gaps) Look for gaps | headless | small | S3-03 | A second Claude subagent, or `gemini-4-neon` |
 | | [S3-05](#s3-05-the-catalogue-player) The catalogue player | headless, then runner | large | S3-01 for the open rows only | Astra or a Claude subagent |
@@ -54,7 +54,7 @@ written on Linux.
 | | [S3-07](#s3-07-the-owners-night-command-design) The owner's night command | headless, then runner | medium | nothing | Claude subagent or Astra |
 | | [S3-08](#s3-08-the-screening-script-design) The screening script | headless | small | S3-06 for more pictures than the capture workflow's | `gpt-6.2-sol` or a Claude subagent |
 | | [S3-09](#s3-09-the-batch-read) The batch read | headless, paid | medium | the end of run 2 | Claude subagent builds; the integrator starts it |
-| Round 1, day 0 | [S3-10](#s3-10-fix-the-build-under-test) Fix the build under test | Windows | small | stage 2's freeze | Integrator |
+| Round 1, day 0 | [S3-10](#s3-10-fix-the-build-under-test) Fix the build under test | Windows | small | stage 2's freeze, S3-02 | Integrator |
 | Round 1, day | [S3-11](#s3-11-the-full-headless-regression) The full headless regression | headless and runner | medium | S3-10 | Any agent; slow suites overnight |
 | Round 1, night | [S3-12](#s3-12-the-window-scripts) The window scripts | GPU | medium | S3-10 | The night command; else an agent at the machine |
 | | [S3-13](#s3-13-the-other-window-programs) The other window programs | GPU | small | S3-10 | as S3-12 |
@@ -113,29 +113,11 @@ stops at every new command without a rule, and `--gaps` shows the new ADR items.
 - **Stop** when an answer would change a frozen contract: that is a version of its own and goes to the owner.
 - **Fits** the integrator. An agent may propose answers with their sources, never decide them.
 
-### S3-02 The faults that can wait
+### S3-02 The collected faults
 
-- **Goal.** The list of faults that earlier reads and runs put off is in one place, and each is repaired, refused or decided.
-- **Why.** The rule of 25 December 2026 put a fault that appears only in an imagined case on a list instead of holding up a merge. Since 31 December 2026
-  every fault waits for stage 3 but lost data, wrong results, crashes, a crossed human-solve boundary and what would block the second solver run
-  (`AGENTS.md`, "Reads and repairs"), so the list also holds faults that ordinary use meets, and it ends here. The plan's exit asks for no open
-  blocker or major, and the owner decides each minor.
-- **File.** The table below, on this page. The integrator fills it from the read reports, the pull requests' "can wait" lists, the run 1 and run 2 rows and
-  ADR-D03's open rows. Agents work only from the table.
-
-  | Id | Module (folder) | What happens, and when | Found in | Weight | Reproduction | Decision |
-  | --- | --- | --- | --- | --- | --- | --- |
-  | W-001 | | | | blocker, major or minor | script or steps | repair, leave, or ask the owner |
-
-- **Steps.** (1) The integrator fills the table and merges rows that are the same fault. (2) One agent for each module writes the missing
-  reproductions and strikes out what no longer happens, with the command that shows it. (3) Rows that are left go into the ledger (S3-20) and are
-  repaired as S3-21 says, module by module. (4) Minors go to the owner as one list.
-- **Commands.** For each row its reproduction. For the module, after its repairs, the checks that `AGENTS.md` "Verification" lists for the area.
-- **Needs.** Headless for `rust/` and the tools; a window for faults in `renderer/shell/`. **Size.** Large; one package for each module.
-- **Accepted when** no row is empty, every row marked `repair` names a check that failed before the repair and passes after it, and every row marked
-  `leave` names who decided it.
-- **Stop** when a repair needs a second try at the same idea: independent diagnosis first (S3-21).
-- **Fits** the integrator for the list; Astra or Claude subagents for the modules; Astra's own faults go to somebody else.
+It has a page of its own: [stage3-collected-faults.md](stage3-collected-faults.md). Since 31 December 2026 every fault waits for stage 3 but lost data, wrong
+results, crashes, a crossed human-solve boundary and what would block the second solver run (`AGENTS.md`, "Reads and repairs"). What waited is read in from
+one list, split by its place in the window and repaired in one go, before the build of round 1 is fixed.
 
 ### S3-03 Write the journeys
 
@@ -220,9 +202,10 @@ stops at every new command without a rule, and `--gaps` shows the new ADR items.
   | `tests/test_stage3_player.py` | Both on made entries |
 
 - **What it leaves.** `work/stage3/<round>/results.jsonl`, one line for each entry played: `id`, `lane`, `build`, `result` and `reason`. `result` is
-  `as stated`, `not as stated`, `not played`, or, for an entry whose outcome is `unstated`, `seen` with what happened. Read, never write:
+  `as stated`, `not as stated`, `not played`, `not shown` for an entry that was played and whose outcome nothing proves, or, for an entry whose outcome is
+  `unstated`, `seen` with what happened. Read, never write:
   `stage3-scenarios.json` and `stage3-journeys.json`. After the last line the player prints the left-over items: those of the 411 whose every check was
-  `not played` (S3-16 says what becomes of them).
+  `not played` or `not shown` (S3-16 says what becomes of them).
 - **Steps.** (1) Prove lane A with five commands in `standard`: `session.undo`, `macro.save`, `view.global`, `operation.preview.cancel` and one that is refused.
   Show the integrator the output. (2) Add the contexts one at a time, in the catalogue's order. (3) The 1,247 row checks and the 83 read checks. (4) Move
   to lane B only what lane A cannot see, and list it. (5) The journeys, once S3-03 has written them.

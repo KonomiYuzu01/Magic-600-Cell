@@ -17,11 +17,20 @@
 //! is lost, and of an imported solve what was before the import.
 //!
 //! - `solve`, `practice`, `start` (`mixed`, `home` or null) and `puzzle` (`jumble-on` for a solve with Jumble on in it).
+//! - `line` is the line of the solve that the record is of, as the tree names it ([`crate::tree`]): the one that stands,
+//!   up to its end, or up to where the solver is while they are on it. While the solve is finished where the solver is, the
+//!   record is of their own line, whatever stands. Everything else in the record is of this line, but for `tried`.
 //! - `first` is the date of its beginning and `last` that of its last commit; `days` counts the days, in UTC, that have a
-//!   commit. `commits` and `turns` count what the solver committed and what stands of it.
+//!   commit. `commits` and `turns` count what the solver committed and what stands of it. `tried` counts the turns that
+//!   only other lines of the solve have, the hidden ones among them; a turn that two of them share counts once.
 //! - `macros` are the [`MACROS`] macros in the most commits, `{"name", "times"}`: a commit of the macro, of a part of it,
 //!   or of the draft whose phases name it. `macros_omitted` counts the others, and is 0 when all are listed.
 //! - `complete` says whether every label is at home, and `entry` is the step that did it, or `solve` where none was moved.
+//! - `finished_on` is null, or `{"line", "name", "entry", "utc"}` while the line of the record is not finished and another one
+//!   stands finished at its end: neither the one that counts nor the one where the solver is, where what is undone stands
+//!   nowhere. `name` is null without one of the solver's, and `entry` is the step that did it, with its date. Of several it is
+//!   the one that was finished first, and a hidden one only when all of them are. Null says nothing of a line whose facts are
+//!   not known.
 //! - `finished` has the steps since which orbits stand finished, in their order, `{"entry", "utc", "orbits": [{"orbit",
 //!   "pieces"}, ...], "words"}`. The entry `solve` stands for the orbits that were never mixed in it. `unfinished` counts
 //!   the other orbits.
@@ -32,6 +41,7 @@
 use c600_kernel::completion::moments::SolveStart;
 
 use super::*;
+use crate::tree::Place;
 
 /// H-08's row that reads the record of a solve.
 pub const COMPLETION_ROW: &str = "session.completion";
@@ -107,6 +117,40 @@ fn macro_in(origin: &Origin) -> Option<Option<&str>> {
     }
 }
 
+/// Counts how often this thread read the whole line of a session, for the test that the page of a day reads it once. It
+/// exists only in builds with debug assertions or the `test-hooks` feature.
+#[cfg(any(debug_assertions, feature = "test-hooks"))]
+#[doc(hidden)]
+pub mod probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LINES: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn read() {
+        LINES.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The lines that this thread has read.
+    pub fn lines() -> u64 {
+        LINES.with(Cell::get)
+    }
+}
+
+/// The step of the solve `solve` that finished the last of the centres and the orbits `rows`, where all of them are. One that
+/// begins with everything at home is no completion.
+fn completed(solve: u64, rows: &[Option<u64>]) -> Option<u64> {
+    rows.iter().copied().min()??;
+    rows.iter().copied().max()?.filter(|last| *last > solve)
+}
+
+/// The place that a record counts to, and the centres and the orbits 0 to 34 as they stand finished there, when known.
+pub(super) struct Counted {
+    pub at: Place,
+    pub finished: Option<Vec<Option<u64>>>,
+}
+
 impl<S: Store> CommandLayer<S> {
     /// The words of the record `name`, their version and the text before them.
     pub(super) fn words(&self, name: &str) -> Option<Value> {
@@ -124,20 +168,47 @@ impl<S: Store> CommandLayer<S> {
     /// Refuses a solve that is not on the line and a step that no orbit of its solve is finished since, unless words
     /// stand on it: those can always be read, changed and taken away.
     pub(super) fn on_record(&self, at: CompletionRecordRef) -> Result<(), Error> {
-        let stands = match at.entry {
-            None => self.finished_in(at.solve).is_some() || !self.worded(at.solve).is_empty(),
-            Some(entry) => self.finishes(at.solve, entry),
-        };
-        if stands || self.words(&at.record()).is_some() {
+        let worded = at.entry.is_none() && !self.worded(at.solve).is_empty();
+        if worded || self.count_of(at).is_some() || self.words(&at.record()).is_some() {
             return Ok(());
         }
         Err(Error::new(code::REVISION_GONE, "no such solve, or no step of it that an orbit is finished since"))
     }
 
-    /// Whether an orbit of the solve `solve` stands finished since its step `entry`.
-    pub(super) fn finishes(&self, solve: u64, entry: u64) -> bool {
-        let finished = self.finished_in(solve).flatten();
-        entry > solve && finished.is_some_and(|rows| rows[1..].contains(&Some(entry)))
+    /// What the record of the solve `at.solve` is of, or the one of its step `at.entry`. `None` for a solve that is not on the
+    /// line, and for a step that no orbit is finished since, neither there nor where the solver is.
+    pub(super) fn count_of(&self, at: CompletionRecordRef) -> Option<Counted> {
+        let (tree, solve) = (&self.lines.tree, at.solve);
+        let here = Counted { finished: self.finished_in(solve)?.cloned(), at: tree.place_in(solve)? };
+        let stands = tree.stands_in(solve)?;
+        let complete = here.finished.as_ref().is_some_and(|rows| completed(solve, rows).is_some());
+        let (first, second) = if complete || here.at.line == stands.line {
+            (here, None)
+        } else {
+            (Counted { finished: self.completion.stood_at(stands.step), at: stands }, Some(here))
+        };
+        let Some(entry) = at.entry else { return Some(first) };
+        let finishes = |of: &Counted| of.finished.as_ref().is_some_and(|rows| rows[1..].contains(&Some(entry)));
+        [Some(first), second].into_iter().flatten().find(|of| entry > solve && finishes(of))
+    }
+
+    /// The line of the solve `solve` that stands finished beside the one that counts and the one where the solver is, as the
+    /// record names it.
+    fn finished_on(&self, solve: u64) -> Option<Value> {
+        let tree = &self.lines.tree;
+        let own = [tree.stands_in(solve)?.line, tree.place_in(solve)?.line];
+        let others = tree.heads_in(solve).filter(|at| !own.contains(&at.line));
+        let finished = others.filter_map(|at| {
+            let entry = completed(solve, &self.completion.stood_at(at.step)?)?;
+            Some((tree.dropped(at.line), entry, at.line))
+        });
+        let (_, entry, line) = finished.min()?;
+        Some(json::object([
+            ("entry", number(entry)),
+            ("line", number(line)),
+            ("name", or_null(tree.name(line).map(text))),
+            ("utc", or_null(self.utc_of(solve, entry).map(text))),
+        ]))
     }
 
     /// When the action `order` of the solve `solve` was made: of an import its note says nothing of the solve.
@@ -156,6 +227,8 @@ impl<S: Store> CommandLayer<S> {
     /// The steps that lead to the head: neither the state that the session began with, nor what made a practice copy. A return
     /// is no step: its mark's entry follows.
     pub(super) fn line(&self) -> Vec<u64> {
+        #[cfg(any(debug_assertions, feature = "test-hooks"))]
+        probe::read();
         let next = |node: &u64| match self.marks.of(*node) {
             Some(mark) => Some(mark.entry),
             None => (*node != 0).then(|| self.nodes[node].parent),
@@ -171,8 +244,18 @@ impl<S: Store> CommandLayer<S> {
     /// The solver's commits that stand in the solve `solve`, each with how many of its turns stand, and whether Jumble was
     /// on in it.
     pub(super) fn commits_in(&self, solve: u64) -> (BTreeMap<u64, usize>, bool) {
+        let line = self.line();
+        self.commits_of(solve, line.iter().filter(|order| self.lines.tree.solve_of(**order) == Some(solve)))
+    }
+
+    /// [`CommandLayer::commits_in`] of the steps of the line that lie in the solve, for who has read the line already.
+    pub(super) fn commits_of<'a>(
+        &self,
+        solve: u64,
+        steps: impl Iterator<Item = &'a u64>,
+    ) -> (BTreeMap<u64, usize>, bool) {
         let (mut commits, mut jumbled) = (BTreeMap::new(), false);
-        for order in self.line().iter().filter(|order| self.completion.solve_at(**order) == solve) {
+        for order in steps {
             let Some(node) = self.nodes.get(order) else { continue };
             jumbled |= node.recipe.is_none() && node.exit.is_none();
             let turns = node.recipe.as_ref().map_or(node.twists.len(), Recipe::primitive_count);
@@ -187,7 +270,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The macros in the most of these commits and how many others there are, and `None` when the word of one is not known.
-    fn macros_in<'a>(&self, commits: impl Iterator<Item = &'a u64>, named: bool) -> Option<(Value, u64)> {
+    pub(super) fn macros_in<'a>(&self, commits: impl Iterator<Item = &'a u64>, named: bool) -> Option<(Value, u64)> {
         let mut times: BTreeMap<String, u64> = BTreeMap::new();
         for order in commits {
             let names = match self.completion.macros.get(order) {
@@ -206,17 +289,25 @@ impl<S: Store> CommandLayer<S> {
         Some((Value::Array(most.iter().take(MACROS).map(said).collect()), omitted))
     }
 
-    /// What the solver did in these commits, all that the solve `solve` has after the action `after`, with the names of the
-    /// macros where they are `named`. Of an imported solve what was before the import is not known.
-    pub(super) fn work(&self, solve: u64, after: u64, made: &BTreeMap<u64, usize>, named: bool) -> [(&str, Value); 5] {
+    /// What the solver did in the commits `made`, all that the line has after the action `after`, and the turns that were
+    /// `tried` on other lines meanwhile, with the names of the macros where they are `named`. Of an imported solve what was
+    /// before the import is not known.
+    pub(super) fn work(
+        &self,
+        solve: u64,
+        after: u64,
+        made: &BTreeMap<u64, u64>,
+        tried: u64,
+        named: bool,
+    ) -> [(&str, Value); 6] {
         let known = self.finished_in(solve).is_some() && !(after == solve && self.completion.imports.contains(&solve));
-        let count = |n: usize| Some(number(n as u64));
         let (macros, omitted) = self.macros_in(made.keys(), named).unzip();
         let days: Option<BTreeSet<_>> = made.keys().map(|order| self.utc_of(solve, *order)?.get(..10)).collect();
         [
-            ("days", days.and_then(|days| count(days.len()))),
-            ("turns", count(made.values().sum())),
-            ("commits", count(made.len())),
+            ("days", days.map(|days| number(days.len() as u64))),
+            ("turns", Some(number(made.values().sum()))),
+            ("tried", Some(number(tried))),
+            ("commits", Some(number(made.len() as u64))),
             ("macros", macros),
             ("macros_omitted", omitted.map(number)),
         ]
@@ -228,8 +319,8 @@ impl<S: Store> CommandLayer<S> {
     pub fn solve_record(&self, solve: u64) -> Result<Value, Error> {
         let of = |entry| CompletionRecordRef { solve, entry }.record();
         self.on_record(CompletionRecordRef { solve, entry: None })?;
-        let (kept, stands) = (&self.completion, self.finished_in(solve));
-        let finished = stands.flatten();
+        let (kept, stands) = (&self.completion, self.count_of(CompletionRecordRef { solve, entry: None }));
+        let finished = stands.as_ref().and_then(|of| of.finished.as_ref());
         let utc = |order: &u64| self.utc_of(solve, *order);
         let step = |entry: &u64, fields: Option<(&str, Value)>| {
             let words = or_null(self.words(&of(Some(*entry))));
@@ -247,11 +338,18 @@ impl<S: Store> CommandLayer<S> {
         let left = finished.map(|rows| rows[1..].iter().filter(|since| since.is_none()).count() as u64);
         let complete = finished.map(|rows| rows.iter().all(Option::is_some));
         let done = finished.and_then(|rows| rows.iter().max()).filter(|_| complete == Some(true)).copied().flatten();
+        let own = finished.is_some_and(|rows| completed(solve, rows).is_some());
+        let other = stands.as_ref().filter(|_| !own).and_then(|_| self.finished_on(solve));
         let elsewhere = self.worded(solve).into_iter().filter(|entry| !steps.contains_key(entry));
         let elsewhere = elsewhere.map(|entry| step(&entry, None)).collect();
 
-        let (commits, jumbled) = self.commits_in(solve);
-        let last = utc(commits.keys().next_back().unwrap_or(&solve)).filter(|_| stands.is_some());
+        let counts = stands.as_ref().map(|of| self.lines.tree.counts(of.at)).unwrap_or_default();
+        let mut way = stands.as_ref().map(|of| self.lines.tree.way_to(of.at.step)).unwrap_or_default();
+        let start = self.practice_start();
+        way.retain(|step| *step != 0 && !start.contains(step));
+        let jumbled = way.iter().filter_map(|step| self.nodes.get(step));
+        let jumbled = jumbled.into_iter().any(|node| node.recipe.is_none() && node.exit.is_none());
+        let last = utc(counts.made.keys().next_back().unwrap_or(&solve)).filter(|_| stands.is_some());
         let start = match kept.start_of(solve) {
             SolveStart::Mixed => text("mixed"),
             SolveStart::AtHome => text("home"),
@@ -261,20 +359,22 @@ impl<S: Store> CommandLayer<S> {
         let steps = steps.iter().map(|(entry, orbits)| step(entry, Some(("orbits", Value::Array(orbits.clone())))));
         let read = [
             ("solve", number(solve)),
-            ("puzzle", or_null(stands.map(|_| puzzle))),
+            ("line", or_null(stands.as_ref().map(|of| number(of.at.line)))),
+            ("puzzle", or_null(stands.as_ref().map(|_| puzzle))),
             ("start", start),
             ("practice", Value::Bool(kept.practice)),
             ("first", or_null(utc(&solve).map(text))),
             ("last", or_null(last.map(text))),
             ("complete", or_null(complete.map(Value::Bool))),
             ("entry", or_null(done.map(|entry| number(solve.max(entry))))),
+            ("finished_on", or_null(other)),
             ("finished", or_null(finished.map(|_| Value::Array(steps.collect())))),
             ("unfinished", or_null(left.map(number))),
             ("words", or_null(self.words(&of(None)))),
             ("elsewhere", Value::Array(elsewhere)),
             ("file", text(&super::record_file::file_name(last))),
         ];
-        let work = self.work(solve, solve, &commits, true);
+        let work = self.work(solve, solve, &counts.made, counts.tried.values().sum(), true);
         Ok(Value::Object(read.into_iter().chain(work).map(|(name, value)| (name.to_owned(), value)).collect()))
     }
 

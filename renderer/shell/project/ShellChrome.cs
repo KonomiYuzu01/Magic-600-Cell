@@ -25,27 +25,16 @@ namespace Magic600.Shell;
 /// </remarks>
 public sealed class ShellChrome
 {
-    // The docks follow the layouts of workspaces.json: Solve opens Library on the left and History on the right, so
-    // each panel sits on the side its layouts name (a dock whose side lacks the named panel stays shut).
-    private static readonly (DockSide Side, string Id, string Title, string Glyph)[] Panels =
-    {
-        (DockSide.Left, "library", "Library", "panel.library"),
-        (DockSide.Left, "scripts", "Scripts", "panel.scripts"), (DockSide.Right, "inspector", "Inspector", "panel.inspector"),
-        (DockSide.Right, "slot.1", "Script panel 1", "panel.slot1"), (DockSide.Right, "slot.2", "Script panel 2", "panel.slot2"),
-        (DockSide.Right, "tune", "Tune", "panel.tune"),
-        (DockSide.Bottom, "problems", "Problems", "panel.problems"), (DockSide.Bottom, "console", "Console", "panel.console"),
-        (DockSide.Bottom, "tasks", "Tasks", "panel.tasks"),
-    };
-    private static readonly (string Id, string Title)[] Panes =
-    {
-        ("editor", "Editor"), ("preview", "Preview"), ("canvas", "Canvas"), ("scriptview", "Script view"), ("greybox", "Greybox"),
-        ("orbits", "Orbits"), ("record", "Record"),
-    };
     public const string NotHere = "not in this build yet";
     // K2: what an empty place says in the solver's start.
-    private static string Stands(string place) => ShellJumble.Solving ? Instead.At(place) : NotHere;
+    private static string Stands => ShellJumble.Solving ? RowWords.NotBuilt : NotHere;
 
     public ChromeFrame Frame { get; }
+    /// <summary>The styles of this window: who draws a form registers its maker here, and the chooser asks it for a look.</summary>
+    public StyleResolver Styles { get; }
+    // The style that the window has on, with what the person has on besides. A start asks for one by M600_STYLE; the settings ask the same.
+    private readonly StyleOn _style;
+    public bool PutStyle(string id) => _style.Put(id, Frame.Tokens);
     /// <summary>Runs a row as the palette does (unavailable reason, echo, then the row): the D02 script player's command step.</summary>
     public static Action<string, string?>? Run { get; private set; }
     /// <summary>K2 P1: what the session's receipts say. History, the availability of the session's rows, the echo, the line
@@ -155,13 +144,14 @@ public sealed class ShellChrome
         _rotationLink = rotationLink ?? (() => Frame?.LocalDrawn == true ? true : null);
         ChromeFonts.SetRoots(PackageFolders(folder));
         var iconSet = IconSet.Load(Path.Combine(folder, "icons.json"));
-        ChromeIcons.Use(iconSet);
+        ChromeIcons.Use(iconSet, folder);
         ChromeIcons.Faces = RowFaces.Parse(File.ReadAllText(Path.Combine(folder, "command-labels.json")), null, iconSet);
         var design = DesignSystem.Load(Path.Combine(folder, "system.json"));
         var themes = Directory.GetFiles(Path.Combine(folder, "themes"), "*.json").OrderBy(p => p, StringComparer.Ordinal)
             .Select(p => ThemeFamily.Load(p, design)).ToArray();
         var motions = MotionTable.Parse(File.ReadAllText(Path.Combine(folder, "motion.json")), design);
-        var palettes = StickerPalette.Parse(File.ReadAllText(Path.Combine(folder, "palettes.json")));
+        string paletteFile = File.ReadAllText(Path.Combine(folder, "palettes.json"));
+        var palettes = StickerPalette.Parse(paletteFile);
         string iconRows = File.ReadAllText(Path.Combine(folder, "command-icons.json"));
         var commandIcons = CommandIcons.Parse(ShellJumble.On ? StatusPatterns.AddCommandLabels(iconRows) : iconRows);
         ChromeBody.Commands = commandIcons;
@@ -178,9 +168,13 @@ public sealed class ShellChrome
         var workspaces = WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"));
         // K2: a solver has no use for the page of the program's own parts: neither the layout, nor its keys, nor the pane below.
         if (ShellJumble.Solving) workspaces = workspaces.Without(WorkspaceSet.Parts);
-        var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions };
+        // The one reader of the styles. `plain` comes out of its file from now on, and where that cannot be used the built-in one stands.
+        Styles = new StyleResolver(folder, design, themes, motions); Controls.Into(Styles); PartStyles.Plain = (tokens, _) => Styles.Look(PlainStyle.Id, tokens);
+        Baker.Folder = Path.Combine(folder, "styles", "materials");
+        var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions, PlansOf = PlanSet.From(folder, Safe.Report) };
         frame.Overlays.ChildEnteredTree += child => { if (child is ChromeOverlay overlay) overlay.Motions = motions; };
         frame.Name = "ShellChrome";
+        _style = new StyleOn(Styles, line => { Safe.Report(line); frame.Say(line, true); });
         // ADR-D03 D8: with D02 on, the lamp and Problems show a failure's file by its name; the log file keeps its path.
         ChromeErrors.FileNames = ShellJumble.On;
         // C17 (ADR-D03.10): with D02 on a panel's content and its activity are two axes, so a stale panel can be busy.
@@ -210,11 +204,11 @@ public sealed class ShellChrome
         // History entry that earned it, and rewards off hides only the mark's drawing.
         if (history != null) history.EarnedMarks = ShellJumble.On;
         frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));
-        foreach (var panel in Panels)
+        foreach (var panel in ShellParts.Panels.Where(panel => ShellParts.Here(panel.Id)))
         {
             // K2 P4: the Library is the open solve's own. The sample window puts its library there itself.
             frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)
-                : ChromeBody.PaneState("notdrawn", panel.Title + ": " + Stands(panel.Id)), draws: panel.Id is "slot.1" or "slot.2");
+                : ChromeBody.PaneState("notdrawn", panel.Title + ": " + Stands), draws: panel.Id is "slot.1" or "slot.2");
         }
         var appearance = new AppearancePanel(look);
         frame.AddDockPanel(DockSide.Right, "appearance", "Appearance", "panel.appearance", appearance);
@@ -239,13 +233,12 @@ public sealed class ShellChrome
         }
         var specimen = new TokenSpecimen();
         frame.AddDockPanel(DockSide.Left, "tokens", "Tokens", "panel.tokens", specimen);
-        foreach (var pane in Panes)
+        foreach (var pane in ShellParts.Panes.Where(pane => ShellParts.Here(pane.Id)))
         {
-            if (pane.Id == ShellPreview.Pane && live && ShellJumble.On && !SampleOn) continue;
-            // The preview view is a free view bound to the preview (ADR-D01.10, ADR-D01.42), drawn or not.
+            // The sample's preview view is a free view bound to the preview (ADR-D01.42). Outside it a preview stands in the two views.
             // The live editor stands in its own pane; sample mode puts the sample's there.
             frame.AddPane(pane.Id, pane.Title, pane.Id == Editor.EditorPlace.Pane ? ShellAdapters.Editor.Content(frame, pane.Title)
-                    : ChromeBody.PaneState("notdrawn", pane.Title + ": " + Stands(pane.Id)),
+                    : ChromeBody.PaneState("notdrawn", pane.Title + ": " + Stands),
                 pane.Id == "preview" ? ViewBinding.Preview : null);
         }
         // The core draws one view, beneath the window: the Global view is an opening. The Local view is not drawn yet.
@@ -297,6 +290,7 @@ public sealed class ShellChrome
         // core has no host to ask: it opened the file and went again.
         var overlay = ShellAdapters.Overlay.Session;
         Keymap shippedKeys = keymap;
+        frame.SafeLook = live && overlay.SafeMode;
         if (live && overlay.Lay(workspaces, keymap, registry, look) is { } laid)
         {
             registry.Add(new ChromeCommand(OverlaySession.RetryRow, OverlaySession.RetryLabel, "view", ["any"], OverlaySession.RetryHelp));
@@ -307,6 +301,7 @@ public sealed class ShellChrome
             frame.ApplyTokens(look.Resolve());
         }
         if (live) foreach (ChromeCommand row in OwnModules.Rows) registry.Add(row);
+        if (live) foreach (ChromeCommand row in LeftPieces.Rows) registry.Add(row);
         if (live && !SampleOn) foreach (ChromeCommand row in ResearchDesk.WindowRows) registry.Add(row);
         var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry, ShellJumble.Solving ? SampleRows.Has : null) : null;
         var helpCatalog = HelpCatalog.Load(Path.Combine(folder, "glossary-terms.json"), Path.Combine(folder, "help-figures.json"), registry);
@@ -346,7 +341,6 @@ public sealed class ShellChrome
             _ when ShellSession.Handles(command) => ShellSession.Unavailable(command),
             _ when ShellExplore.Handles(command) => ShellExplore.Unavailable(argument),
             _ when ShellScene.Handles(command) => null,
-            _ when preview != null && (ShellPreview.Handles(command) || ShellPreview.Cuts(command, argument)) => preview.Unavailable(command, argument),
             _ when ShellStatus.Handles(command) => null,
             // ADR-D03 A22: the finder with an argument opens over the selection it names, which only the sample has;
             // the "Show all" switch is a row of a palette that is open over a selection.
@@ -407,10 +401,10 @@ public sealed class ShellChrome
         palette.DraftRows.UnionWith(d03Drafts);
         palette.DraftRows.UnionWith(ShellResearch.DraftIds);
         palette.DraftRows.Add(OverlaySession.RetryRow);
-        palette.DraftRows.UnionWith(OwnChanges.Rows.Concat(OwnModules.Rows).Concat(ResearchDesk.WindowRows).Select(row => row.Id));
+        palette.DraftRows.UnionWith(OwnChanges.Rows.Concat(OwnModules.Rows).Concat(LeftPieces.Rows).Concat(ResearchDesk.WindowRows).Select(row => row.Id));
         // K2: what no build has answered yet is not offered to the solver. A row of the command table stays, with its reason.
         if (ShellJumble.Solving) commands.Leaves = row => palette.DraftRows.Contains(row.Command) && RowWords.Plain(Unavailable(row.Command, row.Argument)) == NotHere;
-        palette.Contexts = () => frame.GetViewport()?.GuiGetFocusOwner() is TextEdit ? [Editor.EditorPlace.Pane, .. frame.KeyContexts()] : frame.KeyContexts();
+        palette.Contexts = () => frame.KeyPort?.GuiGetFocusOwner() is TextEdit ? [Editor.EditorPlace.Pane, .. frame.KeyContexts()] : frame.KeyContexts();
         frame.Overlays.AddChild(palette);
         // The acceptance run of 8 December 2026 (A15): the key's notice "Space · Find command" stood after the palette
         // had closed; it is withdrawn when the palette closes, and a notice a row said since is kept.
@@ -467,6 +461,7 @@ public sealed class ShellChrome
         {
             if (radial.Held) radial.Close();
             if (keyMap is { Shown.Held: true }) keyMap.Shown.Release(double.PositiveInfinity);
+            _preview?.Slider.Lost();
         };
         // ADR-D03 A8: keyboard.disclosure.set acts on this key map (RowsA, D02 on).
         RowsA.Keys = keyMap;
@@ -500,6 +495,7 @@ public sealed class ShellChrome
             learnPane.Rewards = look.Rewards;
             ShellAdapters.Record.Rewards = look.Marks(Occasions.Whole);
             frame.ApplyTokens(look.Resolve(), rebuild);
+            _style.Follow(frame.Tokens);
             if (history != null && history.Rewards != look.Marks(Occasions.Orbit))
             {
                 history.Rewards = look.Marks(Occasions.Orbit);
@@ -510,9 +506,11 @@ public sealed class ShellChrome
         OwnSettings? own = live && !SampleOn ? RowsSettings.Follow(frame, appearance, Feed, overlay) : null;
         appearance.Changed += ApplyLook;
         if (own != null) appearance.Edit(own.Lay, true, true);
-        ShellScene.Load(frame, palettes, () => (look.Family, look.SceneLook),
+        ShellScene.Load(frame, palettes, StylePalette.Parse(paletteFile), () => (look.Family, look.SceneLook),
             name => appearance.Edit(a => a.SetSceneLook(name), true, true));
         appearance.Changed += (rebuild, scene) => ShellScene.Refresh();
+        var (style, noStyle) = StyleOn.Asked(System.Environment.GetEnvironmentVariable("M600_STYLE"), System.Environment.GetEnvironmentVariable("M600_UNIT"));
+        if (style != null) PutStyle(style); else if (noStyle != null) Safe.Report(noStyle);
         int Dense() => design.Densities.ToList().IndexOf(look.Density);
         int dense = Dense();
         // What a solve brings along as the window opens it, or takes away again, is no change of the solver's.
@@ -554,6 +552,8 @@ public sealed class ShellChrome
         }
         void ExecuteAt(string command, string? argument, Vector2? pointer, UserEvent? asked = null)
         {
+            // K0: a room is changed by one row, which has no undo and stands in no history (ADR-D03.7); an older call is led to it.
+            if (ShellJumble.On && Rooms.Older(command, argument)) command = Rooms.Row;
             if (asked != null) overlay.LayoutInput(asked);
             // K2 P4-02: a press is for what the solver saw, so that is taken before anything that waits goes to the session. A
             // key that waited itself has its turn now, and what waits behind it stays behind it.
@@ -584,6 +584,10 @@ public sealed class ShellChrome
                 preview?.Refused(command, why);
                 return;
             }
+            // S7.6: the commit key answers the press, before the session has done anything.
+            if (Presses.Commits(command)) frame.Pressed(Parts.Commit, "in");
+            // Cancel and the chip are no such key: a press there ends what still plays at the part.
+            else if (command is ShellPreview.CancelRow or CommitHand.PolicyRow) frame.Pressed(Parts.Commit);
             // K2 P0 (R5 of ADR-D03's acceptance): the console's echo says that a call ran, so it follows the row's handler,
             // and a call that its handler refused is not echoed. A script row's own commands are echoed first; a program's
             // run is echoed at its turn (LabScripts).
@@ -598,9 +602,6 @@ public sealed class ShellChrome
                 // ADR-D03 A1 (D03-P-27): a press in the shell's History dock acts on the history that dock shows (ADR-D01.15):
                 // its own view rows go to the track that carries them out on this dock, before sample mode's History.
                 case var own when asked == RowsA.DockPress && ShellRows.Handles(own, argument): ShellRows.Execute(command, argument, asked); break;
-                case var p when preview != null && (ShellPreview.Handles(p) || ShellPreview.Cuts(p, argument)):
-                    preview.Execute(command, argument, asked);
-                    break;
                 // B28: the research rows (a rename is workspace.set research.names:<ref>=<name>), before workspace.set.
                 case var research when ShellResearch.Model != null && ResearchModel.Handles(research, argument):
                     ShellResearch.Execute(frame, command, argument);
@@ -645,7 +646,7 @@ public sealed class ShellChrome
                 case "help.open":
                     // K2 P0 (R7 of ADR-D03's acceptance): F1 answers for the control under the pointer, else for the focused
                     // one, and with no help for it says so. It opens the palette no more (ADR-D02.12's F1 route).
-                    var topic = HelpRoute.Topic(argument, HelpTopics.At(frame.GetViewport()), HelpTopics.Of(frame.GetViewport().GuiGetFocusOwner()));
+                    var topic = HelpRoute.Topic(argument, HelpTopics.At(frame.KeyPort), HelpTopics.Of(frame.KeyPort.GuiGetFocusOwner()));
                     // ADR-D01.74: the key list's topic pins the key map, or lets it go; its List button opens the list.
                     if (topic == HelpCatalog.Keys) { if (keyMap != null) keyMap.Shown.Pin(!keyMap.Shown.Pinned); else if (sheet.IsOpen) sheet.Close(); else { sheet.Open(); if (asked?.Kind == "key") sheet.FinishOpening(); } }
                     else if (topic == null) frame.Say(HelpRoute.None, true);
@@ -672,6 +673,8 @@ public sealed class ShellChrome
                     else if (Tuning != null && Tuning.Escape()) { }
                     // K2 P7: then the turn that was let go comes down, before anything that may stand longer.
                     else if (ShellSlice.Escape()) { }
+                    // ADR round, P1: what the row of steps has that is not kept.
+                    else if (ShellAdapters.Steps.Escape()) { }
                     // K2 P2 (the owner's pick B1.3): then the preview goes, before any job's stop is made ready (EscOrder).
                     else if (_preview is { Pending: true }) ExecuteAt(ShellPreview.CancelRow, null, null, asked);
                     else if (ShellAdapters.Rail.Escape()) { }
@@ -686,7 +689,7 @@ public sealed class ShellChrome
                 case "workspace.set" when argument == "layout:focus": frame.Model.SetFocusMode(!frame.Model.FocusMode); break;
                 case "workspace.set" when argument == "layout:maximise": frame.Model.SetPairMaximised(!frame.Model.PairMaximised); break;
                 // The layout reset button and the row are one path (owner's bug list, 26 November 2026).
-                case "workspace.reset": frame.ResetWorkspace(); break;
+                case "workspace.reset": ShellAdapters.LayoutBack(frame, null); break;
                 // C19: "Save as" writes the user's store and the frame shows the saved layout; the switch says its state.
                 case "workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName:
                     if (frame.SaveWorkspace(saveName) is { } unsaved) frame.Say(unsaved, true);
@@ -795,16 +798,8 @@ public sealed class ShellChrome
             sample.Solve.Rail.Instruments = true; sample.Solve.LibraryView.SetKinds = true;
             // C22 (ADR-D03.23): a block's state marks beside its outline in each view and before its Library row's name.
             sample.Solve.DrawsBlockMarks = true;
-            // C11 (ADR-D03.15): a Local plan sets the shell's own framing rule, and its pending overlay is the script
-            // overlay the preview already has: the row runs where the two differ and a preview can show one.
-            if (sample.Scripts.Plans is { } plans)
-            {
-                plans.Framing = ShellLocal.Plan;
-                plans.Changed += () =>
-                {
-                    if (_preview is { } shown && shown.ScriptOverlay != plans.Current.Pending) Execute(ShellPreview.OverlayRow, null);
-                };
-            }
+            // C11 (ADR-D03.15): a Local plan sets the shell's own framing rule.
+            if (sample.Scripts.Plans is { } plans) plans.Framing = ShellLocal.Plan;
             // C10 (ADR-D03.24): each main view draws the state arrow, by the case of its own two points.
             sample.DrawArrows(() => ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain");
             // C14 (ADR-D03.16): a selected entry of the sample's History drives the history view and the main pair's
@@ -852,7 +847,7 @@ public sealed class ShellChrome
         Sight menuSaw = default;
         foreach (ChromeOverlay menu in frame.Overlays.GetChildren().OfType<ChromeOverlay>()) menu.Opening += () => menuSaw = presses.Look();
         palette.Run += row => ExecuteAt(row.Command, row.Argument, null,
-            row.Command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click("command palette") with { Saw = menuSaw });
+            Presses.Commits(row.Command) ? null : UserEvent.Click("command palette") with { Saw = menuSaw });
         // ADR-D03 A17 (ADR-D03.49): the palette's row menu adds its row to a radial menu, where the sample store keeps the keys.
         if (ShellJumble.On && sample != null)
         {
@@ -889,7 +884,7 @@ public sealed class ShellChrome
         }
         // K2 P1: a chosen entry is the solver's action, as a palette row is, and as the palette a menu never commits a preview.
         void RunEntry(string command, string? argument, string from) =>
-            ExecuteAt(command, argument, null, command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click(from) with { Saw = menuSaw });
+            ExecuteAt(command, argument, null, Presses.Commits(command) ? null : UserEvent.Click(from) with { Saw = menuSaw });
         helpCard.Learn += link => { RunEntry(link.Command, link.Argument, "help card"); learnPane.Select(link.TopicId); };
         if (ShellJumble.On) learnPane.Command += (command, argument) => RunEntry(command, argument, "learn pane");
         radial.Chosen += entry => RunEntry(entry.Command, entry.Argument, "radial menu");
@@ -918,12 +913,25 @@ public sealed class ShellChrome
                 label = frame.Model.FocusMode ? "Focus mode on" : "Focus mode off";
             frame.SayKey(KeyNotice.Line(key, label ?? row, label == null ? argument : null, spoke ? KeyNotice.Result(row, frame.Message) : null), spoke && frame.MessageWarns);
         }
-        RunOwn = own => RunKey(own.Key, own.Binding.Command, own.Binding.Argument, own.Binding.Label, UserEvent.Key(own.Key) with { Saw = own.Seen, Queued = true });
+        // The views show the other end for as long as the key is down. It may have come up while the press still waited for its turn.
+        void HoldFlip(string key, string command)
+        {
+            if (command != PreviewFlips.Row || _preview is not { } flips) return;
+            void Up() => flips.Slider.LetGo(StopsHand.ByKey);
+            if (_previewKeys.Values.Any(one => one.Command == PreviewFlips.Row && one.Key == key)) keyHold.Hold(key, Up); else Up();
+        }
+        RunOwn = own =>
+        {
+            RunKey(own.Key, own.Binding.Command, own.Binding.Argument, own.Binding.Label, UserEvent.Key(own.Key) with { Saw = own.Seen, Queued = true });
+            HoldFlip(own.Key, own.Binding.Command);
+        };
         RunTurn = own =>
         {
             // A key that went before it may have opened another solve, and the turn was asked for in the one before that.
             (window as ISessionHost)?.SettleKeys();
             if (presses.Old(presses.Take(JumbleTurnRow.Row, null, own.Seen)) is { } old) frame.Say($"{registry.Commands[JumbleTurnRow.Row].Label}: {old}", true);
+            // A turn with its revision is the one that Local's slice showed: this press is the yes to it. A held seat's key shows its turn first.
+            else if (own.Turn is { Revision: null } first && ShellAdapters.Steps.Takes) ShellAdapters.Steps.Turn(first.Cap, first.Item, first.Asked);
             else if (own.Turn is { } turn) ShellAdapters.CrossingTurn.CommitMenuTurn(turn.Cap, turn.Item, turn.Revision, turn.Asked, own.Still);
         };
         _ownKey = window == null ? null : window.OwnKey;
@@ -935,7 +943,8 @@ public sealed class ShellChrome
             Binding row = sample?.KeyRow(binding) ?? binding;
             RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));
             if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);
-            keyHold.HoldFlip(row, RowsC.Compared?.Invoke());
+            if (_preview is { } flips && row.Command == PreviewFlips.Row) keyHold.Hold(binding.Key, () => flips.Slider.LetGo(StopsHand.ByKey));
+            else keyHold.HoldFlip(row, RowsC.Compared?.Invoke());
         };
         // K2 C2: a row of the frame's own controls is the solver's press, so the preview sheet's Apply is one.
         frame.RowCommand += (command, argument) => ExecuteAt(command, argument, null, UserEvent.Click("frame"));
@@ -985,17 +994,11 @@ public sealed class ShellChrome
             a.Rewards = gallery.Motion.Rewards;
         }, true, false);
 
-        var bar = new CommitBar(new PreviewModel(), () => frame.Tokens) { CommitKeys = keymap.KeysFor(KeyRules.Commit, null) };
-        bar.Command += (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("commit bar"));
         // ADR-D03 D10: a control of a document's pane runs its row with the user event that pressed it.
         ShellDocuments.Run = (row, argument, asked) => ExecuteAt(row, argument, null, asked);
         RunAsked = ShellDocuments.Run;
-        keysTaken += k => bar.CommitKeys = k.KeysFor(KeyRules.Commit, null);
-        if (sample == null)
-        {
-            frame.SetStrip(bar);
-            ShellAdapters.Place(frame, registry);
-        }
+        keysTaken += k => { if (_preview is { } shown) shown.Keys = k.KeysFor(KeyRules.Commit, null); };
+        if (sample == null) ShellAdapters.Place(frame, registry);
         // ADR-D03 A1 (D03-P-27, D03-P-29; ADR-D01.15, ADR-D01.17): the History dock's one subscriber, in every mode. Each
         // button raises its row, and the row runs through ExecuteAt as the dock's press. The dock reads each row's state
         // before the press: a row the shell has not registered, or a move-history row that only sample mode's own
@@ -1019,13 +1022,8 @@ public sealed class ShellChrome
             history.Command += (command, argument) => ExecuteAt(command, argument, null, RowsA.DockPress);
             history.Refresh();
         }
-        // The commit bars read each row's state before the press as well; Commit keeps the preview's own state.
+        // The sample's commit bar reads each row's state before the press as well; Commit keeps the preview's own state.
         string? BarUnavailable(string command, string? argument) => registry.Commands.ContainsKey(command) ? gated(command, argument) : NotHere;
-        bar.Unavailable = BarUnavailable;
-        // ADR-D03 A5 (D03-S-08): the frame-mode bar carries the check-mode chip; with no check source on sample data it
-        // reads unchecked (K2 gives it the policy in force and the preview's results). Until then the solver's bar
-        // has none, since "unchecked" would be said of a preview that the host has checked.
-        bar.ShowCheck = ShellJumble.Watched;
         if (sample != null) sample.Demo.Bar.Unavailable = BarUnavailable;
 
         void Pressed(string command, string? argument) => ExecuteAt(command, argument, null, UserEvent.Click("frame"));
@@ -1047,8 +1045,10 @@ public sealed class ShellChrome
         {
             frame.BarTools.AddChild(tool);
         }
-        frame.BarTools.AddChild(SessionWidgets.Chip(frame, live ? "core" : "no core", live ? "severity.ok" : "severity.warning",
-            live ? "The core draws the Global view beneath the window" : "The shell was started without the core: nothing is drawn"));
+        var core = SessionWidgets.Chip(frame, live ? "core" : "no core", live ? "severity.ok" : "severity.warning",
+            live ? "The core draws the Global view beneath the window" : "The shell was started without the core: nothing is drawn");
+        core.Name = live ? "CoreChip" : "NoCoreChip";
+        frame.BarTools.AddChild(core);
         if (sample != null)
         {
             var chip = SessionWidgets.Chip(frame, "sample", "text.dim", SampleWords);
@@ -1088,21 +1088,14 @@ public sealed class ShellChrome
             if (sample == null && parent is Shell owner)
             {
                 Jumble.Surface.SetStretch(new TwistStretchView(ShellSlice.Stretch, () => frame.Tokens, ShellSlice.CheckStretch));
-                _preview = preview = owner.AttachPreview(frame, host, bar,
-                    () => motions.Resolve("twist.preview", design, look.ReducedMotion),
-                    (_, _) => owner.TakeReceipts(), (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("preview")),
+                _preview = preview = owner.AttachPreview(frame, host, keymap.KeysFor(KeyRules.Commit, null),
+                    (_, _) => owner.TakeReceipts(), (row, argument, asked) => ExecuteAt(row, argument, null, asked),
                     (row, args, asked) =>
                     {
                         long before = Sent();
                         try { return owner.Gate?.Send(row, args, asked); }
                         finally { if (asked == null) besides += Sent() - before; }
                     });
-                // PV-7: the bar's operation.execute commits this preview (RowsA).
-                RowsA.Presented = preview;
-                // ADR-D03.17 by a key: the flip row flips this preview's stage. A session with no core has no preview
-                // (AttachPreview gives none), and the flip row then has no stage: it is not handled here. A stage
-                // read from no preview threw in every dump, so a scripted run without a core never left its start.
-                if (preview is { } flips) RowsC.Compared = () => flips.Stage;
                 ShellAdapters.Repairs.Attach(owner, frame, Feed, host);
             }
             var (layout, meets) = (ShellJumble.Layout(), ShellJumble.Meeting());
@@ -1246,8 +1239,6 @@ public sealed class ShellChrome
             if (GodotObject.IsInstanceValid(specimen)) specimen.Show(frame.Tokens);
             if (GodotObject.IsInstanceValid(gallery)) gallery!.Rebuild();
             if (GodotObject.IsInstanceValid(history)) history!.Refresh();
-            if (GodotObject.IsInstanceValid(bar)) bar.Refresh();
-            Describe();
         }
         void Icons()
         {
@@ -1256,8 +1247,9 @@ public sealed class ShellChrome
             ChromeIcons.Apply(preset, "theme.select", frame.Tokens, frame.Tokens.Px("icon.small"), "preset.next");
         }
         // The views are new ones then, without the lines that stood below the old.
-        frame.Rebuilt += () => { _liveSeats.Cancel(); (_sliceShown, _localWords) = (null, null); Icons(); ViewReset.Dress(frame, Execute); Dress(); };
-        frame.Recoloured += Dress;
+        frame.Rebuilt += () => { _liveSeats.Cancel(); (_sliceShown, _localWords) = (null, null); ViewReset.Dress(frame, Execute); Describe(); };
+        frame.Recoloured += Describe;
+        frame.OnLook(() => { Icons(); Dress(); });
         ShellExplore.Changed += Describe;
         frame.TreeExiting += () => ShellExplore.Changed -= Describe;
         // SF3 (27 Nov 2026): History's own Update has added the row, so this one finds nothing changed (it rebuilt the
@@ -1271,9 +1263,10 @@ public sealed class ShellChrome
         if (Moves != null) Moves.Changed += HistoryChanged;
         else
         {
-            Feed.Received += receipt => { if (receipt.Opens || receipt.Changed == HistoryChange.Mechanical) HistoryChanged(); };
+            Feed.Received += receipt => { if (receipt.Opens || receipt.Changed is HistoryChange.Mechanical or HistoryChange.Desk) HistoryChanged(); };
             Feed.Closed += HistoryChanged;
         }
+        ShellParts.Bring(this);
         frame.SelectWorkspace(frame.Workspaces.Order[0]);
         frame.MarkBaseline();
         frame.Flush();
@@ -1295,7 +1288,7 @@ public sealed class ShellChrome
         panel.Opened += ShellDocuments.Open;
         frame.SetContent("problems", panel);
         void Dress() { if (GodotObject.IsInstanceValid(panel)) panel.Refresh(); }
-        frame.Rebuilt += Dress; frame.Recoloured += Dress;
+        frame.OnLook(Dress);
         problems.Changed += () =>
         {
             int errors = problems.Count(Severity.Error), warnings = problems.Count(Severity.Warning);
@@ -1359,7 +1352,7 @@ public sealed class ShellChrome
             if (GodotObject.IsInstanceValid(tasks)) tasks.Refresh();
             if (console != null && GodotObject.IsInstanceValid(console)) console.Refresh();
         }
-        frame.Rebuilt += Dress; frame.Recoloured += Dress;
+        frame.OnLook(Dress);
         var panels = new Dictionary<string, string>(StringComparer.Ordinal) { [SessionJobs.Origin] = "tasks" };
         FeedbackModel jobs = Feed.Jobs.Feedback;
         jobs.Changed += () => PanelJobs.Show(frame.PanelStates, jobs, panels);
@@ -1550,7 +1543,8 @@ public sealed class ShellChrome
 
     private bool TakesPress(InputEventKey key)
     {
-        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+        var name = WindowInput.KeyNamed(key);
+        if (LocalHas(name)) return false;
         // The Local row's key (L in Global) is also the router's twist key KeyL: in a live session the twist keeps it,
         // and the row runs from the palette or a script.
         // K2 P1: SessionRows.ChromeTakes says which of the two answers a key that has a row.
@@ -1583,7 +1577,7 @@ public sealed class ShellChrome
         if (input is InputEventMouseButton { Pressed: true }) { _typed.End(); return; }
         if (input is not InputEventKey { Pressed: true, Echo: false } key || key.Keycode is Key.Shift or Key.Ctrl or Key.Alt or Key.Meta or Key.None) return;
         _stray.Remove(key.PhysicalKeycode);
-        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+        var name = WindowInput.KeyNamed(key);
         var owner = Frame.GetViewport()?.GuiGetFocusOwner();
         var field = owner is LineEdit or TextEdit;
         // A twist key is the session's.
@@ -1627,19 +1621,19 @@ public sealed class ShellChrome
         // K2 P2 (the owner's pick B1.3): any other key, a modifier too, and an Esc that closes something else.
         if (input is not InputEventKey { Pressed: true, Echo: false } key) return;
         if (Frame.OpenOverlay != null || Routes.BeforePreview) { jobs.Disarm(); return; }
-        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+        var name = WindowInput.KeyNamed(key);
         if (Frame.Keys?.Resolve(name, Frame.KeyContexts())?.Command != KeyMapModel.StopRow) jobs.Disarm();
     }
 
     // The rows a pending preview takes a key for: its own, and the commit row.
-    internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;
+    internal static bool PreviewRow(string command) => ShellPreview.Handles(command);
 
     // Whether Z, X, C and S are the seats' now, and what keeps every seat from turning. K2 (run 1, A-13): the second says why.
     private bool SeatsHere() =>
         !SampleOn && _live && _seatKeys != null && _sessionOpen() && ShellLocal.Plan.Jumble
         && Routes.Place() == InputPlace.View && Frame.KeyCapture == null && Frame.OpenOverlay == null;
 
-    private string? CanUseSeat() => ShellAdapters.Record.InView ? LiveSeatHold.Record : _preview is { Holds: true } ? LiveSeatHold.Preview
+    private string? CanUseSeat() => ShellAdapters.Record.InView ? LiveSeatHold.Record : _preview is { Holds: true } && !ShellAdapters.Steps.OwnPreview ? LiveSeatHold.Preview
         : Jumble?.Naming.Named == null ? LiveSeatHold.NoCap : null;
 
     private bool TakeSeatKey(InputEventKey key)
@@ -1666,7 +1660,7 @@ public sealed class ShellChrome
                 return true;
             case SeatAct.PlainRelease:
                 // Its row is the one that the solver's own keyboard names, as for a key that is no seat.
-                if (result.PlainKey != null && SeatsHere() && !Frame.Press(Keymap.KeyName(false, false, false, OS.GetKeycodeString(key.Keycode))))
+                if (result.PlainKey != null && SeatsHere() && !(LiveSeatHold.RunsAlone(RowOf(key)) && Frame.Press(Keymap.KeyName(false, false, false, OS.GetKeycodeString(key.Keycode)))))
                     Frame.SayKey(CanUseSeat() ?? LiveSeatHold.Alone(_seatKeys, result.PlainKey), true);
                 return true;
             case SeatAct.Refuse:
@@ -1676,11 +1670,19 @@ public sealed class ShellChrome
         }
     }
 
+    // The binding of a key that makes the row or keeps its turn, where a view has the keys (StepKeys). In a text, a list or a menu the key is
+    // theirs, and while a seat is held its keys are the seat's.
+    private bool LocalHas(string name) => _live && name == "Enter" && Routes.Place() == InputPlace.View && ShellAdapters.Steps.EnterIsLocals;
+
+    private Binding? StepKey(string name, bool echo) => ShellAdapters.Steps.Takes && _live && _sessionOpen() && Frame.KeyCapture == null && Frame.OpenOverlay == null
+        && Frame.Keys?.Resolve(name, Frame.KeyContexts()) is { Command: StepsModel.KeepRow or PreviewWords.CommitRow } binding
+        && StepKeys.Of(Routes.Place(), echo, false, _liveSeats.Active, binding.Command == StepsModel.KeepRow, binding.Command == PreviewWords.CommitRow) != StepAct.None ? binding : null;
+
     // Preview bindings take precedence over a focused repair list. Text and transients keep their own keys.
     internal bool TakePreviewKey(InputEventKey key)
     {
         if (Stray(key)) return true;
-        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+        var name = WindowInput.KeyNamed(key);
         if (!key.Pressed)
         {
             if (_previewKeys.Remove(key.PhysicalKeycode, out var pressed))
@@ -1691,10 +1693,19 @@ public sealed class ShellChrome
             return TakeSeatKey(key);
         }
         if (_previewKeys.ContainsKey(key.PhysicalKeycode)) return true;
+        // ADR round, P1: Enter is Local's while a turn is on its way there, so it makes neither the row nor the preview that waits.
+        if (LocalHas(name)) return false;
+        // Enter and the plus of the row wait among the keys that turn, in the order of the presses; held, they say it once.
+        if (StepKey(name, key.Echo) is { } ofSteps)
+        {
+            _previewKeys.Add(key.PhysicalKeycode, ofSteps);
+            _ownKey?.Invoke(key, name, ofSteps);
+            return true;
+        }
         if (_preview is not { Holds: true } && TakeSeatKey(key)) return true;
         if (_preview is not { Holds: true }) return false;
-        // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24). The frame
-        // decides (ChromeFrame.PreviewKey), so the d03-ui lane drives the same decision.
+        // The commit key raises operation.execute, which commits what stands in the views (D03-P-24; ShellAdapters.Preview.cs).
+        // The frame decides (ChromeFrame.PreviewKey), so the d03-ui lane drives the same decision.
         // K2 P4-02: its row is the one that it has now, and it waits for its turn among the session's keys (Shell.OwnKey).
         // A seat key that is none of the preview's keys says that the preview waits.
         if (Frame.PreviewKey(name, PreviewRow) == null && TakeSeatKey(key)) return true;
@@ -1711,7 +1722,7 @@ public sealed class ShellChrome
 
     /// <summary>The row that the window's key map gives a key press now, or null.</summary>
     internal string? RowOf(InputEventKey key) =>
-        Frame.Keys?.Resolve(Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode)), Frame.KeyContexts())?.Command;
+        Frame.Keys?.Resolve(WindowInput.KeyNamed(key), Frame.KeyContexts())?.Command;
 
     /// <summary>A key name of the key map ("L", "Shift+L") as the router's physical chord ("KeyL", "Shift+KeyL").</summary>
     internal static string PhysicalChord(string name)

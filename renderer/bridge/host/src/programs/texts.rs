@@ -8,12 +8,15 @@
 //! - **An opened text** is looked up by its digest ([`Texts::find`]): what the host met in this run, then the record. One
 //!   that neither knows came from a file, so it is `imported`; nobody says who wrote it. While the record does not read,
 //!   it is `unknown`.
+//! - **What a consent is for** follows the text of another author's script into what is typed there: [`super::lines`].
 //! - **Written down** is the text of a script that was saved or kept with the session ([`Bench::kept`], and while the session
 //!   goes on [`Bench::written`]), after its file is, the text of a program that is activated ([`Bench::activated`]) and of one
 //!   that runs ([`Bench::ran`]), with the class that the text has. No caller names one.
 //! - **The record's place** is the account's folder, which [`crate::overlay::m6h_overlay_open`] names, for the solver's own
-//!   solves. A measured run and a practice copy have one of their own, in their session's folder, and what this run of the
-//!   program met elsewhere is not known there. Without a folder the host knows only what it met in this run.
+//!   solves. A measured run and a practice copy have one of their own, in their session's folder ([`super::Whose`]), and what
+//!   this run of the program met elsewhere is not known there: only whether somebody has to agree to a text is asked of the
+//!   account's record as well ([`Bench::is_the_solvers`]). That of a practice copy begins with what the solve knew
+//!   ([`c600_overlay::Known::copied`]). Without a folder the host knows only what it met in this run.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -25,7 +28,7 @@ use c600_command::documents::{
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::Value;
-use c600_overlay::{Came, Finding, Record};
+use c600_overlay::{Came, Finding, Known, Record};
 use c600_run::provenance::Author;
 
 use super::{Bench, Held};
@@ -102,7 +105,12 @@ impl Document {
         // Bytes that were written here before somebody sent them stay the solver's: they are the same bytes, and an import
         // of one's own script, from a backup or from a friend who had it, would otherwise take it away.
         let own = route == "imported" && digest.is_some_and(|digest| texts.find(digest) == Came::Own);
-        self.set(digest, if own { Came::Own } else { came_by(route, digest, lineage) }, texts);
+        let came = if own { Came::Own } else { came_by(route, digest, lineage) };
+        if let (Came::Imported { origin }, Came::Imported { origin: new }) = (&mut self.came, &came) {
+            // Nobody typed these bytes, so what the solver agreed to for the text before is not for them.
+            origin.clone_from(new);
+        }
+        self.set(digest, came, texts);
     }
 
     fn set(&mut self, digest: Option<&str>, came: Came, texts: &mut Texts) {
@@ -228,10 +236,10 @@ pub(super) struct Texts {
 }
 
 impl Texts {
-    /// The texts of a measured run or a practice copy, with the record in its session's `folder`. Nothing is read or
-    /// written there before a script is.
-    pub fn of_session(folder: &Path) -> Texts {
-        Texts { met: HashMap::new(), record: Some(Record::new(folder)) }
+    /// The texts of a session that are apart from the account's, with its own `record`. Nothing is read or written for a
+    /// measured run before a script is.
+    pub fn of(record: Option<Record>) -> Texts {
+        Texts { met: HashMap::new(), record }
     }
 
     /// Takes the account's record, in `folder`, and has it read off this thread.
@@ -241,9 +249,11 @@ impl Texts {
         self.record = Some(record);
     }
 
-    /// The editor has a text that came as `came`. Of the same bytes the more trusted class stands, as in the record.
+    /// The editor has a text that came as `came`. Of the same bytes the more trusted class stands, as in the record, and of two
+    /// scripts of other authors the one that they were typed into last.
     fn met(&mut self, digest: &str, came: &Came) {
-        let better = self.met.get(digest).is_none_or(|had| came.rank() < had.rank());
+        let later = |had: &Came| matches!((had, came), (Came::Imported { .. }, Came::Imported { .. }));
+        let better = self.met.get(digest).is_none_or(|had| came.rank() < had.rank() || later(had));
         if better {
             self.met.insert(digest.to_owned(), came.clone());
         }
@@ -261,6 +271,14 @@ impl Texts {
             Finding::Unreadable => Came::Unknown,
         };
         met.filter(|met| met.rank() <= found.rank()).unwrap_or(found)
+    }
+
+    /// Whether the solver wrote the text with `digest` or forked it, as far as this knows. That is no use of the text, and
+    /// changes nothing here.
+    pub fn has_own(&self, digest: &str) -> bool {
+        let own = |came: &Came| matches!(came, Came::Own | Came::Forked { .. });
+        let noted = || self.record.as_ref().map(|record| record.look(digest));
+        self.met.get(digest).is_some_and(own) || matches!(noted(), Some(Finding::Came(came)) if own(&came))
     }
 
     /// The text with `digest`, which came as `came`, was saved, kept with the session or run.
@@ -335,6 +353,7 @@ impl Held {
             _ if typed => changes.typed(script.as_deref()),
             _ => {}
         }
+        self.settle();
     }
 
     /// The digest of the text that the script `id` has now, or that the field has when no script is named.
@@ -344,6 +363,22 @@ impl Held {
 }
 
 impl Bench {
+    /// The record in which the open session has its texts looked up.
+    pub(crate) fn texts(&self) -> Option<Known> {
+        self.lock().texts().1.record.as_ref().map(Record::known)
+    }
+
+    /// The account's record, where the open session has its texts looked up in another one.
+    pub(crate) fn account_texts(&self) -> Option<Known> {
+        let held = self.lock();
+        held.own.as_ref().and(held.account.record.as_ref()).map(Record::known)
+    }
+
+    /// How the text with `digest` came, as the open session knows it from this run of the program alone. No file is read.
+    pub(crate) fn met(&self, digest: &str) -> Option<Came> {
+        self.lock().texts().1.met.get(digest).cloned()
+    }
+
     /// The overlay of the account opened in `folder`: the account's record lies there too.
     pub(crate) fn account_in(&self, folder: &Path) {
         self.lock().account.keep_in(folder);
@@ -386,6 +421,7 @@ impl Bench {
             Some(heard) if counted => heard.digest = Some(digest),
             _ => changes.has(id, Some(&digest)),
         }
+        held.settle();
     }
 
     /// The row `row` of a document completed, and answered `document`. A script's file or the session's log was written
@@ -404,6 +440,9 @@ impl Bench {
         if made || row == DOCUMENT_CLOSE_ROW {
             let script = services.script(id);
             Arc::make_mut(&mut held.changes).changed(id, script.as_ref().map(|script| &*script.digest));
+            if let Some(script) = script.filter(|_| made) {
+                held.reopened(id, &script.digest);
+            }
         }
         let (shown, texts) = held.texts();
         let saves = matches!(row, DOCUMENT_SAVE_ROW | DOCUMENT_SAVE_AS_ROW);

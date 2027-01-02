@@ -229,7 +229,7 @@ pub fn m5(
     report: &Value, rows: &[Value], driver: &[Value], filters: &[Filter], prepared: u64, named: &Value, finished: bool, statement: &Value,
 ) -> Found {
     let read = || -> Check<M5> {
-        let kernel = Kernel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).map_err(|_| Unprovable)?;
+        let kernel = Kernel::load(&model::root().map_err(|_| Unprovable)?.join("assets")).map_err(|_| Unprovable)?;
         let (entries, piece) = (list(report, "entries")?, n(named, "Q")?);
         let (places, openings) = (places(&kernel, entries, piece), openings(entries, rows)?);
         Ok(M5 { rows, driver, steps: steps(entries, &openings, prepared)?, kernel, entries, openings, filters, piece, places })
@@ -250,7 +250,7 @@ pub fn m5(
 
 /// The name of a place as the program writes it, for the table that the statement is read with. No verdict rests on it.
 pub fn name(place: u64) -> Option<String> {
-    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let assets = model::root().ok()?.join("assets");
     let (kernel, exact) = (Kernel::load(&assets).ok()?, c600_jumble::Context::load(&assets).ok()?);
     let names = c600_names::Names::new(kernel.into(), exact.into()).ok()?;
     names.typed(c600_names::Object::Position(usize::try_from(place).ok()?))
@@ -297,7 +297,8 @@ impl M5<'_> {
     }
 
     fn moves(&self, step: &Step) -> Check<bool> {
-        let at = |key: &str| Ok(self.places()?.get(s(step.entry, key)?));
+        // A state that nobody can place is no other place than one that is known.
+        let at = |key: &str| self.places()?.get(s(step.entry, key)?).ok_or(Unprovable);
         Ok(self.turn(step)? && at("before")? != at("after")?)
     }
 
@@ -481,10 +482,13 @@ fn helped(rows: &[Value], driver: &[Value], named: &Value) -> Check<Outcome> {
     any(told.filter(|r| s(r, "row") == Ok(&control)).map(|r| by_solver(r, rows, driver))).map(verdict)
 }
 
-/// The density at the end against the one at the start. 0 is the densest. Every change of it is stored as a step of the layout.
+/// The density at the end against the one at the start. 0 is the densest. Every change of it is stored as a change of
+/// the layout, which is a step of the layout history in an older journal and stands in none in a new one.
 fn denser(entries: &[Value], rows: &[Value], driver: &[Value], prepared: u64) -> Check<Outcome> {
     let mut own = entries.iter().filter(|e| n(e, "number").is_ok_and(|number| number > prepared));
-    if !own.any(|e| is_text(e, "history", "layout")) { return Ok(Failed) }
+    if !own.any(|e| is_text(e, "history", "layout") || is_text(e, "kind", "layout_change")) {
+        return Ok(Failed);
+    }
     let openings = openings(entries, rows)?;
     let told: Vec<_> = openings.iter().flat_map(|(_, own)| own.iter()).filter(|r| is(r, "density")).collect();
     let (first, last) = (told.first().ok_or(Unprovable)?, told.last().ok_or(Unprovable)?);

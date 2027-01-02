@@ -34,11 +34,11 @@ internal static class K2EdgeUi
         }
         foreach (EdgeSign sign in put)
         {
-            var middle = new Vector2((float)(sign.Box.X + sign.Box.Width / 2), (float)(sign.Box.Y + sign.Box.Height / 2)); Check(signs.Has(middle) && !signs.Has(middle + new Vector2(0, (float)sign.Box.Height)), sign.Text + ": where it is");
+            var middle = new Vector2((float)(sign.Box.X + sign.Box.Width / 2), (float)(sign.Box.Y + sign.Box.Height / 2)); Check(signs._HasPoint(middle) && !signs._HasPoint(middle + new Vector2(0, (float)sign.Box.Height)), sign.Text + ": where it is");
             Check(signs.Room(sign.Text).Width <= sign.Box.Width && signs._GetTooltip(middle).Contains("Ctrl+M", StringComparison.Ordinal), sign.Text + ": its words"); await Press(middle);
         }
         Check(string.Join(", ", gone) == "Global: m0, Global: m1 m2", "the presses: " + string.Join(", ", gone));
-        signs.Show(Array.Empty<(string, EdgeSign)>()); Check(!signs.Visible && !signs.Has(opening.GetCenter()), "no sign takes the pointer"); signs.QueueFree();
+        signs.Show(Array.Empty<(string, EdgeSign)>()); Check(!signs.Visible && !signs._HasPoint(opening.GetCenter()), "no sign takes the pointer"); signs.QueueFree();
 
         // The check list: the same preview, and another Target.
         var model = new PreviewModel(); var bar = new CommitBar(model, () => frame.Tokens); frame.AddChild(bar); string target = "364"; int asked = 0;

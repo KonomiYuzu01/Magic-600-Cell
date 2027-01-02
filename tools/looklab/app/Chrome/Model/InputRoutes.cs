@@ -219,18 +219,19 @@ public sealed class KeyGroup
 }
 
 // What one Esc does, from the inside out (B1.3): exactly one of these, the first that is there.
-public enum EscAct { PopUp, KeyMap, Drawer, Tuning, Preview, Page, Ready, Stop, Frame, Nothing }
+public enum EscAct { PopUp, KeyMap, Drawer, Tuning, Loose, Preview, Page, Ready, Stop, Frame, Nothing }
 
 public static class EscOrder
 {
     // popUp: an overlay; keyMap: the key map is pinned; drawer: a side panel lies over the views; tuning: a live change of the tuning panel; job: one runs; readied:
-    // its stop is ready and the solver saw that; frame: focus mode or a maximised pair; page: an orbit's page is open and no view has the keyboard.
-    public static EscAct Next(bool popUp, bool keyMap, bool drawer, bool tuning, bool preview, bool job, bool readied, bool frame, bool page = false) =>
-        popUp ? EscAct.PopUp : keyMap ? EscAct.KeyMap : drawer ? EscAct.Drawer : tuning ? EscAct.Tuning : preview ? EscAct.Preview
+    // its stop is ready and the solver saw that; frame: focus mode or a maximised pair; loose: the row of steps has a step or a press that is not kept;
+    // page: an orbit's page is open and no view has the keyboard.
+    public static EscAct Next(bool popUp, bool keyMap, bool drawer, bool tuning, bool preview, bool job, bool readied, bool frame, bool loose = false, bool page = false) =>
+        popUp ? EscAct.PopUp : keyMap ? EscAct.KeyMap : drawer ? EscAct.Drawer : tuning ? EscAct.Tuning : loose ? EscAct.Loose : preview ? EscAct.Preview
         : page ? EscAct.Page : job ? (readied ? EscAct.Stop : EscAct.Ready) : frame ? EscAct.Frame : EscAct.Nothing;
 
     // Whether something nearer than the preview is there, so that this Esc is not the preview's.
-    public static bool BeforePreview(bool popUp, bool keyMap, bool drawer, bool tuning) => Next(popUp, keyMap, drawer, tuning, true, false, false, false) != EscAct.Preview;
+    public static bool BeforePreview(bool popUp, bool keyMap, bool drawer, bool tuning, bool loose = false) => Next(popUp, keyMap, drawer, tuning, true, false, false, false, loose) != EscAct.Preview;
 }
 
 // A stop that is ready counts only once a frame has shown it, so an Esc that came before that frame stops nothing.

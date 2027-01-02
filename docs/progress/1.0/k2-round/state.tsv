@@ -1,1 +1,94 @@
 number	commit or decision	what was tried
+S5.1	750f9b341	the six files are what the tool writes, byte for byte; its tests
+S5.2	750f9b341	the six files are what the tool writes, byte for byte; its tests
+S5.3	750f9b341	the six files are what the tool writes, byte for byte; its tests
+S5.4	750f9b341	the six files are what the tool writes, byte for byte; its tests
+S5.5	750f9b341	the six files are what the tool writes, byte for byte; its tests
+S5.6	afe2f47dd	30 plans and 9 small ones laid in 900 cases
+S5.7	afe2f47dd	the same cases with Jumble
+S5.9	afe2f47dd	a test for each point
+S5.10	afe2f47dd	K2SkeletonTests read the six files
+S5.11	afe2f47dd	a plan that throws or breaks a rule gives the room to plain, one log line
+S5.12	afe2f47dd	window tests; lanes k0-seats and k0-life on the joined branch
+S5.15	afe2f47dd	six palettes, the distances of their colours; no style uses one yet
+P2.1	7d6e3f551	the rest of a row is what is left, in every phase; the marks of a program stay through edits, "Last row" and a reopening; read twice
+P2.2	8755a2070	a way around the rest opens again after a restart
+P2.3	415b341f4	the row that stays has its Commit again; AdrP2ABeginningOfTheRowThatWasLetGo
+P2.4	015266944	the five repairs of the patch; called by nothing in the program yet
+P2.5	015266944	the test for lost flags with no new frame; 34 guards taken out one at a time, each turned a test red
+P2.6	015266944	what the new files call is there; a reader found seven repairs, they come before the pair is wired
+P2.7	015266944	what a preview moves, orbit by orbit, and its cycles; model only
+P2.8	015266944	the places of the stops on an arc or a line; model only
+P2.9	015266944	the settle interval, the three words of the check and the chip; model only
+P2.10	015266944	the words of the button and its refusals; model only
+S6.1	d5b0d9718	165 signs in each of three files, built from strokes by script
+S6.2	d5b0d9718	same
+S6.3	d5b0d9718	same
+S6.4	d5b0d9718	same; the five layer signs stand on a line, not in the eye field
+S6.5	d5b0d9718	same
+S6.6	d5b0d9718	same
+S6.7	d5b0d9718	same
+S6.10	3c11fcf01	fourteen signs drawn again and a size that fits the key; the sheets before and after looked at, not on the keys of the real window
+S6.11	d5b0d9718	check_signs.py and its test
+S6.12	d5b0d9718	the sheet ran headless; its picture check has not run on a card
+S7.1	0222e3579	scene files read and refused by rule; eight for each of seven styles
+S7.2	0222e3579	the named points that the scenes ask for; a part answers them when it is IPlayed, none is yet
+S7.3	0222e3579	played by the wall clock; compiled in the window, tried in tests only
+S7.4	0222e3579	which event starts what; a commit does not say its orbit yet; an action has one reward
+S7.5	0222e3579	what cuts a play; its last picture stands
+S7.6	0222e3579	counters turn as on the passed pages, their value is right from the first frame
+S7.10	0222e3579	plain's scenes, and every refused scene falls back to them
+P2.11	46b491bd8	AdrP2PartTests, each new one seen red; the part is seated by P2.31
+P2.12	46b491bd8	AdrP2PartTests, each new one seen red; the part is seated by P2.31
+P2.13	46b491bd8	AdrP2PartTests, each new one seen red; the part is seated by P2.31
+P2.14	46b491bd8	AdrP2PartTests, each new one seen red; the part is seated by P2.31
+P2.15	46b491bd8	AdrP2PartTests, each new one seen red; the part is seated by P2.31
+P2.38	46b491bd8	AdrP2PartTests, each new one seen red; the part is seated by P2.31
+P2.17	0012defc7	AdrP2CommitTests, each new one seen red; the part is seated by P2.31
+P2.18	0012defc7	AdrP2CommitTests, each new one seen red; the part is seated by P2.31
+P2.20	0012defc7	AdrP2CommitTests, each new one seen red; the part is seated by P2.31
+P2.39	0012defc7	AdrP2CommitTests, each new one seen red; the part is seated by P2.31
+GRAPHITE.1	48745a19c	K2StyleG1Tests; the whole frame of the lab on the card; not yet seen in the real window
+GRAPHITE.2	48745a19c	K2StyleG1Tests; the whole frame of the lab on the card; not yet seen in the real window
+S5.13	fda9df1e5	S5d tests, each seen red; dragging by mouse not yet tried in the real window
+S7.7	5b6812240	Settings and S7 tests; not yet seen in the real window
+S7.8	9a5aa7eea	S7 tests
+S7.9	5b6812240	S7 tests; seen in the lab, in the real window only room.change
+S7.11	90fb19d1f	the counter wrote the times of 8 changes of a room and a commit in the real program (graphite, 1920x1080, RTX 4080 SUPER)
+S7.12	90fb19d1f	the bench on the card: middle 3.6 ms, 99th 3.8 ms in the plays of graphite
+S5.14	edf85e281	the lane headless: 6 styles, 5 windows, 4 rooms, no fault; its planted fault is found 120 times; the pictures on the card not yet taken
+SOUND.1	bfecbc664	the 308 files are byte for byte the accepted ones; the script refuses 13 kinds of a bad set; the check is not yet a step of its own in CI, its tests run it
+SOUND.2	bfecbc664	counted by the script and by a window test
+SOUND.3	bfecbc664	tests with a clock and a chance of their own; played by nothing yet
+SOUND.4	bfecbc664	compared with the list of this package, number by number
+SOUND.5	bfecbc664	levels, pitch and tail are calculated and tested; not heard yet
+GRAPHITE.4	e02b273be	keys, wells, switch and progress in the real program and the lab; not yet: octagon, lock sign left of the words, two keys of el.number, slider stops, walking lamps
+GRAPHITE.5	e02b273be	bar, line of keys, band and ring; not yet: bar.solve (no control for it), timeline.past, exits at the far right, drawers in the line of keys
+P3.1	47574c290	model with its tests, on Windows too; no control shows it yet
+P3.2	47574c290	model with its tests, on Windows too; no control shows it yet
+P3.3	47574c290	model with its tests, on Windows too; no control shows it yet
+P4.1	47574c290	model with its tests, on Windows too; no control shows it yet
+P4.2	47574c290	model with its tests, on Windows too; no control shows it yet
+P4.3	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.13	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.14	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.15	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.26	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.28	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.29	47574c290	model with its tests, on Windows too; no control shows it yet
+P3.27	47574c290	engine and host tests on Windows and Linux; its window comes later
+P6.26	47574c290	engine and host tests on Windows and Linux; its window comes later
+P7.12	47574c290	engine and host tests on Windows and Linux; its window comes later
+P7.43	47574c290	engine and host tests on Windows and Linux; its window comes later
+GRAPHITE.6	2c741aefe	rows, lamps, small keys and wells in the real program; not yet: table heads, tabular figures, 2,000 rows measured
+GRAPHITE.7	2c741aefe	finder, question, menu, settings, shortcuts in the real program; not yet: the start sheet with three ways
+GRAPHITE.8	2c741aefe	margin, console and the page of a piece in the real program; not yet: notebook cuts and results, tabs, lookup, find
+GRAPHITE.9	2c741aefe	one coloured part and the lamp of a tool in the real program; not yet: the signs of handover, day, own settings, map page
+P2.23	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.25	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.31	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.32	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.33	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.36	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.37	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.40	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080

@@ -12,19 +12,18 @@ public abstract partial class ChromeOverlay : Control
     protected PanelContainer Panel { get; } = new() { ThemeTypeVariation = "OverlayBox" };
     protected Func<TokenSet> Tokens { get; }
     public bool IsOpen => Visible;
-    // K2 P2: whether the pointer is this overlay's there: everywhere, or on its panel alone while it is docked in the frame.
-    public bool Covers(Vector2 at) => IsOpen && (MouseFilter != MouseFilterEnum.Ignore || Panel.GetGlobalRect().HasPoint(at));
     public MotionTable? Motions { get; set; }
+    // The player of the frame that it opens in: the window has one clock, and the style's times (S7.9). Without one it is open at once.
+    public Func<Player>? Clock { get; set; }
     public event Action? Closed;
     // K2 P4-02: raised as it opens.
     public event Action? Opening;
-    private Tween? fade;
 
     protected ChromeOverlay(Func<TokenSet> tokens, float widthShare, float top)
     {
         Tokens = tokens; Visible = false; SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); MouseFilter = MouseFilterEnum.Stop;
         this.widthShare = widthShare; this.top = top;
-        ground = new ColorRect { Color = tokens().C("text", .3f), MouseFilter = MouseFilterEnum.Stop }; AddChild(ground);
+        plain = tokens().C("text", .3f); ground = new ColorRect { Color = plain, MouseFilter = MouseFilterEnum.Stop }; AddChild(ground);
         ground.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         ground.GuiInput += e => { if (e is InputEventMouseButton { Pressed: true }) Close(); };
         AddChild(Panel);
@@ -32,7 +31,7 @@ public abstract partial class ChromeOverlay : Control
         Panel.GrowVertical = GrowDirection.End;
     }
 
-    private readonly ColorRect ground; private readonly float widthShare, top;
+    private readonly ColorRect ground; private readonly Color plain; private readonly float widthShare, top; private bool veiled;
 
     protected static bool CanAnswer(Container row) => row.IsVisibleInTree() && row.HasMeta("drawn");
 
@@ -111,16 +110,17 @@ public abstract partial class ChromeOverlay : Control
         if (opening) TipWatch.Open(this);
         if (opening) Safe.Raise(Opening);
         if (!opening || !IsInsideTree()) return;
-        TokenSet t = Tokens();
-        (double seconds, double[] curve) = Motions?.Resolve(MotionUses.DockOpen, t.System, t.ReducedMotion, byKeyboard)
-            ?? (t.ReducedMotion || byKeyboard ? 0 : t.Duration("fast") / 1000, t.System.Curves["linear"]);
-        if (seconds <= 0) return;
-        Modulate = Modulate with { A = 0 };
-        fade = CreateTween();
-        fade.TweenMethod(Callable.From<float>(phase =>
-            Modulate = Modulate with { A = phase >= 1 ? 1 : (float)MotionTable.Ease(curve, phase) }), 0f, 1f, seconds);
+        Comes(byKeyboard);
     }
-    internal void FinishOpening() { fade?.Kill(); fade = null; Modulate = Modulate with { A = 1 }; }
+    private void Comes(bool atOnce)
+    {
+        IControlForm? form = RowGround.Sheet; if (form?.Veil is { } dark) ground.Color = ChromeBody.Engine(PartStyles.Now.Ink(Parts.Bar, "ground.read")) with { A = (float)dark }; else if (veiled) ground.Color = plain;
+        veiled = form?.Veil != null; int falls = form?.Falls ?? 0;
+        Clock?.Invoke().Glide("over." + Name, MotionUses.DockOpen, true, one => { Modulate = Modulate with { A = (float)one.Way }; if (falls > 0) Down((float)(1 - one.Way) * falls); }, atOnce);
+    }
+    // The sheet is drawn higher than it stands, and comes down to its place. The pointer meets it where it stands.
+    private void Down(float above) => RenderingServer.CanvasItemSetTransform(Panel.GetCanvasItem(), new Transform2D(0, Panel.Position - new Vector2(0, MathF.Round(above))));
+    internal void FinishOpening() => Comes(true);
     // K2 P4-02: what an open menu shows is from now on what stands after an act of its own, so its next press is for that.
     protected void SeeAgain() => Safe.Raise(Opening);
     // A key pressed while the overlay is open and no text field holds the focus; true when the overlay used it.
@@ -512,7 +512,7 @@ public sealed partial class CommandPalette : ChromeOverlay
             Label kindTag = ChromeWidgets.Text(row.KindTag, "MicroLabel"); kindTag.Name = "RowKind"; line.AddChild(kindTag);
             PalettePrerequisite? pre = Model.NeedsFirst(row, row.Unavailable);
             bool opensForm = pre == null && Model.OpensForm(row, row.Unavailable);
-            Label label = ChromeWidgets.Text(row.Label, row.Unavailable == null || opensForm ? "" : "DimLabel", true); line.AddChild(label);
+            Label label = ChromeWidgets.Text(row.Label, row.Unavailable == null || opensForm ? "" : "DimLabel", true); RowGround.Found(label, Query.Text); line.AddChild(label);
             if (row.Alias != null) { Label alias = ChromeWidgets.Text("= " + row.Alias, "AccentLabel"); alias.TooltipText = "Your alias for this row"; line.AddChild(alias); }
             if (row.Changed) { Label changed = ChromeWidgets.Text(SettingsList.Mark, "AccentLabel"); changed.Name = "PaletteChanged"; changed.TooltipText = "Differs from its default"; line.AddChild(changed); }
             if (opensForm) { Label need = ChromeWidgets.Text("needs input", "MicroLabel"); need.Name = "RowNeedsInput"; line.AddChild(need); }
@@ -521,7 +521,7 @@ public sealed partial class CommandPalette : ChromeOverlay
             if (!row.IsMore) line.AddChild(ChromeWidgets.Text(row.Location, "MicroLabel"));
             if (row.Keys.Length > 0)
             {
-                var chip = new PanelContainer { ThemeTypeVariation = "Chip" }; chip.AddChild(ChromeWidgets.Text(row.Keys, "CodeLabel")); line.AddChild(chip);
+                var chip = new PanelContainer { ThemeTypeVariation = "KeyCap", SizeFlagsVertical = RowGround.Form != null ? SizeFlags.ShrinkCenter : SizeFlags.Fill }; chip.AddChild(ChromeWidgets.Text(row.Keys, "KeyCapLabel")); line.AddChild(chip);
             }
             holder.GuiInput += e =>
             {

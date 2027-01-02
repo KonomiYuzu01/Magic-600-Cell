@@ -6,7 +6,8 @@
 //!   run's own thread checks the record, fits it and builds its publication ([`Easel::draw`]), so "running" lasts until the
 //!   drawing is complete, a stop ends that work too, and no frame waits for any of it.
 //! - **A drawing is only a drawing.** The run's program gives one record, returns nothing and proposes nothing; any other
-//!   run that draws is refused as a whole, so a view neither changes the puzzle nor stages a preview.
+//!   run that draws is refused as a whole, so a view neither changes the puzzle nor stages a preview. No mark or
+//!   link of another author's names a piece or a place, in any layout.
 //! - **What it is of.** The drawing stands on what its run stood on: the document, session, mode, state, protection and
 //!   profile. The first change of one makes it out of date for good, with the reason in words; its marks stay readable. It
 //!   is gone with its session, after a reset, when its program's next run fails or draws nothing, and when a run's process
@@ -29,7 +30,7 @@ use c600_command::journal::event_order;
 use c600_command::layer::{run_is_stale, JUMBLE_ON_MODE};
 use c600_command::receipt::{code as cmd_code, Revision};
 use c600_command::{
-    Error as LayerError, ExpectedKind, HistoryPosition, Object as CmdObject, Position, Transaction, TransactionKind,
+    Actions, Error as LayerError, ExpectedKind, HistoryPosition, Object as CmdObject, Position, TransactionKind,
 };
 use c600_digest::{sha256, sha256_hex};
 use c600_display::jumble as display_jumble;
@@ -76,6 +77,8 @@ use crate::{
 pub const POSE_TREE_ROW: &str = "jumble.pose_tree";
 /// The author label of the program's own views (never a script's).
 pub const PROGRAM_AUTHOR: &str = "program";
+/// Why a drawing of another author is not shown (owner, 1 January 2027).
+const FOREIGN_PIECE: &str = "A drawing of another author names no piece.";
 const POSE_TREE_STALE: &str = "the tree is of an earlier state; ask again";
 
 /// The version of this module's answers.
@@ -235,7 +238,7 @@ impl Easel {
         stopped: impl Fn() -> bool,
     ) -> Result<Option<Drawn>, LayerError> {
         let Some(Sketch { value, bytes, site }) = pad.sketch else { return Ok(None) };
-        if !matches!(maker.author, "own" | "forked_built_in") {
+        if !matches!(maker.author, "own" | "forked_built_in" | "imported") {
             return Err(ViewRefusal::new(
                 RefusalKind::InvalidSource,
                 format!("author `{}` cannot publish a view", maker.author),
@@ -246,6 +249,11 @@ impl Easel {
             decode_sink(&value, &bytes).map_err(|refusal| LayerError::new(refusal.code, malformed(&refusal)))?;
         let checked = validate(record, &SubjectBounds::default(), &self.ctx.tokens)?;
         let resolved = resolve_columns(&checked)?;
+        // A place, a stop and an end are named by a piece too: the one that is at home there.
+        let named = resolved.rows().iter().any(|row| matches!(row.link(), Some(ResolvedLink::Piece(_))));
+        if named && maker.author == "imported" {
+            return Err(LayerError::new(NOT_GRANTED, FOREIGN_PIECE));
+        }
         if jumbled_identity.is_some() && resolved.layout == ViewLayout::Puzzle {
             return Err(ViewRefusal::new(
                 RefusalKind::UnknownLayout,
@@ -1323,7 +1331,7 @@ const READ_AT_ONCE: usize = 256;
 /// most `max` of them, and how many the way has. `read` gives the journal's actions so far and holds it only that long: what
 /// is added between two parts is behind `order`.
 fn newest_turns(
-    mut read: impl FnMut(&mut dyn FnMut(&[Transaction]) -> Result<bool, PoseInputRefusal>) -> Result<bool, PoseInputRefusal>,
+    mut read: impl FnMut(&mut dyn FnMut(&Actions) -> Result<bool, PoseInputRefusal>) -> Result<bool, PoseInputRefusal>,
     order: u64,
     head: u64,
     max: usize,
@@ -1332,19 +1340,16 @@ fn newest_turns(
     // Of each change of state its place and the one before it.
     let (mut places, mut cur, mut at) = (HashMap::new(), 0, 0);
     while !read(&mut |actions| {
-        for tx in actions.iter().skip(at).take(READ_AT_ONCE) {
+        for tx in actions.from(at).take(READ_AT_ONCE) {
             if tx.order > order {
                 return Ok(true);
             }
-            match tx.kind {
-                TransactionKind::Commit | TransactionKind::Crossing | TransactionKind::JumbleMove
-                | TransactionKind::JumbleWord | TransactionKind::Exit => {
-                    places.insert(tx.order, (at, cur));
-                    cur = tx.order;
-                }
-                TransactionKind::Undo | TransactionKind::Redo => cur = event_order(&tx.revision.head).unwrap_or(cur),
-                _ => {}
+            // An action after which the solve stands at the action itself is a step. Every other one leads to one or stays.
+            let after = event_order(&tx.revision.head).unwrap_or(cur);
+            if after == tx.order {
+                places.insert(after, (at, cur));
             }
+            cur = after;
             at += 1;
         }
         Ok(at >= actions.len())
@@ -1591,7 +1596,7 @@ pub unsafe extern "C" fn m6h_own_view_pose_tree(
                 let expected_head = event_order(&target_revision.head)
                     .ok_or_else(|| PoseInputRefusal::InvalidTrace(format!("unreadable head {}", target_revision.head)))?;
                 let max_turns = MAX_PREFIXES - 1;
-                let read = |part: &mut dyn FnMut(&[Transaction]) -> Result<bool, PoseInputRefusal>| {
+                let read = |part: &mut dyn FnMut(&Actions) -> Result<bool, PoseInputRefusal>| {
                     history_reader.read_transactions(part).map_err(|e| PoseInputRefusal::EngineError(e.detail))?
                 };
                 let (rev_records, total_turns) = newest_turns(read, target_order, expected_head, max_turns, stop)?;
@@ -1685,7 +1690,7 @@ mod tests {
     /// history because the solver went on in between.
     #[test]
     fn a_long_history_is_read_in_parts_and_as_it_was() {
-        use c600_command::Caller;
+        use c600_command::{ActionLog, Caller, Transaction};
         let turn = |n: u64| Json::Int(n as i64);
         let of = |order: u64, kind: TransactionKind, head: u64| Transaction {
             kind, order, event: format!("e{order}"), target: None, caller: Caller::Shell, command: String::new(),
@@ -1694,8 +1699,21 @@ mod tests {
                 session: "read".into(), epoch: 1, identity: String::new(), mode: JUMBLE_ON_MODE, head: format!("e{head}"),
                 state: order, workspace: 0, protection: 0, digest: String::new(),
             },
-            recipe: Json::Null, orbits: vec![], confirm: false, job: None, result: None, record: None, policy: None,
-            records: vec![], rotation: None, rotations: vec![], crossing: None, block: None, blocks: vec![], budget: None,
+            recipe: Json::Null,
+            orbits: vec![],
+            confirm: false,
+            job: None,
+            result: None,
+            record: None,
+            policy: None,
+            records: vec![],
+            rotation: None,
+            rotations: vec![],
+            crossing: None,
+            block: None,
+            blocks: vec![],
+            budget: None,
+            history: None,
         };
         // Commits, the crossing, a word of two turns, one that is taken back, single turns, and a word that is longer than a part.
         let mut actions: Vec<Transaction> = (1..=600).map(|n| of(n, TransactionKind::Commit, n)).collect();
@@ -1710,8 +1728,9 @@ mod tests {
         let order = actions.len() as u64 + 1;
         actions.push(Transaction { rotations: (701..=1_300).map(turn).collect(), ..of(order, TransactionKind::JumbleWord, order) });
 
+        let listed = |actions: &[Transaction]| actions.iter().cloned().collect::<ActionLog>();
         for max in [2_000, 1_300, 1_299, 900, 600, 1] {
-            let (mut now, mut held) = (actions.clone(), 0);
+            let (mut now, mut held) = (listed(&actions), 0);
             let (newest, total) = newest_turns(
                 |part| {
                     held += 1;
@@ -1732,6 +1751,17 @@ mod tests {
             assert_eq!(before(1), (kept >= 1_300).then(|| Some("before 602".to_owned())), "{max}");
             assert!(held >= actions.len() / READ_AT_ONCE + kept / READ_AT_ONCE, "{max}: {held} parts");
         }
+        // The solver goes back to the step 603, which an undo left, and turns there: the way there has the turn 99 again.
+        let mut elsewhere = actions.clone();
+        elsewhere.push(Transaction { target: Some(603), ..of(order + 1, TransactionKind::Branch, 603) });
+        elsewhere.push(Transaction { rotation: Some(turn(7)), ..of(order + 2, TransactionKind::JumbleMove, order + 2) });
+        let elsewhere = listed(&elsewhere);
+        for (order, head, turns) in [(order + 1, 603, &[99, 2, 1][..]), (order + 2, order + 2, &[7, 99, 2, 1])] {
+            let (newest, total) = newest_turns(|part| part(&elsewhere), order, head, 9, &AtomicBool::new(false)).unwrap();
+            assert_eq!(total, turns.len());
+            assert!(newest.iter().map(|(record, _)| record.clone()).eq(turns.iter().copied().map(turn)), "{newest:?}");
+        }
+        let actions = listed(&actions);
         let wrong = newest_turns(|part| part(&actions), order, 602, 9, &AtomicBool::new(false));
         assert!(matches!(wrong, Err(PoseInputRefusal::InvalidTrace(_))));
         let lattice = newest_turns(|part| part(&actions), 600, 600, 9, &AtomicBool::new(false));

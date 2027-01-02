@@ -6,9 +6,13 @@ use c600_command::{DocumentKind, SESSION_DOCUMENT};
 use c600_digest::Sha256;
 use std::sync::Arc;
 
-pub(super) const ROLE: &str = "documents";
+pub const ROLE: &str = "documents";
 pub(crate) const FILE: &str = "saves/documents";
 const HEADER: usize = 12;
+
+/// The newest form of a catalogue. One with a notebook has it, so that a build that knows none says that the texts are of a
+/// later version, and does not take them for damaged. Every other catalogue stays at 1.
+pub(crate) const NEWEST: i64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tab {
@@ -81,12 +85,17 @@ impl Snapshot {
                 Untitled(s) => (inventory::key(&s, &mut ids), None),
             };
             let Some(kind) = DocumentKind::named(&doc.kind) else {
-                unknown = Some(bad(format!("unknown document kind for {id}")));
+                unknown =
+                    Some(Error::new(VERSION, format!("document {id} has a kind from a newer version of this program")));
                 continue;
             };
             tabs.push(Tab { id, name, kind, saved: doc.saved, dirty: doc.dirty, contents: Arc::new(doc.contents) });
         }
         (Self { tabs, active: None, preferences: log.preferences }, unknown)
+    }
+
+    pub(super) fn has_notebook(&self) -> bool {
+        self.tabs.iter().any(|tab| tab.kind == DocumentKind::Notebook)
     }
 
     pub(super) fn filter_settings(&mut self) -> bool {
@@ -131,7 +140,7 @@ impl Snapshot {
             ]));
         }
         let raw = json::object([
-            ("version", Value::Int(1)),
+            ("version", Value::Int(if self.has_notebook() { NEWEST } else { 1 })),
             ("active", optional(&self.active)),
             ("preferences", optional(&self.preferences)),
             ("tabs", Value::Array(rows)),
@@ -214,7 +223,7 @@ impl Decoder {
         check(
             v.canonical().as_bytes() == data
                 && v.as_object().is_some_and(|o| o.len() == 4)
-                && v.get("version") == Some(&Value::Int(1)),
+                && matches!(v.get("version"), Some(Value::Int(1..=NEWEST))),
             "document catalogue version or form",
         )?;
         let active = string(&v, "active")?;
@@ -237,7 +246,9 @@ impl Decoder {
                     && name.as_deref().is_none_or(|n| inventory::leaf(n) == Some(n)),
                 "nonportable or duplicate document",
             )?;
-            let kind = DocumentKind::named(field("kind")?).ok_or_else(invalid)?;
+            let kind = DocumentKind::named(field("kind")?).ok_or_else(|| {
+                Error::new(VERSION, format!("document {id} has a kind from a newer version of this program"))
+            })?;
             let saved = string(row, "saved")?;
             let Some(Value::Bool(dirty)) = row.get("dirty") else { return Err(invalid()) };
             let Some(Value::Int(n)) = row.get("bytes") else { return Err(invalid()) };
@@ -274,7 +285,8 @@ impl Decoder {
             self.offset += data.len();
             check(self.offset <= *n, "document part exceeds its tab")?;
             self.hash.update(data);
-            if keep {
+            // A notebook is kept for the pictures that it names ([`super::pictures`]).
+            if keep || self.snapshot.tabs[self.tab].kind == DocumentKind::Notebook {
                 Arc::make_mut(&mut self.snapshot.tabs[self.tab].contents).extend_from_slice(data);
             }
         }

@@ -195,6 +195,7 @@ public sealed class ButtonNames
     {
         if (command == "layout.focus.toggle") { names.Use("workspace.set@focus"); names.Use(command); return; }
         if (command == "layout.maximise.toggle") { names.Use("workspace.set@maximise"); names.Use("workspace.set@restore"); names.Use(command); return; }
+        if (command == Rooms.Row && Rooms.Older("workspace.set", argument)) command = "workspace.set";
         if (command == "workspace.set" && argument != null && argument.StartsWith("layout:", StringComparison.Ordinal))
         {
             string part = argument.Substring(7);

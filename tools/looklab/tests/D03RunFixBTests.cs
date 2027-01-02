@@ -111,8 +111,8 @@ internal static partial class Program
         Refuse(() => new CommandRegistry().Relabel("{\"labels\": {}, \"help\": {\"view.empty\": \" \"}}"), "view.empty");
     }
 
-    // A8: the draft line says Core, and so does every label and help of the solving rows: no "Macro phase", "After
-    // Macro" or "Macro body" in either host. The row that adds a Library macro names the active phase it fills.
+    // A8: no "Macro phase", "After Macro" or "Macro body" in either host. ADR round, P1: the three parts of a bracket are There, Act and
+    // Back, and the row that adds a Library macro names the steps.
     private static void D03RunFixBCoreIsTheOneName()
     {
         string[] old = { "Macro phase", "After Macro", "Macro body" };
@@ -120,10 +120,10 @@ internal static partial class Program
         {
             string[] named = registry.Order.Where(id => old.Any(word => registry.Commands[id].Label.Contains(word, StringComparison.Ordinal) || registry.Commands[id].Help.Contains(word, StringComparison.Ordinal))).ToArray();
             Check(named.Length == 0, host + ": rows that still name the Macro phase: " + string.Join(", ", named));
-            Check(registry.Commands["macro.add"].Label.Contains("active phase", StringComparison.Ordinal) && registry.Commands["macro.add"].Help.Contains("Core", StringComparison.Ordinal),
-                host + ": the macro row does not name the active phase and Core: " + registry.Commands["macro.add"].Label);
-            Check(registry.Commands["view.forecast.select"].Label.Contains("After Core", StringComparison.Ordinal) && registry.Commands["view.effect.scope"].Label.Contains("Core", StringComparison.Ordinal),
-                host + ": the forecast or effect scope row does not say Core");
+            Check(registry.Commands["macro.add"].Label.Contains("the steps", StringComparison.Ordinal) && registry.Commands["macro.add"].Help.Contains("the row of steps", StringComparison.Ordinal),
+                host + ": the macro row does not name the steps: " + registry.Commands["macro.add"].Label);
+            Check(registry.Commands["view.forecast.select"].Label.Contains("after act", StringComparison.Ordinal) && registry.Commands["view.effect.scope"].Label.Contains("Act", StringComparison.Ordinal),
+                host + ": the forecast or effect scope row does not say act");
         }
         Check(OperationDraft.Phases[1] == "Core", "the draft's middle phase is not Core");
     }

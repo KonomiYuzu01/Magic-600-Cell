@@ -72,6 +72,38 @@ internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = f
     }
 }
 
+/// <summary>What the window has that a close of it or a switch of its solve would lose, beside the documents. Both ask about it, and
+/// here is the one place that says what it is.</summary>
+internal static class AtStake
+{
+    public const string Preview = "A preview that is not committed", Job = "A running job: ";
+    // The owner of the jobs that end with the solve.
+    private const string Solve = "session";
+
+    /// <summary>The open preview by its number, the typed words and the running jobs: a view's job makes only a picture, and a switch
+    /// ends the solve's own jobs alone. <paramref name="window"/>: what else a close loses, or null for a switch.</summary>
+    public static IReadOnlyList<Loss> Of(ulong? preview, IEnumerable<Loss> typed, IEnumerable<SessionJob> jobs, Func<string, string?> label, IEnumerable<Loss>? window = null)
+    {
+        var lost = new List<Loss>();
+        if (preview is { } number) lost.Add(new Loss(Preview, Of: $"{Solve} {number}"));
+        lost.AddRange(typed);
+        lost.AddRange(jobs.Where(job => window == null ? job.Owner == Solve : job.Owner != "view")
+            .Select(job => new Loss(Job + (job.Row is { } row && label(row) is { } word ? word : $"{job.Owner} job {job.Job}"), Of: $"{job.Owner} {job.Job}")));
+        lost.AddRange(window ?? Array.Empty<Loss>());
+        return lost;
+    }
+
+    /// <summary>What the import of a log loses of <paramref name="drops"/>, a switch's losses. The solve goes on with it, but the
+    /// preview is of the state before, and a recording that plays stops.</summary>
+    public static IReadOnlyList<Loss> OfAnImport(IReadOnlyList<Loss> drops, IEnumerable<SessionJob> jobs) =>
+        drops.Where(loss => loss.Words == Preview || jobs.Any(job => job.Row == RecordingCall.Play && loss.Of == $"{job.Owner} {job.Job}")).ToArray();
+
+    /// <summary>Whether the yes to <paramref name="agreed"/> is one to all of <paramref name="now"/>. What ended since is no question,
+    /// and neither is the preview that an agreed job made: it has the job's number.</summary>
+    public static bool Covers(IReadOnlyList<Loss> agreed, IReadOnlyList<Loss> now) =>
+        now.All(one => agreed.Contains(one) || one.Words == Preview && agreed.Any(job => job.Of == one.Of && job.Words.StartsWith(Job, StringComparison.Ordinal)));
+}
+
 /// <summary>A file that is there, and that a Save As or an export did not write over: the solver is asked once, and only their yes
 /// sends the row again. Of: the document at the text that they saw or, for an export, the session. Format: the export's. A
 /// document's own file that changed is no such question: the solver sees its text and chooses (<see cref="DiskChoice"/>).</summary>
@@ -80,11 +112,12 @@ internal sealed record Replacing(string Row, HeldDocument Of, string File, strin
     public string Words => $"{File} is there already.";
 }
 
-/// <summary>What the solver has to know before they leave. Neither words nor losses: they can go. Mark: the state that the
-/// question is about, or null where they go. Next: what the exit says after a yes, where the session was for another state than they
-/// were shown and has kept nothing yet, or null where a yes ends it.</summary>
-internal sealed record Parting(IReadOnlyList<string> Words, IReadOnlyList<Loss> Losses, string? Mark, ToldUnsaved? Next = null)
+/// <summary>What the solver has to know before they leave. Neither words nor losses: they can go. Of: the opening that the question is
+/// about. Mark: the documents that it is about, where the exit was asked for already and a yes needs none any more. Next: what the exit
+/// says after a yes, where the session was for another state than they were shown and has kept nothing yet.</summary>
+internal sealed record Parting(IReadOnlyList<string> Words, IReadOnlyList<Loss> Losses, string? Mark, ToldUnsaved? Next = null, string? Of = null)
 {
+    public static readonly Parting None = new(Array.Empty<string>(), Array.Empty<Loss>(), null);
     public bool Goes => Words.Count + Losses.Count == 0;
 }
 
@@ -621,31 +654,35 @@ internal sealed class SessionServices
         Refresh(true);
     }
 
-    /// <summary>The solver leaves. The session writes itself with every unsaved document into its log, from where its next opening
-    /// brings them back (app.exit), for exactly the unsaved documents that the window shows. What that does not keep, the
-    /// field's refused text and the losses of the window's other parts are what the solver decides on. <paramref name="decided"/> is
-    /// the question that they decided on: they go while it is still all that would be lost, and are asked anew otherwise. An exit for
-    /// another state than the session's does nothing: they see what would be lost now, and their yes asks for the exit again, for
-    /// exactly what that question named.</summary>
+    /// <summary>The solver leaves. First they are asked about what the exit cannot keep: the field's refused text and the losses of the
+    /// window's other parts. Nothing is sent before their yes, so a no has changed nothing. Then the session writes itself with every
+    /// unsaved document into its log, from where its next opening brings them back (app.exit), for exactly the unsaved documents that
+    /// the window shows. <paramref name="decided"/> is the question that they decided on: they go while it named all that would be lost,
+    /// and are asked anew otherwise. An exit for another state than the session's does nothing: they see what would be lost now, and
+    /// their yes asks for the exit again, for exactly what that question named.</summary>
     public Parting Leave(UserEvent asked, IReadOnlyList<Loss> others, Parting? decided = null)
     {
         var words = new List<string>();
         var losses = new List<Loss>();
         Give();
-        if (decided is { Next: null })
+        // A yes is for the solve that it was asked about. The exit of a question that has its own says that itself.
+        if (decided is { Next: null } && decided.Of != _opening) decided = null;
+        if (decided is { Mark: { } about })
         {
             // The decision is for nothing that came since, so the session is asked for its documents once more.
             _unread = _opening != null;
             Refresh(true);
-            if (decided.Mark == State(others))
-            {
-                return new Parting(words, losses, null);
-            }
+            if (about == State() && Agreed(decided, others)) return Parting.None;
+        }
+        if (!UnitEnd.Closes && !Agreed(decided, others))
+        {
+            return new Parting(Unwritten().ToArray(), Rest(others).ToArray(), null, Of: _opening);
         }
         bool unitExitFailed = false;
         if (_opening is { } opening && !_absent.ContainsKey("documents"))
         {
             var shown = decided?.Next ?? new ToldUnsaved(opening, Unsaved.Select(UnsavedMark.Of).ToArray());
+            Exits?.Invoke();
             var did = Send(Exit, new { }, asked, Expect.Unsaved(shown.Opening, shown.Documents));
             var told = did.Why == null ? ServiceAnswers.Exited(did.Call?.Receipt) : null;
             // The solver sees what the session has now, and decides on that.
@@ -658,7 +695,7 @@ internal sealed class SessionServices
                     losses.AddRange(now.Documents.Select(mark => Find(mark.Document) is { } document ? new Loss(document.Name, document.Id, Saved: true) : new Loss(mark.Document, Saved: true)));
                     losses.AddRange(Rest(others));
                     words.AddRange(Unwritten());
-                    var retry = new Parting(words, losses, Mark(others), now);
+                    var retry = new Parting(words, losses, null, now, now.Opening);
                     if (UnitEnd.Closes && decided is null) return Leave(asked, others, retry);
                     if (UnitEnd.Closes) return UnitLeaveFallback(true, now.Documents.Count > 0 || shown.Documents.Count > 0, others);
                     return retry;
@@ -677,18 +714,44 @@ internal sealed class SessionServices
                     words.Add($"`{file}` was not written: {told.Why}");
                     unitExitFailed = true;
                 }
-                // The session has kept every text, and the solver decided on the rest. With anything new they are asked about all of it.
-                if (decided?.Next != null && decided.Mark == Mark(others) && words.Count == 0)
-                {
-                    return UnitEnd.Closes ? UnitLeaveFallback(unitExitFailed, shown.Documents.Count > 0, others) : new Parting(words, losses, State(others));
-                }
+                if (told.NoLog is { } none) words.Add($"The solve itself is saved; {none}");
+                if (told.Unconfirmed) words.Add((told.File is { } kept ? $"`{kept}` was written and read back" : "The open texts were written and read back") + ServiceAnswers.Unconfirmed);
             }
             if (UnitEnd.Closes) return UnitLeaveFallback(unitExitFailed, shown.Documents.Count > 0, others);
         }
+        if (UnitEnd.Closes) return UnitLeaveFallback(false, false, others);
+        // The session has kept every text, and the solver agreed to the rest.
+        if (words.Count == 0 && Agreed(decided, others)) return Parting.None;
         losses.AddRange(Rest(others));
         words.AddRange(Unwritten());
-        return UnitEnd.Closes ? UnitLeaveFallback(false, false, others) : new Parting(words, losses, State(others));
+        return new Parting(words, losses, State(), Of: _opening);
     }
+
+    // How often a run that asks nobody tries the exit again: the session may have changed on the way.
+    private const int Tries = 3;
+
+    /// <summary>The same where nobody may be there to answer. What <paramref name="passes"/> lets pass counts as the solver's yes, so the
+    /// session still writes itself and its clock stops.</summary>
+    public Parting Leave(UserEvent asked, IReadOnlyList<Loss> others, Parting? decided, Func<Parting, bool> passes)
+    {
+        var parting = Leave(asked, others, decided);
+        for (int tried = 0; !parting.Goes; tried++)
+        {
+            // No exit keeps these texts any more.
+            if (tried == Tries) parting = parting with { Losses = parting.Losses.Select(loss => loss with { Saved = false }).ToArray(), Next = null, Mark = "" };
+            if (!passes(parting)) return parting;
+            if (parting.Mark != null) return Parting.None;
+            parting = Leave(asked, others, parting);
+        }
+        return parting;
+    }
+
+    /// <summary>What a switch of the solve would lose beside the documents (<see cref="AtStake"/>).</summary>
+    public Func<IReadOnlyList<Loss>> Drops { get; set; } = () => Array.Empty<Loss>();
+    private IReadOnlyList<Loss> _named = Array.Empty<Loss>();
+
+    /// <summary>Runs right before the exit goes out, which stops the solve's clock.</summary>
+    public Action? Exits { get; set; }
 
     private Parting UnitLeaveFallback(bool exitFailed, bool hadUnsaved, IReadOnlyList<Loss> others)
     {
@@ -705,19 +768,19 @@ internal sealed class SessionServices
 
     // What the session cannot keep: the field's refused text and the other parts' losses.
     private IEnumerable<Loss> Rest(IReadOnlyList<Loss> others) =>
-        (Field.Kept is { } text ? new[] { new Loss($"{text.Name}: the text that the session did not take", Copies: true) } : Array.Empty<Loss>()).Concat(others);
+        (Field.Kept is { } text ? new[] { new Loss($"{text.Name}: the text that the session did not take", Copies: true, Of: text.Text) } : Array.Empty<Loss>()).Concat(others);
 
     // The files that wait for the solver's yes, such as one that they chose while the window was closing. The question of the close takes
     // the place of the one about a file.
     private IEnumerable<string> Unwritten() =>
         (_asked is { } asked ? _there.Prepend(asked) : _there).Select(file => $"`{file.File}` was not written: it is there already").Distinct();
 
-    private string Mark(IReadOnlyList<Loss> others) => JsonSerializer.Serialize(new { text = Field.Kept?.Text, there = _there.Select(file => file.File), others });
+    // Whether the solver's yes covers all that the exit does not keep now: at once, where that is nothing.
+    private bool Agreed(Parting? decided, IReadOnlyList<Loss> others) =>
+        Unwritten().All(line => decided?.Words.Contains(line) == true) && AtStake.Covers(decided?.Losses ?? Array.Empty<Loss>(), Rest(others).ToArray());
 
-    // What a question is about: the documents as the window shows them, whether it knows of a change that it has not read, and the
-    // rest.
-    private string State(IReadOnlyList<Loss> others) =>
-        JsonSerializer.Serialize(new { _opening, _moved, _unread, unsaved = Expect.Unsaved("", Unsaved.Select(UnsavedMark.Of)), rest = Mark(others) });
+    // The documents as the window shows them, and whether it knows of a change that it has not read.
+    private string State() => JsonSerializer.Serialize(new { _opening, _moved, _unread, unsaved = Expect.Unsaved("", Unsaved.Select(UnsavedMark.Of)) });
 
     /// <summary>One step of the window: a new session's services, the documents that a command changed, and the answers
     /// whose jobs ended. It asks the host only after a receipt or a result that calls for it.</summary>
@@ -1157,6 +1220,15 @@ internal sealed class SessionServices
     private Did Imports(string command, string path, UserEvent? asked) => command == MacroImport ? Act(MacroCheck, path, asked)
         : Act(Open, path, asked) is { Why: not null } not ? not : Act(Import, null, asked);
 
+    // The bar of an import names what goes with it. Its Confirm is for these things, and for nothing that came since.
+    private IReadOnlyList<Loss> Replaced() => AtStake.OfAnImport(Drops(), _feed.Jobs.Live);
+
+    private void AskImport(Document log)
+    {
+        _named = Replaced();
+        Tell(Import, Question.AskLive(log, _named.Count == 0 ? "" : $" {Loss.Lost} {string.Join("; ", _named.Select(loss => loss.Words))}."));
+    }
+
     // The import of the log shown: the check of its file, the question on its pane, and the bar's answer. The host makes one entry
     // of it and keeps the solve from before; nothing else is sent, and the receipt brings the new state as any commit's does.
     private Did Imported(string? word, UserEvent? asked, string expect)
@@ -1174,7 +1246,12 @@ internal sealed class SessionServices
             {
                 return Await(Check, new { file = log.Held!.File }, asked, null, log.Held.File, null, false, expect, log.Held);
             }
-            Tell(Import, Question.AskLive(log));
+            AskImport(log);
+            return default;
+        }
+        if (LogImport.IsBarPress(asked) && Question.AskingOf(log) && !AtStake.Covers(_named, Replaced()))
+        {
+            AskImport(log);
             return default;
         }
         if (Question.Take(log, asked) is not { } told)
@@ -1222,7 +1299,7 @@ internal sealed class SessionServices
         }
         else if (log == Set.Active)
         {
-            Tell(Import, Question.AskLive(log));
+            AskImport(log);
         }
     }
 
@@ -1248,7 +1325,7 @@ internal sealed class SessionServices
     private Did Write(Replacing file, UserEvent? asked, bool replace)
     {
         var did = file.Row == Export
-            ? Await(Export, new { history = SessionId, format = file.Format, destination = file.File }, asked, null, file.File, file.Format, false, Expect.Opening(file.Of.Opening, replace))
+            ? Await(Export, new { history = SessionId, format = file.Format, destination = file.File, notebooks = false }, asked, null, file.File, file.Format, false, Expect.Opening(file.Of.Opening, replace))
             : file.Row == MacroExport
                 ? Await(MacroExport, new { macros = JsonDocument.Parse(file.Payload!).RootElement, destination = file.File }, asked, null, file.File, file.Payload, false, Expect.Opening(file.Of.Opening, replace))
                 : Saved(file.Of, Send(SaveAs, new { document = file.Of.Id, destination = file.File }, asked, Expect.Document(file.Of, replace)), SaveAs, file.File);
@@ -1296,7 +1373,7 @@ internal sealed class SessionServices
     }
 
     // The receipt of a save names the file that has the text now. The session's own log has a name of its own until one is chosen.
-    // A session that converts to no log has no file: its save keeps the open texts with the solve, or is refused.
+    // A session of which no log can be made has no file: its save keeps the open texts with the solve, or is refused.
     private Did Saved(HeldDocument shown, Did did, string row, string? file)
     {
         if (did.Why == null && row == Save && shown.Kind == DocumentKind.Session && Of(did.Told, shown) && did.Told!.Of is { File: null, Digest: "", Dirty: false })

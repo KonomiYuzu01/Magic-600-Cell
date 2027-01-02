@@ -103,8 +103,8 @@ internal interface IPartAdapter : IShellAdapter
 /// One adapter for each later package of K2's wiring round 1. Each is made in the package's own file, beside its
 /// interface: ShellAdapters.Lifecycle.cs (P2), ShellAdapters.Services.cs (P3), ShellAdapters.Research.cs (P8),
 /// ShellAdapters.Overlay.cs (C1, C2), ShellAdapters.Views.cs (V1), ShellAdapters.Filters.cs (P5), ShellAdapters.Observation.cs (P7), ShellAdapters.History.cs and ShellAdapters.Macros.cs (P4). The history comes first: a
-/// row that names one of its entries is its own. The draft comes before the library: the phase that a press chooses is the
-/// host's, and the library follows it.
+/// row that names one of its entries is its own. The steps come before the rest: a turn is theirs (ShellAdapters.Steps.cs). Only the
+/// preview comes before them, since they read what it says of theirs (ShellAdapters.Preview.cs).
 /// The live solve's parts have theirs in ShellAdapters.Rail.cs, ShellAdapters.Strip.cs and ShellAdapters.Draft.cs.
 /// </summary>
 internal static partial class ShellAdapters
@@ -112,7 +112,7 @@ internal static partial class ShellAdapters
     public const string NotBuilt = RowWords.NotBuilt;
 
     private static IShellAdapter[]? _all;
-    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Draft, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Practice, Find, Solves, Record, Modules, Crossing, Signs };
+    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Preview, Steps, Draft, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Practice, Find, Solves, Record, Modules, Crossing, Signs, Left };
 
     /// <summary>The built package that carries out this row, or null: then the shell's own rows answer for it. Sample mode
     /// keeps its own rows.</summary>
@@ -126,13 +126,11 @@ internal static partial class ShellAdapters
     {
         Control? part(IPartAdapter of) => of.Missing == null ? of.Part(frame, registry) : null;
         if (part(Rail) is { } rail) frame.SetPairHead(rail);
-        Control[] parts = new[] { part(Strip), part(Draft) }.OfType<Control>().ToArray();
-        if (parts.Length == 0) return;
-        var column = new VBoxContainer { Name = "SolvingSteps" };
-        foreach (Control step in parts) column.AddChild(step);
-        frame.AddPane(SolvingSteps.Pane, "Steps", column);
+        // The steps' own part takes the pane's place (ShellParts.Bring), with the Target above its rows.
+        if (part(Strip) is not { } target) return;
+        StepsRowView.Place(frame);
+        Steps.Above = target;
         var steps = new SolvingSteps(frame.Model);
-        frame.Model.Changed += steps.Follow;
         // A layout as the program ships it knows no steps, so each one gets them when it is shown or reset. One that the solver
         // edited gets them beside what they have, once.
         void show() { if (steps.Stand(frame.Workspace, frame.WorkspaceModified, frame.OwnHolds(OrbitMap.Pane))) frame.Furnished(SolvingSteps.Pane); }

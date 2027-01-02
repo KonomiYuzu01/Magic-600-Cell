@@ -111,7 +111,9 @@ class CatalogueTests(unittest.TestCase):
         checks = {(s["command"], s["check"]) for s in self.catalogue["row_scenarios"]}
         for row in self.table["commands"]:
             for gate in row["gates"]:
-                self.assertIn((row["id"], gate.replace("_", "-")), checks)
+                # The window takes a key set that it has loaded, so this gate of file.keymap.apply is a question of its own.
+                asked = (row["id"], gate) == ("file.keymap.apply", "file_check")
+                self.assertIn((row["id"], "key-set-check" if asked else gate.replace("_", "-")), checks)
 
     def test_every_name_in_an_entry_is_defined(self):
         c = self.catalogue
@@ -136,7 +138,17 @@ class CatalogueTests(unittest.TestCase):
                     self.assertTrue(rule["sources"])
                     self.assertEqual("terminal" in scenario, scenario["expect"] != "refused")
                 if scenario["expect"] == "refused":
-                    self.assertTrue(scenario["codes"])
+                    # Where no document names the code, the scenario asks for it.
+                    self.assertTrue(scenario.get("codes") or scenario["asks"])
+
+    def test_a_proposal_stands_beside_its_question_and_in_no_rule(self):
+        c, page = self.catalogue, (ROOT / bs.PAGE).read_text(encoding="utf-8")
+        proposals = [question["proposal"] for question in c["questions"].values() if "proposal" in question]
+        self.assertTrue(proposals)
+        rules = json.dumps([c[part] for part in ("rules", "effects", "row_checks", "read_checks")], ensure_ascii=False)
+        for proposal in proposals:
+            self.assertIn(proposal, page)
+            self.assertNotIn(proposal, rules)
 
     def test_the_items_of_the_three_records_are_all_there(self):
         ids = {item["id"] for item in self.catalogue["items"]}
@@ -161,8 +173,9 @@ class CatalogueTests(unittest.TestCase):
                 ("preview_open/operation.execute", "completes", {"effect": "preview_open/committed"}),
                 ("preview_open/transient.close", "completes", {"effect": "preview_open/transient"}),
                 ("program_running/session.undo", "completes", {"effect": "program_running/by-undo-target"}),
-                ("no_solve/session.undo", "unstated", {"asks": ["no-solve-commit"]}),
-                ("safe_mode/twist.apply", "unstated", {"asks": ["safe-mode-rest"]})):
+                ("no_solve/session.undo", "refused", {"asks": ["no-solve-code"], "codes": None}),
+                ("no_solve/panel.mount", "unstated", {"asks": ["no-solve-design"]}),
+                ("safe_mode/twist.apply", "completes", {"terminal": "committed"})):
             with self.subTest(scenario):
                 self.assertEqual(self.by_id[scenario]["expect"], expect)
                 self.assertEqual({key: self.by_id[scenario].get(key) for key in extra}, extra)
@@ -206,6 +219,9 @@ class CatalogueTests(unittest.TestCase):
         for change, part in (
                 (lambda r: first(r).update(sources=["KN99.1"]), "no document holds the source 'KN99.1'"),
                 (lambda r: first(r).update(sources=["table:session.new"]), "no document holds the source 'table:session.new'"),
+                (lambda r: first(r).update(sources=[bs.TABLE + ":7"]), f"no document holds the source '{bs.TABLE}:7'"),
+                (lambda r: first(r).update(sources=["tools/stage3/made_up.py#x"]), "holds the source 'tools/stage3/made_up.py#x'"),
+                (lambda r: first(r).update(ask=r["questions"][0]["id"]), "a refusal asks only for its code"),
                 (lambda r: first(r).update(sources=[]), "needs `says` and `sources`"),
                 (lambda r: first(r).update(codes=["KN5:stale.made_up"]), "chapter 13 has no code KN5:stale.made_up"),
                 (lambda r: first(r).update(says="Refused with KN5:stale.made_up."), "chapter 13 has no code KN5:stale.made_up"),
@@ -220,6 +236,14 @@ class CatalogueTests(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertIn(part, self.build_with(change))
 
+    def test_words_that_are_gone_from_a_source_are_named_and_stop_nothing(self):
+        rules = deepcopy(self.rules)
+        rule = self.context(rules, "standard")["outcomes"][0]
+        rule["sources"] = [bs.TABLE + "#\"commands\"", bs.TABLE + "#words that nobody wrote"]
+        before = bs.moved(self.rules)
+        self.assertEqual(sorted(set(bs.moved(rules)) - set(before)), [bs.TABLE + "#words that nobody wrote"])
+        bs.build(rules, self.table)
+
     def test_check_reports_a_file_that_is_out_of_date(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -228,8 +252,10 @@ class CatalogueTests(unittest.TestCase):
                 (root / path).write_bytes((ROOT / path).read_bytes())
             built = bs.build()
             errors = io.StringIO()
-            with mock.patch.object(bs, "ROOT", root), mock.patch.object(bs, "build", return_value=built), redirect_stderr(errors):
+            with mock.patch.object(bs, "ROOT", root), mock.patch.object(bs, "build", return_value=built), \
+                    mock.patch.object(bs, "moved", return_value=["code.rs#gone"]), redirect_stderr(errors):
                 self.assertEqual(bs.main(["--check"]), 0)
+                self.assertIn("code.rs#gone", errors.getvalue())
                 (root / bs.PAGE).write_bytes(b"edited by hand\n")
                 self.assertEqual(bs.main(["--check"]), 1)
                 self.assertIn(bs.PAGE, errors.getvalue())
@@ -273,6 +299,60 @@ class CatalogueTests(unittest.TestCase):
                 code, text = gaps_with(rows)
                 self.assertEqual(code, 1)
                 self.assertIn(part, text)
+
+
+class PlayerFiles(unittest.TestCase):
+    """What the catalogue player reads beside the catalogue (S3-05, lane A): its arguments and its findings. The player itself
+    is tested in tests/test_stage3_player.py."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.table, cls.catalogue = bs.load(bs.TABLE), bs.load(bs.CATALOGUE)
+        cls.samples = bs.load("tools/stage3/sample_arguments.json")
+        known = bs.load("tools/stage3/player_findings.json")
+        cls.findings, cls.unproved = known["findings"], known["left_out"] + known["not_shown"]
+
+    def test_every_argument_type_has_a_value_or_a_reason(self):
+        types = self.samples["types"]
+        wanted = {kind.removesuffix("?") for row in self.table["commands"] for kind in (row.get("arguments") or {}).values()}
+        self.assertEqual(sorted(wanted - set(types) - {"UserActionToken"}), [])
+        for kind, given in types.items():
+            for one in [given, *given.get("in", {}).values()]:
+                self.assertTrue("value" in one or one.get("none") or given.get("in"), kind)
+
+    def test_the_samples_know_the_catalogues_contexts_rows_and_reads(self):
+        samples, catalogue, table = self.samples, self.catalogue, self.table
+        contexts = {context["id"] for context in catalogue["contexts"]}
+        self.assertEqual(contexts - set(samples["contexts"]), set())
+        rows = {row["id"] for row in table["commands"]}
+        self.assertEqual(set(samples["rows"]) - rows, set())
+        for name in samples["carried"]:
+            context, _, row = name.rpartition("/")
+            self.assertTrue(row in rows and (not context or context in contexts), name)
+        for name, row in samples["rows"].items():
+            self.assertLessEqual(set(row.get("in", {})), contexts, name)
+        reads = {(row["puzzle"], row["id"]) for row in table["reads"]["rows"]}
+        self.assertEqual({(puzzle, read) for puzzle, of in samples["reads"].items() for read in of}, reads)
+
+    def test_the_findings_name_entries_of_the_catalogue_and_files_of_the_code(self):
+        catalogue, seen = self.catalogue, set()
+        ids = {entry["id"] for part in ("command_scenarios", "row_scenarios", "read_scenarios") for entry in catalogue[part]}
+        # Two reads stand in the table once for each puzzle under one name, so their lines name the puzzle.
+        ids |= {f"{name}@{puzzle}" for name in ids if "#" in name for puzzle in ("full", "jumbling")}
+        for finding in self.findings + self.unproved:
+            for place, rows in finding["entries"].items():
+                for row in rows:
+                    name = f"{row}{place}" if place.startswith("#") else f"{place}/{row}"
+                    self.assertIn(name, ids, finding["id"])
+                    self.assertNotIn(name, seen, finding["id"])
+                    seen.add(name)
+        for one in self.unproved:
+            self.assertTrue(one["shows"] and one["why"], one["id"])
+        for finding in self.findings:
+            self.assertTrue(finding["shows"] and finding["stated"] and finding["happened"], finding["id"])
+            for where in finding["where"]:
+                # The words after the `#` stand in the line that decides, as long as the code is as the player met it.
+                self.assertTrue((ROOT / where.partition("#")[0]).is_file(), where)
 
 
 def journey_faults(doc: dict, table: dict, catalogue: dict, k2_tasks: set[str]) -> list[str]:

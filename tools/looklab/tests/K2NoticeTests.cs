@@ -111,7 +111,8 @@ internal static partial class Program
         Equal(Regex.Matches(frame + place, @"\bNotice = ").Count, 1, "the notice is made in more than one place");
         K2P4InOrder(K2P4Body(place, "private void PlaceNotice()"), "one label in one place", "Control home = card || noticeSlot == null ? noticeCard : noticeSlot;", "ChromeWidgets.Detach(Notice); home.AddChild(Notice);", "noticeCard.Visible = card; noticeTip.Visible = false; noticeRests = 0;");
         // The old one goes with the frame that is made anew, from the card too, and the new one has the standing words.
-        K2P4InOrder(build, "the frame is made anew", "ClearNotice();", "Notice = ChromeWidgets.Text(noticeLeft > 0 ? message ?? Model.Refusal ?? \"\" : \"\"", "if (focus) noticeCard.AddChild(Notice); else column.AddChild(TopBar());", "Safe.Raise(Rebuilt);", "SeatNotice();");
+        K2P4InOrder(build, "the frame is made anew", "ClearNotice();", "Notice = ChromeWidgets.Text(noticeLeft > 0 ? message ?? Model.Refusal ?? \"\" : \"\"", "Planned(set, wasBar);", "if (plans == null) Arranged();", "Safe.Raise(Rebuilt);", "SeatNotice();");
+        K2P4InOrder(K2P4Body(frame, "private void Arranged()"), "the notice has a place in the frame", "if (focus) noticeCard.AddChild(Notice); else", "Control bar = TopBar(); column.AddChild(");
         // Another size of the window makes the frame anew, and the notice finds its place with it.
         K2P4InOrder(frame, "another size", "if (GetViewportRect().Size != builtFor) { builtFor = GetViewportRect().Size; dirty = true; }");
         K2P4InOrder(K2P4Body(place, "private void ClearNotice()"), "the old one", "noticeCard.Visible = noticeTip.Visible = noticeCut = false;", "topBar = noticeSlot = null;", "Notice.GetParent() != noticeCard) return;", "Notice.QueueFree();");

@@ -83,11 +83,11 @@ public sealed record DraftVerdict(CheckMode Mode, long Turns, IReadOnlyList<int>
 }
 
 // The shell behind the line. Prepare answers the keys on their way and gives why that failed; Send sends a row for the solver's
-// press, confirms: their second one.
+// press.
 public interface IDraftHost : ISolveReader
 {
     string? Prepare();
-    SentCall Send(string row, string args, bool confirms);
+    SentCall Send(string row, string args);
     void Say(string row, string why);
     // On the status line: what was done, which no row was refused for.
     void Tell(string words);
@@ -116,9 +116,9 @@ public sealed class SolveDraft : IDraftSource
     // keep it as a macro; TakesBack puts the steps that were just committed into the draft again and undoes nothing. The library's own arguments of these rows stay the library's.
     public const string Opens = "open:", Enters = "typed:", Drops = "drop:", Clears = "clear:", Draws = "draft:", Agrees = "yes:", Stays = "stay", TakesBack = "back";
     public const string DraftRecord = "{\"draft\":{\"record\":\"solving/draft\"}}", LockRefusal = "KN2:protection.orbit_would_move";
-    public const string NotRead = "not read yet", EarlierState = "earlier state", JumbleOff = "off while Jumble is on", Moved = "the solve changed meanwhile; press again", TooLong = "too long to list here",
-        NoWord = "type a word, such as word[+1, -12]", NoneCommitted = "no steps were just committed", Same = "nothing new is typed", NoRow = "it needs a phase", NoPolicy = "it needs net or strict", NoRoute = "it needs live or draft", RouteUnread = "the session does not say where turns go",
-        NothingLeft = "nothing is left", NotEntered = "the typed word is not entered yet", Building = "a preview is being worked out", Checking = "a check of the draft is being worked out";
+    public const string NotRead = "not read yet", EarlierState = "earlier state", JumbleOff = "off while Jumble is on", TooLong = "too long to list here",
+        NoWord = "type a word, such as word[+1, -12]", NoneCommitted = "no steps were just committed", Same = "nothing new is typed", NoRow = "it needs a phase", NoRoute = "it needs live or draft", RouteUnread = "the session does not say where turns go",
+        NothingLeft = "nothing is left", NotEntered = "the typed word is not entered yet", Building = "a preview is being worked out", Checking = "a check of the steps is being worked out";
     // The longest text that stands in the field as it is, and how much of a longer one does; how many letters and parts of a phase are listed.
     public const int FieldLimit = 2000, FieldHead = 40, LettersShown = 12, PartsShown = 6;
     // How many steps a wish to save waits for the library to be read; how many turns a check takes between two reports of its progress.
@@ -155,7 +155,6 @@ public sealed class SolveDraft : IDraftSource
     private (string Command, string Request, string Digest)? tested;
     private DraftVerdict? verdict;
     private string? held;
-    private CheckMode? asked;
     private (string Phase, int Left)? naming;
 
     // label gives a row's display name, or null for one that the window does not have.
@@ -192,7 +191,7 @@ public sealed class SolveDraft : IDraftSource
             }
             if (was == null || (now.Epoch, now.Identity, now.Mode, now.Protection) != (was.Epoch, was.Identity, was.Mode, was.Protection)) policy.Due();
             (undo.Known, behind) = (false, null);
-            (check, verdict, look, held, asked) = (null, null, ours != null || tested != null, null, null);
+            (check, verdict, look, held) = (null, null, ours != null || tested != null, null);
         }
         (present, opening) = (now, now?.Opening ?? opening);
         if (now == null) { var why = new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable); phases.Fail(why); policy.Fail(why); undo.Known = true; }
@@ -241,7 +240,7 @@ public sealed class SolveDraft : IDraftSource
     private string Holds(int first)
     {
         long? all = phases.Shown is { } now ? now.Prepare.Turns + now.Core.Turns + now.Cleanup.Turns : null;
-        return $"Committed the first {(first == 1 ? "turn" : SolveHistory.Counted(first, "turn"))}. The draft still holds all {(all is { } steps ? SolveHistory.Counted(steps, "step") : "its steps")}.";
+        return $"Committed the first {(first == 1 ? "turn" : SolveHistory.Counted(first, "turn"))}. The row still holds all {(all is { } steps ? SolveHistory.Counted(steps, "step") : "its steps")}.";
     }
 
     private static string Words(string? why) => RowWords.Plain(why) ?? SolveAction.NotNow;
@@ -262,7 +261,7 @@ public sealed class SolveDraft : IDraftSource
     {
         filled = false;
         phases.Forget(); policy.Forget(); behind = null;
-        (present, route, undo, ours, drafted, check, look, works, held, asked, naming) = (null, 0, default, null, null, null, false, false, null, null, null);
+        (present, route, undo, ours, drafted, check, look, works, held, naming) = (null, 0, default, null, null, null, false, false, null, null);
         (checking, tested, verdict) = (null, null, null);
     }
 
@@ -276,7 +275,7 @@ public sealed class SolveDraft : IDraftSource
         if (seen && host.Route() is var now && now != route) (route, changed) = (now, true);
         if (!told && Active is { } phase) { host.Library(phase, true); told = true; }
         // The commit bar shows what a check said, whether the line is in sight or not.
-        if (present is { } at && !waits && !Off) changed |= seen ? Look() | (Due && Read(at)) : look && tested != null ? Checked(at) : marked && phases.Wants && Read(at);
+        if (present is { } at && !waits) changed |= Off ? seen && policy.Wants && policy.Step(host, at) : seen ? Look() | (Due && Read(at)) : look && tested != null ? Checked(at) : marked && phases.Wants && Read(at);
         if (naming is var (wish, left))
         {
             string? why = host.Naming(wish);
@@ -345,7 +344,7 @@ public sealed class SolveDraft : IDraftSource
     public (string Text, string Tip, string Colour)? Mark => Off || phases.Shown == null || Unready(false) == SolveMacros.NoDraft ? null : CheckChipWords.Draft(checking != null, Said);
     private DraftVerdict? Said => typed.Count == 0 ? verdict : null;
 
-    public DraftView? View => new(Off ? JumbleOff : null, Drafts, Active, Off ? null : Note, Names.Select(Phase).ToArray(), Result, Off ? null : Next, Off ? null : Offer, Unready(works));
+    public DraftView? View => new(Off ? JumbleOff : null, Drafts, Active, Off ? null : Note, Names.Select(Phase).ToArray(), Result, Off ? null : Next, Offer, Unready(works));
 
     private string? Note => present == null ? SessionRows.NoSession : phases.Shown == null ? phases.Untold?.Why ?? NotRead : phases.Wants ? EarlierState : null;
     private SolvePhase? Of(string name) => Off || phases.Shown is not { } draft ? null : name switch { "Prepare" => draft.Prepare, "Core" => draft.Core, "Cleanup" => draft.Cleanup, _ => null };
@@ -381,13 +380,13 @@ public sealed class SolveDraft : IDraftSource
     }
 
     // The policy is named only while it is the one of now, and a result only for the open preview of this draft, for this policy and
-    // these locks.
+    // these locks. With Jumble on it stands alone: the layer opens its row there too, and the draft has no result.
     private (CheckMode, CheckResult, CheckResult)? Result
     {
         get
         {
-            if (Off || policy.Shown is not { Mode: var mode } || policy.Wants) return null;
-            CheckResult result = present is { } at && check is { } of && of.Id == ours && of.Mode == mode && of.Of(at) ? of.Passed ? CheckResult.Passed : CheckResult.Failed
+            if (policy.Shown is not { Mode: var mode } || policy.Wants) return null;
+            CheckResult result = Off ? CheckResult.Unchecked : present is { } at && check is { } of && of.Id == ours && of.Mode == mode && of.Of(at) ? of.Passed ? CheckResult.Passed : CheckResult.Failed
                 : Said is { } said && said.Mode == mode ? said.Moves.Count == 0 ? CheckResult.Passed : CheckResult.Failed : CheckResult.Unchecked;
             return mode == CheckMode.Net ? (mode, result, CheckResult.Unchecked) : (mode, CheckResult.Unchecked, result);
         }
@@ -396,8 +395,7 @@ public sealed class SolveDraft : IDraftSource
     private string? Next => present == null ? null : !undo.Known ? "Undo: …" : undo.Entry is not { } entry ? "Undo: " + undo.Why
         : $"Undo: {SolveHistoryWords.Step(entry, label)}{(Drafts == true && entry.Class is ("turn" or "word" or "partial_undo") ? " on the puzzle" : "")}";
 
-    private DraftOffer? Offer => asked is { } mode ? new(mode == CheckMode.Strict ? "Check every turn on the way, not only the end?" : "Check only the end, not the turns on the way?", mode.ToString(), PolicyRow, Agrees + mode.ToString().ToLowerInvariant(), "Stay", Stays)
-        : held is { } why ? new(why, "Turn in the draft", RouteRow, "draft")
+    private DraftOffer? Offer => Off ? null : held is { } why ? new(why, "Turn in the draft", RouteRow, "draft")
         : phases.Shown?.Committed is { } steps ? new($"Just committed: {SolveHistory.Counted(steps, "step")}.", "Take back", EditRow, TakesBack) : null;
 
     // ----- the field -----
@@ -438,7 +436,7 @@ public sealed class SolveDraft : IDraftSource
     // ----- presses -----
 
     // Emptying a phase and saving one stay the library's where its own panel asks for them.
-    public static bool Handles(string row, string? argument) => row is RouteRow or PhaseRow or CleanupRow or PolicyRow or CheckRow
+    public static bool Handles(string row, string? argument) => row is RouteRow or PhaseRow or CleanupRow or CheckRow
         || row == PreviewRow && (argument == null || Named(argument, Enters) != null)
         || row == EditRow && argument?.StartsWith(SolveMacros.EmptyPrefix, StringComparison.Ordinal) != true && !SolveMacros.OfBlock(argument) || row == SaveRow && Named(argument, Draws) != null;
 
@@ -458,7 +456,6 @@ public sealed class SolveDraft : IDraftSource
         EditRow => argument == null || Named(argument, Enters, Drops, Clears) != null ? null : NoRow,
         PreviewRow => phases.Wants ? null : Unready(false, Named(argument, Enters)?.Phase),
         CheckRow => checking != null ? Checking : phases.Wants ? null : Unready(false),
-        PolicyRow => argument is null or "net" or "strict" or Stays or Agrees + "net" or Agrees + "strict" ? null : NoPolicy,
         _ => null,
     };
 
@@ -474,7 +471,6 @@ public sealed class SolveDraft : IDraftSource
             case CleanupRow: At("Cleanup", CleanupRow, DraftRecord); break;
             case PreviewRow or CheckRow: Preview(row, Named(argument, Enters)?.Phase); break;
             case SaveRow: Save(argument![Draws.Length..]); break;
-            case PolicyRow: Ask(argument); break;
             case EditRow when Named(argument, Enters) is var (_, enters): Enter(enters); break;
             case EditRow when Named(argument, Drops) is var (_, drops): typed.Remove(drops); refused.Remove(drops); break;
             case EditRow when Named(argument, Clears) is var (_, clears): At(clears, EditRow, $"{{\"phase\":\"{clears}\",\"word\":{{\"recipe\":[]}}}}"); break;
@@ -494,10 +490,10 @@ public sealed class SolveDraft : IDraftSource
     }
 
     // Sends a row: why it did not run, which the status line says too, or null. A receipt says its own refusal there.
-    private string? Sent(string row, string args, bool confirms = false)
+    private string? Sent(string row, string args)
     {
         if (Settled() is { } why) { host.Say(row, why); return why; }
-        SentCall sent = host.Send(row, args, confirms);
+        SentCall sent = host.Send(row, args);
         if (row == CheckRow && sent.State == SentState.Running) (checking, tested, verdict) = (sent.Job, null, null);
         string? not = RowWords.Plain(SolveHistory.NotRun(sent));
         if (not != null && sent.Receipt is null) host.Say(row, not);
@@ -566,24 +562,5 @@ public sealed class SolveDraft : IDraftSource
         if ((why ?? Unready(row == PreviewRow && host.Preview()?.Working != null, press: true)) is { } not) host.Say(row, not);
         else if (row == PreviewRow) Sent(PreviewRow, DraftRecord);
         else Sent(CheckRow, $"{DraftRecord[..^1]},\"snapshot\":{present!.Revision()},\"fields\":[\"first_refused_prefix\"],\"max_chunk\":{CheckPiece}}}");
-    }
-
-    // A change of the policy asks once; the answer names the policy that was asked for.
-    private void Ask(string? argument)
-    {
-        if (argument == Stays) { asked = null; return; }
-        if (argument?.StartsWith(Agrees, StringComparison.Ordinal) != true)
-        {
-            if (Settled() is { } why) { host.Say(PolicyRow, why); return; }
-            if (policy.Wants && present is { } at) policy.Step(host, at);
-            if (policy.Shown is not { Mode: var mode } || policy.Wants) { host.Say(PolicyRow, policy.Untold?.Why ?? NotRead); return; }
-            CheckMode to = argument switch { "net" => CheckMode.Net, "strict" => CheckMode.Strict, _ => mode == CheckMode.Net ? CheckMode.Strict : CheckMode.Net };
-            asked = to == mode ? null : to;
-            if (asked == null) host.Say(PolicyRow, $"{mode} is in force already");
-            return;
-        }
-        if (asked is not { } agreed || Agrees + agreed.ToString().ToLowerInvariant() != argument) { host.Say(PolicyRow, Moved); return; }
-        asked = null;
-        Sent(PolicyRow, $"{{\"policy\":\"{argument[Agrees.Length..]}\",\"confirm\":true}}", true);
     }
 }

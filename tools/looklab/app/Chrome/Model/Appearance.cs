@@ -48,6 +48,9 @@ public sealed class Appearance
     public bool HighContrast { get; set; }
     public bool OtherCharacter { get; set; }
     public bool ReducedMotion { get; set; }
+    // K2 (the owner, Q15.4): how much moves. None is reduced motion, so there is one setting of it, by whichever control it was made.
+    private bool full;
+    public Movements Movements { get => ReducedMotion ? Movements.None : full ? Movements.Full : Movements.Quiet; set { ReducedMotion = value == Movements.None; if (!ReducedMotion) full = value == Movements.Full; } }
     public bool Rewards { get; set; } = true;
     // K2 SM-01: Rewards is the switch of all the small marks, and each occasion has its own. Neither hides more than a drawing.
     private readonly SortedSet<string> unmarked = new(StringComparer.Ordinal);
@@ -130,7 +133,7 @@ public sealed class Appearance
     public void ResetOverrides() => overrides.Remove(Theme);
 
     public TokenSet Resolve() => new(system, Family, Density, EffectiveScale,
-        ThemeFamily.KnobIds.ToDictionary(id => id, Knob), Overrides.Count > 0 ? Overrides : null, HighContrast) { OtherCharacter = OtherCharacter, ReducedMotion = ReducedMotion, FaceStep = FaceStep, ButtonNames = ButtonNames };
+        ThemeFamily.KnobIds.ToDictionary(id => id, Knob), Overrides.Count > 0 ? Overrides : null, HighContrast) { OtherCharacter = OtherCharacter, ReducedMotion = ReducedMotion, FullMotion = full && !ReducedMotion, FaceStep = FaceStep, ButtonNames = ButtonNames };
 
     private static string N(double v) => v.ToString("R", CultureInfo.InvariantCulture);
 
@@ -140,6 +143,7 @@ public sealed class Appearance
         var lines = new List<string> { "theme=" + Theme, "density=" + Density, "scale=" + N(DisplayScale), "contrast=" + (HighContrast ? "high" : "standard"), "scene=" + SceneLook };
         if (OtherCharacter) lines.Add("character=other");
         if (ReducedMotion) lines.Add("motion=reduced");
+        if (full) lines.Add("movements=full");
         if (!Rewards) lines.Add("rewards=off");
         foreach (string occasion in unmarked) lines.Add($"rewards.{occasion}=off");
         if (Sound.Muted) lines.Add("sound=off");
@@ -160,7 +164,7 @@ public sealed class Appearance
     {
         Appearance kept = Parse(stored, system, themes);
         Theme = kept.Theme; Density = kept.Density; DisplayScale = kept.DisplayScale; HighContrast = kept.HighContrast; SceneLook = kept.SceneLook;
-        OtherCharacter = kept.OtherCharacter; ReducedMotion = kept.ReducedMotion; Rewards = kept.Rewards; PieceButtons = kept.PieceButtons; EdgeSigns = kept.EdgeSigns; CheckList = kept.CheckList; FaceStep = kept.FaceStep;
+        OtherCharacter = kept.OtherCharacter; ReducedMotion = kept.ReducedMotion; full = kept.full; Rewards = kept.Rewards; PieceButtons = kept.PieceButtons; EdgeSigns = kept.EdgeSigns; CheckList = kept.CheckList; FaceStep = kept.FaceStep;
         unmarked.Clear(); unmarked.UnionWith(kept.unmarked); Sound.Take(kept.Sound);
         knobs.Clear();
         foreach (var family in kept.knobs) knobs[family.Key] = new SortedDictionary<string, double>(family.Value, StringComparer.Ordinal);
@@ -188,6 +192,7 @@ public sealed class Appearance
             else if (name == "scene") result.SetSceneLook(value);
             else if (name == "character" && value == "other") result.OtherCharacter = true;
             else if (name == "motion" && value == "reduced") result.ReducedMotion = true;
+            else if (name == "movements" && value == "full") result.full = true;
             else if (name == "rewards" && value == "off") result.Rewards = false;
             else if (parts.Length == 2 && parts[0] == "rewards" && value == "off") result.SetMark(parts[1], false);
             else if (name == "sound" && value == "off") result.Sound.Muted = true;

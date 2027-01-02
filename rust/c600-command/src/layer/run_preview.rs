@@ -256,7 +256,7 @@ impl<S: Store> CommandLayer<S> {
     /// which say nothing of their origin, for a word of several records that the host gives no block for, and without a
     /// reader, which only a session outside the solving profile commits a record's word in.
     pub(super) fn commit_block(&self, p: &Preview) -> Result<Option<String>, Error> {
-        let block = self.preview_block(p).filter(|block| !block.is_empty());
+        let block = self.word_maker(p).map(|block| self.part_block(block, p.import)).filter(|block| !block.is_empty());
         let (Some(block), Some(reader)) = (block, &self.provenance) else {
             return Ok(None);
         };
@@ -266,12 +266,6 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(code::PROVENANCE_INCOMPATIBLE, detail));
         }
         Ok(Some(block))
-    }
-
-    /// The block of `p`'s word as a captured commit step keeps it (EV4.10, EV4.23), so that the step never reads as a word
-    /// that the solver typed (BND.21).
-    pub(super) fn preview_block(&self, p: &Preview) -> Option<String> {
-        Some(self.part_block(self.word_maker(p)?, p.import))
     }
 
     /// The block for a word of which `import` says what a file has in it. A word with only a part of an imported macro keeps

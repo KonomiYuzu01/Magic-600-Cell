@@ -230,30 +230,34 @@ fn read_generated_folders() -> BTreeMap<String, String> {
 
 #[test]
 fn d0_generated_pages_are_current() {
-    let expected = generate();
-    if std::env::var_os("C600_DOCS_BLESS").is_some() {
-        let root = common::repository();
-        for folder in [REFERENCE, PRINCIPLES] {
-            if let Ok(entries) = std::fs::read_dir(root.join(folder)) {
-                for e in entries.flatten() {
-                    if e.file_name().to_string_lossy().ends_with(".md") {
-                        std::fs::remove_file(e.path()).expect("remove a stale page");
+    // A page that is out of date is compared word by word, which takes more stack in debug than a test's thread has.
+    let pages = || {
+        let expected = generate();
+        if std::env::var_os("C600_DOCS_BLESS").is_some() {
+            let root = common::repository();
+            for folder in [REFERENCE, PRINCIPLES] {
+                if let Ok(entries) = std::fs::read_dir(root.join(folder)) {
+                    for e in entries.flatten() {
+                        if e.file_name().to_string_lossy().ends_with(".md") {
+                            std::fs::remove_file(e.path()).expect("remove a stale page");
+                        }
                     }
                 }
+                std::fs::create_dir_all(root.join(folder)).expect("the folder");
             }
-            std::fs::create_dir_all(root.join(folder)).expect("the folder");
+            for (path, text) in &expected {
+                std::fs::write(root.join(path), text).expect("write a page");
+            }
         }
-        for (path, text) in &expected {
-            std::fs::write(root.join(path), text).expect("write a page");
-        }
-    }
-    let found = problems(&expected, &read_generated_folders());
-    assert!(
-        found.is_empty(),
-        "the generated docs under {OUT}/ are not current; run `C600_DOCS_BLESS=1 cargo test --locked --offline -p \
-         c600-docs --test d0_docs` and review the diff:\n{}",
-        found.join("\n")
-    );
+        let found = problems(&expected, &read_generated_folders());
+        assert!(
+            found.is_empty(),
+            "the generated docs under {OUT}/ are not current; run `C600_DOCS_BLESS=1 cargo test --locked --offline -p \
+             c600-docs --test d0_docs` and review the diff:\n{}",
+            found.join("\n")
+        );
+    };
+    std::thread::Builder::new().stack_size(8 << 20).spawn(pages).unwrap().join().unwrap();
 }
 
 #[test]

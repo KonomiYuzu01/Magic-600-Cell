@@ -4,6 +4,8 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+#[path = "../../tests/older/mod.rs"]
+mod older;
 
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -301,9 +303,21 @@ impl Run {
         id
     }
 
-    /// The open documents as [`m6h_documents`] lists them.
+    /// The open documents that [`m6h_documents`] lists, as every answer names them: without their places in the box
+    /// ([`Run::boxed`]).
     fn listed(&self) -> Vec<Value> {
-        field(&self.documents(), "documents").as_array().expect("a list").to_vec()
+        let mut all = field(&self.documents(), "documents").as_array().expect("a list").to_vec();
+        for one in &mut all {
+            let Value::Object(fields) = one else { panic!("no document: {one:?}") };
+            assert!(fields.remove("shelf").is_some() && fields.remove("pinned").is_some(), "{fields:?}");
+        }
+        all
+    }
+
+    /// The kind, the shelf and the pin of each open document.
+    fn boxed(&self) -> Vec<(String, String, Value)> {
+        let all = field(&self.documents(), "documents").as_array().expect("a list").to_vec();
+        all.iter().map(|one| (word(one, "kind"), word(one, "shelf"), field(one, "pinned"))).collect()
     }
     /// The value a completed job of `receipt` gave.
     fn result(&self, receipt: &Value) -> Value {
@@ -542,18 +556,14 @@ fn a_new_session_and_a_reopened_one_have_the_same_services() {
     let saved = run.document(&id);
     assert_eq!((field(&saved, "file"), field(&saved, "dirty")), (string(&file), Value::Bool(false)));
 
-    // A recording of a module's row, whose active version its step names, and of a twist.
+    // A module's version, and a recording of a twist.
     run.tool();
     assert_eq!(run.activate("m", "ABC"), M6H_E_INVALID_ARGUMENT);
     run.ok(run.activate("m", &"a1".repeat(32)));
     assert_eq!((word(&run.answer(), "module"), word(&run.answer(), "closure")), ("m".to_owned(), "a1".repeat(32)));
     run.ok(run.activate("m", ""));
     assert_eq!(field(&run.answer(), "closure"), Value::Null, "no version is active any more");
-    run.ok(run.activate("m", &"a1".repeat(32)));
     run.done("recording.start", args([("name", "r")]));
-    let (command, _) = run.send("tool.m.go", json::object([]));
-    run.work("1");
-    run.ended(&command);
     run.press();
     run.done("recording.stop", args([("recording", "r")]));
 
@@ -569,8 +579,10 @@ fn a_new_session_and_a_reopened_one_have_the_same_services() {
     assert_eq!(run.views(), two);
     run.done("view.open", view("chart"));
 
+    // A solve that an older build played has a recording of a module's row, whose active version its step names.
+    let of = |version: &str| vec![older::step("tool.m.go", json::object([]), Some(&version.repeat(32)))];
     let state = run.state();
-    run.reopen(|| ());
+    run.reopen(|| drop(older::keep(&run.session, "older", of("a1"))));
     assert_eq!((run.absent(), run.state()), (vec![], state), "the same services at the same state");
     assert_eq!(run.views(), two, "the further view was retired with its session");
     run.done("view.open", view("chart"));
@@ -598,13 +610,18 @@ fn a_new_session_and_a_reopened_one_have_the_same_services() {
     run.done("file.document.save", args([("document", &id)]));
     assert_eq!(std::fs::read(run.docs.join("a.6cs")).expect("the file"), b"// three\n");
 
-    // The recording was kept, and it plays with the version of the module that its step names, not with another.
+    // Both recordings were kept, and the older one plays with the version of the module that its step names, not with
+    // another.
     run.tool();
     run.ok(run.activate("m", &"b2".repeat(32)));
-    let (code, _) = run.refused("recording.play", args([("recording", "r")]));
+    let (code, _) = run.refused("recording.play", args([("recording", "older")]));
     assert_eq!(code, "EV4:input.recording_identity_mismatch");
     run.ok(run.activate("m", &"a1".repeat(32)));
-    run.done("recording.play", args([("recording", "r")]));
+    run.done("recording.play", args([("recording", "older")]));
+    let playable = |row: &Value| (word(row, "name"), field(row, "playable"));
+    let listed =
+        field(&run.documents(), "recordings").as_array().expect("a list").iter().map(playable).collect::<Vec<_>>();
+    assert_eq!(listed, [("older".to_owned(), truth(true)), ("r".to_owned(), truth(true))]);
 }
 
 /// K2 A-01: a file with another text than its document read or saved there is written over by no row, a yes to a Save As
@@ -835,6 +852,172 @@ fn a_new_documents_answer_names_it() {
     assert_ne!(field(&again, "epoch"), field(&inventory, "epoch"), "another opening of the session");
 }
 
+/// ADR-D01.79: a notebook is a document as a script is, by its own name's end, and each kind has its shelf in the box.
+#[test]
+fn a_notebook_is_a_document_and_each_kind_has_its_shelf() {
+    let run = Run::open("box");
+    for kind in ["log", "script", "notebook"] {
+        run.done("file.document.new", args([("kind", kind)]));
+    }
+    let of = |kind: &str, shelf: &str| (kind.to_owned(), shelf.to_owned(), truth(false));
+    assert_eq!(run.boxed(), [of("log", "results"), of("script", "tools"), of("notebook", "notes")]);
+
+    let (id, file) = (word(&run.listed()[2], "document"), format!("{}/a.6nb", run.docs()));
+    let made = field(&run.document(&id), "contents");
+    run.done("file.document.save_as", args([("destination", &file), ("document", &id)]));
+    let written = std::fs::read_to_string(run.docs.join("a.6nb")).expect("the file");
+    assert_eq!(string(&written), made);
+    run.done("file.document.close", args([("document", &id)]));
+    let told = run.told("file.document.open", args([("file", &file)]));
+    assert_eq!((word(&told, "file"), word(&told, "kind")), (file, "notebook".to_owned()));
+    assert_eq!(field(&run.document(&word(&told, "document")), "contents"), made);
+}
+
+/// ADR-D01.79: the box has the files that the solve opened or saved, the closed ones too and at the next opening as well, each
+/// where the solver put it. What the disk has of them is known after a look that was asked for, and never before.
+#[test]
+fn the_box_has_the_closed_files_too() {
+    let run = Run::open("box-files");
+    let folder = run.docs();
+    std::fs::write(run.docs.join("a.6cs"), b"// one\n").expect("a file");
+    let (script, book) = (format!("{folder}/a.6cs"), format!("{folder}/b.6nb"));
+    let id = word(&run.told("file.document.open", args([("file", &script)])), "document");
+    let set = |run: &Run, document: &str, shelf: &str, pinned: bool| {
+        let args = [("document", string(document)), ("pinned", truth(pinned)), ("shelf", string(shelf))];
+        run.done("file.box.set", json::object(args));
+    };
+    set(&run, &script, "trials", true);
+    let of = |kind: &str, shelf: &str, pinned| (kind.to_owned(), shelf.to_owned(), truth(pinned));
+    assert_eq!(run.boxed(), [of("script", "trials", true)]);
+    let new = word(&run.told("file.document.new", args([("kind", "notebook")])), "document");
+    let (code, why) = run.refused("file.box.set", args([("document", &new), ("shelf", "results")]));
+    assert_eq!(code, "KN5:input.argument_form");
+    assert!(why.contains("Save it first"), "{why}");
+    run.done("file.document.save_as", args([("destination", &book), ("document", &new)]));
+    run.done("file.document.close", args([("document", &id)]));
+
+    let entry = |file: &str, kind: &str, shelf: &str, pinned, document: Value, there: Value| {
+        json::object([
+            ("file", string(file)),
+            ("kind", string(kind)),
+            ("shelf", string(shelf)),
+            ("pinned", truth(pinned)),
+            ("document", document),
+            ("there", there),
+        ])
+    };
+    let boxed = |run: &Run| field(&run.documents(), "box");
+    let pictures = |entry: &Value, pictures: Value| with_fields(entry, [("pictures", pictures)]);
+    let unseen = |document: Value| {
+        let notebook = entry(&book, "notebook", "notes", false, document, Value::Null);
+        let script = entry(&script, "script", "trials", true, Value::Null, Value::Null);
+        Value::Array(vec![script, pictures(&notebook, Value::Null)])
+    };
+    assert_eq!(boxed(&run), unseen(string(&new)));
+    let look = |run: &Run| {
+        run.ok(unsafe { m6h_look_at_box(run.host) });
+        let end = Instant::now() + Duration::from_secs(60);
+        while field(&run.documents(), "looking") == truth(true) {
+            assert!(Instant::now() < end, "the look does not end");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let seen = |document: Value, there: bool| {
+        let notebook = entry(&book, "notebook", "notes", false, document, truth(true));
+        let script = entry(&script, "script", "trials", true, Value::Null, truth(there));
+        Value::Array(vec![script, pictures(&notebook, Value::Array(vec![]))])
+    };
+    look(&run);
+    assert_eq!(boxed(&run), seen(string(&new), true));
+
+    // The session ends without an exit. The box is as it was, with its files' names and the notebook that was saved, and
+    // what the disk has of them is to be looked at anew.
+    run.reopen(|| ());
+    assert_eq!(boxed(&run), unseen(string(&new)));
+    std::fs::remove_file(run.docs.join("a.6cs")).expect("the file is gone");
+    look(&run);
+    assert_eq!(boxed(&run), seen(string(&new), false));
+    // Out of the box, and still on the disk.
+    run.done("file.box.set", args([("document", &book), ("shelf", "")]));
+    assert_eq!(field(&run.documents(), "box").as_array().expect("a list").len(), 1);
+    assert!(run.docs.join("b.6nb").exists());
+}
+
+/// ADR-D01.80: a log takes the notebooks of the box with their pictures, and an import opens them again. What the solver is
+/// told of it is in the answers of the rows, each time.
+#[test]
+fn the_notebooks_go_with_a_log_and_come_back() {
+    let run = Run::open("log-notebooks");
+    let folder = run.docs();
+    let data = b"a picture, as far as a log knows";
+    let sha256 = c600_digest::sha256_hex(data);
+    let cell = |id: &str, name: &str| {
+        let n = data.len();
+        format!(r#"{{"id":"{id}","kind":"picture","name":"{name}","sha256":"{sha256}","bytes":{n},"caption":""}}"#)
+    };
+    let cells = [cell("a", "red.png"), cell("b", "gone.png")].join(",\n");
+    let book = format!("{{\"format\":\"600-cell-notebook-1\",\"title\":\"\",\"cells\":[\n{cells}\n]}}\n");
+    std::fs::create_dir(run.docs.join("a.files")).expect("the pictures' folder");
+    std::fs::write(run.docs.join("a.files/red.png"), data).expect("a picture");
+    std::fs::write(run.docs.join("a.6nb"), &book).expect("a notebook");
+    let (at, log, bare) =
+        (format!("{folder}/a.6nb"), format!("{folder}/solve.c600log"), format!("{folder}/bare.c600log"));
+    let id = word(&run.told("file.document.open", args([("file", &at)])), "document");
+    run.done("file.document.close", args([("document", &id)]));
+    run.press();
+    let says = |answer: &Value| {
+        let n = |name: &str| answer.get(name).cloned().unwrap_or(Value::Null).canonical();
+        (n("notebooks"), n("pictures"), n("message"))
+    };
+    let told = |notebooks: &str, pictures: &str, message: &str| {
+        (notebooks.to_owned(), pictures.to_owned(), string(message).canonical())
+    };
+    let export = |file: &str, more: Option<bool>| {
+        let Value::Object(mut args) = args([("history", "session"), ("format", "c600log"), ("destination", file)])
+        else {
+            unreachable!()
+        };
+        args.extend(more.map(|with| ("notebooks".to_owned(), truth(with))));
+        run.result(&run.done("file.log.export", Value::Object(args)))
+    };
+    let answer = export(&log, None);
+    assert_eq!(says(&answer), told("1", "1", "The log carries 1 notebook and 1 picture. 1 picture stays behind."));
+    let stays = format!(r#"[{{"notebook":"{at}","picture":"gone.png","why":"its file is not there"}}]"#);
+    assert_eq!(field(&answer, "stay").canonical(), stays);
+    assert_eq!(says(&export(&bare, Some(false))), told("0", "0", "1 notebook stays behind."));
+
+    for (file, notebooks, pictures) in [(&log, 1, 1), (&bare, 0, 0)] {
+        let says = run.result(&run.done("file.log.summary", args([("file", file)])));
+        assert_eq!((field(&says, "notebooks"), field(&says, "pictures")), (int(notebooks), int(pictures)), "{file}");
+    }
+
+    run.done("file.box.set", args([("document", &at), ("shelf", "")]));
+    let checked = run.result(&run.done("file.log.check", args([("file", &log)])));
+    assert_eq!(says(&checked), told("1", "1", "An import opens the 1 notebook and 1 picture of this log here."));
+    let checked = args([("file", &log), ("sha256", &word(&checked, "sha256"))]);
+    let (command, _) =
+        run.send("file.log.import", json::object([("checked", checked), ("confirm", Value::Bool(true))]));
+    let answer = run.answer();
+    assert_eq!(field(&answer, "message"), string("1 notebook from the log is open now and not saved yet."));
+    assert_eq!(field(&answer, "opened").canonical(), r#"["a.6nb"]"#);
+    assert_eq!(field(&run.ended(&command), "outcome"), string("committed"));
+    assert_eq!(field(&run.document("a.6nb"), "contents"), string(&book));
+}
+
+/// What a log says of its solve is the answer of a job, and nothing of the solve or its documents changes.
+#[test]
+fn a_logs_summary_is_a_jobs_answer() {
+    let run = Run::open("summary");
+    let file = format!("{}/a.c600log", run.docs());
+    run.done("file.document.save_as", args([("destination", &file), ("document", "session")]));
+    let before = run.documents();
+    let receipt = run.done("file.log.summary", args([("file", &file)]));
+    let says = run.result(&receipt);
+    assert_eq!((field(&says, "steps"), field(&says, "turns"), field(&says, "seconds")), (int(0), int(0), Value::Null));
+    assert_eq!(field(&says, "checked"), Value::Null);
+    assert_eq!(run.documents(), before);
+}
+
 /// K2 P3, P3-12: a file that is open already, here by another name, answers the document that has it, with its unsaved text.
 #[test]
 fn an_open_files_answer_names_the_document_that_has_it() {
@@ -1059,29 +1242,41 @@ fn the_inventory_lists_the_recordings_and_whether_they_play() {
     let run = Run::open("recordings");
     let recordings = || field(&run.documents(), "recordings");
     assert_eq!(recordings(), Value::Array(vec![]));
-    run.tool();
-    let play = || run.invoke("recording.play", args([("recording", "r")]));
-    let version = |digest: &str| run.ok(run.activate("m", &digest.repeat(32)));
-    version("a1");
     for name in ["r", "empty"] {
         run.done("recording.start", args([("name", name)]));
         if name == "r" {
-            let (command, _) = run.send("tool.m.go", json::object([]));
-            run.work("1");
-            run.ended(&command);
             run.press();
         }
         run.done("recording.stop", args([("recording", name)]));
     }
+    // One of an older build, whose first step ran a module's version: it plays while that version is active.
+    let steps = || {
+        let layout = args([("layout", "main")]);
+        let module = Some("a1".repeat(32));
+        vec![
+            older::step("tool.m.go", json::object([]), module.as_deref()),
+            older::step("view.layout.select", layout, None),
+        ]
+    };
+    run.reopen(|| drop(older::keep(&run.session, "older", steps())));
+    run.tool();
+    let play = || run.invoke("recording.play", args([("recording", "older")]));
+    let version = |digest: &str| run.ok(run.activate("m", &digest.repeat(32)));
+    version("a1");
     // What the list says is what the row does.
     let listed = |code: Option<&str>| {
         let rows = recordings().as_array().expect("a list").to_vec();
-        assert_eq!(rows.iter().map(|row| word(row, "name")).collect::<Vec<_>>(), ["empty", "r"]);
-        assert_eq!(rows.iter().map(|row| field(row, "steps")).collect::<Vec<_>>(), [int(0), int(2)]);
-        assert_eq!(field(&rows[1], "playable"), truth(code.is_none()), "{}", rows[1].canonical());
+        assert_eq!(
+            rows.iter().map(|row| word(row, "name")).collect::<Vec<_>>(),
+            ["older", "r"],
+            "nothing marked is none"
+        );
+        assert_eq!(rows.iter().map(|row| field(row, "steps")).collect::<Vec<_>>(), [int(2), int(1)]);
+        assert_eq!((field(&rows[1], "playable"), field(&rows[1], "why")), (truth(true), Value::Null));
+        assert_eq!(field(&rows[0], "playable"), truth(code.is_none()), "{}", rows[0].canonical());
         match code {
-            Some(code) => assert_eq!(word(&rows[1], "why/code"), code),
-            None => assert_eq!(field(&rows[1], "why"), Value::Null),
+            Some(code) => assert_eq!(word(&rows[0], "why/code"), code),
+            None => assert_eq!(field(&rows[0], "why"), Value::Null),
         }
     };
     listed(None);
@@ -1094,20 +1289,19 @@ fn the_inventory_lists_the_recordings_and_whether_they_play() {
     listed(None);
 }
 
-/// An export whose file is there when its session ends is answered as completed, with its answer, though no pump saw its
-/// thread end; one that had not begun to write is cancelled with its session and writes nothing.
+/// An export whose file is there when its session ends is never answered as one that wrote nothing: as completed, with the
+/// digest of its file, though no pump saw its thread end, or as one whose end is not known where its thread is still at it.
+/// One that had not begun to write is cancelled with its session and writes nothing.
 #[test]
 fn a_session_that_ends_answers_its_export_as_the_export_ended() {
     let run = Run::open("ending");
     let folder = run.docs();
-    let export = |name: &str| {
+    let to = |name: &str| {
         let destination = format!("{folder}/{name}");
-        let args = args([("history", "session"), ("format", "c600log"), ("destination", &destination)]);
-        let (command, job) = run.send("file.log.export", args);
-        assert_ne!(job, 0, "the export is a job");
-        command
+        args([("history", "session"), ("format", "c600log"), ("destination", &destination)])
     };
-    let done = export("done.c600log");
+    let (done, job) = run.send("file.log.export", to("done.c600log"));
+    assert_ne!(job, 0, "the export is a job");
     let file = run.docs.join("done.c600log");
     // Runs the job without a look at its end.
     run.pump();
@@ -1116,16 +1310,23 @@ fn a_session_that_ends_answers_its_export_as_the_export_ended() {
         assert!(Instant::now() < end, "the export does not write");
         std::thread::sleep(Duration::from_millis(1));
     }
-    std::thread::sleep(Duration::from_millis(50));
     run.reopen(|| ());
     let receipt = run.ended(&done);
-    assert_eq!(field(&receipt, "outcome"), string("no_effect"), "{}", receipt.canonical());
-    assert_eq!(word(&run.result(&receipt), "sha256").len(), 64);
+    match word(&receipt, "outcome").as_str() {
+        "no_effect" => {
+            let written = c600_digest::sha256_hex(&std::fs::read(&file).expect("the log"));
+            assert_eq!(word(&run.result(&receipt), "sha256"), written);
+        }
+        outcome => assert_eq!(outcome, "unknown_outcome", "{}", receipt.canonical()),
+    }
 
     assert_eq!(run.docs(), folder);
-    let waits = export("waits.c600log");
+    // Sent past the C interface, which would run the job at once: so its thread has not begun when the session ends.
+    // SAFETY: a live handle, used on this thread only.
+    let waits =
+        unsafe { (*run.host).turns_for_test() }.invoke("file.log.export", to("waits.c600log")).expect("a receipt");
     run.reopen(|| ());
-    let receipt = run.ended(&waits);
+    let receipt = run.ended(&waits.command);
     assert_eq!(field(&receipt, "outcome"), string("cancelled"), "{}", receipt.canonical());
     assert_eq!(word(&receipt, "code"), "m6h:cancelled.session_closed");
     assert!(!run.docs.join("waits.c600log").exists());
@@ -1806,6 +2007,12 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
         let of = json::object([("entry", Value::Null), ("solve", Value::Int(0))]);
         with_fields(&args([("destination", &at(name))]), [("record", of), ("words", truth(false))])
     };
+    let turns = json::parse(br#"{"confirm": true, "name": "m", "word": {"recipe": [{"kind": "word", "moves": [1, 2]}]}}"#);
+    run.done("macro.save", turns.unwrap());
+    let certificate = |name: &str| {
+        let of = json::object([("record", string("macro/m")), ("version", int(1))]);
+        with_fields(&args([("destination", &at(name))]), [("macro", of)])
+    };
     run.done("file.document.save_as", save_as(&other, "held.6cs"));
     run.done("file.log.export", export("held.c600log"));
     run.done("file.document.open", args([("file", &at("held.c600log"))]));
@@ -1820,6 +2027,7 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
         ("file.document.save_as", "there.c600log", "held.c600log", &save_as),
         ("file.log.export", "export.c600log", "held.c600log", &|_, name| export(name)),
         ("file.solve.record.export", "record.json", "held.6cs", &|_, name| record(name)),
+        ("file.certificate.export", "certificate.json", "held.6cs", &|_, name| certificate(name)),
     ] {
         let id = if there == "there.c600log" { "session" } else { id.as_str() };
         std::fs::write(run.docs.join(there), "there").unwrap();
@@ -1882,6 +2090,62 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
     assert_eq!(run.observed(), before);
 }
 
+/// Never: an export leaves the solve's closed locks behind without a word. Its result says how many there are. For a window
+/// that asks the solver first it writes nothing until they agreed; a yes to a file that is there is none to this, nor the
+/// other way round. A log keeps the locks, and there is nothing to ask or say. Only an export knows the word.
+#[test]
+fn an_export_says_or_asks_about_the_closed_locks_that_it_leaves_behind() {
+    let run = Run::open("closed_locks");
+    let folder = run.docs();
+    run.press();
+    let list = |places: &[i64]| Value::Array(places.iter().copied().map(Value::Int).collect());
+    let holds = [("groups", list(&[])), ("orbits", list(&[])), ("pieces", list(&[])), ("places", list(&[7]))];
+    let layer = [("holds", json::object(holds)), ("name", string("Cross")), ("on", truth(true))];
+    run.done("protection.layer.save", json::object(layer));
+    let export = |format: &str| {
+        let at = format!("{folder}/solve.{format}");
+        args([("format", format), ("history", "session"), ("destination", &at)])
+    };
+    let row = "file.log.export";
+    let send = |format: &str, says: &[(&'static str, bool)]| {
+        let given = export(format);
+        let says = says.iter().map(|(what, yes)| (*what, truth(*yes)));
+        let expect = says.fold(run.expect(row, &given), |expect, says| with_fields(&expect, [says]));
+        let (code, job) = run.checked(&expect.canonical(), row, &given);
+        run.ok(code);
+        let answer = run.answer();
+        let asks = ["closed_locks", "exists"].map(|what| answer.get(what).cloned());
+        if job == 0 {
+            assert_eq!(word(&answer, "status/error/code"), "KN5:input.confirmation_required", "{}", answer.canonical());
+            return Err(asks);
+        }
+        assert_eq!(asks, [None, None]);
+        let receipt = run.ended(&word(&answer, "command"));
+        assert_eq!(field(&receipt, "code"), Value::Null, "{}", receipt.canonical());
+        assert!(run.docs.join(format!("solve.{format}")).is_file());
+        Ok(run.result(&receipt).get("closed_locks").cloned())
+    };
+    let (ask, agreed, goes) = (("without_locks", false), ("without_locks", true), ("replace", true));
+    let (locks, there) = (Err([Some(Value::Int(1)), None]), Err([None, Some(truth(true))]));
+    let files = image(&run.docs);
+    assert_eq!(send("c600", &[ask]), locks);
+    assert_eq!(send("c600", &[goes, ask]), locks);
+    assert!(image(&run.docs) == files);
+    assert_eq!(send("c600", &[]), Ok(Some(Value::Int(1))));
+    assert_eq!(send("c600", &[ask]), there);
+    assert_eq!(send("c600", &[agreed]), there);
+    assert_eq!(send("c600", &[goes, ask]), locks);
+    assert_eq!(send("c600", &[goes, agreed]), Ok(Some(Value::Int(1))));
+    assert_eq!(send("c600log", &[ask]), Ok(None));
+    for (row, given, yes) in [
+        (row, export("c600"), Value::Null),
+        ("file.log.check", args([("file", &format!("{folder}/solve.c600"))]), truth(true)),
+    ] {
+        let expect = with_fields(&run.expect(row, &given), [("without_locks", yes)]).canonical();
+        assert_eq!(run.checked(&expect, row, &given), (M6H_E_INVALID_ARGUMENT, 0), "{row}: {expect}");
+    }
+}
+
 /// K2 P4: the readings of the solve (`readings.rs`) through the C interface change no file, receipt, job or revision, name
 /// the present opening, and fail with a code where no reading is: a session that is closed has no empty history.
 #[test]
@@ -1940,7 +2204,8 @@ fn a_reading_of_the_solve_changes_nothing_and_a_closed_one_has_none() {
 }
 
 /// K2 SM-04: the turn that finishes the puzzle says so on its own receipt and on no other: also when the next turn comes
-/// before any frame, when only the reopening tells that its write landed, and after further reopenings.
+/// before any frame, when only the reopening tells that its write landed, and after further reopenings. So does the turn
+/// after which every member of a block of the solver stands right (K2 P5-H).
 #[test]
 fn a_finished_puzzle_is_told_once_on_its_receipt() {
     let run = Run::open("finished");
@@ -1975,6 +2240,13 @@ fn a_finished_puzzle_is_told_once_on_its_receipt() {
     };
     run.press();
     import();
+    let page = r#"{"after":null,"at":null,"limit":3,"read":"solve.completion"}"#;
+    // SAFETY: a live handle and readable bytes.
+    run.ok(unsafe { m6h_solve_read(run.host, page.as_ptr(), page.len()) });
+    let away = field(&run.answer(), "value/pieces").as_array().expect("a list").to_vec();
+    let away = away.iter().map(|piece| field(piece, "piece")).collect();
+    let block = [("positions", Value::Array(away)), ("mode", Value::String("exact".to_owned()))];
+    run.done("block.add_home", json::object(block));
     let mut turns = 0;
     while !complete().0 {
         assert!(all().is_empty() && turns < 5);
@@ -1992,8 +2264,11 @@ fn a_finished_puzzle_is_told_once_on_its_receipt() {
     let names: Vec<_> = last[1].iter().map(|one| word(one, "moment")).collect();
     let orbits: Vec<_> = last[1].iter().filter_map(|one| field(one, "orbit").as_i64()).collect();
     assert_eq!((&*names[0], &**names.last().unwrap()), ("piece_placed", "complete"));
-    assert!(names[1..names.len() - 1].iter().all(|name| name == "orbit_finished") && orbits.is_sorted());
-    assert_eq!(orbits.len(), names.len() - 2);
+    assert_eq!(names[1], "block_joined");
+    assert!(names[2..names.len() - 1].iter().all(|name| name == "orbit_finished") && orbits.is_sorted());
+    assert_eq!(orbits.len(), names.len() - 3);
+    let blocks: Vec<_> = last[1].iter().map(|one| field(one, "block")).filter(|block| *block != Value::Null).collect();
+    assert_eq!(blocks, [Value::String("home".to_owned())]);
     assert!(!orbits.is_empty() && orbits.iter().all(|orbit| (0..35).contains(orbit)));
     for one in &last[1] {
         assert_eq!(string(&format!("e{}", field(one, "entry").as_i64().unwrap())), entry);
@@ -2113,12 +2388,12 @@ fn macro_set_export_check_import_and_overwrite_ask_through_host() {
         ("rename", json::object([("beta", string("beta_in"))])),
     ]);
     let imp = b.done("file.macro.import", imp_args);
-    let undo_hint = field(&imp, "history/mechanical/undo");
+    let undo_hint = field(&imp, "history/desk/undo");
 
     // One undo removes both imported macros; redo puts both back; reopen replays identically.
-    let undone = b.done("session.undo", json::object([("hint", undo_hint)]));
-    let redo_hint = field(&undone, "history/mechanical/redo");
-    b.done("session.redo", json::object([("hint", redo_hint)]));
+    let undone = b.done("desk.undo", json::object([("hint", undo_hint)]));
+    let redo_hint = field(&undone, "history/desk/redo");
+    b.done("desk.redo", json::object([("hint", redo_hint)]));
     b.reopen(|| ());
     // After reopen, grant the docs folder again and verify checking reports `alpha` as `same`.
     let b_file = format!("{}/pack.c600macros", b.docs());

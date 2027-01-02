@@ -10,15 +10,17 @@
 //! (`ct_ev4_14_crash_points_recover_by_lookup_first`).
 
 mod common;
+#[path = "../../c600-command/tests/older/mod.rs"]
+mod older;
 
 use c600_command::{
-    code, Caller, ChildOutcome, Direction, PlayStatus, PlaybackState, Receipt, Status, Stop, RECORDING_PLAY_ROW,
-    RECORDING_START_ROW, RECORDING_STOP_ROW,
+    code, Caller, ChildOutcome, Direction, Fate, PlayStatus, PlaybackState, Receipt, Recorder, Status, Stop,
+    RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_session::disk::{Fault, MemDisk};
 use c600_session::journal;
-use common::layer::{completed, Fixture};
+use common::layer::{completed, record_args, Fixture};
 use common::{manual, JOURNAL};
 
 fn text(s: &str) -> Value {
@@ -66,17 +68,18 @@ fn actions(disk: &MemDisk) -> usize {
     records.iter().filter(|payload| named(payload) == Some(text("command_action"))).count()
 }
 
-/// Records `name` around `body`.
-fn record(f: &mut Fixture, name: &str, body: impl FnOnce(&mut Fixture)) {
-    assert!(completed(&press(f, RECORDING_START_ROW, json::object([("name", text(name))]))));
-    body(f);
-    assert!(completed(&press(f, RECORDING_STOP_ROW, json::object([("recording", text(name))]))));
-}
-
-/// Two record writes, both unattended steps.
-fn two_writes(f: &mut Fixture) {
-    assert!(completed(&f.write("w1", &[1], &manual())));
-    assert!(completed(&f.write("w2", &[2], &manual())));
+/// A recording of the form before OV-6 of `writes` record writes, all of them unattended steps, as the recorder keeps it.
+/// A stretch has commits alone, and a playback waits at each of them.
+fn record(f: &mut Fixture, name: &str, writes: i32) {
+    let mut tape = older::Tape::start(&f.layer, name);
+    for n in 1..=writes {
+        let args = record_args(&format!("w{n}"), &[n], &manual());
+        assert!(completed(&tape.press(&mut f.layer, &mut f.shell, RECORD_ROW, args)));
+    }
+    let recording = tape.stop(&f.layer, |_| None);
+    assert_eq!(f.layer.store().recorder().save_recording(&recording), Fate::Durable);
+    let recorder = f.layer.store().recorder();
+    f.layer.set_recorder(Box::new(recorder)).expect("the recorder reads");
 }
 
 /// CT-EV4-14 and CT-PS1-25 (synthetic, part: crash point 1, `pending` durable and the dispatch never happened; not
@@ -88,7 +91,7 @@ fn two_writes(f: &mut Fixture) {
 fn ct_ev4_14_pending_durable_before_dispatch() {
     let disk = MemDisk::new();
     let mut f = create(&disk);
-    record(&mut f, "r", two_writes);
+    record(&mut f, "r", 2);
     assert!(matches!(play(&mut f, "r", None).status, Status::Running(_)));
     let before = actions(&disk);
     let at = disk.writes();
@@ -129,14 +132,14 @@ fn code_of(receipt: &Receipt) -> Option<&'static str> {
 fn ct_ev4_14_child_durable_before_the_advance() {
     let disk = MemDisk::new();
     let mut f = create(&disk);
-    record(&mut f, "r", two_writes);
+    record(&mut f, "r", 2);
     let recorded = f.layer.recording("r").unwrap().steps[0].action.expect("the recorded action");
     assert!(matches!(play(&mut f, "r", None).status, Status::Running(_)));
     let before = actions(&disk);
     disk.fail_from(disk.writes() + 4);
     f.layer.run_jobs();
     assert_eq!(actions(&disk), before + 1, "the first child's action is durable, and no other");
-    let played = f.layer.undo_hint(Direction::Undo).expect("the played write").target;
+    let played = f.layer.desk_hint(Direction::Undo).expect("the played write").target;
     assert_eq!(played, recorded + 2, "the first step played as the third action");
 
     let g = crash(f, &disk);
@@ -155,13 +158,13 @@ fn ct_ev4_14_child_durable_before_the_advance() {
     h.layer.run_jobs();
     let finished = state(&h, "r");
     assert_eq!(finished.status, PlayStatus::Finished);
-    assert_eq!(h.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(played + 2), "the newest write");
+    assert_eq!(h.layer.desk_hint(Direction::Undo).map(|hint| hint.target), Some(played + 2), "the newest write");
     let i = crash(h, &disk);
     assert_eq!(state(&i, "r"), finished);
 }
 
 /// CT-EV4-14 and CT-PS1-25 (synthetic, part: crash point 3, during a manual continuation; not run: points 1 and 2).
-/// The playback waits at the recorded preview,
+/// The playback waits at the commit of a stretch,
 /// a user step; the step action writes `pending` durably and the power fails before the shell sends the row. After
 /// the open the lookup finds no receipt: the playback stops on `unknown_outcome`, nothing was committed or previewed,
 /// and only an explicit `from` opens a new playback, which waits at the same step.
@@ -169,13 +172,20 @@ fn ct_ev4_14_child_durable_before_the_advance() {
 fn ct_ev4_14_during_a_manual_continuation() {
     let disk = MemDisk::new();
     let mut f = create(&disk);
-    record(&mut f, "c", |f| {
-        f.commit(&[1]);
-    });
+    assert!(completed(&press(&mut f, RECORDING_START_ROW, json::object([("name", text("c"))]))));
+    f.commit(&[1]);
+    assert!(completed(&press(&mut f, RECORDING_STOP_ROW, json::object([("recording", text("c"))]))));
     assert!(matches!(play(&mut f, "c", None).status, Status::Running(_)));
     f.layer.run_jobs();
     assert_eq!(state(&f, "c").status, PlayStatus::Waiting(0));
+    let preview = f.shell.step_preview(&mut f.layer, "c").unwrap();
+    let Status::Running(id) = preview.status else { panic!("{:?}", preview.status) };
+    f.layer.run_jobs();
+    f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
     let (row, args) = f.layer.step_arguments("c").unwrap();
+    let Value::Object(mut args) = args else { panic!("{args:?}") };
+    args.insert("preview".to_owned(), Value::Int(id as i64));
+    let args = Value::Object(args);
     let invocation = f.shell.prepare(&f.layer, &row, args).unwrap();
     f.layer.begin_step("c", &invocation).unwrap();
     let kept = f.kept();

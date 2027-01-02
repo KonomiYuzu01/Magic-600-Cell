@@ -15,7 +15,7 @@ A product build holds eleven parts, each built from this checkout:
 - `shell/`: the Godot .NET shell (`build_shell.py`), whose samples leave out Track J's harness-only files: `record()`
   and `verify()` refuse a build that holds one (Astra D02-05);
 - `assets/`: a copy of the shipped model's tracked files, which the host loads;
-- `tools/node/`: the faces and the icon font that the design data names, with their licences (`copy_fonts`); the shell finds
+- `tools/node/`: the faces that the design data names, with their licences (`copy_fonts`); the shell finds
   them there from its design folder;
 - `menu/`: a copy of the twist menu that the turns' session pins (charter E2, a draft);
 - `session-fixture/`: charter E3's existing session (a draft): the host's `c600-shell-session-fixture` writes a
@@ -23,6 +23,9 @@ A product build holds eleven parts, each built from this checkout:
   show that it starts. A launch reopens a fresh copy of that session.
 - `session-fixture-jumble-on/`: the same with Jumble on (`--puzzle jumble-on`): the session commits `jumble.on` at its
   start and the presses commit `jumble.twist.menu`. A launch with `--puzzle jumble-on` reopens a fresh copy of it.
+- in `shell/`, `project/learn/practice/`: the starts of the lessons, one for each level, which `c600-k2-lessons` makes for
+  the build's own model and `build_shell.check_starts` holds to the level's digest. The maker alone knows the turns that
+  they came from, and it is no part of the build.
 
 `product.json` (`magic600-c9-product-build-v1`) names every part by its SHA-256 and gives the build identity, a digest
 of those parts, which the shell's logs carry (`M600_BUILD_IDENTITY`). `launch.py` starts a product build after
@@ -60,6 +63,7 @@ HOST_DLL = "host/c600_shell_host.dll"
 LX4_DLL = "lx4/c600_shell_lx4.dll"
 EDITOR_DLL = "editor/c600_shell_editor.dll"
 PROJECT = "shell/project"
+LEARN = PROJECT + "/learn"
 ASSETS = "assets"
 # The twist menu that the turns' session pins (charter E2; draft: the I_a menu that KN3's and c600-input's tests pin;
 # G6 owns the menu).
@@ -74,10 +78,10 @@ COMPILER_ENV = "M600_DXC"
 COMPILER = {"dxcompiler.dll": "0689e2fee0a1c9df8662a59680469f24e2a3ad7ce6bbbcc9284f7a83172bfc59",
             "dxil.dll": "64be2368211d257a038a7d4ea6bb3e24c878eb8d588c7b8414fccf759b69c2ac"}
 COMPILER_LICENCES = ("LICENCE-MIT.txt", "LICENSE-LLVM.txt", "LICENSE-MS.txt")
-# The faces and the icon font that the design data names, from the packages that tools/toolchain.lock.json pins. The shell looks
+# The faces that the design data names, from the packages that tools/toolchain.lock.json pins. The shell looks
 # for `tools/node` in the folders above its design data, and so finds the build's own.
 FONTS = "tools/node"
-FONT_DATA = ("tools/looklab/data/design/system.json", "tools/looklab/data/design/icons.json")
+FONT_DATA = ("tools/looklab/data/design/system.json",)
 FONT_LICENCES = ("LICENSE", "LICENSE.txt")
 REQUIRED_KERNEL_FILES = (
     ("engine", CORE_DLL),
@@ -133,10 +137,11 @@ def host_env(env: dict[str, str] | None = None) -> dict[str, str]:
 
 
 def fixture_build_command() -> list[str]:
-    """Build the session-fixture writer as a development build in its own target folder (not part of the product)."""
+    """Build the session-fixture writer and the maker of the lessons' starts as a development build in its own target
+    folder (not part of the product)."""
     return ["cargo", "build", "--locked", "--offline", "--release", "--target-dir", str(FIXTURE_TARGET),
             "--manifest-path", str(BRIDGE / "Cargo.toml"), "-p", "c600-shell-host",
-            "--bin", "c600-shell-session-fixture"]
+            "--bin", "c600-shell-session-fixture", "--bin", "c600-k2-lessons"]
 
 
 def fixture_writer() -> Path:
@@ -171,10 +176,17 @@ def fixture_command(build: Path, puzzle: str = "jumble-off") -> list[str]:
             "--runtime", str(build / RUNTIME)]
 
 
+def lessons_command(build: Path) -> list[str]:
+    """The maker of the lessons' starts over the build's own model and menu, into the staged learn/
+    (build_shell.check_starts)."""
+    return [str(FIXTURE_TARGET / "release" / "c600-k2-lessons.exe"), "--assets", str(build / ASSETS),
+            "--menu", str(build / MENU), "--out", str(build / LEARN / build_shell.STARTS)]
+
+
 def part_paths(build: Path) -> dict[str, Path]:
     """Every file the product loads, by part name: the core with its shaders, the host, LX-4's library, the editor
-    library, the runtime, the shell's assembly and project files (not Godot's or dotnet's generated folders), the
-    model's files, the twist menu and each puzzle's session fixture."""
+    library, the runtime, the shell's assembly and project files with the lessons' starts (not Godot's or dotnet's
+    generated folders), the model's files, the twist menu and each puzzle's session fixture."""
     native, project, assets = build / "native", build / PROJECT, build / ASSETS
     paths = {"core:sa2_interop.dll": build / CORE_DLL, "host:c600_shell_host.dll": build / HOST_DLL,
              "lx4:" + Path(LX4_DLL).name: build / LX4_DLL, "editor:" + Path(EDITOR_DLL).name: build / EDITOR_DLL,
@@ -247,8 +259,8 @@ def font_files() -> list[str]:
 
 
 def copy_fonts(target: Path, roots: list[Path] | None = None) -> int:
-    """Puts the faces and the icon font that the design names, with their licences, where the shell finds them; the count of files.
-    A build without them would show letters in place of its icons, so a missing one ends the build."""
+    """Puts the faces that the design names, with their licences, where the shell finds them; the count of files.
+    A build without them would show its words in another face, so a missing one ends the build."""
     if roots is None:
         # A linked worktree has no packages of its own: those of the main checkout are meant, as the shell takes them too.
         common = (ROOT / prepare_host.git("rev-parse", "--git-common-dir").strip()).resolve()
@@ -358,7 +370,9 @@ def record(build: Path, executable: Path, head: str, dirty: bool) -> dict:
                      "fixture_builder": ("cargo build --locked --offline --release --target-dir "
                                          "renderer/bridge/target/fixture-builder --manifest-path "
                                          "renderer/bridge/Cargo.toml -p c600-shell-host "
-                                         "--bin c600-shell-session-fixture"),
+                                         "--bin c600-shell-session-fixture --bin c600-k2-lessons"),
+                     "lessons": ("c600-k2-lessons --assets <build>/assets --menu <build>/menu/wj-I_a.json "
+                                 f"--out <build>/{LEARN}/{build_shell.STARTS}"),
                      "lx4": ("cargo build --locked --offline --release --manifest-path renderer/bridge/Cargo.toml "
                              "-p c600-shell-lx4"),
                      "editor": ("cargo build --locked --offline --release --manifest-path renderer/bridge/Cargo.toml "
@@ -451,8 +465,11 @@ def build(godot: str | None) -> Path:
     build_shell.build(str(executable), out / "shell")
     print(f"assets: {copy_assets(out / ASSETS)} files", flush=True)
     copy_menu(out / MENU)
-    print("fixture-builder: cargo build --release --bin c600-shell-session-fixture (development build)", flush=True)
+    print("fixture-builder: cargo build --release --bin c600-shell-session-fixture --bin c600-k2-lessons "
+          "(development build)", flush=True)
     prepare_host.run_logged(fixture_build_command(), BRIDGE, fixture_env(env), 1800, logs / "fixture-builder")
+    prepare_host.run_logged(lessons_command(out), ROOT, fixture_env(env), 600, logs / "lessons")
+    print(f"lessons: {build_shell.check_starts(out / LEARN)} starts", flush=True)
     for puzzle in FIXTURES:
         print(f"fixture: c600-shell-session-fixture --puzzle {puzzle} (starts the runtime once)", flush=True)
         prepare_host.run_logged(fixture_command(out, puzzle), ROOT, fixture_env(env), 600,

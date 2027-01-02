@@ -33,9 +33,9 @@ impl Files {
         self
     }
 
-    /// The first file, in path order, whose bytes have this digest.
-    fn find(&self, digest: &[u8; 32]) -> Option<(&str, &[u8])> {
-        self.entries.iter().find(|(_, b)| sha256(b) == *digest).map(|(p, b)| (p.as_str(), b.as_slice()))
+    /// The first file, in path order, of each digest.
+    fn by_digest(&self) -> BTreeMap<[u8; 32], (&str, &[u8])> {
+        self.entries.iter().rev().map(|(path, bytes)| (sha256(bytes), (path.as_str(), bytes.as_slice()))).collect()
     }
 }
 
@@ -71,12 +71,12 @@ pub fn resolve(manifest: &[u8], files: &Files) -> Result<Lock, Refusal> {
     let m = Manifest::read(manifest)?;
     let (mut modules, mut locations) = (Vec::new(), Vec::new());
     let mut pending = vec![m.source];
-    let mut seen = BTreeSet::new();
+    let (mut seen, files) = (BTreeSet::new(), files.by_digest());
     while let Some(digest) = pending.pop() {
         if !seen.insert(digest) {
             continue;
         }
-        let Some((path, bytes)) = files.find(&digest) else {
+        let Some(&(path, bytes)) = files.get(&digest) else {
             let detail = format!("no local file has the digest {} (LG5.3, LG5.9)", hex(&digest));
             return Err(refuse(DEPENDENCY_MISSING, detail));
         };

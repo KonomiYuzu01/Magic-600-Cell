@@ -1,0 +1,46 @@
+{
+  "format": "magic600-show",
+  "version": 1,
+  "id": "macro-from-shelf",
+  "title": "A macro from the shelf",
+  "needs": [
+    {
+      "id": "macro",
+      "says": "This copy has no macro yet.",
+      "must": false
+    }
+  ],
+  "steps": [
+    {
+      "row": "macro.base.open",
+      "at": "shelf",
+      "press": "open the shelf at the left",
+      "says": "Your macros stand by the orbits that they move.",
+      "again": true
+    },
+    {
+      "row": "macro.select",
+      "at": "shelf",
+      "press": "press a tile",
+      "says": "A tile says how many turns the macro has and what it moves.",
+      "needs": "macro",
+      "again": true
+    },
+    {
+      "row": "macro.add",
+      "at": "shelf",
+      "press": "drag the tile to the steps",
+      "says": "The macro goes to the end of the row.",
+      "needs": "macro"
+    },
+    {
+      "row": "operation.preview",
+      "at": "commit",
+      "press": "press \"Preview\"",
+      "says": "The preview works out anew what it does here.",
+      "again": true,
+      "needs": "macro"
+    }
+  ],
+  "then": "operation.execute"
+}

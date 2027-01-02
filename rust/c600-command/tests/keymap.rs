@@ -218,7 +218,7 @@ fn the_key_route_refuses_a_name_only_the_router_resolves() {
 /// - `Q`, `W`, `E`, `R`: the draft's four grip slots; the design picks a grip by pointing.
 /// - `Escape`, `Left` and `Right` in a preview: this map has no preview context; its own keys are Ctrl+Shift+Backspace
 ///   and Alt with the arrows.
-const HELD: [&str; 9] = [
+const HELD: [&str; 8] = [
     "global W: radial.workspace / grip.select",
     "global-view R: view.reset / grip.select",
     "local-view R: view.reset / grip.select",
@@ -227,11 +227,10 @@ const HELD: [&str; 9] = [
     "preview Left: view.preview.scrub / camera.rotate",
     "preview Right: view.preview.scrub / camera.rotate",
     "global E: target.current.set / grip.select",
-    "global Q: input.destination.set / grip.select",
 ];
 
 /// The design's rows whose key is free here.
-const ABSENT: [&str; 27] = [
+const ABSENT: [&str; 28] = [
     "global F1: help.open",
     "global Space: command.find",
     "global Ctrl+K: command.find",
@@ -249,6 +248,8 @@ const ABSENT: [&str; 27] = [
     "local-view V: radial.view",
     "local-view G: view.global",
     "global Shift+Enter: operation.preview",
+    "preview Home: view.preview.scrub",
+    "preview End: view.preview.scrub",
     "global F6: theme.select",
     "global A: buffer.assign",
     "global B: buffer.assign",
@@ -256,7 +257,6 @@ const ABSENT: [&str; 27] = [
     "global N: target.next.activate",
     "global Shift+N: target.next.set",
     "global Alt+N: target.next.clear",
-    "global P: operation.phase.select",
     "global U: operation.phase.edit",
     "global Y: intent.set",
 ];
@@ -309,7 +309,10 @@ fn the_default_map_follows_the_design_row_by_row() {
     }
     assert_eq!(held, HELD, "the rows that differ from the design");
     assert_eq!(absent, ABSENT, "the design's rows without a key here");
-    assert_eq!(agreed, 9, "Escape, undo and redo of both histories, the three commit and preview keys, and J");
+    assert_eq!(
+        agreed, 9,
+        "Escape, undo and redo of the moves and of the desk, the three commit and preview keys, and J"
+    );
 }
 
 // ----- the keys that no script changes (K2, package C2) -----
@@ -339,7 +342,15 @@ fn protected_targets_and_chords_are_immutable() {
     for row in table.rows().filter(|row| row.kind == Kind::Commit) {
         assert!(guard.keeps_row(&row.id) && !bindable(&table, &row.id), "{}", row.id);
     }
-    for row in ["session.undo", "session.redo", "layout.undo", "operation.preview.cancel", "grip.next", "twist.apply"] {
+    for row in [
+        "session.undo",
+        "session.redo",
+        "layout.undo",
+        "desk.redo",
+        "operation.preview.cancel",
+        "grip.next",
+        "twist.apply",
+    ] {
         assert!(guard.keeps_row(row), "{row}");
     }
     for spec in &specs {

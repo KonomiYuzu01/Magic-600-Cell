@@ -737,11 +737,11 @@ internal static partial class Program
             else Check(now.Command == "work.layout.set" && now.Argument == was.Argument && now.Label == was.Label, was.Key + " is not work.layout.set with its layout");
         }
         Sequence(keys.Radials["radial.workspace"].Entries.Select(e => e.Argument), defaults.Radials["radial.workspace"].Entries.Select(e => e.Argument), "the layout radial's entries changed");
-        // The undo classes, from the frozen table: the layout history for the one, the session for the other.
+        // The undo classes: a change of room or of a room's arrangement by this row stands in no history (ADR-D03.7), the older row keeps the session's.
         using (JsonDocument table = JsonDocument.Parse(tableText))
         {
             string Undo(string id) => table.RootElement.GetProperty("commands").EnumerateArray().Single(row => row.GetProperty("id").GetString() == id).GetProperty("undo").GetString()!;
-            Equal(Undo("work.layout.set"), "layout", "the undo class of work.layout.set"); Equal(Undo("workspace.set"), "workspace", "the undo class of workspace.set");
+            Equal(Undo("work.layout.set"), "none", "the undo class of work.layout.set"); Equal(Undo("workspace.set"), "workspace", "the undo class of workspace.set");
         }
         // T and D are let go; theme and density have no single key; the finder has exactly one.
         string[] here = { Keymap.Global };
@@ -792,8 +792,8 @@ internal static partial class Program
         // The frame's key path: a held-back key is neither claimed nor run, and a typed key is left to a text field.
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
         Check(frame.Contains("public Func<string, bool>? KeyHeldBack { get; set; }", StringComparison.Ordinal)
-            && frame.Contains("return KeyHeldBack?.Invoke(key) != true && Keys?.Resolve(key, KeyContexts()) is { } binding && (can == null || can(binding));", StringComparison.Ordinal)
-            && frame.Contains("if (KeyHeldBack?.Invoke(key) == true) return false;", StringComparison.Ordinal), "the frame does not hold a key back");
+            && frame.Contains("if (KeyHeldBack?.Invoke(key) == true) return false;\n        return Keys?.Resolve(key, KeyContexts()) is { } binding ? can == null || can(binding) : SeatSteps.Words.ContainsKey(key) || HasSecond && SecondSteps.Words.ContainsKey(key);", StringComparison.Ordinal)
+            && frame.Contains("if (KeyHeldBack?.Invoke(key) == true) return false;\n        if (waits)", StringComparison.Ordinal), "the frame does not hold a key back");
         Check(frame.Contains("public bool TextFocusKeepsKeys { get; set; }", StringComparison.Ordinal)
             && frame.Contains("if (TextFocusKeepsKeys && KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode)", StringComparison.Ordinal),
             "the frame does not leave a typed key to a text field");
@@ -911,7 +911,7 @@ internal static partial class Program
             Equal(map.Resolve("Ctrl+Shift+Enter", new[] { "editor", Keymap.Global })?.Command, "operation.execute", "Ctrl+Shift+Enter in the editor");
             Check(map.Resolve("Ctrl+Shift+Enter", new[] { Keymap.Global }) == null, "Ctrl+Shift+Enter is bound outside the editor");
             Check(map.Bindings.All(b => b.Command != "operation.preview.commit"), "operation.preview.commit has a default key");
-            Equal(map.KeysFor(KeyRules.Commit, null), "Ctrl+Enter, Ctrl+Shift+Enter", "the commit bar's key hint");
+            Equal(map.KeysFor(KeyRules.Commit, null), map == keys ? "Ctrl+Enter, Ctrl+Shift+Enter, Enter" : "Ctrl+Enter, Ctrl+Shift+Enter", "the commit bar's key hint");
             Equal(KeyRules.RunCommitClashes(map).Count, 0, "a shipped key both runs and commits");
         }
         Equal(KeyRules.Commit, "operation.execute", "the commit row");
@@ -933,7 +933,7 @@ internal static partial class Program
         Check(!shell.Contains("KeysFor(\"operation.preview.commit\"", StringComparison.Ordinal), "the shell hints the one-press row's keys");
         // The frame decides which key a pending preview takes (ChromeFrame.PreviewKey, which the d03-ui lane drives);
         // the shell names the rows.
-        Check(shell.Contains("internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;", StringComparison.Ordinal)
+        Check(shell.Contains("internal static bool PreviewRow(string command) => ShellPreview.Handles(command);", StringComparison.Ordinal)
             && shell.Contains("if (Frame.PreviewKey(name, PreviewRow) is not { } binding) return false;", StringComparison.Ordinal), "the shell's preview keys do not take the commit key");
     }
 
@@ -1450,7 +1450,7 @@ internal static partial class Program
         Appearance look = TuningLook();
         IReadOnlyList<Setting> plain = SettingsList.Of(look);
         Sequence(plain.Select(s => s.Id), new[] { "appearance.theme", "appearance.density", "appearance.scale", "appearance.contrast", "appearance.character", "appearance.scene",
-            "appearance.rewards", "appearance.rewards.first_insertion", "appearance.rewards.first_block", "appearance.rewards.orbit", "appearance.rewards.whole", "appearance.buttons", "appearance.signs", "appearance.checklist", "motion.reduced", "tuning.knob.tone", "tuning.knob.contrast", "tuning.knob.blackLevel", "tuning.knob.accentHue", "tuning.knob.gridIntensity" }, "the settings without keys or tuning");
+            "appearance.rewards", "appearance.rewards.first_insertion", "appearance.rewards.first_block", "appearance.rewards.orbit", "appearance.rewards.whole", "appearance.buttons", "appearance.signs", "appearance.checklist", "motion.reduced", "motion.movements", "tuning.knob.tone", "tuning.knob.contrast", "tuning.knob.blackLevel", "tuning.knob.accentHue", "tuning.knob.gridIntensity" }, "the settings without keys or tuning");
         Check(plain.All(s => !s.Differs), "a new appearance has a setting that differs: " + string.Join(", ", plain.Where(s => s.Differs).Select(s => s.Id)));
         Check(plain.All(s => s.Panel == SettingsList.AppearancePanel), "without the tuning panel the Appearance panel holds every control");
         Equal(plain.First(s => s.Id == "tuning.knob.tone").Control, "toneKnob", "the knob's control in the Appearance panel");
@@ -1467,7 +1467,7 @@ internal static partial class Program
         if (look.Themes.Count > 1) look.SetTheme(look.Themes[1].Id);
         IReadOnlyList<Setting> changed = SettingsList.Of(look);
         Sequence(changed.Where(s => s.Differs).Select(s => s.Id), new[] { "appearance.theme", "appearance.density", "appearance.scale", "appearance.contrast", "appearance.character",
-            "appearance.scene", "appearance.rewards", "appearance.rewards.orbit", "appearance.buttons", "motion.reduced" }.Skip(look.Themes.Count > 1 ? 0 : 1), "what differs after the changes");
+            "appearance.scene", "appearance.rewards", "appearance.rewards.orbit", "appearance.buttons", "motion.reduced", "motion.movements" }.Skip(look.Themes.Count > 1 ? 0 : 1), "what differs after the changes");
         Setting scale = changed.First(s => s.Id == "appearance.scale");
         Equal(scale.Line, "Display scale: 1.25x", "the scale's line"); Equal(scale.Default, "1.00x", "the scale's default");
         Equal(scale.DefaultLine, "Changed. Default: 1.00x", "the mark's tooltip"); Equal(changed.First(s => s.Id == "tuning.knob.accentHue").DefaultLine, "At its default", "an unchanged knob");
@@ -1532,7 +1532,7 @@ internal static partial class Program
         var palette = new PaletteModel(registry, keys, (command, argument) => command == SettingsList.Row ? SettingsList.Reason(SettingsList.Of(look), argument) : null) { Settings = () => SettingsList.Of(look) };
         IReadOnlyList<PaletteRow> all = palette.Rows("");
         int first = all.ToList().FindIndex(SettingsList.IsRow);
-        Equal(all.Count - first, 20, "the settings of the group"); Check(first > 0 && all.Skip(first).All(SettingsList.IsRow), "the group does not follow the commands whole");
+        Equal(all.Count - first, 21, "the settings of the group"); Check(first > 0 && all.Skip(first).All(SettingsList.IsRow), "the group does not follow the commands whole");
         Check(all.Take(first).Any(r => r.Command == SettingsList.Row && r.Argument == null && r.Unavailable == SettingsList.NeedsSetting), "the row itself, without a setting, is not listed as unavailable");
         Sequence(all.Skip(first).Take(3).Select(r => r.Label + " | " + r.Location), new[] { "Theme: " + look.Family.Name + " | Settings: Appearance", "Density: " + SettingsList.Title(look.Density) + " | Settings: Appearance",
             "Display scale: 1.00x | Settings: Appearance" }, "a settings row's label and location");
@@ -1540,12 +1540,12 @@ internal static partial class Program
 
         // The search: a label, a value, an area, the group's name and "changed".
         Sequence(palette.Rows("density").Where(SettingsList.IsRow).Select(r => r.Argument), new[] { "appearance.density" }, "found by its label");
-        Sequence(palette.Rows("motion").Where(SettingsList.IsRow).Select(r => r.Argument), new[] { "motion.reduced" }, "found by its area");
-        Equal(palette.Rows("settings").Count(SettingsList.IsRow), 20, "found by the group's name");
+        Sequence(palette.Rows("motion").Where(SettingsList.IsRow).Select(r => r.Argument), new[] { "motion.reduced", "motion.movements" }, "found by its area");
+        Equal(palette.Rows("settings").Count(SettingsList.IsRow), 21, "found by the group's name");
         Equal(palette.Rows("tuning").Count(SettingsList.IsRow), 5, "the tuning knobs");
         Equal(palette.Rows("changed").Count(SettingsList.IsRow), 0, "nothing is changed yet");
         look.SetDisplayScale(1.5); look.ReducedMotion = true;
-        Sequence(palette.Rows("changed").Where(SettingsList.IsRow).Select(r => r.Argument + (r.Changed ? "*" : "")), new[] { "appearance.scale*", "motion.reduced*" }, "every value that differs");
+        Sequence(palette.Rows("changed").Where(SettingsList.IsRow).Select(r => r.Argument + (r.Changed ? "*" : "")), new[] { "appearance.scale*", "motion.reduced*", "motion.movements*" }, "every value that differs");
         Sequence(palette.Rows("1.50x").Where(SettingsList.IsRow).Select(r => r.Label), new[] { "Display scale: 1.50x" }, "found by its value, read when the palette lists");
         Check(palette.Rows("scale").First(SettingsList.IsRow).Help.Contains("Default: 1.00x"), "the help does not say the default");
 

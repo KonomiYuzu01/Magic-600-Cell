@@ -27,7 +27,7 @@ internal static partial class Program
     {
         Equal((PieceButtons.All[0].Id, PieceButtons.All[0].Row, PieceButtons.Argument(PieceButton.Turn, 7)), (PieceButton.Turn, "twist.radial", null));
         Check(K2KeysRegistry().Commands.ContainsKey(TurnRing.Row) && !SampleRows.Has(TurnRing.Row), "only a sample opens the ring");
-        RadialMenu ring = TurnRing.Menu(57, null); Equal(ring.Label, "Turn C58"); Check(ring.InSectors, "the sectors do not hold the turns"); Equal(TurnRing.Menu(57, "Core").Label, "Turn C58, into Core");
+        RadialMenu ring = TurnRing.Menu(57); Equal(ring.Label, "Turn C58"); Check(ring.InSectors, "the sectors do not hold the turns"); Equal(TurnRing.At(1), 10);
         Sequence(ring.Entries.Select(entry => TurnRing.Read(entry.Argument)!.Value).OrderBy(turn => turn.Item), Enumerable.Range(1, 11).Select(item => (57, item)), "the ring's turns");
         // Each pair of a sector is a turn and its way back, and the half-turns stand apart.
         for (int pair = 0; pair < 8; pair += 2) { string one = TurnRing.Turns[pair].Cycle; Equal(TurnRing.Turns[pair + 1].Cycle, $"({one[1]}{one[3]}{one[2]})"); }
@@ -85,7 +85,7 @@ internal static partial class Program
         }
         // The button on each view names its view, takes the keyboard, and is there again after the frame is rebuilt.
         K2P4InOrder(Read("app/Chrome/Ui/ViewReset.cs"), "the button", "(frame.Global, ViewPresets.Global), (frame.Local, ViewPresets.Local)", "FocusModeEnum.All;", "run(CameraRows.ResetRow, id);");
-        Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("Icons(); ViewReset.Dress(frame, Execute); Dress(); };", StringComparison.Ordinal), "the views have no button");
+        Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("ViewReset.Dress(frame, Execute); Describe(); };", StringComparison.Ordinal), "the views have no button");
     }
 
     // Q4.1: the ring leaves the cell that it turns in sight where the pane has the room, and is always whole inside a pane that holds it.
@@ -101,7 +101,7 @@ internal static partial class Program
         var (left, top) = TurnRing.Centre(220, 150, new PieceBox(0, 0, 500, 320), new PieceBox(300, 100, 200, 200)); Equal(left, 220.0); Check(top is >= 150 and <= 170, "outside the pane");
         // By keyboard: the ring's keys point and Enter makes; a path of two digits only points. The view is not dimmed.
         K2P4InOrder(Read("app/Chrome/Ui/ShortcutSheet.cs"), "the ring by keyboard", "ground.SelfModulate with { A = beside == null ? 1 : 0 };", "if (shows != null && key is \"Enter\"", "return Choose(Pointed);", "First = 0; Point(Pointed < 0", "if (shows == null || named < 0) return Choose(named);", "First = 0; Point(named);");
-        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Turns.cs"), "a frame without a ring", "if (!open && _made is null && _ghost.Of is null) return;", "TurnRing.Read(_ring.Menu!.Entries[at].Argument) : _made;", "library.TurnTransform(");
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Turns.cs"), "an entry is a turn as a key is one, and the ring points", "ShellAdapters.Steps.Put(turn.Cell, turn.Item, asked);", "TurnRing.Read(_ring.Menu!.Entries[at].Argument) : null;", "_ring!.Say(TurnRing.NoPicture)");
     }
 
     // Q4.2: each role takes the chosen piece or place and a typed name in its own line, on a solved puzzle too; the buffers change
@@ -170,7 +170,7 @@ internal static partial class Program
         Equal(Notes("[]", "[]", 0).Item1, "No Target, buffer or piece is chosen"); Equal(Notes(one, "[]", 1).Item1, null);
         // The window asks the host and works nothing out; the list holds no control that commits.
         string shell = Repo(K2P4PreviewSource), list = Read("app/Chrome/Ui/CheckListUi.cs");
-        Check(shell.Contains("library.PreviewLook(host, facts.Id,", StringComparison.Ordinal) && shell.Contains("CommitLook.Read(library.Answer(host), facts.Id)", StringComparison.Ordinal), "the counts are not the host's");
+        Check(shell.Contains("library.PreviewLook(host, id,", StringComparison.Ordinal) && shell.Contains("CommitLook.Read(library.Answer(host), id)", StringComparison.Ordinal), "the counts are not the host's");
         Check(!list.Contains("operation.execute", StringComparison.Ordinal) && !list.Contains("_Process", StringComparison.Ordinal), "the list commits or works while nothing happens");
     }
 
@@ -184,7 +184,7 @@ internal static partial class Program
         foreach ((string what, Action change) in new (string, Action)[] { ("a Target", () => { host.Target = 364; host.Workspace++; }), ("a buffer", () => { host.A = 512; host.Workspace++; }), ("an orbit", () => { host.Orbit = 30; host.Workspace++; }), ("an undo", () => host.Workspace--), ("a lock", () => host.Protection++), ("another piece", () => piece = 9), ("no piece", () => piece = null) })
         { int before = read; change(); Frame(); Frame(); Equal(read, before + 1, what + " leaves the old list"); Check(list.Follow(7, 3), what + " closes the list"); }
         list.Toggle(); host.Workspace++; Check(!list.Old(Now()), "a closed list is read");
-        K2P4InOrder(Read("app/Chrome/Ui/CheckListUi.cs"), "the control", "State.Old(Of?.Invoke())) Follow(true);", "State.Took(Of?.Invoke()); Fill(Read!());"); K2P4InOrder(Repo(K2P4PreviewSource), "the window", "bar.Look.Of = () => (ShellAdapters.Piece.Picked?.Piece, stands());", "bar.Look.Step();", "_chrome?.Feed.Last?.Moment");
+        K2P4InOrder(Read("app/Chrome/Ui/CheckListUi.cs"), "the control", "State.Old(Of?.Invoke())) Follow(true);", "State.Took(Of?.Invoke()); Fill(Read!());"); K2P4InOrder(Repo(K2P4PreviewSource), "the window", "object? ICommitHost.LookOf => (ShellAdapters.Piece.Picked?.Piece, stands());", "parts.Step(stands());", "_chrome?.Feed.Last?.Moment");
     }
 
     // Q5.1: by itself for long macros alone, or never, or always, once for each preview; the solver's own press stands until the next.

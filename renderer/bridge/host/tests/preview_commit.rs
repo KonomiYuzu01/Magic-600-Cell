@@ -188,6 +188,8 @@ thread_local! {
     static PHASE: RefCell<(f32, usize)> = const { RefCell::new((0.0, 0)) };
     /// The flags of the panes of every composite frame.
     static FLAGS: RefCell<Vec<Vec<u32>>> = const { RefCell::new(Vec::new()) };
+    /// The views of the panes of every composite frame.
+    static VIEWS: RefCell<Vec<Vec<u64>>> = const { RefCell::new(Vec::new()) };
     /// The core's preview call that fails and changes nothing: `poses`, `transform` or none.
     static FAILS: RefCell<&'static str> = const { RefCell::new("") };
 }
@@ -257,6 +259,7 @@ unsafe extern "C" fn submit_panes(
     // SAFETY: the host passes `count` readable panes.
     let mut panes = unsafe { std::slice::from_raw_parts(panes, count as usize) }.to_vec();
     FLAGS.with_borrow_mut(|frames| frames.push(panes.iter().map(|pane| pane.flags).collect()));
+    VIEWS.with_borrow_mut(|frames| frames.push(panes.iter().map(|pane| pane.view).collect()));
     for pane in &mut panes {
         pane.flags &= !BEFORE;
     }
@@ -326,6 +329,27 @@ impl Run {
             run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
             run
         }
+    }
+
+    /// The window and its surface grow.
+    fn larger(&self) {
+        self.fake().target_size.0 += 64;
+        self.window(SIZE.0 + 64);
+    }
+
+    /// Another solve takes the place of this one, with a preview of its own.
+    fn another_solve(&self) {
+        // SAFETY: a live handle, used on this thread only and between calls.
+        unsafe { &mut *self.host }.retire_session().expect("the solve ends");
+        self.next_session(Puzzle::JumbleOff);
+        // SAFETY: a live handle.
+        unsafe {
+            // The own view ended with its solve.
+            self.ok(c600_shell_host::own_stage::m6h_open_own_view(self.host));
+            self.install();
+            self.ok(m6h_set_pane(self.host, 2, OWN.0, (SIZE.0 / 3 * 2) as i32, 0, SIZE.0 / 3, SIZE.1, 0));
+        }
+        self.preview(letters(&[2]));
     }
 
     #[allow(clippy::mut_from_ref)]
@@ -576,6 +600,134 @@ fn the_own_view_takes_no_preview_and_lets_nothing_commit() {
     }
 }
 
+/// The window lays its panes: two with `flags` for the pair, which stand for the views `pair`, and the solver's own view
+/// beside them.
+fn laid(run: &Run, pair: [(u64, u32); 2]) {
+    let third = SIZE.0 / 3;
+    let panes = [pair[0], pair[1], (OWN.0, 0)];
+    for (at, (view, flags)) in (0u32..).zip(panes) {
+        // SAFETY: a live handle.
+        unsafe {
+            run.ok(m6h_set_pane(run.host, at, view, (at * third) as i32, 0, third, SIZE.1, 0));
+            run.ok(m6h_set_pane_flags(run.host, at, flags));
+        }
+    }
+}
+
+/// However a preview ends, no view of the pair loses its picture while another view goes on: until the window has laid its
+/// panes anew, and the new state has its picture, every frame is the last one held. That is so for the two states of a word
+/// in one view, for the same preview in Global and in Local, and for a preview in one of the two alone.
+#[test]
+fn no_view_goes_black_while_the_own_view_goes_on() {
+    /// How a preview ends, and whether a preview stands again at the end.
+    type Ends = (&'static str, fn(&Run, u64), bool);
+    let ends: [Ends; 6] = [
+        ("a commit", |run, preview| committed(run.execute(preview)), false),
+        ("a cancel", |run, preview| drop(run.told("operation.preview.cancel", &named(preview)).unwrap()), false),
+        // SAFETY: a live handle.
+        ("a clear", |run, _| run.ok(unsafe { m6h_preview_clear(run.host) }), false),
+        ("an undo", |run, _| assert_ne!(run.post("Ctrl+KeyZ"), 0), false),
+        ("a turn by a key", |run, _| assert_ne!(run.post("KeyJ"), 0), false),
+        ("a new preview", |run, _| drop(run.start(letters(&[3, -7]))), true),
+    ];
+    let pairs =
+        [[(VIEW.0, BEFORE), (VIEW.0, AFTER)], [(VIEW.0, AFTER), (LOCAL.0, AFTER)], [(VIEW.0, AFTER), (LOCAL.0, 0)]];
+    for pair in pairs {
+        // The ends differ in what the session does, and the pairs in what a frame would leave out.
+        for (how, end, again) in ends.iter().filter(|(how, ..)| pair == pairs[0] || *how == "a commit") {
+            let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+            // SAFETY: a live handle.
+            unsafe {
+                run.ok(m6h_open_local(run.host));
+                run.ok(c600_shell_host::own_stage::m6h_open_own_view(run.host));
+            }
+            run.local(1);
+            committed(run.told("twist.apply", &json::object([("cap", Value::Int(58)), ("rotation", Value::Int(2))])));
+            run.install();
+            let plain = pair.map(|(view, _)| (view, 0));
+            laid(&run, plain);
+            let preview = run.preview(letters(&[1]));
+            laid(&run, pair);
+            run.shown();
+            let last = std::cell::Cell::new((0, 0));
+            let views = |run: &Run| {
+                let frame = run.frame();
+                // A picture that stays is named as what it is: the earlier frame of the earlier state.
+                let named = (frame.sequence, frame.engine_revision);
+                assert!(frame.held == 0 || named == last.get(), "{how}, {pair:?}: {frame:?} after {last:?}");
+                last.set(named);
+                let drawn = VIEWS.with_borrow(|frames| frames.last().cloned()).expect("a frame");
+                for (view, _) in pair {
+                    assert!(drawn.contains(&view), "{how}, {pair:?}: the view {view} is black in {drawn:?}, {frame:?}");
+                }
+                frame
+            };
+            let shown = views(&run);
+            assert_eq!((shown.held, shown.panes), (0, 3), "{how}, {pair:?}");
+            end(&run, preview);
+            for _ in 0..3 {
+                views(&run);
+                run.fake().complete();
+            }
+            // The window takes the panes of the preview away, one call after another, or leaves them to the new one.
+            if *again {
+                run.computed();
+            } else {
+                laid(&run, plain);
+            }
+            views(&run);
+            run.install();
+            let next = views(&run);
+            assert_eq!((next.held, next.panes), (0, 3), "{how}, {pair:?}: it goes on");
+        }
+    }
+}
+
+/// A picture that stays is of this solve, with every view where it was: when two views change their places, when a pane is
+/// moved or the window has another size, and in another solve, a view without its preview is left out of the frame, and no
+/// other picture stands in its place.
+#[test]
+fn a_picture_that_stays_stands_for_no_other_view() {
+    /// What changes between the last frame that drew the preview and its end, and whether the picture stays.
+    type Ends = (&'static str, fn(&Run), bool);
+    let pair = [(VIEW.0, AFTER), (LOCAL.0, AFTER)];
+    let ends: [Ends; 5] = [
+        ("nothing", |_| (), true),
+        ("the views change their places", |run| laid(run, [(LOCAL.0, AFTER), (VIEW.0, AFTER)]), false),
+        // SAFETY: a live handle.
+        (
+            "a smaller pane",
+            |run| run.ok(unsafe { m6h_set_pane(run.host, 0, VIEW.0, 0, 0, SIZE.0 / 4, SIZE.1, 0) }),
+            false,
+        ),
+        ("a larger window", Run::larger, false),
+        ("another solve", Run::another_solve, false),
+    ];
+    for (what, change, stays) in ends {
+        let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+        // SAFETY: a live handle.
+        unsafe {
+            run.ok(m6h_open_local(run.host));
+            run.ok(c600_shell_host::own_stage::m6h_open_own_view(run.host));
+        }
+        run.local(1);
+        run.install();
+        run.preview(letters(&[1]));
+        laid(&run, pair);
+        run.shown();
+        change(&run);
+        // A pane that is set anew shows no preview until it is told to.
+        run.flags(AFTER);
+        // SAFETY: a live handle.
+        run.ok(unsafe { m6h_preview_clear(run.host) });
+        run.install();
+        let frame = run.frame();
+        let drawn = VIEWS.with_borrow(|frames| frames.last().cloned()).expect("a frame");
+        let expected = if stays { (1, vec![VIEW.0, LOCAL.0, OWN.0]) } else { (0, vec![OWN.0]) };
+        assert_eq!((frame.held, drawn), expected, "{what}");
+    }
+}
+
 /// The frame that drew the effect counts from its confirmation, not from its submission; then one press commits, once.
 #[test]
 fn a_drawn_preview_commits_once_after_its_confirmation() {
@@ -599,12 +751,12 @@ fn a_drawn_preview_commits_once_after_its_confirmation() {
 type Way = (&'static str, fn(&Run), fn(&Run));
 
 /// Every way the host knows of in which the preview leaves the screen: the pane it stood in is hidden, gone, another
-/// pane's, outside the window, or styled so that it leaves pieces out. The presentation ends with it, whether a frame
+/// pane's, outside the window, or cut to a part of the puzzle. The presentation ends with it, whether a frame
 /// was drawn since, a held or a failed one too, or none; and it needs a new confirmed frame once the pane is back.
 #[test]
 fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
     // SAFETY: a live handle, where the pane is cleared.
-    let ways: [Way; 11] = [
+    let ways: [Way; 9] = [
         ("Local is hidden", |run| run.local(0), |run| run.local(1)),
         ("the pane is cleared", |run| run.ok(unsafe { m6h_clear_pane(run.host, 0) }), |run| run.only_local(AFTER)),
         ("another layout", |run| run.pane(0), |run| run.only_local(AFTER)),
@@ -612,8 +764,6 @@ fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
         ("no preview pane", |run| run.flags(0), |run| run.flags(AFTER)),
         ("a smaller window", |run| run.window(SIZE.0 / 2), |run| run.window(SIZE.0)),
         ("a slice", |run| run.style(|style| (style.slice_mode, style.slice_shrink) = (SLICE_INSIDE, 0.5)), Run::plain),
-        ("the marked pieces hidden", |run| run.style(|style| style.dim_mode = STYLE_HIDE_MARKED), Run::plain),
-        ("the others hidden", |run| run.style(|style| style.dim_mode = STYLE_HIDE_UNMARKED), Run::plain),
         ("one cell's cap", |run| run.focus(1, 150, 0.968), |run| run.focus(1, 150, -1.0)),
         ("one half's chart", |run| run.focus(2, 150, 0.0), |run| run.focus(0, u32::MAX, 0.968)),
     ];
@@ -656,6 +806,80 @@ fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
         committed(run.execute(preview));
     }
     assert!(open.is_empty(), "{open:#?}");
+}
+
+/// Never: a key after a click in a preview turns another cap than the one that was clicked. A pick there names the sticker
+/// and the slot where that picture has it: after the whole word, or after its first letter, where a commit of just that puts
+/// it, and at Before where the state has it. Partway through a letter it is in no slot.
+#[test]
+fn a_pick_in_a_preview_says_where_the_sticker_is_seen() {
+    let slots: Vec<u32> = (0..433).step_by(9).chain((433..259_800).step_by(2_111)).collect();
+    for step in [1, 2] {
+        let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+        run.install();
+        let all = |flags: u32, slots: &[u32]| -> Vec<(u32, u32)> {
+            run.pane(flags);
+            run.frame();
+            slots.iter().zip(2..).map(|(&slot, x)| run.picked(slot, x)).collect()
+        };
+        let before = all(0, &slots);
+        assert!(before.iter().zip(&slots).all(|(&(_, at), &slot)| at == slot), "a pick in the state");
+        let preview = run.preview(letters(&[1, -7]));
+        run.pane(AFTER);
+        run.scrub(preview, step, 0.0);
+        let seen = all(AFTER, &slots);
+        assert!(seen.iter().zip(&before).all(|(now, was)| now.0 == was.0), "another sticker is named");
+        let other = |now: &(u32, u32), was: &(u32, u32)| now.1 / 433 != was.1 / 433;
+        assert!(seen.iter().zip(&before).any(|(now, was)| other(now, was)), "no sticker went to another cell");
+        assert_eq!(all(BEFORE, &slots), before, "a pick at Before gives another place than the state's");
+        run.pane(AFTER);
+        run.scrub(preview, 1, 0.5);
+        assert!(all(AFTER, &slots).iter().all(|&(_, at)| at == M6H_NONE), "a place partway through a letter");
+        // The commit of the letters up to that step.
+        let only = run.preview(letters(&[1, -7][..step]));
+        run.pane(AFTER);
+        run.shown();
+        committed(run.execute(only));
+        run.install();
+        let there: Vec<u32> = seen.iter().map(|&(_, slot)| slot).collect();
+        assert_eq!(all(0, &there), seen, "after {step} letters a sticker is not where it was seen");
+    }
+}
+
+/// Never: a solver who works with a filter cannot commit. What a filter hides in the one whole view bars no commit, whether it
+/// hides before the word is drawn or after; the window tells how many moved pieces it leaves out. A confirmed frame is needed
+/// as without one.
+#[test]
+fn a_filter_that_hides_pieces_bars_no_commit() {
+    for mode in [STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED] {
+        for before in [true, false] {
+            let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+            // SAFETY: a live handle.
+            run.ok(unsafe { m6h_open_local(run.host) });
+            run.install();
+            run.plain();
+            let hide = || run.style(|style| style.dim_mode = mode);
+            if before {
+                hide();
+            }
+            let (head, preview) = (run.head(), run.preview(letters(&[1, -7])));
+            run.only_local(AFTER);
+            run.frame();
+            refused(run.execute(preview.clone()), code::NO_FRESH_PREVIEW);
+            run.confirm();
+            if !before {
+                hide();
+                run.frame();
+            }
+            assert_eq!(
+                member(&run.state(), &["presented"]),
+                &Value::Bool(true),
+                "mode {mode}, hidden before: {before}"
+            );
+            committed(run.execute(preview));
+            assert_ne!(run.head(), head);
+        }
+    }
 }
 
 /// A frame that drew the word, confirmed only after its pane left, shows nothing any more, also when the pane is back.
@@ -755,6 +979,20 @@ impl Run {
         with(&mut style);
         // SAFETY: a live handle and a readable style.
         self.ok(unsafe { m6h_set_view_style(self.host, 2, &style) });
+    }
+
+    /// The sticker under a point where the state has `slot`, and the slot that the pick gives it.
+    fn picked(&self, slot: u32, x: u32) -> (u32, u32) {
+        self.fake().place(x, 20, slot as usize);
+        let (mut ticket, mut out) = (0, M6hPick::default());
+        // SAFETY: a live handle and writable rows.
+        unsafe {
+            self.ok(m6h_pick_request(self.host, x, 20, &mut ticket));
+            self.fake().complete();
+            self.ok(m6h_pick_poll(self.host, ticket, &mut out));
+        }
+        assert_eq!((out.state, out.hit), (M6H_PICK_READY, 1), "slot {slot}");
+        (out.sticker, out.slot)
     }
 
     fn plain(&self) {
@@ -1300,10 +1538,10 @@ fn a_menu_word_is_drawn_and_commits_with_its_own_arguments() {
     assert_eq!(run.head(), post);
 }
 
-/// K2: a pane that the solver moves while a word is shown is a step of the layout. The word still commits with the arguments
-/// its answer gave, and a turn in between still refuses it.
+/// K2: a pane that the solver moves while a word is shown is an action of the solve. The word still commits with the
+/// arguments its answer gave, and a turn in between still refuses it.
 #[test]
-fn a_shown_word_commits_after_a_step_of_the_layout() {
+fn a_shown_word_commits_after_a_change_of_the_layout() {
     let run = Run::new(M6H_PUZZLE_JUMBLE_ON);
     let layout = json::parse(br#"{"layout":{"hand1":"YWJj"}}"#).unwrap();
     let receipt = run.draft(menu_letters(&twists(8)));
@@ -2197,6 +2435,190 @@ fn a_check_that_panics_fails_alone() {
     let sent = run.checks();
     run.checked();
     assert_eq!(number(&run.result(&sent), &["value", "letters"]), LONG as i64);
+}
+
+impl Run {
+    /// Asks what a construction of the last buffer does, which the worker computes; the receipt of its job.
+    fn asks_of_the_last_buffer(&self) -> Value {
+        // The identity turns nothing.
+        let args = r#"{"family": "transfer", "parameters": {"x": 4242, "q": [0, 1, 2, 3, 4]}}"#;
+        let args = json::parse(args.as_bytes()).unwrap();
+        let receipt = self.invoke("endgame.check", &args).expect("a check");
+        assert_eq!(member(&receipt, &["status", "name"]).as_str(), Some("running"), "{}", receipt.canonical());
+        receipt
+    }
+
+    /// Whether that check is still a live job.
+    fn asking(&self) -> bool {
+        self.waits_for("endgame.check")
+    }
+
+    /// Whether a job of `row` is still live.
+    fn waits_for(&self, row: &str) -> bool {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_jobs(self.host) });
+        let answer = self.answer();
+        let jobs = member(&answer, &["jobs"]).as_array().expect("jobs");
+        jobs.iter().any(|job| member(job, &["row"]).as_str() == Some(row))
+    }
+
+    fn until_it_ends(&self, sent: &Value) -> [Option<String>; 3] {
+        self.until_no(&["endgame.check"]);
+        self.ended(sent)
+    }
+
+    /// Pumps until no job of `rows` is live.
+    fn until_no(&self, rows: &[&str]) {
+        while rows.iter().any(|row| self.waits_for(row)) {
+            std::thread::yield_now();
+            // SAFETY: a live handle.
+            self.ok(unsafe { m6h_pump(self.host) });
+        }
+    }
+
+    /// Asks each question about the solver's macros, whose jobs the worker computes one after the other.
+    fn asks_of_macros(&self) -> Vec<(&'static str, Value)> {
+        let m = r#"{"record": "macro/m", "version": 1}"#;
+        let back = r#"{"record": "macro/m inverse", "version": 1}"#;
+        let ask = |row: &str, args: String| {
+            let receipt = self.invoke(row, &json::parse(args.as_bytes()).unwrap()).expect("a question");
+            assert_eq!(member(&receipt, &["status", "name"]).as_str(), Some("running"), "{}", receipt.canonical());
+            receipt
+        };
+        vec![
+            ("macro_comparison", ask("macro.compare", format!(r#"{{"macros": [{m}, {back}]}}"#))),
+            ("macro_check", ask("macro.library.check", format!(r#"{{"macros": [{back}, {m}]}}"#))),
+            (
+                "reference_check",
+                ask("macro.reference.check", format!(r#"{{"macro": {back}, "transform": "inverse"}}"#)),
+            ),
+        ]
+    }
+}
+
+const ABOUT_MACROS: [&str; 3] = ["macro.compare", "macro.library.check", "macro.reference.check"];
+
+/// Never: a frame waits for a comparison or a check of the solver's macros, or computes one. The worker stands before the first
+/// while the window draws, previews and commits. A worker that panics fails that question alone.
+#[test]
+fn no_frame_waits_for_a_question_about_macros() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    for (row, args) in [
+        ("macro.save", r#"{"confirm": true, "name": "m", "word": {"recipe": [{"kind": "word", "moves": [6, 7]}]}}"#),
+        ("macro.variant.create", r#"{"macro": {"record": "macro/m", "version": 1}, "transform": "inverse"}"#),
+    ] {
+        let made = run.invoke(row, &json::parse(args.as_bytes()).unwrap()).expect("a macro");
+        assert_eq!(member(&made, &["status", "name"]).as_str(), Some("completed"), "{}", made.canonical());
+    }
+    let at = |step| matches!(step, PreviewStep::Macros);
+    let hand = Hand::on(&run, at);
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.asks_of_macros();
+    clock::recv_before(&hand.reached, "the worker comes to the question");
+    for _ in 0..3 {
+        run.frame();
+        assert!(ABOUT_MACROS.iter().all(|row| run.waits_for(row)), "a frame waited for the questions");
+    }
+    let shown = run.preview(long(false, SHORT_WORD));
+    assert!(ABOUT_MACROS.iter().all(|row| run.waits_for(row)), "a preview waited for the questions, or ended one");
+    hand.go();
+    run.until_no(&ABOUT_MACROS);
+    for (kind, sent) in &sent {
+        assert_eq!(run.ended(sent)[0].as_deref(), Some("completed"), "{kind}");
+        let result = run.result(sent);
+        assert_eq!(member(&result, &["type"]).as_str(), Some(*kind), "{}", result.canonical());
+    }
+    assert_eq!(member(&run.result(&sent[0].1), &["value", "undoes"]), &Value::Bool(true));
+    assert_eq!(number(&run.result(&sent[1].1), &["value", "passed"]), 2);
+    assert_eq!(member(&run.result(&sent[2].1), &["value", "status"]).as_str(), Some("passed"));
+    assert_eq!(number(&run.state(), &["preview"]) as u64, shown, "a question took the preview's place");
+
+    let hand = Hand::with(&run, at, || panic!("the test's own panic on the worker"));
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.asks_of_macros();
+    clock::recv_before(&hand.reached, "the worker comes to the question");
+    hand.go();
+    run.until_no(&ABOUT_MACROS);
+    let [status, code, _] = run.ended(&sent[0].1);
+    assert_eq!((status.as_deref(), code.as_deref()), (Some("failed"), Some(code::ENGINE_LOST)));
+    for (kind, sent) in &sent[1..] {
+        assert_eq!(run.ended(sent)[0].as_deref(), Some("completed"), "{kind}");
+    }
+}
+
+/// Never: an answer about macros stands as current once one of them has another version, or reads as outdated because the puzzle
+/// was turned, also while the worker was at it.
+#[test]
+fn an_answer_about_macros_is_stale_with_them_and_not_with_the_state() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    let save = |turns: &str| {
+        let args = format!(
+            r#"{{"confirm": true, "name": "m", "word": {{"recipe": [{{"kind": "word", "moves": {turns}}}]}}}}"#
+        );
+        let made = run.invoke("macro.save", &json::parse(args.as_bytes()).unwrap()).expect("a macro");
+        assert_eq!(member(&made, &["status", "name"]).as_str(), Some("completed"), "{}", made.canonical());
+    };
+    save("[6, 7]");
+    let inverse = r#"{"macro": {"record": "macro/m", "version": 1}, "transform": "inverse"}"#;
+    run.invoke("macro.variant.create", &json::parse(inverse.as_bytes()).unwrap()).expect("a variant");
+    let stale = |sent: &[(&'static str, Value)]| -> Vec<bool> {
+        sent.iter().map(|(_, sent)| member(&run.result(sent), &["stale"]) == &Value::Bool(true)).collect()
+    };
+
+    let hand = Hand::on(&run, |step| matches!(step, PreviewStep::Macros));
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.asks_of_macros();
+    clock::recv_before(&hand.reached, "the worker comes to the question");
+    let turn = || {
+        let head = run.head();
+        run.first(false);
+        run.wait();
+        assert_eq!(run.press("Ctrl+Enter"), M6H_PRESS_OTHER, "{}", run.receipt().canonical());
+        run.install();
+        assert_ne!(run.head(), head);
+    };
+    turn();
+    hand.go();
+    run.until_no(&ABOUT_MACROS);
+    assert_eq!(stale(&sent), [false; 3], "a turn came while they were computed");
+    turn();
+    assert_eq!(stale(&sent), [false; 3], "a turn came after them");
+    save("[6, 8]");
+    assert_eq!(stale(&sent), [true; 3], "the macro that they are about has other turns");
+}
+
+/// Never: a frame waits for the check of a construction. The worker stands before it while the window draws and previews.
+/// A worker that panics fails that check alone, and the next one is computed.
+#[test]
+fn no_frame_waits_for_a_check_of_the_last_buffer() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    let at = |step| matches!(step, PreviewStep::Endgame);
+    let hand = Hand::on(&run, at);
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.asks_of_the_last_buffer();
+    clock::recv_before(&hand.reached, "the worker comes to the check");
+    for _ in 0..3 {
+        run.frame();
+        assert!(run.asking(), "a frame waited for the check");
+    }
+    let shown = run.preview(long(false, SHORT_WORD));
+    assert!(run.asking(), "a preview waited for the check, or ended it");
+    hand.go();
+    assert_eq!(run.until_it_ends(&sent)[0].as_deref(), Some("completed"));
+    let result = run.result(&sent);
+    assert_eq!(member(&result, &["type"]).as_str(), Some("endgame_check"), "{}", result.canonical());
+    assert_eq!(member(&result, &["value", "checks", "nothing_moves"]), &Value::Bool(true));
+    assert_eq!(number(&run.state(), &["preview"]) as u64, shown, "the check took the preview's place");
+
+    let hand = Hand::with(&run, at, || panic!("the test's own panic on the worker"));
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.asks_of_the_last_buffer();
+    clock::recv_before(&hand.reached, "the worker comes to the check");
+    hand.go();
+    let [status, code, _] = run.until_it_ends(&sent);
+    assert_eq!((status.as_deref(), code.as_deref()), (Some("failed"), Some(code::ENGINE_LOST)));
+    let sent = run.asks_of_the_last_buffer();
+    assert_eq!(run.until_it_ends(&sent)[0].as_deref(), Some("completed"));
 }
 
 /// Not a check: how long the check of a draft takes by letters, and the frame thread's part of it. Run it alone in a

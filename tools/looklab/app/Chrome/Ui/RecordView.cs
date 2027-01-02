@@ -32,7 +32,7 @@ public sealed partial class RecordView : ScrollContainer
         file = press("Save as file", "Save this record as a file", export); words = press("With my words", "Put your words into this file too", () => model.WithWords = words!.ButtonPressed, true);
         if (open != null) window = press("Open beside the puzzle", "Open this record in a window beside the puzzle", open);
         field.TextChanged += () => model.Type(field.Text); field.FocusExited += model.Save; TreeExiting += model.Save;
-        model.Changed += Refresh; frame.Rebuilt += Refresh; frame.Recoloured += Refresh; Refresh();
+        var later = this.WhenSeen(Refresh); model.Changed += later.Told; frame.OnLook(later.Told); Refresh();
     }
 
     public void WaitingFor(string? act)
@@ -64,7 +64,7 @@ public sealed partial class RecordView : ScrollContainer
         if (r == null) return;
         foreach (RecordPlace place in places)
         {
-            Button other = ChromeWidgets.Tool("Other words", RecordText.Title(r, place, zone), true);
+            Button other = ChromeWidgets.Tool("Other words", RecordText.Title(r, place, zone), true, ControlSlots.SmallKey);
             other.SetMeta("solve", place.Solve);
             if (place.Entry is { } entry) other.SetMeta("entry", entry);
             other.Pressed += () => Choose(place);
@@ -87,7 +87,7 @@ public sealed partial class RecordView : ScrollContainer
         foreach (RecordStep step in r.Finished ?? [])
         {
             if (orbits.GetChildCount() > 0) orbits.AddChild(ChromeWidgets.Text("\u00b7", "MicroLabel"));
-            foreach ((int orbit, _) in step.Orbits) { Button one = ChromeWidgets.Tool(OrbitAtlas.Name(orbit), RecordText.Tip(r, step, orbit, zone), true); one.SetMeta("entry", step.Entry); one.Pressed += () => Choose(new(r.Solve, step.Entry)); orbits.AddChild(one); }
+            foreach ((int orbit, _) in step.Orbits) { Button one = ChromeWidgets.Tool(OrbitAtlas.Name(orbit), RecordText.Tip(r, step, orbit, zone), true, ControlSlots.SmallKey); one.SetMeta("entry", step.Entry); one.Pressed += () => Choose(new(r.Solve, step.Entry)); orbits.AddChild(one); }
         }
     }
 }
@@ -104,7 +104,7 @@ public sealed partial class RecordPanel : PanelContainer
     {
         (Name, Visible, MouseFilter, ThemeTypeVariation) = ("RecordWindow", false, MouseFilterEnum.Stop, "OverlayBox");
         var column = new VBoxContainer(); AddChild(column); var top = new HBoxContainer(); column.AddChild(top); top.AddChild(ChromeWidgets.Text("Record", "MicroLabel", true));
-        Button shut = ChromeWidgets.Tool("\u00d7", "Close"); shut.Pressed += close; top.AddChild(shut);
+        Button shut = ChromeWidgets.Tool("\u00d7", "Close", false, ControlSlots.SmallKey); shut.Pressed += close; top.AddChild(shut);
         sentence.AutowrapMode = TextServer.AutowrapMode.WordSmart; column.AddChild(sentence); view.SizeFlagsVertical = SizeFlags.ExpandFill; column.AddChild(view);
         // The place of the pictures and the replay (28d, 28e): empty, and without room until something stands in it.
         column.AddChild(new VBoxContainer { Name = "RecordPictures", Visible = false });

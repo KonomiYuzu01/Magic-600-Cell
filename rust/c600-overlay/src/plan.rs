@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use c600_command::customisation::{Change, Entry, FilterAsk, Operation, OverlayStep, Parts, Run};
+use c600_command::customisation::{arranged, Change, Entry, FilterAsk, Operation, Origin, OverlayStep, Parts, Run};
 use c600_command::keys::keymap::{bindable, Guard};
 use c600_command::keys::{BindingSpec, RoutingClass};
 use c600_command::table::Table;
@@ -29,11 +29,14 @@ use c600_kernel::json::{self, Value};
 
 use crate::entry::{has, idle, key_field, left_out, one_each};
 use crate::form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Theme};
+use crate::keys::ways_out;
 use crate::lay::{chord, lay, Laid, GLOBAL, KEPT_ROWS, KEYBOARDS};
 use crate::read::number;
 
 /// The part of a change that names the layout in use. The window keeps it, and no file.
 pub const LAYOUT_IN_USE: &str = "layout";
+/// The part that holds the stored arrangement: the solver's own layouts.
+const LAYOUTS: &str = "layouts";
 
 /// What the ID of a language-defined row begins with. The host tells of the ones that only show, as rows of the product.
 const TOOL: &str = "tool.";
@@ -52,8 +55,47 @@ pub struct Plan {
 /// without the own modules, which no change of a script has and which the file takes back by itself. So a change keeps its
 /// way back when one is put in the place of a shipped module or taken out.
 pub fn content(overlay: &Overlay) -> String {
-    let settings = Overlay { tools: Vec::new(), ..overlay.clone() };
-    sha256_hex(settings.json().canonical().as_bytes())
+    digest(&settings(overlay))
+}
+
+fn digest(settings: &Value) -> String {
+    sha256_hex(settings.canonical().as_bytes())
+}
+
+/// What [`content`] is the digest of.
+pub fn settings(overlay: &Overlay) -> Value {
+    Overlay { tools: Vec::new(), ..overlay.clone() }.json()
+}
+
+/// The [`content`] of `overlay` as `step` finds it: that of one of its two ends also where the solve, whose stored
+/// arrangements are `known`, arranged the window since ([`arranged`]).
+pub fn content_for(overlay: &Overlay, step: &OverlayStep, known: &[Value]) -> String {
+    let settings = settings(overlay);
+    let now = digest(&settings);
+    if [step.from(), step.to()].contains(&now.as_str()) {
+        return now;
+    }
+    let under = arranged(&settings, known);
+    let end = [step.from(), step.to()].into_iter().find(|end| under.iter().any(|(one, _)| one == end));
+    end.map_or(now, str::to_owned)
+}
+
+/// Whether `step` leaves the stored arrangement of `current` as it is: it would set another one beside the keys or the
+/// look, and the one that stands is neither of its two. The solve made that one since, and no history could bring it
+/// back.
+fn keeps_arrangement(current: &Overlay, step: &OverlayStep) -> bool {
+    let stands = parts(current).remove(LAYOUTS);
+    let ends = [&step.change.before, &step.change.after].map(|end| end.get(LAYOUTS));
+    step.change.sets() && ends[0].is_some() && !ends.contains(&stands.as_ref())
+}
+
+/// The parts that `step` sets in `current`: its own, without an arrangement that would take the place of a later one.
+pub fn sets(current: &Overlay, step: &OverlayStep) -> Parts {
+    let mut own = step.parts().clone();
+    if keeps_arrangement(current, step) {
+        own.remove(LAYOUTS);
+    }
+    own
 }
 
 /// `overlay` with the whole value of each of `parts` in the place of its own. The layout in use is no part of an
@@ -86,7 +128,7 @@ pub fn plan(
 
     let after = lay(product, &overlay);
     let asked: BTreeSet<String> = operations.iter().filter_map(field).collect();
-    fits(product, (current, &before), (&overlay, &after), &Terms { asked, restores: None })?;
+    fits(product, (current, &before), (&overlay, &after), &Terms { asked, restores: None, by_hand: false })?;
     let (mut from, mut to) = (parts(current), parts(&overlay));
     from.insert(LAYOUT_IN_USE.to_owned(), Value::String(layout.to_owned()));
     to.insert(LAYOUT_IN_USE.to_owned(), Value::String(next.clone()));
@@ -109,38 +151,52 @@ pub fn plan(
             .map(|(entry, _)| entry)
             .filter(|e| !has(&overlay, e))
             .collect(),
-        run: run.clone(),
+        origin: Origin::Run(run.clone()),
     };
     Ok(Plan { overlay, layout: next, change })
 }
 
 /// What `step` makes of `current`, with one entry for each place, and the result over `product`, or why the whole of it
 /// cannot be put in force: the settings are not the ones that it was made for, an entry that it sets does not fit any
-/// more, or the layout that it shows is gone.
-pub fn step(product: &Product, current: &Overlay, step: &OverlayStep) -> Result<(Overlay, Laid), String> {
+/// more, or the layout that it shows is gone. An arrangement that the solve made since, one of the `known`, stays
+/// ([`sets`]).
+pub fn step(
+    product: &Product,
+    current: &Overlay,
+    step: &OverlayStep,
+    known: &[Value],
+) -> Result<(Overlay, Laid), String> {
     let raw = lay(product, current);
     let normalized = one_each(current, &raw);
-    let now = content(&normalized);
+    let now = content_for(&normalized, step, known);
+    // Where a later arrangement stays, the layout that the step shows may be gone. That holds nothing back.
+    let kept = keeps_arrangement(&normalized, step);
+    let unmet = |laid: &Laid, overlay: &Overlay| {
+        let mut left = without_effect(laid, overlay, step).into_iter();
+        left.find(|(entry, _)| !kept || entry.field != LAYOUT_IN_USE).map(|(_, reason)| reason)
+    };
     // Keep raw entries paired with their own lay when there is no write.
     if step.change.layout_only() || step.to() == now {
-        if let Some((_, reason)) = without_effect(&raw, current, step).into_iter().next() {
-            return Err(reason);
-        }
-        return Ok((current.clone(), raw));
+        return unmet(&raw, current).map_or_else(|| Ok((current.clone(), raw)), Err);
     }
     let current = &normalized;
-    let next = with_parts(current, step.parts())?;
-    if step.to() != content(&next) || step.from() != now {
+    let settings = settings(current);
+    let knew = arranged(&settings, known).into_iter().find(|(one, _)| *one == now);
+    let knew = knew.map(|(_, one)| (LAYOUTS.to_owned(), one.clone())).into_iter().collect();
+    let then = with_parts(&with_parts(current, &knew)?, step.parts())?;
+    if step.to() != content(&then) || step.from() != now {
         return Err("your customisations changed since this change was made, so it is not applied over them".to_owned());
     }
+    let next = with_parts(current, &sets(current, step))?;
     let (before, after) = (lay(product, current), lay(product, &next));
     // What was in force before a change, or what the change set, must be in force; only what its way back finds left out
     // before it may be again.
     let restores = step.back.then_some(step.change.left_out.as_slice());
-    if let Some((_, reason)) = without_effect(&after, &next, step).into_iter().next() {
+    if let Some(reason) = unmet(&after, &next) {
         return Err(reason);
     }
-    fits(product, (current, &before), (&next, &after), &Terms { asked: BTreeSet::new(), restores })?;
+    let by_hand = matches!(step.change.origin, Origin::Keys { .. });
+    fits(product, (current, &before), (&next, &after), &Terms { asked: BTreeSet::new(), restores, by_hand })?;
     Ok((next, after))
 }
 
@@ -186,6 +242,9 @@ struct Terms<'a> {
     /// For the way back of a change: the entries that were not in force before it. An undo puts back what a hand-written
     /// file may have had, so its keys may go to rows that a script binds no key to.
     restores: Option<&'a [Entry]>,
+    /// The solver read the change's keys in from a file, so they are held to what [`lay()`] holds an overlay by hand to,
+    /// and not to what a script may bind.
+    by_hand: bool,
 }
 
 /// Checks the whole of `after` against `before`, each an overlay with one entry for each place and its result: no entry
@@ -194,7 +253,7 @@ fn fits(
     product: &Product,
     before: (&Overlay, &Laid),
     after: (&Overlay, &Laid),
-    Terms { asked, restores }: &Terms<'_>,
+    Terms { asked, restores, by_hand }: &Terms<'_>,
 ) -> Result<(), String> {
     let mut known: BTreeMap<String, Value> =
         left_out(before.0, before.1).into_iter().map(|(entry, _)| (entry.field, entry.value)).collect();
@@ -205,13 +264,16 @@ fn fits(
             return Err(reason);
         }
     }
+    if *by_hand {
+        return Ok(());
+    }
     check_keys(product, before, after, restores.is_none().then_some(asked))
 }
 
 fn parts(overlay: &Overlay) -> Parts {
     let whole = overlay.json();
     let part = |name: &str| Some((name.to_owned(), whole.get(name)?.clone()));
-    ["keymap", "layouts", "theme"].into_iter().filter_map(part).collect()
+    ["keymap", LAYOUTS, "theme"].into_iter().filter_map(part).collect()
 }
 
 /// The overlay while the operations are carried out on it.
@@ -267,6 +329,11 @@ impl Draft<'_> {
                 self.bind(context, key, ask.row(), Some(ask));
             }
             Operation::Unbind { context, chord: key } => {
+                // An entry by hand on a way out is not in force, and a script may clear it away.
+                if ways_out(key).is_some() && self.overlay.keymap.iter().any(|held| at(held, context, key)) {
+                    self.overlay.keymap.retain(|held| !at(held, context, key));
+                    return Ok(());
+                }
                 self.key(context, key)?;
                 if self.ships(context, key) {
                     self.bind(context, key, "", None);
@@ -304,6 +371,9 @@ impl Draft<'_> {
     }
 
     fn key(&self, context: &str, key: &str) -> Result<(), String> {
+        if let Some(why) = ways_out(key) {
+            return Err(why.to_owned());
+        }
         chord(key).map(|_| ()).ok_or_else(|| {
             format!("{key} is not a key in {context}; expected Ctrl, Alt and Shift in that order, then one key")
         })

@@ -8,7 +8,23 @@ CHECKS = (
     ("k2-numbers", r"LOOKLAB_K2_NUMBERS_PASS sizes=2 numbers=[1-9]\d{3}"),
     # Q3.1: the short names below the icon buttons, driven by a pointer (app/Live/K2NamesUi.cs).
     ("k2-names", r"LOOKLAB_K2_NAMES_PASS names=[1-9]\d{2,}"),
+    # K0: a part keeps its text, its caret and the keys wherever the window puts it (app/Live/K0SeatsUi.cs).
+    ("k0-seats", r"LOOKLAB_K0_SEATS_PASS rooms=[1-9]\d rebuilds=[1-9]\d{2}"),
+    # K0: what lies over the picture of a view has its own presses, and the puzzle has none of them (app/Live/K0OverUi.cs).
+    ("k0-over", r"LOOKLAB_K0_OVER_PASS scenes=(?:[89]\d|[1-9]\d{2}) over=[1-9]\d{3}"),
+    # K0: the ends of a part's life in the window that no package has to think of (app/Live/K0LifeUi.cs).
+    ("k0-life", r"LOOKLAB_K0_LIFE_PASS looked=(?:[89]\d|[1-9]\d{2})"),
+    # P5: no press and no key opens a lock unasked, in the part as it stands in its seat (app/Live/P5LocksUi.cs).
+    ("p5-locks", r"LOOKLAB_P5_LOCKS_PASS looked=[3-9]\d"),
+    # P1: the steps stand in the tab that the layouts open, and the ring takes its turns by Enter (app/Live/AdrP1Ui.cs).
+    ("p1-steps", r"LOOKLAB_P1_STEPS_PASS looked=[1-9]\d"),
 )
+# What depends on how wide a text is runs a second time in the system's faces where the checkout has the packaged ones. GitHub's has
+# none, and its other widths found a field that stayed empty (31 December 2026).
+FACES = ("k2-numbers", "k2-names")
+# The limit of a run is for one that hangs. This one walks every room in every kind of plan and waits for the window to rest after
+# each step, about 80 times for a style: with the styles it takes some minutes, and more on GitHub's machines.
+LONG = {"k0-seats": 600}
 # ADR-D03.16 (C14): the Look Lab check of the history outline runs inside the d03-ui mode (track C) and prints its
 # result once: the History entries it saw and the pieces the selected entry's outline marked, which is at least one.
 ALSO = {
@@ -24,22 +40,37 @@ ALSO = {
 }
 # A track that is not called must fail the count; a host that lets hover select a History entry must fail the
 # outline's check. Without the keeper of the numbers the frame shows parts of them. A name without its room is cut.
+# A rebuild that lets the keyboard go gives the next key to the puzzle. A part must come home from the
+# second window with its selection, and one that comes home unseen leaves the keyboard somewhere. A press that goes by the box of an opening alone is the puzzle's on every button over a view.
 FAULTS = (
     ("d03-ui", "d03-track-skipped"),
     ("d03-ui", "d03-history-hover"),
     ("k2-numbers", "k2-numbers-raw"),
     ("k2-names", "k2-names-cut"),
+    ("k0-seats", "k0-seats-lost"),
+    ("k0-seats", "k0-seats-away"),
+    ("k0-over", "k0-over-box"),
+    ("k0-life", "k0-life-keys"),
+    ("p5-locks", "p5-locks-unasked"),
+    ("p1-steps", "p1-steps-drawer"),
 )
 
 
 def run(godot, stage, temporary, env, common, godot_run, failure):
+    packaged = False
     for mode, pattern in CHECKS:
-        result = godot_run(godot, stage, temporary, env, ["--headless", *common, mode])
+        result = godot_run(godot, stage, temporary, env, ["--headless", *common, mode], **({"timeout": LONG[mode]} if mode in LONG else {}))
+        packaged = packaged or "LOOKLAB_K2_FACES packaged=1" in result.stdout.splitlines()
         if sum(re.fullmatch(pattern, line) is not None for line in result.stdout.splitlines()) != 1:
             raise failure("D03 result missing, repeated or wrong counts: " + mode)
         for also in ALSO.get(mode, ()):
             if sum(re.fullmatch(also, line) is not None for line in result.stdout.splitlines()) != 1:
                 raise failure("D03 result missing, repeated or wrong counts: " + mode + " " + also.split(" ")[0])
+    for mode, pattern in CHECKS if packaged else ():
+        if mode in FACES:
+            result = godot_run(godot, stage, temporary, {**env, "LOOKLAB_PACKAGED_FACES": "0"}, ["--headless", *common, mode])
+            if sum(re.fullmatch(pattern, line) is not None for line in result.stdout.splitlines()) != 1:
+                raise failure("D03 result missing, repeated or wrong counts in the system's faces: " + mode)
     for mode, fault in FAULTS:
         godot_run(godot, stage, temporary, env, ["--headless", *common, mode, fault], expected_failure=fault)
         print("looklab D03: injected fault rejected: " + fault, flush=True)

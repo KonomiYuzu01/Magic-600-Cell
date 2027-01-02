@@ -60,8 +60,8 @@ internal static class D03UiC
 
     // C23 (ADR-D01.36, .45; D03-F-02), on the lab's frame. Each main view has a row of its gestures under its status
     // line: the lab's own gesture is there, as a drag, and the status line no longer carries it. With eight gestures
-    // the row shows the five that stay under the line's cap, each with its icon where the icon font is installed and
-    // with its words alone where it is not; the tooltip names all eight; and the status line ends with the values,
+    // the row shows the five that stay under the line's cap, each with its icon;
+    // the tooltip names all eight; and the status line ends with the values,
     // a zoom's set and effective value among them. With no gesture the row is not there. The check prints its result
     // line and leaves both views' lines as they were.
     private static void AViewsLineShowsItsGesturesAsIcons(ChromeFrame frame, string fault)
@@ -84,7 +84,7 @@ internal static class D03UiC
             Require(row.Select(gesture => gesture.Icon).SequenceEqual(new[] { ViewGestures.Drag, ViewGestures.Drag, ViewGestures.Wheel, ViewGestures.Drag, ViewGestures.Click }), fault,
                 "the row's icons are not the hand's acts: " + string.Join(", ", row.Select(gesture => gesture.Icon)));
             int glyphs = shown.Gestures.FindChildren("*", "Label", true, false).Count(label => label.HasMeta("icon"));
-            Require(glyphs == (ChromeIcons.Installed ? 5 : 0), fault, $"the row draws {glyphs} glyphs with the icon font {(ChromeIcons.Installed ? "installed" : "not installed")}");
+            Require(glyphs == 5, fault, $"the row draws {glyphs} signs");
             Require(shown.Gestures.TooltipText == string.Join(StatusLine.Separator, written), fault, "the row's tooltip does not name every gesture: " + shown.Gestures.TooltipText);
             Require(shown.Status.Text.EndsWith(StatusLine.Separator + "revision 3  zoom ×16 asked, ×14.2 drawn", StringComparison.Ordinal) && !written.Any(words => shown.Status.Text.Contains(words, StringComparison.Ordinal)), fault,
                 "the status line does not end with the values alone: " + shown.Status.Text);
@@ -941,7 +941,7 @@ internal static class D03UiC
     {
         string stored = frame.Model.Store(), layout = frame.Workspace; bool rearranged = frame.WorkspaceModified, labels = frame.Labels;
         LayoutChanges? before = frame.Changes;
-        Label? Line() => frame.FindChild(ChromeFrame.LayoutLineName, true, false) as Label;
+        Label? Line() => frame.FindChild(ChromeFrame.LayoutLineName, true, false) is Label { Visible: true } said ? said : null;
         string[] Drawn() => frame.ChangeMarks is { Visible: true } layer ? layer.Cells.ToArray() : Array.Empty<string>();
         void Click() => frame.GetViewport().PushInput(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = Vector2.One, GlobalPosition = Vector2.One });
         try
@@ -1238,7 +1238,7 @@ internal static class D03UiC
                 Node line = row.GetChild(0);
                 InstrumentMark mark = line.GetChildren().OfType<InstrumentMark>().First(m => m.Role == role);
                 Button name = line.GetChildren().OfType<Button>().First(button => button.Text == record);
-                Require(mark.GetIndex() < name.GetIndex() && mark.TooltipText == InstrumentRoles.Words(role, Word(role)), fault, record + "'s mark does not stand before its name with its word");
+                Require(mark.GetIndex() < name.GetIndex() && mark.Said == InstrumentRoles.Words(role, Word(role)) && mark.TooltipText == (InstrumentRoles.Sign(role) != null ? Word(role) : mark.Said), fault, record + "'s mark does not stand before its name with its word");
             }
 
             // Protected: every position its members sit at now is one the solver protected, and not before. The

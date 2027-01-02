@@ -11,7 +11,9 @@ namespace Magic600.Chrome;
 // decided here: Show is the one call for it.
 public sealed record OwnStageTold(string State, string Name, string Source, string Text, string Code, int Line, int Column, string Detail);
 
-// Asked is about the newest request until its stage is in the view; Drawn is about the stages in the view or their stop.
+// Asked is about the newest request until its stage is in the view; Drawn is about the stages in the view or their stop. A
+// stage that was asked for before a stop and lands after it does not take the stop's place: then Drawn still tells of the
+// stop and Asked of what draws the view.
 public sealed record OwnStageState(bool Open, string? Map, string? Colour, OwnStageTold? Asked, OwnStageTold? Drawn);
 
 // The host's calls, each with null or the reason why it did not work.
@@ -98,7 +100,7 @@ public sealed class OwnStageView
         Safe.Raise(Changed);
     }
 
-    // The pane's words: about the newest request, and below them that the view lost its stages where it did.
+    // The pane's words: about the newest request or what draws the view since a stop, and below them the stop.
     public string Line => !IsOpen ? "" : !HasSlot ? NoSlotWords : !Fits ? NoRoomWords : _failed ?? State switch
     {
         null => UnreadWords,

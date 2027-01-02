@@ -10,10 +10,13 @@
 //! - A new session of either kind is built beside its folder and published in one step ([`c600_session::fresh`]); then
 //!   it is opened as an existing one is. It is published, and an existing one is written ([`Held`]), only once no cancel
 //!   can win any more.
-//! - The eleven built rows ([`panel::ROWS`]) run off the frame thread as jobs with cooperative cancellation; earlier
-//!   valid results stay until a newer run completes. Each answer carries its command revision and research-data
-//!   digest, and is marked stale whenever either moves. Rows that are not built say so plainly; solving and Jumble
-//!   rows are refused here so research stays apart from solving Jumble.
+//! - The built rows ([`panel::ROWS`]) run off the frame thread as jobs with
+//!   cooperative cancellation; earlier valid results stay until a newer run completes. Each answer carries its command
+//!   revision and research-data digest, and is marked stale whenever either moves. Rows that are not built say so
+//!   plainly; solving and Jumble rows are refused here so research stays apart from solving Jumble.
+//! - The solver's own claims need no function of their own: `research.claim.make` and `research.claim.edit` write one,
+//!   and `research.claims` reads them. A picture of one is granted with [`m6h_research_grant_read`] under the name
+//!   `picture/<sha256>` before the row that names it is invoked.
 //! - `research.obligation.export` is routed as built and is not extended; no label is added here.
 //!
 //! The host calls [`pump`] wherever it polls ([`crate::m6h_pump`], [`crate::m6h_frame`]), and folds [`jobs`],
@@ -126,7 +129,8 @@ impl Held {
         let mut state = self.state();
         let files = state.files.take().unwrap_or_default();
         let written = admission::research(folder).map_err(refused).and_then(|()| {
-            state.extend(&files).map_err(|e| (M6H_E_SESSION, format!("the research session was not written: {e}")))
+            let why = |e: io::Error| io::Error::new(e.kind(), format!("the research session was not written: {e}"));
+            state.extend(&files).map_err(|e| failed(why(e)))
         });
         if written.is_err() {
             state.disk = None;
@@ -136,7 +140,7 @@ impl Held {
 }
 
 fn failed(e: io::Error) -> Failure {
-    (M6H_E_SESSION, e.to_string())
+    (M6H_E_SESSION, c600_session::fresh::said(&e))
 }
 
 fn refused(e: c600_command::Error) -> Failure {
@@ -174,7 +178,7 @@ impl HeldDisk {
             });
             match back {
                 Ok(()) => e,
-                Err(undo) => io::Error::other(format!("{e}, and its journal could not be put back: {undo}")),
+                Err(undo) => io::Error::new(e.kind(), format!("{e}, and its journal could not be put back: {undo}")),
             }
         })
     }
@@ -318,9 +322,22 @@ fn grant_names(row: &str, args: &Value) -> Vec<String> {
                 names.extend(ins.values().filter_map(Value::as_str).map(str::to_owned));
             }
         }
+        "research.claim.make" | "research.claim.edit" => {
+            let text = if row == "research.claim.make" { "claim" } else { "edit" };
+            let shots = args.get(text).and_then(|text| text.get("pictures")).and_then(Value::as_array);
+            let shots = shots.into_iter().flatten().filter_map(|shot| shot.get("digest"));
+            let digests = shots.chain(args.get("origin").and_then(|origin| origin.get("picture")));
+            names.extend(digests.filter_map(Value::as_str).map(|digest| format!("picture/{digest}")));
+        }
         _ => {}
     }
     names
+}
+
+/// Whether `answer` is that of a run which was run again and came out the same.
+fn same_again(row: &str, answer: &Fp5) -> bool {
+    let kind = || answer.get("answer")?.get("answer")?.get("kind")?.as_text();
+    row == "research.run.reproduce" && kind() == Some("same")
 }
 
 fn evidence_summary<'a>(row: &str, answer: Option<&'a Fp5>) -> (&'a str, u64, u64) {
@@ -522,11 +539,19 @@ fn load(
     Ok(((opened, host, Shell::new(secret, &format!("{id}-stop"))), held))
 }
 
+/// Whether a file with so many names, these Windows attributes and this reparse tag is one file under one name. A file that a
+/// synchronising program keeps is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn one_file(names: u32, attributes: u32, tag: u32) -> bool {
+    names == 1 && !c600_platform::legacy::is_link(attributes, tag)
+}
+
 // Windows stable Rust does not expose link count on Metadata. Keep the native
 // handle inspection here at the C boundary until the platform supplies it.
 #[cfg(windows)]
 mod native {
     use std::{
+        ffi::c_void,
         fs::{File, OpenOptions},
         io,
         os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
@@ -542,9 +567,12 @@ mod native {
             links: u32,
             index: [u32; 2],
         }
+        /// `FileAttributeTagInfo`: the attributes and the reparse tag, two DWORDs.
+        const ATTRIBUTE_TAG: i32 = 9;
         #[link(name = "kernel32")]
         extern "system" {
-            fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut Information) -> i32;
+            fn GetFileInformationByHandle(handle: *mut c_void, info: *mut Information) -> i32;
+            fn GetFileInformationByHandleEx(handle: *mut c_void, class: i32, info: *mut c_void, size: u32) -> i32;
         }
         let mut info = std::mem::MaybeUninit::<Information>::uninit();
         // SAFETY: the borrowed file owns a live handle and the output has the
@@ -555,7 +583,19 @@ mod native {
             }
             info.assume_init()
         };
-        if info.links != 1 || info.attributes & 0x400 != 0 {
+        let mut told = [0u32; 2];
+        // Only a reparse point has a tag, and not every file system answers for another file.
+        if info.attributes & 0x400 != 0 {
+            let size = std::mem::size_of_val(&told) as u32;
+            // SAFETY: the same live handle, and the output has the documented FILE_ATTRIBUTE_TAG_INFO layout and this size.
+            let done = unsafe {
+                GetFileInformationByHandleEx(file.as_raw_handle(), ATTRIBUTE_TAG, told.as_mut_ptr().cast(), size)
+            };
+            if done == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if !super::one_file(info.links, info.attributes, told[1]) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(())
@@ -693,6 +733,8 @@ struct Session {
     answers: BTreeMap<u64, Fp5>,
     results: VecDeque<ResultRow>,
     last_valid: BTreeMap<String, u64>,
+    /// Whether a run of the session came out the same again since it was opened.
+    reproduced: bool,
     research_digest: String,
     ev_opening: u64,
     ev_jobs: BTreeMap<u64, u64>,
@@ -806,6 +848,7 @@ impl Session {
             answers: BTreeMap::new(),
             results: VecDeque::new(),
             last_valid: BTreeMap::new(),
+            reproduced: false,
             research_digest: String::new(),
             ev_opening,
             ev_jobs,
@@ -970,6 +1013,7 @@ impl Session {
                             let name = row.row.expect("research row");
                             let state = answer.get("research").and_then(Fp5::as_text).unwrap().to_owned();
                             self.last_valid.insert(name.clone(), job);
+                            self.reproduced |= same_again(&name, &answer);
                             self.answers.insert(job, answer);
                             self.results.push_back(ResultRow {
                                 opening: String::new(),
@@ -1089,7 +1133,7 @@ impl Session {
                     let research_moved = value.get("research").and_then(Fp5::as_text) != Some(&self.research_digest);
                     let state = if research_moved || completion.revision != self.opened.as_ref().unwrap().revision {
                         D2::Stale { at: Some(completion.revision.clone()), research_moved }
-                    } else if answer_empty(value.get("answer")) {
+                    } else if panel::empty(value.get("answer")) {
                         D2::Empty
                     } else {
                         D2::Current
@@ -1133,6 +1177,12 @@ impl Research {
         }
         Ok(session)
     }
+}
+
+/// Whether a run of the open research session came out the same again since it was opened, for the level of the research
+/// (LJ6); `None` without a session. The session holds only its own runs: what an archive brought is none of them.
+pub(crate) fn reproduced(state: &mut Research) -> Option<bool> {
+    Some(state.session_mut().ok()?.reproduced)
 }
 
 pub fn revision(state: &Research) -> Option<&Revision> {
@@ -1212,22 +1262,6 @@ fn value_to_fp5(value: &Value) -> Result<Fp5, Failure> {
     }
 }
 
-fn answer_empty(answer: Option<&Fp5>) -> bool {
-    match answer {
-        None | Some(Fp5::Null) => true,
-        Some(Fp5::List(items)) => items.is_empty(),
-        Some(Fp5::Object(fields)) => {
-            let mut lists = fields.values().filter_map(|value| match value {
-                Fp5::List(items) => Some(items),
-                _ => None,
-            });
-            let first = lists.next();
-            first.is_some_and(|items| items.is_empty()) && lists.all(|items| items.is_empty())
-        }
-        Some(_) => false,
-    }
-}
-
 fn read_json(read: &Read, receipt: &Receipt, session: &Session) -> Value {
     let detail = match &receipt.status {
         Status::Refused(error) | Status::Failed(error) => Value::String(error.detail.clone()),
@@ -1256,7 +1290,7 @@ fn read_json(read: &Read, receipt: &Receipt, session: &Session) -> Value {
     ])
 }
 
-/// Checks that `row` is one of the eleven built research rows; otherwise explains plainly why it is refused.
+/// Checks that `row` is one of the built research rows; otherwise explains plainly why it is refused.
 fn classify_row(layer: &Layer, row: &str) -> Result<(), Failure> {
     if ROWS.iter().any(|built| built.id == row) {
         return Ok(());
@@ -1483,7 +1517,7 @@ pub unsafe extern "C" fn m6h_research_palette(handle: *mut ShellHost) -> i32 {
     }
 }
 
-/// Invokes one of the eleven built research rows (`row`, UTF-8) with JSON object arguments `args` (UTF-8; null/empty
+/// Invokes one of the built research rows (`row`, UTF-8) with JSON object arguments `args` (UTF-8; null/empty
 /// for `{}`) in the research session and schedules its job off the frame thread. Returns immediately without waiting
 /// for the job. `*out_job` receives the research job ID (or 0 if refused by the layer). [`crate::m6h_answer`] gives
 /// the layer's receipt JSON. Rows that are not built or belong to the solving session are refused with
@@ -1755,11 +1789,28 @@ mod tests {
             answers: BTreeMap::new(),
             results: VecDeque::new(),
             last_valid: BTreeMap::new(),
+            reproduced: false,
             research_digest: String::new(),
             ev_opening,
             ev_jobs: BTreeMap::new(),
             ev_by_cmd: BTreeMap::new(),
             ev_loading_read: BTreeSet::new(),
+        }
+    }
+
+    /// A second name and a link stay refused; a file that a synchronising program keeps is one file.
+    #[test]
+    fn a_file_of_a_synchronised_folder_is_one_file() {
+        const REPARSE_POINT: u32 = 0x400;
+        for (names, attributes, tag, one) in [
+            (1, 0x20, 0, true),
+            (2, 0x20, 0, false),
+            (1, 0x20 | REPARSE_POINT, 0x9000_601A, true),
+            (2, 0x20 | REPARSE_POINT, 0x9000_601A, false),
+            (1, 0x20 | REPARSE_POINT, 0xA000_000C, false),
+            (1, 0x10 | REPARSE_POINT, 0xA000_0003, false),
+        ] {
+            assert_eq!(super::one_file(names, attributes, tag), one, "{names} {attributes:#x} {tag:#x}");
         }
     }
 
@@ -1849,6 +1900,36 @@ mod tests {
         let mut disk = FsDisk::new(&dir).unwrap();
         disk.lock().unwrap();
         drop(disk);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// W14: a session that is opened again, or a new one that gets its first words, on a disk that has no room. The refusal
+    /// has the store's code in front and the system's own words, also when the journal cannot be put back; the session's
+    /// journal is as it was where it can be.
+    #[test]
+    fn a_research_session_on_a_full_disk_says_so() {
+        const FULL: &str = "KN4:resource_limit.disk_full: the research session was not written: no storage space";
+        let dir = scratch("full");
+        for back in [true, false] {
+            let _ = std::fs::remove_file(dir.join(JOURNAL));
+            let mut disk = FsDisk::new(&dir).unwrap();
+            disk.create(JOURNAL, b"old").unwrap();
+            let mut first = true;
+            let full = move |_: &str| match std::mem::take(&mut first) || !back {
+                true => Err(io::ErrorKind::StorageFull.into()),
+                false => Ok(()),
+            };
+            let mut held = Held::new(Box::new(Watched(disk, Box::new(full))));
+            held.append(JOURNAL, b" new").unwrap();
+            let (code, why) = held.commit(&dir).unwrap_err();
+            assert_eq!(code, M6H_E_SESSION);
+            let rest = why.strip_prefix(FULL).unwrap_or_else(|| panic!("{why}"));
+            assert_eq!(rest.is_empty(), back, "{why}");
+            assert_eq!(why.matches("KN4:").count(), 1, "{why}");
+            if back {
+                assert_eq!(std::fs::read(dir.join(JOURNAL)).unwrap(), b"old");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

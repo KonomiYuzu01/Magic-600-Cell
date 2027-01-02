@@ -44,8 +44,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use c600_command::{
-    identity_from_json, identity_json, Error, Fate, Genesis, History, Note, Profile, Recorded, Reopen, Store,
-    Transaction,
+    identity_from_json, identity_json, unread, ActionLog, Actions, Error, Fate, Genesis, History, Note, Profile,
+    Recorded, Reopen, SharedHistory, Store, Transaction, NOTE_BYTES,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -60,7 +60,9 @@ use crate::types::code;
 
 mod notes;
 mod timer;
+mod whole;
 pub use notes::{HANDED, NOTES};
+pub use whole::{Locks, Whole};
 
 /// The record format (a draft).
 pub const FORMAT: &str = "c600-command-journal-draft-1";
@@ -97,15 +99,27 @@ pub(crate) struct Inner {
 struct Held {
     timer: timer::Timer,
     prefix: Prefix,
-    genesis: Option<Genesis>,
-    epochs: Vec<u64>,
-    transactions: Vec<Transaction>,
+    /// Where the last record that reads ends: behind it is the damage, if there is any.
+    whole: u64,
+    genesis: Option<Arc<Genesis>>,
+    epochs: Arc<Vec<u64>>,
+    transactions: ActionLog,
     /// The SHA-256 of each transaction's journal record, which binds its note ([`notes`]).
     digests: Vec<String>,
     /// Where the history stops early: a damaged frame or a record that does not read (KN5.23).
     damaged: Option<Error>,
+    /// Whether it stops there only because a newer version of the program wrote what follows ([`newer`]).
+    newer: bool,
     /// The recordings and playback states of the workspace records outside the action order, the last of each.
     kept: Recorded,
+}
+
+impl Held {
+    /// What stands now, once the session has begun.
+    fn shared(&self) -> Option<SharedHistory> {
+        let (genesis, epochs) = (self.genesis.clone()?, Arc::clone(&self.epochs));
+        Some(SharedHistory { genesis, epochs, actions: self.transactions.so_far() })
+    }
 }
 
 /// A fixed-size commitment to the sequence of whole frames. The backup reader can release
@@ -116,6 +130,9 @@ pub(crate) struct Prefix {
     pub digests: c600_digest::Sha256,
     pub notes_revision: u64,
     pub pending_note: Option<u64>,
+    /// The handed-out words since the opening: how often their file was replaced, or may be torn, and how many bytes were
+    /// appended to it.
+    pub handed: (u64, u64),
 }
 
 impl Prefix {
@@ -238,7 +255,7 @@ pub(crate) fn record_values(transaction: &mut Value) -> Vec<&mut Value> {
 /// An action's record and the record objects it cites, in order. Each record value the transaction writes is charged
 /// to FP.9's record rows, checked to read back as itself and replaced by the reference to its object.
 fn action_record(transaction: &Transaction) -> Result<(Value, Objects), Error> {
-    let mut form = transaction.to_json();
+    let mut form = transaction.to_journal()?;
     let mut objects = Vec::new();
     for value in record_values(&mut form) {
         if *value == Value::Null {
@@ -347,6 +364,17 @@ fn read_timed(payload: &[u8], elapsed: &mut u64) -> Option<Record> {
     }
 }
 
+/// Why a whole record does not read that only a newer version of the program can have written: its checksum holds, and no
+/// version up to this one wrote a record or a change of its kind.
+fn newer(payload: &[u8]) -> Option<String> {
+    let value = json::parse(payload).ok()?;
+    match value.get("record")?.as_str()? {
+        ACTION => unread(value.get("transaction")?),
+        SESSION | EPOCH | WORKSPACE => None,
+        name => Some(format!("this version does not know `{name}`: a newer version of the program wrote it")),
+    }
+}
+
 /// What names a journal as it was read: its whole frames, by the SHA-256 of their checksums, which are over all that a
 /// frame holds, and a torn end.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -361,6 +389,14 @@ impl Frames {
         let torn = torn.map(|bytes| c600_digest::sha256(&bytes[scan.end as usize..]));
         Frames { end: scan.end, digest: c600_digest::sha256(&scan.sums.concat()), torn }
     }
+}
+
+fn not_fresh() -> Error {
+    Error::new(code::PERSISTENCE_FORMAT, "the session did not open a fresh epoch")
+}
+
+fn changed() -> Error {
+    Error::new(code::PERSISTENCE_FORMAT, "the journal changed while it was being opened")
 }
 
 fn torn_tail() -> Error {
@@ -409,12 +445,13 @@ fn load(store: &mut journal::Store, scan: Scan) -> Result<Held, Error> {
     let Some(labels) = labels else {
         return Err(Error::new(code::PERSISTENCE_FORMAT, "the start state's object is missing or damaged"));
     };
-    held.genesis = Some(Genesis { session, identity, epoch, labels, digest: start, orbits, profile });
+    held.genesis = Some(Arc::new(Genesis { session, identity, epoch, labels, digest: start, orbits, profile }));
+    held.whole = held.prefix.end;
     for (index, (payload, sum)) in records.enumerate() {
         held.prefix.frame(payload.len(), &sum);
         let read = match read_timed(&payload, &mut held.timer.elapsed) {
             Some(Record::Epoch(epoch)) => {
-                held.epochs.push(epoch);
+                Arc::make_mut(&mut held.epochs).push(epoch);
                 true
             }
             Some(Record::Action(transaction)) => match read_action(store, transaction)? {
@@ -431,10 +468,16 @@ fn load(store: &mut journal::Store, scan: Scan) -> Result<Held, Error> {
             _ => false,
         };
         if !read {
-            let detail = format!("journal record {} does not read", index + 2);
+            let why = newer(&payload);
+            held.newer = why.is_some();
+            let detail = match why {
+                Some(why) => format!("journal record {}: {why}", index + 2),
+                None => format!("journal record {} does not read", index + 2),
+            };
             held.damaged = Some(Error::new(c600_command::code::READ_ONLY_RECOVERY, detail));
             return Ok(held);
         }
+        held.whole = held.prefix.end;
     }
     if let Some(at) = damaged {
         let detail = format!("the journal is damaged at byte {at}");
@@ -451,8 +494,8 @@ impl JournalStore {
         if torn.is_some() {
             held.damaged = Some(torn_tail());
         }
-        let genesis = held.genesis.ok_or_else(|| Error::new(code::UNKNOWN_SESSION, "no session start"))?;
-        Ok(History { genesis, epochs: held.epochs, transactions: held.transactions, damaged: held.damaged })
+        let shared = held.shared().ok_or_else(|| Error::new(code::UNKNOWN_SESSION, "no session start"))?;
+        Ok(copied(&shared, held.damaged))
     }
 
     /// A store for a new session on an empty disk; [`c600_command::CommandLayer::new`] writes the session's start
@@ -557,8 +600,13 @@ impl JournalStore {
         if inner.unsettled {
             return Fate::Unknown;
         }
-        let Ok(Some(bytes)) = disk.read(journal::JOURNAL) else {
-            return Fate::RolledBack(Error::new(code::DISK_FULL, "could not read the opening undo boundary"));
+        let bytes = match disk.read(journal::JOURNAL) {
+            Ok(Some(bytes)) => bytes,
+            read => {
+                let why = read.err().map_or_else(|| "the journal is gone".to_owned(), |e| e.to_string());
+                let why = format!("could not read the opening undo boundary: {why}");
+                return Fate::RolledBack(Error::new(code::DISK_FULL, why));
+            }
         };
         let len = bytes.len() as u64;
         drop(bytes);
@@ -577,7 +625,11 @@ impl JournalStore {
                 if inner.unsettled || inner.held.transactions.len() != start {
                     return Fate::Unknown;
                 }
-                return Fate::RolledBack(Error::new(code::DISK_FULL, "the opening undo was rolled back"));
+                let mut why = "the opening undo was rolled back".to_owned();
+                if let Fate::RolledBack(error) = result {
+                    why = format!("{why}: {}", error.detail);
+                }
+                return Fate::RolledBack(Error::new(code::DISK_FULL, why));
             }
         }
         Fate::Durable
@@ -603,6 +655,7 @@ impl Inner {
         let Ok(scan) = self.journal.reread() else { return };
         if let Ok(mut held) = load(&mut self.journal, scan) {
             held.prefix.notes_revision = self.held.prefix.notes_revision;
+            held.prefix.handed = self.held.prefix.handed;
             held.prefix.pending_note = self.held.prefix.pending_note.filter(|&n| n == held.transactions.len() as u64);
             self.held = held;
             self.unsettled = false;
@@ -658,7 +711,9 @@ impl Inner {
                 self.held.prefix.include(&bytes);
                 Fate::Durable
             }
-            Err(Written::RolledBack) => Fate::RolledBack(Error::new(code::DISK_FULL, "the record was not written")),
+            Err(Written::RolledBack(why)) => {
+                Fate::RolledBack(Error::new(code::DISK_FULL, format!("the record was not written: {why}")))
+            }
             Err(Written::Unknown) => {
                 self.unsettled = true;
                 Fate::Unknown
@@ -675,11 +730,9 @@ impl Inner {
             let written = match self.journal.get_object(name) {
                 Ok(Some(stored)) if stored == *object => self.journal.sync_object(name),
                 Ok(_) => self.journal.put_object(name, object),
-                Err(_) => Err(Written::RolledBack),
+                Err(why) => Err(why),
             };
-            if written.is_err() {
-                return Err(Error::new(code::DISK_FULL, format!("the object {name} was not written")));
-            }
+            written.map_err(|why| Error::new(code::DISK_FULL, format!("the object {name} was not written: {why}")))?;
             self.synced.insert(name.clone());
         }
         Ok(())
@@ -774,7 +827,7 @@ impl Store for JournalStore {
         }
         let fate = inner.append(&session_record(genesis), &[(genesis.digest.clone(), bytes)]);
         if fate == Fate::Durable {
-            inner.held.genesis = Some(genesis.clone());
+            inner.held.genesis = Some(Arc::new(genesis.clone()));
         }
         fate
     }
@@ -792,7 +845,7 @@ impl Store for JournalStore {
         let mut inner = self.inner();
         let fate = inner.append(&json::object([("record", text(EPOCH)), ("epoch", Value::Int(epoch as i64))]), &[]);
         if fate == Fate::Durable {
-            inner.held.epochs.push(epoch);
+            Arc::make_mut(&mut inner.held.epochs).push(epoch);
         }
         fate
     }
@@ -818,7 +871,14 @@ impl Store for JournalStore {
         let mut inner = self.inner();
         // Replacement as well as append changes the evidence beside this prefix.
         inner.held.prefix.notes_revision += 1;
-        inner.hand_out(lines, anew)
+        let written = inner.hand_out(lines, anew);
+        let (replaced, appended) = &mut inner.held.prefix.handed;
+        if written && !anew {
+            *appended += lines.len() as u64;
+        } else {
+            *replaced += 1;
+        }
+        written
     }
 
     fn handed_out(&mut self, limit: usize) -> Vec<u8> {
@@ -834,19 +894,18 @@ pub struct HistoryReader(Arc<Mutex<Inner>>);
 #[derive(Clone)]
 pub struct Basis {
     opening: std::sync::Weak<Mutex<Inner>>,
-    end: u64,
+    prefix: Prefix,
     digest: [u8; 32],
-    revision: u64,
 }
 impl Basis {
     /// Names the bytes and the evidence, for this opening alone.
     pub(crate) fn name(&self) -> String {
-        format!("{}:{}:{}", self.end, c600_digest::hex(&self.digest), self.revision)
+        format!("{}:{}:{}", self.prefix.end, c600_digest::hex(&self.digest), self.prefix.notes_revision)
     }
     pub(crate) fn matches(&self, reader: &HistoryReader, prefix: &Prefix) -> bool {
         self.opening.ptr_eq(&Arc::downgrade(&reader.0))
             && prefix.pending_note.is_none()
-            && (self.end, self.revision) == (prefix.end, prefix.notes_revision)
+            && (self.prefix.end, self.prefix.notes_revision) == (prefix.end, prefix.notes_revision)
             && self.digest == prefix.digests.clone().finish()
     }
 }
@@ -856,12 +915,17 @@ impl HistoryReader {
         if prefix.pending_note.is_some() {
             return Err(Error::new(c600_command::code::LANE_FULL, "action note pending"));
         }
-        Ok(Basis {
-            opening: Arc::downgrade(&self.0),
-            end: prefix.end,
-            digest: prefix.digests.finish(),
-            revision: prefix.notes_revision,
-        })
+        Ok(Basis { opening: Arc::downgrade(&self.0), digest: prefix.digests.clone().finish(), prefix })
+    }
+
+    /// What `basis` was taken of, and how many bytes of handed-out words were appended since. The opening only adds to its
+    /// journal and its notes, so the prefix is there still, whatever became of a later append. `None` in another opening,
+    /// and when the handed-out words of that moment were replaced since.
+    pub(crate) fn since(&self, basis: &Basis) -> Option<(Prefix, u64)> {
+        let now = self.0.lock().unwrap_or_else(PoisonError::into_inner).held.prefix.handed;
+        let (replaced, appended) = basis.prefix.handed;
+        (basis.opening.ptr_eq(&Arc::downgrade(&self.0)) && now.0 == replaced)
+            .then(|| (basis.prefix.clone(), now.1 - appended))
     }
 
     pub(crate) fn recovery_folder(&self) -> Result<std::path::PathBuf, Error> {
@@ -903,11 +967,22 @@ impl HistoryReader {
 
     /// The genesis, the epochs and every durable transaction in order, as a reopen reads them.
     pub fn history(&self) -> Result<History, Error> {
-        history(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        history(self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The history as it stands now, for a reader on another thread: handles and a length, however long the session is
+    /// ([`c600_command::actions`]). What the session does afterwards is not in it, and nothing waits for the reader. An
+    /// action whose fate is not known is not in it either: to settle that would read the whole journal here.
+    pub fn shared(&self) -> Result<SharedHistory, Error> {
+        let inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(error) = &inner.held.damaged {
+            return Err(error.clone());
+        }
+        inner.held.shared().ok_or_else(no_session)
     }
 
     /// Walks durable transactions in place under the store lock so a caller copies only the fields it needs.
-    pub fn read_transactions<T>(&self, f: impl FnOnce(&[Transaction]) -> T) -> Result<T, Error> {
+    pub fn read_transactions<T>(&self, f: impl FnOnce(&Actions) -> T) -> Result<T, Error> {
         let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         inner.settle();
         if inner.held.genesis.is_none() {
@@ -924,21 +999,30 @@ impl HistoryReader {
 
 impl Reopen for JournalStore {
     fn history(&mut self) -> Result<History, Error> {
-        history(&mut self.inner())
+        history(self.inner())
     }
 }
 
-fn history(inner: &mut Inner) -> Result<History, Error> {
+fn no_session() -> Error {
+    Error::new(code::UNKNOWN_SESSION, "the journal holds no session")
+}
+
+/// The store is let go before anything is copied.
+fn history(mut inner: MutexGuard<'_, Inner>) -> Result<History, Error> {
     inner.settle();
-    let Some(genesis) = inner.held.genesis.clone() else {
-        return Err(Error::new(code::UNKNOWN_SESSION, "the journal holds no session"));
-    };
-    Ok(History {
-        genesis,
-        epochs: inner.held.epochs.clone(),
-        transactions: inner.held.transactions.clone(),
-        damaged: inner.held.damaged.clone(),
-    })
+    let (shared, damaged) = (inner.held.shared().ok_or_else(no_session)?, inner.held.damaged.clone());
+    drop(inner);
+    Ok(copied(&shared, damaged))
+}
+
+/// A history of its own for a caller who takes it apart.
+fn copied(shared: &SharedHistory, damaged: Option<Error>) -> History {
+    History {
+        genesis: Genesis::clone(&shared.genesis),
+        epochs: shared.epochs.to_vec(),
+        transactions: shared.actions.iter().cloned().collect(),
+        damaged,
+    }
 }
 
 /// Read-only filesystem view for fixtures and session inspection: opens no lock file and refuses every write.
@@ -1090,13 +1174,19 @@ impl Reading {
         self.held.genesis.as_ref().expect("a journal without a start is refused when it is read")
     }
 
-    pub fn transactions(&self) -> &[Transaction] {
+    pub fn transactions(&self) -> &Actions {
         &self.held.transactions
     }
 
     /// Where the history stops early.
     pub fn damaged(&self) -> Option<&Error> {
         self.held.damaged.as_ref()
+    }
+
+    /// Whether the history stops early only because a newer version of the program wrote on: nothing is lost, and that
+    /// version opens the solve.
+    pub fn newer(&self) -> bool {
+        self.held.newer
     }
 
     /// The journal's bytes before any cut, when its end is torn and the reading allowed that.
@@ -1128,6 +1218,9 @@ impl Disk for SessionDisk {
     }
     fn lock(&mut self) -> io::Result<()> {
         Ok(())
+    }
+    fn mark(&mut self, name: &str) -> io::Result<Option<crate::disk::Mark>> {
+        self.disk().mark(name)
     }
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
         self.disk().read(name)
@@ -1175,12 +1268,20 @@ pub struct PendingOpen {
     read: Arc<Mutex<Option<Held>>>,
     /// The journal that was read, when this opening goes on from a [`Reading`].
     frames: Option<Frames>,
+    /// The last whole look at it ([`PendingOpen::look`]), until the first write.
+    looked: Arc<Mutex<Option<Looked>>>,
+}
+
+/// What a worker found when it looked last, so that whoever takes the session over reads nothing that is as long as it.
+struct Looked {
+    journal: crate::disk::Mark,
+    leftovers: Option<crate::place::Leftovers>,
 }
 
 impl PendingOpen {
     fn of(disk: SessionDisk, allow_torn: bool, read: Option<Held>, frames: Option<Frames>) -> PendingOpen {
         let pending = Arc::new(Mutex::new(Some(Vec::new())));
-        PendingOpen { disk, pending, allow_torn, read: Arc::new(Mutex::new(read)), frames }
+        PendingOpen { disk, pending, allow_torn, read: Arc::new(Mutex::new(read)), frames, looked: Arc::default() }
     }
 
     /// The exact staged epoch suffix. A host can recognise its own extra
@@ -1193,6 +1294,68 @@ impl PendingOpen {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn looked(&self) -> MutexGuard<'_, Option<Looked>> {
+        self.looked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn root(&self) -> Option<PathBuf> {
+        self.disk.backup_files()?.root().map(Path::to_owned)
+    }
+
+    /// The last look, for the thread that replayed what was read: the journal must still hold that. From then on
+    /// [`PendingOpen::still`] and [`PendingOpen::accept`] tell by its length, its times, which file it is and the session's
+    /// lock that nobody wrote to it since, which takes as long for every session. On a disk that cannot tell, and where
+    /// another program is in the way, this does nothing, and they read the journal again.
+    pub fn look(&self) -> Result<(), Error> {
+        let mut disk = self.disk.clone();
+        let mut mark = || match disk.mark(journal::JOURNAL) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(open_io(e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(changed()),
+            told => Ok(told.ok().flatten()),
+        };
+        if self.frames.is_none() || self.pending().is_none() {
+            return Ok(());
+        }
+        let Some(first) = mark()? else { return Ok(()) };
+        // What is written from now on gets a later time than what the mark has.
+        std::thread::sleep(first.grain());
+        self.whole()?;
+        let leftovers = self.root().map(|root| crate::place::Leftovers::of_solve(&root));
+        let journal = mark()?.filter(|journal| *journal == first);
+        *self.looked() = journal.map(|journal| Looked { journal, leftovers });
+        Ok(())
+    }
+
+    /// Whether the journal still is the one that was read. After [`PendingOpen::look`] this reads nothing of it, unless
+    /// something touched it since: then what it holds decides, as without that look.
+    pub fn still(&self) -> Result<(), Error> {
+        match self.untouched()? {
+            true => Ok(()),
+            false => self.whole().map(drop),
+        }
+    }
+
+    /// Whether nothing touched the journal since the last look. A session whose lock is gone is refused.
+    fn untouched(&self) -> Result<bool, Error> {
+        let looked = self.looked();
+        let Some(looked) = looked.as_ref() else { return Ok(false) };
+        match self.disk.clone().mark(journal::JOURNAL) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(open_io(e)),
+            now => Ok(now.is_ok_and(|now| now.as_ref() == Some(&looked.journal))),
+        }
+    }
+
+    /// Reads the whole journal, which must be the one that was read before.
+    fn whole(&self) -> Result<journal::Opened, Error> {
+        let opened = journal::Store::read_journal(Box::new(self.disk.clone())).map_err(open_io)?;
+        let damaged = opened.scan.damaged().is_some();
+        match &self.frames {
+            Some(read) if damaged || *read != Frames::of(&opened.scan, opened.torn.as_deref()) => Err(changed()),
+            None if damaged => Err(not_fresh()),
+            _ => Ok(opened),
+        }
+    }
+
     pub fn accept(self, epoch: u64) -> Result<(), Error> {
         self.accept_with_cut(epoch, &mut false)
     }
@@ -1202,37 +1365,36 @@ impl PendingOpen {
     pub fn accept_with_cut(self, epoch: u64, cut: &mut bool) -> Result<(), Error> {
         *cut = false;
         let mut pending = self.pending();
-        let bad = || Error::new(code::PERSISTENCE_FORMAT, "the session did not open a fresh epoch");
-        let scan = crate::journal::scan(pending.as_ref().ok_or_else(bad)?);
-        let [frame] = scan.payloads.as_slice() else { return Err(bad()) };
+        let scan = crate::journal::scan(pending.as_ref().ok_or_else(not_fresh)?);
+        let [frame] = scan.payloads.as_slice() else { return Err(not_fresh()) };
         if scan.tail != Tail::Clean || !matches!(read_record(frame), Some(Record::Epoch(n)) if n == epoch) {
-            return Err(bad());
+            return Err(not_fresh());
         }
         // Use the store's own sync and rollback path. The original lock has never been released.
         let mut disk = self.disk.clone();
-        let mut opened = journal::Store::read_journal(Box::new(disk.clone())).map_err(open_io)?;
-        if opened.scan.damaged().is_some() {
-            return Err(bad());
-        }
-        if self.frames.as_ref().is_some_and(|read| *read != Frames::of(&opened.scan, opened.torn.as_deref())) {
-            return Err(Error::new(code::PERSISTENCE_FORMAT, "the journal changed while it was being opened"));
-        }
-        if opened.scan.tail == Tail::Torn {
+        let (end, torn) = match &self.frames {
+            Some(read) if self.untouched()? => (read.end, read.torn.is_some()),
+            _ => self.whole().map(|opened| (opened.scan.end, opened.scan.tail == Tail::Torn))?,
+        };
+        // What was looked at is written now, so nothing may hold it any more.
+        let leftovers = self.looked().take().and_then(|looked| looked.leftovers);
+        if torn {
             if !self.allow_torn {
                 return Err(torn_tail());
             }
-            disk.truncate(journal::JOURNAL, opened.scan.end).map_err(io)?;
+            disk.truncate(journal::JOURNAL, end).map_err(io)?;
             *cut = true;
             disk.sync(journal::JOURNAL).map_err(io)?;
         }
-        opened.store.append(frame).map_err(|fate| match fate {
-            Written::RolledBack => Error::new(code::DISK_FULL, "the opening epoch was rolled back"),
+        journal::Store::at(Box::new(disk), end).append(frame).map_err(|fate| match fate {
+            Written::RolledBack(why) => {
+                Error::new(code::DISK_FULL, format!("the opening epoch was rolled back: {why}"))
+            }
             Written::Unknown => Error::new(c600_command::code::COMMIT_FATE, "the opening epoch needs recovery"),
         })?;
         *pending = None;
-        if let Some(root) = self.disk.backup_files().and_then(|s| s.root().map(Path::to_owned)) {
-            crate::place::sweep_solve_temps(&root);
-        }
+        let listed = || self.root().map(|root| crate::place::Leftovers::of_solve(&root));
+        leftovers.or_else(listed).into_iter().for_each(crate::place::Leftovers::sweep);
         Ok(())
     }
 }

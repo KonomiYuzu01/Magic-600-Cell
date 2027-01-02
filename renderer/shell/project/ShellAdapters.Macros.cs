@@ -94,8 +94,7 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
         panel.Menu += Menu;
         seat.Feed.Received += _macros.Take;
         seat.Feed.Closed += _macros.Close;
-        seat.Frame.Rebuilt += panel.Refresh;
-        seat.Frame.Recoloured += panel.Refresh;
+        seat.Frame.OnLook(panel.Refresh);
         if (seat.Feed.Last is { } last)
         {
             _macros.Take(last);
@@ -111,8 +110,7 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
             panel.Menu -= Menu;
             seat.Feed.Received -= _macros.Take;
             seat.Feed.Closed -= _macros.Close;
-            seat.Frame.Rebuilt -= panel.Refresh;
-            seat.Frame.Recoloured -= panel.Refresh;
+            seat.Frame.OffLook(panel.Refresh);
         }
         _macros.Close();
         (_seat, _panel) = (null, null);

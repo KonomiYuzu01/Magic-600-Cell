@@ -84,9 +84,12 @@ internal static partial class Program
             {
                 case SeatAct.Refuse: return Say(seat.Words!);
                 case SeatAct.Commit: Turns.Add(seat.Item); return "a turn";
-                case SeatAct.PlainRelease: return row != null ? "its row" : Say(NoTurn ?? LiveSeatHold.Alone(Entries, seat.PlainKey!));
+                case SeatAct.PlainRelease: return LiveSeatHold.RunsAlone(row?.Command) ? "its row" : Say(NoTurn ?? LiveSeatHold.Alone(Entries, seat.PlainKey!));
                 case SeatAct.Consume: return "";
             }
+            // ADR round, P1: Enter is the row of steps' where Local has no turn on its way (ShellChrome.StepKey), and so is the plus. Nothing is in the row here.
+            if (row?.Command == PreviewWords.CommitRow && name == "Enter") { if (SliceKeys.HasEnter(Slice, Now, false)) row = null; else return !pressed || echo || !Now.Here ? "" : Now.Preview ? "its row" : Say(StepsModel.Nothing); }
+            if (row?.Command == StepsModel.KeepRow) return !pressed || echo ? "" : Say(StepsModel.NoLoose);
             string chord = (name.Contains("Ctrl+", StringComparison.Ordinal) ? "Ctrl+" : "") + (shift ? "Shift+" : "") + (name.Contains("Alt+", StringComparison.Ordinal) ? "Alt+" : "") + code;
             if (row != null && !KeyMapModel.IsTwist(row.Command) && SessionRows.ChromeTakes(row.Command, Why, true, false, chord)) return pressed ? "its row" : "";
             var (act, words) = SliceKeys.Of(Slice, Now, code, pressed, echo, shift, other);
@@ -157,13 +160,14 @@ internal static partial class Program
             string[] known = key is "PageUp" or "PageDown" ? raw : key is "Home" or "End" ? new[] { "no cap drawn" } : seats.Contains(key) ? new[] { "Jumble off" } : Array.Empty<string>();
             Sequence(states, known, $"{key} does nothing and says nothing: {string.Join(", ", states)}");
         }
-        Sequence(silent.Keys, seats.Concat(new[] { "Home", "End", "PageUp", "PageDown" }).OrderBy(k => k, StringComparer.Ordinal), "the silent keys that belong to others");
+        // C and X have their rows there: the chosen place goes into the block, or is locked (ADR-D03.30).
+        Sequence(silent.Keys, seats.Except(new[] { "C", "X" }).Concat(new[] { "Home", "End", "PageUp", "PageDown" }).OrderBy(k => k, StringComparer.Ordinal), "the silent keys that belong to others");
         // Receipts.cs, SessionRows.ChromeTakes: a key whose row the window refuses goes to the session, which has no such key.
         var refused = SilentWindow.All().Where(key => new SilentWindow { Why = "not now" }.Press(key).Length == 0).Except(new[] { "PageUp", "PageDown" }).ToArray();
         Sequence(refused.OrderBy(k => k, StringComparer.Ordinal), SilentRefusedRows, "a refused row's key without words: " + string.Join(" ", refused));
     }
 
-    private static readonly string[] SilentRefusedRows = "1 2 3 4 5 A Alt+N B Ctrl+K F F1 F2 F3 F6 G H M N P Shift+Enter Shift+N Shift+Slash Shift+V Space U V Y".Split(' ');
+    private static readonly string[] SilentRefusedRows = "1 2 3 4 5 A Alt+N B Ctrl+K F F1 F2 F3 F6 G H M N Shift+C Shift+Enter Shift+N Shift+Slash Shift+V Shift+X Space U V Y".Split(' ');
 
     private static void K2SilentEnterSaysWhatIsInTheWay()
     {
@@ -174,13 +178,13 @@ internal static partial class Program
         Equal(Of("turn clear"), "a turn");
         Equal(Of("turn clear, not in the line yet"), "C58(0adcb) 72° is clear now: press Enter again.");
         Equal(Of("nothing asked"), "No turn is ready: hold Down to see C58(ad)(bc), and let go to have it checked.");
-        Equal(Of("item 0"), SliceKeys.ItemZero); Equal(Of("no cap named"), SliceKeys.NotNamed); Equal(Of("Jumble off"), SliceKeys.JumbleOff);
-        Equal(Of("raw view"), SliceKeys.RawView); Equal(Of("no cap drawn"), SliceKeys.NoCap); Equal(Of("a preview waits"), SliceKeys.PreviewWaits); Equal(Of("the record stands"), SliceKeys.RecordStands);
+        Equal(Of("item 0"), SliceKeys.ItemZero); Equal(Of("no cap named"), SliceKeys.NotNamed); Equal(Of("Jumble off"), StepsModel.Nothing);
+        Equal(Of("raw view"), SliceKeys.RawView); Equal(Of("no cap drawn"), SliceKeys.NoCap); Equal(Of("a preview waits"), "its row", "the preview that waits is made"); Equal(Of("the record stands"), SliceKeys.RecordStands);
         Equal(Of("cap blocked"), "Cap C58: blocked, so no turn preview · press Down to see which pieces cross the cut");
         // A refusal of another state or another cap is no answer any more.
         var w = SilentStates.First(s => s.Name == "turn refused").Make(); w.Now = w.Now with { Revision = SilentAt + 1 }; Check(w.Press("Enter").StartsWith("No turn is ready", StringComparison.Ordinal), "an old refusal is told");
         // With Global chosen Enter is Local's only while a turn is on its way there, and a control of a panel keeps it.
-        w = new SilentWindow(); w.Now = w.Now with { Local = false }; Equal(w.Press("Enter"), "");
+        w = new SilentWindow(); w.Now = w.Now with { Local = false }; Equal(w.Press("Enter"), StepsModel.Nothing);
         foreach (string busy in new[] { "Down held", "check running", "turn refused" }) { w = SilentStates.First(s => s.Name == busy).Make(); w.Now = w.Now with { Local = false }; Check(w.Press("Enter").Length > 0, busy); }
         // A button of Local's footer that has the focus is pressed by Enter, unless a turn is clear.
         foreach (var (state, make) in SilentStates.Where(s => s.Name != "a field has the keyboard")) { w = make(); w.Now = w.Now with { Button = true }; Equal(SliceKeys.Of(w.Slice, w.Now, "Enter", true, false, false, false).Act, state == "turn clear" ? SliceAct.Commit : SliceAct.Pass, state); }
@@ -216,6 +220,8 @@ internal static partial class Program
         Equal(With("no cap named", "I"), LiveSeatHold.NoCap); Equal(With("a preview waits", "Semicolon"), LiveSeatHold.Preview); Equal(With("the record stands", "Minus"), LiveSeatHold.Record);
         // Alone, before its seat, and after the hold ended under it.
         Equal(new SilentWindow().Press("X"), "X is a seat key: hold it and press a second key, " + seconds);
+        // No lock and no block comes from a seat key that was let go, whatever row it has in a view.
+        Equal((LiveSeatHold.RunsAlone("protection.position.protect"), LiveSeatHold.RunsAlone("block.add_current"), LiveSeatHold.RunsAlone("view.focus"), LiveSeatHold.RunsAlone(null)), (false, false, true, false));
         Equal(new SilentWindow().Press("Semicolon"), "; turns only while a seat key is held: Z, X, C, S.");
         var ended = new SilentWindow(); ended.Key("X", true); ended.Seats.Cancel(); Equal(ended.Key("I", true), "The hold of X has ended: press X again, then I.");
         // Every pair of a seat and a key that types.
@@ -285,9 +291,9 @@ internal static partial class Program
     private static void K2SilentTheFooterIsAPartOfItsView()
     {
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), input = Repo(K2P4Shell + "Shell.Input.cs");
-        Check(frame.Contains("new[] { Global, Local }.FirstOrDefault(v => v != null && IsInstanceValid(v) && v.IsVisibleInTree() && v.GetGlobalRect().HasPoint(Inside(window)));", StringComparison.Ordinal), "a view is not its whole frame");
-        K2P4InOrder(frame, "the footer stands in the view's frame", "public ViewFrame(string name, TokenSet tokens)", "AddChild(column);", "column.Add(Slot, main: true);", "column.Add(footer, footer.NaturalHeight", "lines.AddChild(Readouts);");
-        K2P4InOrder(input, "a press in a view's frame chooses it", "internal bool Press(InputEventMouseButton down, string? drawn)", "var view = _frame.ViewUnder(down.Position);", "if (on == PressOn.View) Choose(view!.ViewName);");
+        Check(Read("app/Chrome/Ui/FrameOver.cs").Contains("|| !view.GetGlobalRect().HasPoint(at)) continue;", StringComparison.Ordinal), "a view is not its whole frame");
+        K2P4InOrder(frame, "the footer stands in the view's frame", "public ViewFrame(string name, TokenSet tokens)", "AddChild(column);", "Place = new RoundPlace(Slot); column.Add(Place, main: true);", "column.Add(footer, footer.NaturalHeight", "lines.AddChild(Readouts);");
+        K2P4InOrder(Read("app/Chrome/Ui/PointerGate.cs"), "a press in a view's frame chooses it", "private bool Press(InputEventMouseButton down, string? drawn)", "frame.OwnerAt(down.Position);", "if (owner.On == PressOn.View) frame.Choose(owner.View!.ViewName);"); Check(input.Contains("new PointerGate(frame, _routes, Views)", StringComparison.Ordinal), "the window has no gate");
     }
 
     private static void K2SilentTheShellAsksTheRules()

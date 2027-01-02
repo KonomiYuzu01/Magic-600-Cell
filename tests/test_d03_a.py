@@ -69,7 +69,8 @@ class Seams(unittest.TestCase):
             self.assertNotIn(f'"{row["id"]}"', keymap)
         build = text(SHELL / "build_shell.py")
         self.assertIn('shutil.copytree(DESIGN, project / "design")', build)
-        self.assertIn('shutil.copytree(LEARN, project / "learn")', build)
+        # The starts of the lessons stay out: a product build makes its own.
+        self.assertIn('shutil.copytree(LEARN, project / "learn", ignore=lambda folder, _: [STARTS]', build)
 
     def test_the_headless_lane_runs_with_one_fault(self):
         """A0: the d03-ui mode prints its pass line, and lane_d03.py has one injected fault, run from check.py."""
@@ -168,7 +169,7 @@ class A1(unittest.TestCase):
         has(self, 'public const string Prefix = "Unavailable: ";', text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
         chrome = text(PROJECT / "ShellChrome.cs")
         has(self, "history.Unavailable = ", chrome)
-        has(self, "bar.Unavailable = ", chrome)
+        has(self, "sample.Demo.Bar.Unavailable = ", chrome)
         # macro.save is the sample's row since B15 (the Library takes the preview's word); the shell's own rows
         # carry no arm for it, so outside sample mode Promote still reads unavailable.
         lacks(self, '"macro.save"', text(PROJECT / "D03" / "RowsA.cs"))
@@ -187,9 +188,10 @@ class A1(unittest.TestCase):
         self.assertRegex(demo, r'case "operation\.execute":\s*case "operation\.preview\.commit":')
         rows = text(PROJECT / "D03" / "RowsA.cs")
         has(self, '"operation.execute"', rows)
-        has(self, "ShellPreview.CommitRow", rows)
-        # The palette never commits: it passes no user event for either commit row, as for the preview's.
-        has(self, 'row.Command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click("command palette")', text(PROJECT / "ShellChrome.cs"))
+        # Outside sample mode the preview's own package has the row (P2.31).
+        has(self, "CommitHand.CommitRow => current.pair.Holds", text(PROJECT / "D02" / "ShellPreview.cs"))
+        # The palette never commits: it passes no user event for a row that commits.
+        has(self, 'Presses.Commits(row.Command) ? null : UserEvent.Click("command palette")', text(PROJECT / "ShellChrome.cs"))
 
 
 class A3(unittest.TestCase):
@@ -352,8 +354,8 @@ class A5(unittest.TestCase):
         has(self, 'CheckChip.Pressed += () => Send("protection.policy.set", other);', bar)
         literals = re.findall(r'"([^"\\]*)"', "\n".join(l for l in bar.splitlines() if not l.strip().startswith("//")))
         self.assertFalse([w for w in literals if "safe" in w.lower()], "the bar shows a safe lamp")
-        # K2: the solver's start has no check source yet, so its bar has no chip.
-        has(self, "bar.ShowCheck = ShellJumble.Watched;", text(PROJECT / "ShellChrome.cs"))
+        # K2: the solver's window has no bar. Its chip stands in the part that commits (P2.36).
+        lacks(self, "new CommitBar(", text(PROJECT / "ShellChrome.cs"))
         has(self, "public static class CheckChipWords", text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
         has(self, '("D03A5CheckChipWords", D03A5CheckChipWords)', text(LAB / "tests" / "D03ATests.cs"))
         has(self, "BarCheckChipAndParameters(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
@@ -423,21 +425,21 @@ class A7(unittest.TestCase):
             has(self, message, text(LAB / path), f"{name} no longer holds its rule")
         chrome = text(PROJECT / "ShellChrome.cs")
         # The shell carries the same models: one move history and one layout history, apart; the keymap the key rule
-        # checks; the preview model whose settle the bar shows.
+        # checks; the preview model that the part's judgement follows.
         has(self, "HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
         has(self, 'Keymap.Load(Path.Combine(folder, "keymap.json"), registry)', chrome)
-        has(self, "new CommitBar(new PreviewModel(), () => frame.Tokens)", chrome)
+        has(self, "var model = new PreviewModel { Head = () => (int)revision(), Releases = jumble.Releases };", text(PROJECT / "D02" / "ShellPreview.cs"))
 
 
 class ReadMinors(unittest.TestCase):
     def test_track_as_handed_over_state_is_let_go_with_the_shell(self):
         """The integrator's read of the phase 2 head, minor 2: RowsA's statics are cleared when the shell's frame leaves the
-        tree, so Presented cannot outlive its shell."""
+        tree, so none of them can outlive its shell."""
         rows = text(PROJECT / "D03" / "RowsA.cs")
         forget = body(rows, "internal static void Forget(object frame)", "public bool Handles")
         # Only the shell that handed its state over lets it go (minor 2 of the phase 3 read).
         self.assertLess(forget.index("if (!ReferenceEquals(Owner, frame))"), forget.index("Dock = null;"))
-        for name in ("Owner", "Dock", "Look", "Keys", "Presented", "KeySetNames", "ApplyKeySet"):
+        for name in ("Owner", "Dock", "Look", "Keys", "KeySetNames", "ApplyKeySet"):
             has(self, f"{name} = null;", forget)
         chrome = text(PROJECT / "ShellChrome.cs")
         has(self, "RowsA.Owner = frame;", chrome)
@@ -510,15 +512,19 @@ class A2SiblingRows(unittest.TestCase):
 # them. The list may only shrink, and it matches the sites exactly (C2): track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
 # bar's scrub slider in SessionPanels.cs is no button), D4 cleared ScriptWidgets.cs's, and C6 clears its own.
 FOCUS_ALLOWLIST = {
+    "CapGrips.cs": 1,  # the grips lie in the views; the turning keys and the ring make the same turns
     "ChromeFrame.cs": 1,
     "DraftLine.cs": 4,
     "FrameParts.cs": 1,  # the band's buttons while the pointer presses, so that they take no keys from the view; the next key makes Tab reach them
+    "FrameSeats.cs": 1,  # the tools of a column while the pointer presses, as the band's buttons; the next key makes Tab reach them
+    "LocksPanel.cs": 1,  # no site: it asks whether the control to go back to takes the keys
     "NuBand.cs": 1,
     "PanelStateBox.cs": 1,
     "ResearchPane.cs": 1,  # the line of the box that is typed in, kept while it is scrolled out of sight: Tab goes past what nobody sees
     "RunLine.cs": 1,  # a line that holds no result; one that holds a result is reached by Tab
     "SessionPanels.cs": 1,
     "ShortcutSheet.cs": 1,
+    "StyleLayers.cs": 1,  # what a style draws round the parts holds no control of the window
     "SolvingSurface.cs": 2,  # a role of the open solve is reached by Tab; only under the pointer it takes no keyboard, so a click leaves that where it is
 }
 
@@ -538,7 +544,8 @@ class Focus(unittest.TestCase):
 
 class FixWorkspaceLabels(unittest.TestCase):
     def test_every_workspace_label_names_its_workspace(self):
-        """Reduced run, defect 1: a workspace.set label is "Workspace: " and the name workspaces.json gives its layout id
+        """Reduced run, defect 1: a workspace.set label is "Room: " (ADR-D03.7, revision 7), or "Workspace: " for a layout
+        that is no room, and the name workspaces.json gives its layout id
         (key 4 and the workspace radial read "Reference" while the workspace is "Learn"); no key changes."""
         design = LAB / "data" / "design"
         names = {w["id"]: w["name"] for w in json.loads(text(design / "workspaces.json"))["workspaces"]}
@@ -549,7 +556,8 @@ class FixWorkspaceLabels(unittest.TestCase):
         for row in rows:
             layout = row["argument"].removeprefix("layout:")
             if layout in names:
-                self.assertEqual(row["label"], "Workspace: " + names[layout], row["argument"])
+                room = layout in {"solve", "script", "analyse", "finish-"}
+                self.assertEqual(row["label"], ("Room: " if room else "Workspace: ") + names[layout], row["argument"])
                 checked += 1
         self.assertEqual(checked, 11)
         keys = {b["argument"]: b["key"] for b in keymap["bindings"] if b["command"] == "workspace.set"}
@@ -571,11 +579,11 @@ class FixRadialTip(unittest.TestCase):
         """Part 1 was granted ShortcutSheet.cs's tooltip line only. Part 2 assigns the file to track A (framework
         section 12.1), and A15 changes its radial overlay for menus in sectors. W1 puts the shortcut sheet above
         that overlay under ChromeOverlay.Sheet so its contents can scroll. The owner's Q2.2 changes its sentence on which
-        view the keys act on. Pin that revision of the sheet."""
+        view the keys act on. GRAPHITE.7 gives its title and its keys the theme types of a sheet. Pin that revision of the sheet."""
         sheet = (LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs").read_bytes().decode("utf-8")
         head = sheet[:sheet.index("public sealed partial class RadialOverlay")]
         self.assertEqual(hashlib.sha256(head.encode("utf-8")).hexdigest(),
-                         "bd480f03663f980556a42629b18e66da4f999de35d3aaa655655f7e9c1e84a98")
+                         "af8b9e7168f57272a99da5662f0a1564af1f7ce818d429d21025537909d46c16")
         framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
         self.assertRegex(framework, r"to A: `Chrome/Model/RadialHold\.cs`, `GripFrame\.cs`, `ContextMenus\.cs`; `Chrome/Ui/ShortcutSheet\.cs`")
 
@@ -585,7 +593,7 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         """Reduced run, defect 3: one Escape unpinned the key map and also cancelled the latest task, because the unpin sat
         outside the else-if chain; after Enter ran a palette row that pinned the key map, the next Escape did both. One
         Escape does one thing: an open overlay, then the window of the record, then the pinned key map, then a side panel's drawer (Q2.1), then the tuning panel's live change, then the
-        slice that was let go and is being checked (K2 P7), then the preview
+        slice that was let go and is being checked (K2 P7), then the loose step of the row (ADR round, P1), then the preview
         (K2 P2, the owner's pick B1.3: a preview goes before a job's stop is made ready), then an orbit's page that has the keyboard, then the wait of a script for a
         click (K2), then cancel
         (ADR-D01.26, "Esc cancels", when nothing is open), then focus mode, then the maximised pair."""
@@ -597,9 +605,9 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         # K2 gap 11w: the window of the solve's record lies under every overlay and over all the rest.
         self.assertEqual(steps[1], "else if (ShellAdapters.Record.Escape()) { }")
         self.assertEqual(steps[2], "else if (keyMap is { Shown.Pinned: true }) keyMap.Shown.Pin(false);")
-        order = ["frame.OpenOverlay", "Record.Escape()", "Shown.Pinned", "frame.CloseDrawer()", "Tuning.Escape()", "ShellSlice.Escape()", "_preview is { Pending: true }", "Rail.Escape()", "Views.Escape()", "CancelLatest()",
+        order = ["frame.OpenOverlay", "Record.Escape()", "Shown.Pinned", "frame.CloseDrawer()", "Tuning.Escape()", "ShellSlice.Escape()", "Steps.Escape()", "_preview is { Pending: true }", "Rail.Escape()", "Views.Escape()", "CancelLatest()",
                  "frame.Model.FocusMode", "frame.Model.PairMaximised"]
-        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(12)))
+        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(13)))
 
 
 class FixTypedHint(unittest.TestCase):
@@ -790,7 +798,7 @@ class A13(unittest.TestCase):
             else:
                 self.assertEqual((new["command"], new["argument"], new["label"]), ("work.layout.set", b["argument"], b["label"]))
         table = {r["id"]: r for r in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
-        self.assertEqual((table["work.layout.set"]["undo"], table["workspace.set"]["undo"]), ("layout", "workspace"))
+        self.assertEqual((table["work.layout.set"]["undo"], table["workspace.set"]["undo"]), ("none", "workspace"))
 
     def test_t_and_d_are_let_go_and_the_finder_has_one_key(self):
         base, bindings, _ = self.overlaid()
@@ -960,7 +968,7 @@ class A14RailLockAndCommitKeys(unittest.TestCase):
         shell = (PROJECT / "ShellChrome.cs").read_text(encoding="utf-8")
         self.assertEqual(shell.count("KeysFor(KeyRules.Commit, null)"), 2)
         # The frame decides which key a pending preview takes, so the d03-ui lane drives the decision; the shell names the rows.
-        self.assertIn("internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;", shell)
+        self.assertIn("internal static bool PreviewRow(string command) => ShellPreview.Handles(command);", shell)
         self.assertIn("if (Frame.PreviewKey(name, PreviewRow) is not { } binding) return false;", shell)
         frame = (LAB / "app/Chrome/Ui/ChromeFrame.cs").read_text(encoding="utf-8")
         self.assertIn("public Binding? PreviewKey(string key, Func<string, bool> previewRow) =>\n"
@@ -1028,13 +1036,14 @@ class A14SeatKeysAndTextFocus(unittest.TestCase):
     def test_the_frame_holds_a_key_back_and_leaves_a_typed_key_to_a_text_field(self):
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
         claims = frame[frame.index("public bool Claims(string key"):frame.index("public bool Press(string key)")]
-        self.assertIn("return KeyHeldBack?.Invoke(key) != true && Keys?.Resolve(key, KeyContexts()) is { } binding", claims)
+        held = claims.index("if (KeyHeldBack?.Invoke(key) == true) return false;")
+        self.assertLess(held, claims.index("return Keys?.Resolve(key, KeyContexts()) is { } binding"))
         press = frame[frame.index("public bool Press(string key)"):frame.index("public override void _UnhandledKeyInput")]
         # A held-back key is asked after the capture, the host keys and an open overlay, and before the keymap.
         self.assertLess(press.index("if (overlay != null && overlay.Key(key)) return true;"),
                         press.index("if (KeyHeldBack?.Invoke(key) == true) return false;"))
         self.assertLess(press.index("if (KeyHeldBack?.Invoke(key) == true) return false;"),
-                        press.index("if (Keys?.Resolve(key, KeyContexts()) is not { } binding) return false;"))
+                        press.index("if (Keys?.Resolve(key, KeyContexts()) is not { } binding) return overlay == null && (SeatKey(key) || SecondKey(key));"))
         unhandled = frame[frame.index("public override void _UnhandledKeyInput"):]
         unhandled = unhandled[:unhandled.index("\n    }") + 6]
         self.assertIn("if (TextFocusKeepsKeys && KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode)\n"
@@ -1961,7 +1970,7 @@ class A21FullText(unittest.TestCase):
         # The frame asks at each process step, once it is laid out, with the control under the pointer.
         process = frame[frame.index("    public override void _Process(double delta)"):]
         process = process[:process.index("\n    }\n")]
-        self.assertLess(process.index("        Flush();"), process.index("        ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());\n"))
+        self.assertLess(process.index(") Flush();"), process.index("        ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());\n"))
         self.assertEqual(frame.count("ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());"), 1)
         # The view's line: a key's notice, then the full text, then its own line; the tooltip follows.
         self.assertEqual(frame.count("FullText.Line(keyNote, fullText, StatusLine.Compose("), 2)

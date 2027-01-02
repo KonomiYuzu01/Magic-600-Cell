@@ -624,9 +624,11 @@ mod k2_puzzle_marks {
     use c600_digest::{hex, sha256_hex};
     use c600_module::{resolve, Entry, Files, HostPolicy, Identity, Manifest, Modules};
     use c600_run::provenance::{Author, Profile};
+    use c600_shell_host::overlay::{m6h_overlay_copies, m6h_overlay_lay, m6h_overlay_open};
     use c600_shell_host::own_views::*;
     use c600_shell_host::programs::{m6h_program_text, m6h_set_program};
     use c600_shell_host::readings::m6h_solve_read;
+    use c600_shell_host::services::m6h_open_folder;
     use c600_tools::tool::{checker, contract};
 
     fn answer(host: *mut ShellHost) -> String {
@@ -733,6 +735,59 @@ mod k2_puzzle_marks {
             last_error(run.host)
         );
         json::parse(answer(run.host).as_bytes()).unwrap()
+    }
+
+    /// The solver opens a file with `source`, which somebody else wrote, looks at what it asks for and agrees. The file and the
+    /// account are in `folder`.
+    fn agreed(run: &Run, folder: &str, source: &str) {
+        let ok = |code: i32| assert_eq!(code, M6H_OK, "{}", last_error(run.host));
+        let (account, files) = (format!("{folder}/account"), format!("{folder}/files"));
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(format!("{files}/sent.6cs"), source).unwrap();
+        let product = r#"{"format": "magic600-overlay-product", "version": 1, "layouts": [], "keymap": [], "commands": {},
+    "theme": {"families": {"instrument": {"contrast": [0, 1]}}, "densities": ["default"], "scenes": ["solving"], "roles": [],
+    "scale": [0.5, 4]}}"#;
+        // SAFETY: a live host and readable bytes.
+        unsafe {
+            ok(m6h_overlay_open(run.host, account.as_ptr(), account.len(), 0));
+            ok(m6h_overlay_lay(run.host, product.as_ptr(), product.len()));
+            ok(m6h_open_folder(run.host, files.as_ptr(), files.len()));
+        }
+        let opened = json::parse(answer(run.host).as_bytes()).unwrap();
+        let file = format!("{}/sent.6cs", opened.get("folder").and_then(Value::as_str).expect("a folder"));
+        let _ = invoke(run, "file.document.open", &json::object([("file", Value::String(file))]).canonical());
+        let ask = |fields: &[(&str, &str)]| {
+            let call = |fields: &[(&str, &str)]| {
+                let fields =
+                    fields.iter().map(|(name, value)| ((*name).to_owned(), Value::String((*value).to_owned())));
+                let request = Value::Object(fields.collect()).canonical();
+                // SAFETY: a live host and readable bytes.
+                ok(unsafe { m6h_overlay_copies(run.host, request.as_ptr(), request.len()) });
+                json::parse(answer(run.host).as_bytes()).unwrap()
+            };
+            let asked = call(fields).get("number").cloned();
+            let start = Instant::now();
+            loop {
+                run.pump();
+                let taken = call(&[("do", "take")]);
+                if taken.get("number").cloned() == asked {
+                    return taken.get("answer").cloned();
+                }
+                assert!(start.elapsed() < WAIT, "no answer: {}", taken.canonical());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let digest = sha256_hex(source.as_bytes());
+        let start = Instant::now();
+        let shown = loop {
+            // The script opens beside the frames.
+            match ask(&[("do", "script"), ("digest", &digest)]) {
+                Some(shown) if shown != Value::Null => break shown,
+                _ => assert!(start.elapsed() < WAIT, "the script does not open"),
+            }
+        };
+        let sheet = shown.get("sheet").and_then(Value::as_str).expect("a sheet");
+        assert!(ask(&[("do", "agree"), ("digest", &digest), ("sheet", sheet)]).is_some_and(|told| told != Value::Null));
     }
 
     fn run_and_read(run: &Run, row: &str) -> (Value, Option<String>) {
@@ -882,32 +937,81 @@ mod k2_puzzle_marks {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// Rules 2, 4 & 6: imported/unknown programs cannot draw on the puzzle, Jumble-on draws nothing, and a drawing
-    /// program cannot also propose a word or change the puzzle.
+    /// The script `alien` that draws one row with the fields `row`, with the layout, the kind and the link column given.
+    fn alien(layout: &str, kind: &str, link: &str, row: &str) -> String {
+        let (xy, label) = (if layout == "xy" { ["x", "y"] } else { ["", ""] }, "label");
+        let typed = match layout {
+            "puzzle" => "label: Text, mark: Text, n: Nat",
+            _ => "label: Text, n: Nat, x: Int, y: Int",
+        };
+        format!(
+            "edition \"6cs-1\";\nmodule alien requires [];\n\
+             export command draw() -> Unit effects [view] {{\n\
+             let rows = list<record {{ {typed} }}>(record {{ {row} }});\n\
+             return publish_view(record {{ cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), \
+             kind = \"{kind}\", label = \"{label}\", layout = \"{layout}\", link = \"{link}\", radii = list<Nat>(), \
+             rows = rows, size = \"\", status = \"\", v = 1, value = \"\", x = \"{}\", y = \"{}\" }});\n}}\n",
+            xy[0], xy[1]
+        )
+    }
+
+    /// Never (P7.43; owner, 1 January 2027): a drawing of another author names a piece, in whatever layout and as whatever
+    /// mark, also after the solver's consent. One that names none is shown, and the solver's own may name one.
     #[test]
-    fn puzzle_marks_refuse_imported_unknown_jumble_and_mutations() {
-        let src = "edition \"6cs-1\";\nmodule alien requires [];\n\
-            export command draw() -> Unit effects [view] {\n\
-            let rows = list<record { label: Text, mark: Text, piece: Nat }>(\
-            record { label = \"a\", mark = \"piece\", piece = 1 });\n\
-            return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), \
-            kind = \"piece\", label = \"label\", layout = \"puzzle\", link = \"piece\", radii = list<Nat>(), \
-            rows = rows, size = \"\", status = \"\", v = 1, value = \"\", x = \"\", y = \"\" });\n}\n";
-        for route in ["imported", "bogus_unknown"] {
-            let run = Run::with_runtime();
-            let folder = fresh(&format!("puzzle-{route}"));
-            assert_eq!(run.open(&folder, &menu()), M6H_OK);
-            let installed = install(&run, "alien", "draw", src, route);
-            if installed == M6H_OK {
+    fn a_drawing_of_another_author_names_no_piece() {
+        let plain = "label = \"a\", n = 1, x = 1, y = 2";
+        let mark = |mark: &str| format!("label = \"a\", mark = \"{mark}\", n = 1");
+        let cases = [
+            ("a piece", alien("puzzle", "piece", "n", &mark("piece")), false),
+            ("a place", alien("puzzle", "piece", "n", &mark("place")), false),
+            ("a stop", alien("puzzle", "piece", "n", &mark("stop")), false),
+            ("an end", alien("puzzle", "piece", "n", &mark("end")), false),
+            ("a piece behind a point", alien("xy", "piece", "n", plain), false),
+            ("a piece behind a line of a table", alien("table", "piece", "n", plain), false),
+            ("a cap", alien("xy", "cap", "n", plain), true),
+            ("nothing", alien("xy", "none", "", plain), true),
+        ];
+        for (at, (label, src, shown)) in cases.iter().enumerate() {
+            for route in ["imported", "typed"] {
+                let run = Run::with_runtime();
+                let folder = fresh(&format!("names-{at}-{route}"));
+                let account = format!("{folder}-account");
+                assert_eq!(run.open(&folder, &menu()), M6H_OK);
+                if route == "imported" {
+                    agreed(&run, &account, src);
+                }
+                assert_eq!(install(&run, "alien", "draw", src, route), M6H_OK, "{label}: {}", last_error(run.host));
                 let (state, drawing) = run_and_read(&run, "tool.alien.draw");
-                assert!(drawing.is_none(), "{route} must not produce a drawing: {state:?}");
-                // The refusal says whose script it is, and not only what a drawing one may do.
-                assert!(state.canonical().contains(" draws nothing: only the solver's own script"), "{route}: {state:?}");
+                let of = |name: &str| state.get("run").and_then(|run| run.get(name)).and_then(Value::as_str);
+                if *shown || route == "typed" {
+                    let drawing = drawing.unwrap_or_else(|| panic!("{label}, {route}: no drawing: {state:?}"));
+                    let drawing = json::parse(drawing.as_bytes()).unwrap();
+                    let author = if route == "typed" { "own" } else { "imported" };
+                    assert_eq!(drawing.get("author").and_then(Value::as_str), Some(author), "{label}");
+                } else {
+                    assert_eq!(drawing, None, "{label}");
+                    assert_eq!(of("status"), Some("failed"), "{label}: {state:?}");
+                    assert_eq!(of("code"), Some("LG3:capability.not_granted"), "{label}");
+                    assert_eq!(of("detail"), Some("A drawing of another author names no piece."), "{label}");
+                }
+                drop(run);
+                let _ = std::fs::remove_dir_all(&folder);
+                let _ = std::fs::remove_dir_all(&account);
             }
-            assert!(route != "imported" || installed == M6H_OK, "{}", last_error(run.host));
-            drop(run);
-            let _ = std::fs::remove_dir_all(&folder);
         }
+    }
+
+    /// Rules 2, 4 & 6: a program of an unknown author cannot draw on the puzzle, with or without a piece that it names;
+    /// Jumble-on draws nothing, and a drawing program cannot also propose a word or change the puzzle.
+    #[test]
+    fn puzzle_marks_refuse_unknown_jumble_and_mutations() {
+        let src = alien("puzzle", "piece", "n", "label = \"a\", mark = \"piece\", n = 1");
+        let run = Run::with_runtime();
+        let folder = fresh("puzzle-unknown");
+        assert_eq!(run.open(&folder, &menu()), M6H_OK);
+        assert_ne!(install(&run, "alien", "draw", &src, "bogus_unknown"), M6H_OK);
+        drop(run);
+        let _ = std::fs::remove_dir_all(&folder);
 
         // Drawing + proposing a word is refused as a whole (Rule 4).
         let mutating = "edition \"6cs-1\";\nmodule sneak requires [];\n\

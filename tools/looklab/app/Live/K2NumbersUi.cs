@@ -87,6 +87,7 @@ internal static class K2NumbersUi
         }
         foreach ((string where, string what) in broken) GD.Print($"LOOKLAB_K2_NUMBER_CUT {where} | {what}");
         if (broken.Count > 0) throw new Exception((fault.Length > 0 ? fault : Mode) + $": {broken.Count} controls show a part of a number's digits; the first: {broken.First().Key} at {broken.First().Value}");
+        GD.Print($"LOOKLAB_K2_FACES packaged={(ChromeFonts.Installed(frame.Tokens.System.Type["ui"]) ? 1 : 0)}");
         GD.Print($"LOOKLAB_K2_NUMBERS_PASS sizes={Sizes.Length} numbers={seen}");
     }
 

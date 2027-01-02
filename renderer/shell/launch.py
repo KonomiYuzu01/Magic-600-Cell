@@ -4,7 +4,7 @@
                                      [--puzzle jumble-off|jumble-on] [--lx4 --lx4-fixtures DIR]
                                      [--lx2-injection CHILD] [--editor] [--safe-mode] [--cold-start] [--dry-run]
                                      [--position X,Y] [--d02 [--d02-state ID] [--d02-fixture DIR] [--d02-script FILE]
-                                     [--d02-data DIR]] [--solve | --session DIR]
+                                     [--d02-data DIR]] [--solve | --session DIR] [--play-times]
 
 The launcher recomputes every part of the product build (`build_product.verify`; default: the newest build under
 work/build/c9-product), creates the run folder `--out`, which must not exist yet, and starts the pinned Godot (the
@@ -69,6 +69,9 @@ own. In `launch.json` `puzzle` and `existing_solve` are what the launch asked fo
 puzzle of the session that the shell's start opened, from the shell's run row, or null when it opened none or left no
 log. The solve's folder is never recorded.
 
+`--play-times` (with the frame only) writes when each picture of a style's play was shown to `play-times.tsv` in the run
+folder; `tools/looklab/play_times.py` reads it. Nothing is written while a play runs.
+
 Sample mode (B4a): `--sample` (with `--frame` only) adds `M600_SAMPLE=1`, which mounts ADR-D01's whole frame on sample
 data, marked by a "sample" chip: the strip, the rail, the draft line, the Library, the inspector's tiers, Problems,
 Console, Tasks, the editor and scripts, the key map and the pick layers. The views, History, the readouts and the
@@ -124,6 +127,8 @@ import build_product  # noqa: E402
 
 FORMAT = "magic600-c9-launch-v1"
 RECORD = "launch.json"
+# When each picture of a style's play was shown (--play-times), which tools/looklab/play_times.py reads.
+PLAY_TIMES = "play-times.tsv"
 # The shell's event log (EventLog.FileName).
 EVENTS = "events.jsonl"
 SHELL_VARIABLES = ("M600_CORE_DLL", "M600_HOST_DLL", "M600_ASSETS", "M600_EVENTS_DIR", "M600_BUILD_IDENTITY",
@@ -512,6 +517,8 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
                         help="the solver's start: the frame, which opens the solve that was open last, or where one is made")
     parser.add_argument("--unit", action="store_true",
                         help="K2 unit start: M600_UNIT=1, fixed 1280x720 opaque window, ready.json and previews; needs --session DIR")
+    parser.add_argument("--play-times", action="store_true",
+                        help=f"write when each picture of a style's play was shown to {PLAY_TIMES} in the run folder; needs --frame")
     parser.add_argument("--dry-run", action="store_true", help="check and print; create and start nothing")
     args = parser.parse_args(argv)
     args.frame = args.frame or args.session is not None or args.solve
@@ -570,6 +577,10 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
         out = check_out(args.out)
         run_id = args.run_id or run_id_now()
         arguments = command(product, build, out, args.resolution or ("1280x720" if args.unit else None), args.position)
+        if args.play_times:
+            if not args.frame:
+                raise LaunchError("--play-times needs --frame: a window without it plays nothing")
+            arguments += ["--", "--play-times", str(out / PLAY_TIMES)]
         d02 = None
         if args.d02:
             fixture_record = None if d02_fixture is None else str(d02_fixture / D02_FIXTURE)

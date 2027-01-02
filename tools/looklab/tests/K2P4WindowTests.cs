@@ -78,7 +78,7 @@ internal static partial class Program
         string chrome = Repo(K2P4Shell + "ShellChrome.cs"), shell = Repo(K2P4Shell + "Shell.cs"), seen = Repo(K2P4Shell + "Shell.Presses.cs");
         Check(chrome.Contains("var presses = new Presses(gated, ", StringComparison.Ordinal), "the presses do not ask the one reason");
         string run = chrome.Split("void ExecuteAt(string command, string? argument, Vector2? pointer, UserEvent? asked = null)")[1].Split("// The console's echo of a call")[0];
-        K2P4InOrder(run, "a row", "RowPress press = presses.Take(command, argument, asked?.Saw);", "FlushMotion();", "turns?.FollowSolve() == true", "if ((turns?.Held(command) ?? presses.Old(press)) is { } old)", "if (gated(command, argument) is { } why)", "switch (command)", "SendRow(command, argument, asked)", "preview.Execute(command, argument, asked);");
+        K2P4InOrder(run, "a row", "RowPress press = presses.Take(command, argument, asked?.Saw);", "FlushMotion();", "turns?.FollowSolve() == true", "if ((turns?.Held(command) ?? presses.Old(press)) is { } old)", "if (gated(command, argument) is { } why)", "switch (command)", "package.Execute(command, argument, asked);", "SendRow(command, argument, asked)");
         Check(run.Contains("asked is not { Queued: true } && (registry.Commands[command].Kind == \"commit\"", StringComparison.Ordinal), "a key that had its turn sends the keys behind it first");
         Check(chrome.Contains("gate.Run(command, argument, asked, gated)", StringComparison.Ordinal), "a row of the session is not judged at the state that it meets");
         // What is seen is the drawn revision and the preview of a presented frame; what stands is read after the keys ended.
@@ -152,9 +152,7 @@ internal static partial class Program
         K2P4InOrder(send, "a key that has its turn", "if (key.Own is { } own)", "RunOwnKey(own, key.Qpc);", "return;", "library.KeyUp(_host, key.Code);", "library.KeyPost(");
         Check(chrome.Contains("RunKey(own.Key, own.Binding.Command, own.Binding.Argument, own.Binding.Label, UserEvent.Key(own.Key) with { Saw = own.Seen, Queued = true });", StringComparison.Ordinal), "the key's row is looked up anew at its turn");
         // The one call of a word's commit is the gate's, with the solver's action behind it.
-        string commit = preview.Split("private void Commit(UserEvent? asked)")[1].Split("\n        }\n")[0];
-        K2P4InOrder(commit, "a commit", "if (asked == null)", "preview.CommitRefusal(asked)", "CommitWord(preview.CommitArgs(), asked)");
-        Check(preview.Contains("return WordCommit.Refused(send(preview.CommitRow, args, asked));", StringComparison.Ordinal), "a commit is not sent once by the gate");
+        Check(preview.Contains("SentCall? IPairCalls.Send(string row, string args, UserEvent asked) => Make(row, args, () => send(row, args, asked));", StringComparison.Ordinal), "a commit is not sent once by the gate");
         Check(!preview.Contains("library.Invoke(host, WordCommit.Row", StringComparison.Ordinal), "the preview commits past the gate");
         Check(chrome.Contains("try { return owner.Gate?.Send(row, args, asked); }", StringComparison.Ordinal), "the preview has another way to the session");
         // The gate refuses it without the solver, and answers with the receipt of this very call.

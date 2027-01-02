@@ -1,4 +1,4 @@
-//! What the window reads of the open solve (K2 P4, draft): the pages of its two histories, what may be done with one entry,
+//! What the window reads of the open solve (K2 P4, draft): the pages of its histories, what may be done with one entry,
 //! its macro library, the macro that is chosen, the three phases of the draft, and how far the puzzle is from finished.
 //! The lists are the command layer's; the window never makes one of its own from receipts.
 //!
@@ -13,6 +13,8 @@
 //! | `{"read": "history.action", "history", "at", "entry", "action"[, "move"][, "from"]}` | [`CommandLayer::history_action`]'s answer |
 //! | `{"read": "macro.library", "limit", "after", "at"}` | `{"macros": [macro, ...], "next"}` |
 //! | `{"read": "macro.word", "macro", "limit", "after"}` | [`CommandLayer::macro_word`]'s page |
+//! | `{"read": "macro.places", "macro", "at", "limit", "after"}` | where the macro can lie through a position: `places.rs` |
+//! | `{"read": "macro.placed", "macro", "rotation"[, "limit", "after"]}` | the macro's turns at one of them: `places.rs` |
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase], "committed", "recordings"}`; `committed`: the turns that were just committed from it, or null |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
@@ -21,16 +23,30 @@
 //! | `{"read": "checkpoints", "limit", "after"}` | [`CommandLayer::checkpoints`]'s page of the marked places, the newest first |
 //! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
+//! | `{"read": "solve.piece", "piece", "before", "limit"}` | the page of a piece: `readings/piece.rs` |
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
 //! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
+//! | `{"read": "solve.goals"}` | [`CommandLayer::solve_goals`]: the solver's goals in this solve, each with its steps for each line |
+//! | `{"read": "solve.tree", "from", "limit", "at"}`, `{"read": "solve.tree", "way"}` | [`CommandLayer::solve_tree`]: a page of the lines, the goals and the stretches of this solve, and how far a step is |
+//! | `{"read": "solve.locks"}` | `{"policy", "layers": [layer, ...], "omitted"}`: `readings/locks.rs` |
+//! | `{"read": "solve.locks", "layer", "slots"}` | `{"layer", "holds", "slots"}`: what one layer holds |
+//! | `{"read": "solve.plan"}` | [`CommandLayer::solve_plan`]: the solver's plan, a tile for each orbit, and the orbit that is next in it |
+//! | `{"read": "solve.day", "since"}` | what was done in the solve since that time ([`CommandLayer::solve_day`]), with `documents` and `unsaved`: how many are open, and how many of those no file holds for certain |
+//! | `{"read": "endgame.choices", "family", "position"}` | [`CommandLayer::endgame_choices`]: what can be named at a position |
+//! | `{"read": "endgame.word", "family", "parameters", "limit", "after"}` | [`CommandLayer::endgame_word`]'s page of turns |
+//! | `{"read": "endgame.values"}` | [`CommandLayer::endgame_values`]: the values that the solver keeps |
+//! | `{"read": "reference.word"}` | [`CommandLayer::reference_word`]: the word that the solver keeps as their reference |
+//! | `{"read": "view.fourth", "eye", "stop" or "depth"[, "named"]}` | the picture of the fourth direction, and how much of the puzzle it pushes: `readings/fourth.rs` |
 //!
 //! ## An answer
 //!
 //! `{"version", "read", "request", "opening", "revision", "reading", "refused", "value"}`. `request` is the request as it
 //! was read. `opening` names this opening of the solve, which no other one has, `revision` is the layer's revision
 //! (session, epoch, head, digest and the rest), and `reading` is what a further page gives back as its `at`. Of `refused`,
-//! `{"code", "message"}`, and `value` one is null: a reading that failed has no value, so it is never an empty list. A
-//! request of another form, and a session that is not open, answer an error code and no answer.
+//! `{"code", "message", "passes"}`, and `value` one is null: a reading that failed has no value, so it is never an empty
+//! list. `passes` says that the same request can have an answer in a moment although nobody did anything: work in the
+//! background broke. Any other refusal stands until the solver does something, so a window that asks in each frame stops
+//! asking. A request of another form, and a session that is not open, answer an error code and no answer.
 //!
 //! ## Pages
 //!
@@ -40,14 +56,17 @@
 //! starts at the first page again: no list goes on over a change.
 //!
 //! - A macro is `{"reference": {"record", "version"}, "name", "word": null | {"alphabet", "length", "literal"}, "refusal":
-//!   null | {"code", "message"}, "origin", "saved", "ways", "tile", "note", "effect", "pending"}`. `reference` is what
-//!   `macro.select`, `macro.add`, `macro.replace` and `macro.metadata.set` take. `word` is null for a record that gives no
-//!   macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of the page.
+//!   null | {"code", "message"}, "origin", "saved", "ways", "tile", "note", "sockets", "effect", "pending"}`. `reference`
+//!   is what every row that takes a macro takes, `macro.select` and `macro.add` as `macro.socket.set`. `word` is null for a
+//!   record that gives no macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of
+//!   the page.
 //!   - `origin` is `{"kind", "phase", "entries", "label"}`, or null with `word`. `kind` is `program`, `imported`, `typed`,
-//!     `phase`, `history`, `recorded` or `kept`; `phase` names the phase and `entries` is `{"first", "last"}` where it was
-//!     saved from one; `label` is OV-5's label when a program had a part in the word. `ways` are the ways of the program's
-//!     table in it. `saved` is the time of this version, or null when no note has it.
-//!   - `tile` is null or `{"lit", "colour"}`, and `note` a text, as `macro.metadata.set` keeps them.
+//!     `phase`, `history`, `recorded`, `kept` or `variant`; `phase` names the phase and `entries` is `{"first", "last"}`
+//!     where it was saved from one; `label` is OV-5's label when a program had a part in the word. One that
+//!     `macro.variant.create` made has `variant` too, whatever its kind: `{"record", "version", "transform"}`. `ways` are
+//!     the ways of the program's table in it. `saved` is the time of this version, or null when no note has it.
+//!   - `tile` is null or `{"lit", "colour"}`, and `note` a text, as `macro.metadata.set` keeps them. `sockets` is the list
+//!     that `macro.socket.set` keeps, in the solver's order, empty without one ([`c600_command::layer::sockets`]).
 //!   - `effect` is `[[orbit, pieces, stickers], ...]`: how many of each orbit the word carries elsewhere, with -1 for the
 //!     centres. `pending` says that it is still worked out (`effects.rs`), and the window asks for the page again. Null
 //!     without that is a word whose effect this puzzle does not have, as one of the twist menu.
@@ -62,9 +81,9 @@
 //!   fixed order, and a row is `{"orbit", "solved", "pieces", "home", "moved", "turned", "off_lattice", "colours"}`:
 //!   how many of its pieces are home, stand elsewhere, are turned in place or are off the lattice (Jumble only), and how
 //!   many show every colour at home. `solve` is `{"entry", "start", "practice"}`: the action that began it (0 for the
-//!   session's start) and `mixed`, `home` or `unknown`; only a solve that started mixed earns moments, and a practice copy
-//!   earns none. `moments` are those the solve has earned, `{"moment", "entry", "left", "orbit"}` as in a receipt, which
-//!   tells each when it comes ([`crate::results`]); of the turns that placed a piece only the newest is among them. `pieces` are up to `limit` of the pieces that are left, 0 to [`LEFT_LIMIT`], in
+//!   session's start) and `mixed`, `home` or `unknown`; only a solve that started mixed earns moments, but for the
+//!   blocks that its turns joined, and a practice copy earns none. `moments` are those the solve has earned, `{"moment",
+//!   "entry", "left", "orbit", "block"}` as in a receipt, which tells each when it comes ([`crate::results`]); of the turns that placed a piece only the newest is among them. `pieces` are up to `limit` of the pieces that are left, 0 to [`LEFT_LIMIT`], in
 //!   the order of their numbers, which says nothing else: `{"piece", "orbit", "stands", "issue"}`, where a piece's home
 //!   is the place of its own number, `stands` is null off the lattice, and `issue` is `moved`, `turned` or `off_lattice`.
 //!   `next` is the last piece of the page when more follow, for `after`.
@@ -74,7 +93,10 @@ use c600_command::layer::history::{PAGE_BYTES, PAGE_LIMIT};
 use c600_command::macros::MACRO_PREFIX;
 use c600_command::recording::{historical, Historical, DRAFT_PREFIX};
 use c600_command::solving::DraftPhase;
-use c600_command::{code, CommandLayer, Error, LibraryMacro, Recording, Store, TableWay, Tile};
+use c600_command::{
+    code, CommandLayer, Error, LibraryMacro, Recording, Store, TableWay, Tile, DESK_REDO_ROW, DESK_UNDO_ROW,
+    LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW,
+};
 use c600_jumble::completion::{CompletionFacts, LeftPiece, OrbitCompletion, PieceIssue};
 use c600_kernel::completion::moments::SolveStart;
 use c600_kernel::json::{self, Value};
@@ -85,9 +107,17 @@ use crate::services::stamped;
 use crate::turns::Turns;
 use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
+mod day;
 pub(crate) mod effects;
+pub(crate) mod fourth;
+mod goals;
+mod locks;
+pub(crate) mod piece;
+pub(crate) mod places;
+mod plan;
 #[cfg(test)]
 mod tests;
+mod tree;
 
 /// The version of this module's answers.
 pub const READINGS_VERSION: i64 = 1;
@@ -119,7 +149,14 @@ fn invalid(what: &str) -> Failure {
 pub(crate) struct Beside {
     pub setups: crate::setups::Setups,
     pub effects: effects::Effects,
+    pub laying: places::Laying,
+    pub fourth: fourth::Fourth,
     pub names: crate::find::Names,
+    pub pieces: piece::Pieces,
+    /// How many documents are open, and how many of them no file holds for certain.
+    pub documents: [usize; 2],
+    /// Where the page of a piece reads; a session without a journal has none.
+    pub source: Option<piece::Source>,
     pub route: Route,
 }
 
@@ -127,7 +164,10 @@ impl Beside {
     fn of(turns: &mut Turns) -> Self {
         let services = turns.services();
         let (setups, effects, names) = (services.setups.clone(), services.effects.clone(), services.names.clone());
-        Self { setups, effects, names, route: turns.route() }
+        let (pieces, laying, fourth) = (services.pieces.clone(), services.laying.clone(), services.fourth.clone());
+        let documents = [services.open(), services.unsaved()];
+        let (source, route) = (turns.piece_source(), turns.route());
+        Self { setups, effects, laying, fourth, names, pieces, documents, source, route }
     }
 }
 
@@ -146,6 +186,8 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "history.action" => layer.history_action(&asked),
         "macro.library" => library(layer, &beside.effects, &asked),
         "macro.word" => layer.macro_word(&asked),
+        "macro.places" => places::places(&beside.laying, layer, &asked),
+        "macro.placed" => places::placed(&beside.laying, layer, &asked),
         "solve.completion" => completion(layer, &asked),
         "solve.time" if bare => {
             let mut time = layer.solve_time();
@@ -157,19 +199,36 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         }
         "solve.record" => record(layer, &asked),
         "checkpoints" => checkpoints(layer, &asked),
+        "solve.goals" => goals::read(layer, &asked),
+        "solve.tree" => tree::read(layer, &asked),
+        "solve.locks" => locks::read(layer, &asked),
+        "solve.plan" => plan::read(layer, &asked),
+        "solve.day" => day::read(layer, beside.documents, &asked),
         "macro.selected" if bare => Ok(selected(layer, &beside.effects)),
         "draft.phases" if bare => Ok(phases(layer)),
         "solve.roles" if bare => crate::roles::roles(layer),
         "solve.unfinished" => crate::roles::unfinished(layer, &asked),
+        "solve.piece" => piece::page(&beside.pieces, beside.source.as_ref(), layer, &asked),
         "object.find" => crate::find::find(&beside.names, layer, &asked),
         "setup.rows" => crate::setups::rows(&beside.setups, layer, &asked),
+        "view.fourth" => fourth::read(&beside.fourth, layer, &asked),
+        "endgame.choices" => layer.endgame_choices(&asked),
+        "endgame.word" => layer.endgame_word(&asked),
+        "endgame.values" if bare => Ok(layer.endgame_values()),
+        "reference.word" if bare => Ok(layer.reference_word()),
         "input.route" if bare => Ok(crate::route::value(beside.route)),
-        "macro.selected" | "draft.phases" | "solve.roles" | "input.route" => return Err(invalid("takes no arguments")),
+        "macro.selected" | "draft.phases" | "solve.roles" | "endgame.values" | "reference.word" | "input.route" => {
+            return Err(invalid("takes no arguments"))
+        }
         _ => return Err(invalid("names an unknown reading")),
     };
     let (refused, value) = match value {
         Ok(value) => (Value::Null, value),
-        Err(error) => (why(&error), Value::Null),
+        Err(error) => {
+            let passes = Value::Bool(error.code == code::ENGINE_LOST);
+            let why = [("code", text(error.code)), ("message", text(&error.detail)), ("passes", passes)];
+            (json::object(why), Value::Null)
+        }
     };
     Ok(json::object([
         ("version", Value::Int(READINGS_VERSION)),
@@ -253,6 +312,7 @@ fn macro_json<S: Store>(layer: &CommandLayer<S>, effects: &Effects, held: &Libra
         ("ways", Value::Array(held.ways.iter().map(TableWay::to_json).collect())),
         ("tile", held.note.tile.map_or(Value::Null, Tile::to_json)),
         ("note", text(&held.note.note)),
+        ("sockets", Value::Array(held.sockets.iter().map(|socket| socket.to_json()).collect())),
         ("effect", effect),
         ("pending", Value::Bool(pending)),
     ])
@@ -275,6 +335,10 @@ fn phases<S: Store>(layer: &CommandLayer<S>) -> Value {
     ])
 }
 
+/// The rows that take a step of a recording back or repeat it.
+const UNDO_ROWS: [&str; 6] =
+    ["session.undo", "session.redo", LAYOUT_UNDO_ROW, LAYOUT_REDO_ROW, DESK_UNDO_ROW, DESK_REDO_ROW];
+
 fn recording_letters(rec: &Recording) -> Option<Vec<i64>> {
     let mut words: Vec<(usize, Vec<i64>, bool)> = Vec::new();
     for (index, step) in rec.steps.iter().enumerate() {
@@ -285,7 +349,7 @@ fn recording_letters(rec: &Recording) -> Option<Vec<i64>> {
         }
         if step.is_word_step() {
             words.push((index, step.letters()?, false));
-        } else if matches!(step.row.as_str(), "session.undo" | "session.redo" | "layout.undo" | "layout.redo") {
+        } else if UNDO_ROWS.contains(&step.row.as_str()) {
             let target = step.hint_target()?;
             if let Some(at) = rec.steps[..index].iter().position(|s| s.action == Some(target)) {
                 if rec.steps[at].is_word_step() {
@@ -299,10 +363,10 @@ fn recording_letters(rec: &Recording) -> Option<Vec<i64>> {
 }
 
 fn recordings_json<S: Store>(layer: &CommandLayer<S>) -> Value {
-    let capturing = layer.capturing().map(|name| {
-        json::object([("name", text(name)), ("steps", number(layer.captured().len() as u64))])
-    });
-    let mut names: std::collections::BTreeSet<String> = layer.recordings().keys().cloned().collect();
+    let capturing =
+        layer.capturing().map(|name| json::object([("name", text(name)), ("steps", number(layer.captured()))]));
+    let steps = layer.recordings();
+    let mut names: std::collections::BTreeSet<String> = steps.keys().cloned().collect();
     for (record, held) in layer.records() {
         if held.value.is_some() {
             if let Some(name) = record.strip_prefix(DRAFT_PREFIX) {
@@ -312,11 +376,12 @@ fn recordings_json<S: Store>(layer: &CommandLayer<S>) -> Value {
     }
     let items = names.into_iter().map(|name| {
         let record = format!("{DRAFT_PREFIX}{name}");
-        let rec = layer.recording(&name);
-        let steps = rec.map(|r| number(r.steps.len() as u64)).unwrap_or(Value::Null);
+        let count = steps.get(&name);
         let draft = layer.record(&record).and_then(|val| {
             let letters = val.operation()?;
-            if rec.is_some_and(|r| recording_letters(r).as_deref() != Some(letters.as_slice())) {
+            // Only where there is a draft are the steps themselves read: those of a stretch are written out for it.
+            let rec = count.and_then(|_| layer.recording(&name));
+            if rec.is_some_and(|rec| recording_letters(&rec).as_deref() != Some(letters.as_slice())) {
                 return None;
             }
             let list = (letters.len() <= PHASE_BYTES / 2)
@@ -329,6 +394,7 @@ fn recordings_json<S: Store>(layer: &CommandLayer<S>) -> Value {
                 ("letters", list.unwrap_or(Value::Null)),
             ]))
         });
+        let steps = count.map_or(Value::Null, |count| number(*count));
         json::object([("name", text(&name)), ("steps", steps), ("draft", draft.unwrap_or(Value::Null))])
     });
     json::object([("capturing", capturing.unwrap_or(Value::Null)), ("items", Value::Array(items.collect()))])

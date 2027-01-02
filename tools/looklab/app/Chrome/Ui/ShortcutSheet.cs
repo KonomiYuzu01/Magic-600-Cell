@@ -24,7 +24,7 @@ public sealed partial class ShortcutSheet : ChromeOverlay
     {
         this.registry = registry; this.keymap = keymap; Name = "ShortcutSheet";
         var column = new VBoxContainer();
-        column.AddChild(ChromeWidgets.Text("Keyboard shortcuts", "TitleLabel"));
+        column.AddChild(ChromeWidgets.Text("Keyboard shortcuts", "SheetTitle"));
         column.AddChild(ChromeWidgets.Text("Keys act on the view that you chose: click it.", "DimLabel"));
         column.AddChild(new HSeparator()); column.AddChild(columns);
         Sheet(column);
@@ -45,8 +45,8 @@ public sealed partial class ShortcutSheet : ChromeOverlay
             foreach (Binding binding in bindings)
             {
                 var line = new HBoxContainer(); line.SetMeta("key", binding.Key);
-                var chip = new PanelContainer { ThemeTypeVariation = "Chip", CustomMinimumSize = new Vector2(tokens.Px("row.height") * 3, 0) };
-                Label key = ChromeWidgets.Text(binding.Key, "CodeLabel"); key.HorizontalAlignment = HorizontalAlignment.Center; chip.AddChild(key);
+                var chip = new PanelContainer { ThemeTypeVariation = "KeyCap", CustomMinimumSize = new Vector2(tokens.Px("row.height") * 3, 0) };
+                Label key = ChromeWidgets.Text(binding.Key, "KeyCapLabel"); key.HorizontalAlignment = HorizontalAlignment.Center; chip.AddChild(key);
                 line.AddChild(chip);
                 Label label = ChromeWidgets.Text(binding.Label ?? registry.Commands[binding.Command].Label, "", true); label.SizeFlagsHorizontal = SizeFlags.ExpandFill;
                 label.TooltipText = binding.Command + (binding.Argument == null ? "" : " " + binding.Argument);
@@ -98,11 +98,11 @@ public sealed partial class RadialOverlay : ChromeOverlay
     // to be seen, dims nothing and has entries as wide as their words. The arrows go round it and Enter runs the entry; a path of
     // two digits points at its entry only.
     private (PieceBox Pane, PieceBox Keep)? shows;
-    public void OpenBeside(RadialMenu menu, PieceBox pane, PieceBox keep, bool byKeyboard)
+    public void OpenBeside(RadialMenu menu, PieceBox pane, PieceBox keep, int at)
     {
         shows = (pane, keep);
-        Open(menu, Vector2.Zero, byKeyboard);
-        if (byKeyboard) Point(0);
+        Open(menu, Vector2.Zero, at >= 0);
+        if (at >= 0) Point(at);
     }
 
     // What the hub says in place of its hint until another entry is pointed at.

@@ -39,8 +39,8 @@ internal static class K2FrameUi
         Check(band.Size.Y > 0 && Math.Abs(band.Position.Y - stood.Max(view => view.Position.Y)) < 1 && band.End.Y < stood.Min(view => view.End.Y) && band.End.X > stood[1].Position.X, $"the band is at {band}, the views at {string.Join(" and ", stood)}");
         // The marks at the views' top edge, of which some take a press, stand below it, and the press there is the view's.
         foreach (ViewFrame view in new[] { frame.Global, frame.Local })
-            Check(view.Marks.GlobalPosition.Y >= band.End.Y && frame.ViewUnder(view.Marks.GlobalPosition + Vector2.One) == view, $"the band at {band} covers the marks of {view.ViewName} at {view.Marks.GlobalPosition}");
-        foreach (Rect2 view in stood) Check(frame.OnBand(new Vector2(view.GetCenter().X, band.GetCenter().Y)) && frame.ViewUnder(new Vector2(view.GetCenter().X, band.GetCenter().Y)) == null, "a press on the band is the view's beneath it");
+            Check(view.Marks.GlobalPosition.Y >= band.End.Y && frame.OwnerAt(view.Marks.GlobalPosition + Vector2.One) is var has && (has.View == view || has.Over is { } mark && view.Marks.IsAncestorOf(mark)), $"the band at {band} covers the marks of {view.ViewName} at {view.Marks.GlobalPosition}");
+        foreach (Rect2 view in stood) Check(frame.OwnerAt(new Vector2(view.GetCenter().X, band.GetCenter().Y)) is { Over: not null, View: null, On: PressOn.Keyless }, "a press on the band is the view's beneath it");
         Check(frame.ViewUnder(stood[0].GetCenter()) != null, "the view beside the band has no press");
         frame.Model.SetFocusMode(true); await Frames(4); Check(Seen<Control>("StateBandScroll") is { } still && still.GetGlobalRect().Position.Y >= frame.Global.Slot.GetGlobalRect().Position.Y - 1, "focus mode has no band, or it is off the view");
         frame.Model.SetFocusMode(false); await Frames(4); Check(Views().SequenceEqual(stood), "the views are not as they were before focus mode");
@@ -81,7 +81,7 @@ internal static class K2FrameUi
         frame.Model.RevealDock(DockSide.Right, panels[0], true); await Frames(4);
         Control drawer = Part<Control>("RightDrawer"); float wide = drawer.Size.X;
         Check(wide >= least && frame.DrawerOpen, $"the drawer is {wide} px wide"); Check(Part<Control>("GlobalFrame").GetGlobalRect().IsEqualApprox(views), "the views moved for a drawer");
-        Check(frame.OnDrawer(drawer.GetGlobalRect().GetCenter()), "a press on the drawer would be the view's");
+        Check(frame.OwnerAt(drawer.GetGlobalRect().GetCenter()).View == null, "a press on the drawer would be the view's");
         // The thick frame is drawn over the edge of its pane: what each pane holds begins and ends beside it, in the drawer, the docks and the free panes.
         Control[] rooms = frame.FindChildren("RingRoom", "", true, false).OfType<Control>().Where(room => room.IsVisibleInTree()).ToArray(); int ring = FrameFit.RingWidth(frame.Tokens.Px("focus.width"));
         Check(rooms.Any(drawer.IsAncestorOf) && rooms.Length >= 2, $"{rooms.Length} panes have a room for the frame");

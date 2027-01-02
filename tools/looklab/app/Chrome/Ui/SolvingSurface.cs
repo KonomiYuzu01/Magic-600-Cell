@@ -18,6 +18,8 @@ public static class StripGlyphs
 
     public static void Draw(CanvasItem on, string slot, Vector2 centre, float size, Color colour, float width = 1.5f)
     {
+        // The two slots that have a sign of their own. The one sign of a buffer does not say which, so both keep their brackets.
+        int whole = (int)Mathf.Round(size) + 3; if (slot is "target" or "wanted" && Signs.Draw(on, centre - new Vector2(whole, whole) / 2, "glyph." + slot, whole, colour)) return;
         float r = size / 2;
         switch (slot)
         {
@@ -62,7 +64,9 @@ public static class StripGlyphs
 internal sealed partial class StripCellView : PanelContainer, IKeepsKeys
 {
     public StripCell Cell { get; private set; }
-    private readonly Func<TokenSet> tokens; private readonly Control glyph; private readonly Label word, value, detail;
+    private readonly Func<TokenSet> tokens; private readonly Control glyph; private readonly Label word, value, detail; private readonly BoxContainer line;
+    // The form that the style has for a role of an open solve: its name, its sign, its value and its fact in one line. Without it the name stands over the value.
+    private readonly IControlForm? dress;
     private float flash; private bool hovered, held, stressed;
     // ADR-D03 B8: the cell's own tooltip, and the edge and the readout of a change the last command made (StripDelta).
     public string Tip { get; set; } = "";
@@ -87,9 +91,9 @@ internal sealed partial class StripCellView : PanelContainer, IKeepsKeys
     {
         Cell = cell; this.tokens = tokens; Name = "Strip_" + cell.Slot; MouseFilter = MouseFilterEnum.Stop; FocusMode = FocusModeEnum.None;
         AddThemeStyleboxOverride("panel", new StyleBoxEmpty());
-        TokenSet t = tokens(); int pad = t.Px("space.2");
+        TokenSet t = tokens(); int pad = t.Px("space.2"); dress = live ? RowGround.Of(cell.Slot.StartsWith("buffer", StringComparison.Ordinal) ? "steps.buffer" : "steps.target") : null;
         var margin = new MarginContainer { MouseFilter = MouseFilterEnum.Ignore };
-        foreach (string side in new[] { "left", "right" }) margin.AddThemeConstantOverride("margin_" + side, pad);
+        foreach (string side in new[] { "left", "right" }) margin.AddThemeConstantOverride("margin_" + side, side == "left" ? RowGround.Form?.Margins?.Left is { } lamp && dress != null ? lamp : pad : pad);
         foreach (string side in new[] { "top", "bottom" }) margin.AddThemeConstantOverride("margin_" + side, Math.Max(2, pad / 2));
         AddChild(margin);
         var row = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; row.AddThemeConstantOverride("separation", pad); margin.AddChild(row);
@@ -100,17 +104,39 @@ internal sealed partial class StripCellView : PanelContainer, IKeepsKeys
             if (live) StripGlyphs.Mark(glyph, glyph.GetThemeDefaultFont(), Cell.Slot, glyph.Size / 2, size, Colour());
             else StripGlyphs.Draw(glyph, Cell.Slot, glyph.Size / 2, size, Colour());
         };
-        row.AddChild(glyph);
-        var column = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore, SizeFlagsHorizontal = SizeFlags.ExpandFill }; column.AddThemeConstantOverride("separation", 0); row.AddChild(column);
-        word = ChromeWidgets.Text("", "MicroLabel"); column.AddChild(word);
-        var line = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; line.AddThemeConstantOverride("separation", pad); column.AddChild(line);
-        value = ChromeWidgets.Text("", "ReadoutLabel"); detail = ChromeWidgets.Text("", "DimLabel"); line.AddChild(value); line.AddChild(detail);
+        word = ChromeWidgets.Text("", dress == null ? "MicroLabel" : "");
+        if (dress == null)
+        {
+            row.AddChild(glyph);
+            var column = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore, SizeFlagsHorizontal = SizeFlags.ExpandFill }; column.AddThemeConstantOverride("separation", 0); row.AddChild(column);
+            column.AddChild(word); line = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; line.AddThemeConstantOverride("separation", pad); column.AddChild(line);
+        }
+        else
+        {
+            word.CustomMinimumSize = new Vector2(dress.Beside!.Value, 0); word.VerticalAlignment = VerticalAlignment.Center; row.AddChild(word); row.AddChild(glyph);
+            line = new BoxContainer { MouseFilter = MouseFilterEnum.Ignore, SizeFlagsHorizontal = SizeFlags.ExpandFill, Alignment = BoxContainer.AlignmentMode.Center, ClipContents = true }; row.AddChild(line); line.Resized += Fit;
+        }
+        value = ChromeWidgets.Text("", dress == null ? "ReadoutLabel" : ""); detail = ChromeWidgets.Text("", "DimLabel"); line.AddChild(value); line.AddChild(detail);
         MouseEntered += () => { hovered = true; QueueRedraw(); Safe.Raise(Hover, Cell.Slot, true); };
         MouseExited += () => { hovered = false; QueueRedraw(); Safe.Raise(Hover, Cell.Slot, false); };
         Set(cell);
     }
 
-    private Color Colour() => tokens().C(Cell.State == "invalid" ? "state.invalid" : StripGlyphs.Token(Cell.Slot), Cell.State == "unset" ? .45f : 1);
+    private Color Colour() => tokens().C(Cell.State == "invalid" ? "state.invalid" : StripGlyphs.Token(Cell.Slot), Cell.State == "unset" && dress == null ? .45f : 1);
+
+    // In one line: the value as large as the style has it with its fact at the right end, or, where the two do not fit, the value over its fact. The row is as high as
+    // the higher of the two in every state, so none below it moves.
+    private void Fit()
+    {
+        if (dress is not { Letters: { } large } || line.Size.X < 1) return;
+        TokenSet t = tokens(); Font face = value.GetThemeFont("font"), small = detail.GetThemeFont("font"); int usual = PartDress.Face(Parts.Steps, TextRole.Value, t).Size, little = detail.GetThemeFontSize("font_size");
+        float Wide(Font font, string text, int size) => text.Length == 0 ? 0 : font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X;
+        bool named = Cell.State != "unset", beside = detail.Text.Length == 0 || Wide(face, value.Text, large) + Wide(small, detail.Text, little) + t.Px("space.3") <= line.Size.X;
+        int size = !named ? usual : beside ? large : usual; while (size > little && Wide(face, value.Text, size) > line.Size.X) size--;
+        line.Vertical = !beside; line.AddThemeConstantOverride("separation", 0); value.AddThemeFontSizeOverride("font_size", size); value.SizeFlagsHorizontal = SizeFlags.ExpandFill; value.VerticalAlignment = VerticalAlignment.Center;
+        value.SizeFlagsVertical = detail.SizeFlagsVertical = beside ? SizeFlags.Fill : SizeFlags.ShrinkCenter; detail.VerticalAlignment = VerticalAlignment.Center;
+        line.CustomMinimumSize = new Vector2(0, MathF.Ceiling(Math.Max(face.GetHeight(large), face.GetHeight(usual) + small.GetHeight(little))));
+    }
 
     // With `undefined` (ADR-D02.6) the cell's numeral is numeral.undefined, said in its word, whatever the value.
     public void Set(StripCell cell, bool undefined = false, bool readings = false)
@@ -118,8 +144,8 @@ internal sealed partial class StripCellView : PanelContainer, IKeepsKeys
         Cell = cell; TokenSet t = tokens();
         // The state is said in words too, never by colour alone.
         string mark = StripDelta.Mark(cell.State);
-        word.Text = cell.Word + (mark.Length > 0 ? " · " + mark : "");
-        word.AddThemeColorOverride("font_color", t.C(cell.State == "invalid" ? "state.invalid" : "text.dim"));
+        word.Text = cell.Word + (mark.Length > 0 && dress == null ? " · " + mark : "");
+        word.AddThemeColorOverride("font_color", t.C(cell.State == "invalid" ? "state.invalid" : dress == null ? "text.dim" : "text.primary"));
         // ADR-D03 B7 (ADR-D03.28): where the host turns readings on, a cell with a reading of its own (the Residual) shows
         // that sentence, wrapped inside the strip's width, in place of its value and detail.
         bool reads = readings && !undefined && cell.Reading != null;
@@ -128,7 +154,8 @@ internal sealed partial class StripCellView : PanelContainer, IKeepsKeys
         value.SizeFlagsHorizontal = reads ? SizeFlags.ExpandFill : SizeFlags.Fill;
         value.CustomMinimumSize = reads ? new Vector2(t.Px("strip.width") * .6f, 0) : Vector2.Zero;
         value.AddThemeColorOverride("font_color", t.C(undefined ? Numeral.Undefined.Role : cell.State == "unset" ? "text.dim" : "text.primary"));
-        detail.Text = undefined || reads ? "" : cell.Detail; detail.Visible = !reads;
+        detail.Text = undefined || reads ? "" : dress != null && mark.Length > 0 ? mark + (cell.Detail.Length > 0 ? " · " + cell.Detail : "") : cell.Detail; detail.Visible = !reads && (dress == null || detail.Text.Length > 0);
+        Fit();
         glyph.QueueRedraw(); QueueRedraw();
     }
 
@@ -150,6 +177,13 @@ internal sealed partial class StripCellView : PanelContainer, IKeepsKeys
     public override void _Draw()
     {
         TokenSet t = tokens(); var all = new Rect2(Vector2.Zero, Size);
+        if (dress != null)
+        {
+            RowGround.Cut(this, RowGround.Form?.Margins?.Left ?? 0, Size.X, Size.Y - 1);
+            RowGround.Draw(this, all, (hovered ? PartStates.Hover : 0) | (stressed ? PartStates.Chosen : 0) | (HasFocus() ? PartStates.Focus : 0) | (Cell.State == "invalid" ? PartStates.Wrong : 0));
+            if (flash > 0 || held) DrawRect(all.Grow(-1), t.C(StripGlyphs.Token(Cell.Slot), Math.Max(flash, held ? HeldEdge : 0f)), false, 2);
+            return;
+        }
         if (Cell.State == "invalid") DrawRect(all.Grow(-1), t.C("state.invalid"), false, 1);
         else if (Cell.State == "unset") DrawDashedLine(new Vector2(2, Size.Y - 1), new Vector2(Size.X - 2, Size.Y - 1), t.C("panel.border"), 1, 3);
         if (hovered || stressed) DrawRect(all.Grow(-1), t.C("strip.link"), false, stressed ? 2 : 1);
@@ -173,7 +207,7 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
     // The sample's solve. A live strip has none, so nothing of the sample can stand in it.
     public SolvingDemo Demo => source.Sample ?? throw new InvalidOperationException("the strip of an open solve has no sample");
     public const string NoteName = "StripNote", AgainName = "StripNameAgain";
-    private Label? note; private Button? again; private SetupWaysView? ways;
+    private Label? note; private Button? again; private SetupWaysView? ways; private Action? tools; private NextSign? kept;
     public MotionTable? Motions { get; set; }
     private readonly Func<TokenSet> tokens; private readonly Func<string, double> seconds;
     private readonly Dictionary<string, StripCellView> cells = new(StringComparer.Ordinal);
@@ -293,12 +327,13 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
                 }
                 if (cell.Slot == "target" && source.Setup is { } setup) box.AddChild(ways = new SetupWaysView(setup, tokens));
             }
-            if (source.Roles is { } both) box.AddChild(RoleEntry.Tools(both));
+            tools = null; if (source.Roles is { } both) { (Control under, tools) = RoleEntry.Tools(both); box.AddChild(under); }
+            kept = null; if (source.Bookmark is { } bookmark) box.AddChild(kept = new NextSign(bookmark, t));
             AddProblems(t, 1);
         }
         built = key;
         foreach (StripCell cell in now) { cells[cell.Slot].Tip = source.Tip(cell.Slot); cells[cell.Slot].Set(cell); cells[cell.Slot].Hold(null); cells[cell.Slot].Stress(source.Pressed == cell.Slot); if (entries.TryGetValue(cell.Slot, out RoleEntry? entry)) entry.Show(cell, source.Pressed == cell.Slot); }
-        note!.Text = source.Note ?? ""; again!.Visible = source.Again; Wrong(); ways?.Refresh();
+        note!.Text = source.Note ?? ""; again!.Visible = source.Again; Wrong(); ways?.Refresh(); tools?.Invoke(); kept?.Refresh();
     }
 
     private void Build(TokenSet t, IReadOnlyList<StripCell> now)

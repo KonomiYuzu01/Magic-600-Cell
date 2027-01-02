@@ -8,7 +8,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use c600_check::check;
-use c600_command::{code, Kind, Overlay, Table};
+use c600_command::{code, Kind, Overlay, Table, SET_SAVE_ROW};
 use c600_ir::Effect;
 use c600_repr::rows::{COMMON, NEEDS};
 use c600_repr::tool::{ENTRIES, MODULE, ROWS, SOURCE, UNEXPRESSED};
@@ -73,12 +73,13 @@ fn the_effect_class_of_each_row_is_the_one_its_entry_has() {
     }
 }
 
-/// The command layer builds none of the six rows itself. Until a host serves them, its availability answer and its
-/// receipt for an invocation, from the shell and from a running program, carry the layer's not-built code; an overlay
+/// The command layer builds five of the six rows not at all, and `set.save` only for the solver's own press (P5-H). Until a
+/// host serves them, its availability answer and its receipt for an invocation of the five, from the shell and from a running
+/// program, carry the layer's not-built code, and a program's `set.save` is not granted; an overlay
 /// under a stored row's ID is refused as a conflict, so an overlay cannot replace a row; and none of it moves the
 /// revision, the durable log or the undo target of a committed action. The layer's `serve_row` accepts exactly the rows
 /// the list marks served, which is all six since LP2's pull request 256. Covers no conformance ID in full: it is
-/// item 7's evidence that the layer builds none of the rows itself, and it keeps the list's `served` from drifting
+/// item 7's evidence that the layer runs none of the tool's entries itself, and it keeps the list's `served` from drifting
 /// from the layer.
 #[test]
 fn the_layer_refuses_all_six_rows_and_an_overlay_cannot_replace_one() {
@@ -86,18 +87,22 @@ fn the_layer_refuses_all_six_rows_and_an_overlay_cannot_replace_one() {
     session.commit(&[1]);
     let before = session.fixed();
     for (i, need) in NEEDS.iter().enumerate() {
-        let unavailable = session.layer.availability(need.row).expect_err("not available");
-        assert_eq!(unavailable.code, code::ROW_NOT_BUILT, "{}", need.row);
+        // The solver's own press saves a set; what these arguments name is none.
+        let pressed = need.row == SET_SAVE_ROW;
+        let unavailable = session.layer.availability(need.row).err().map(|error| error.code);
+        assert_eq!(unavailable, (!pressed).then_some(code::ROW_NOT_BUILT), "{}", need.row);
 
         let args = placeholder_args(session.layer.table(), need.row);
         let refused = match session.shell.invoke(&mut session.layer, need.row, args) {
             Ok(receipt) => receipt.status.code(),
             Err(error) => Some(error.code),
         };
-        assert_eq!(refused, Some(code::ROW_NOT_BUILT), "{} from the shell", need.row);
+        let expected = if pressed { code::ARGUMENT_FORM } else { code::ROW_NOT_BUILT };
+        assert_eq!(refused, Some(expected), "{} from the shell", need.row);
 
         let receipt = session.layer.invoke(&program_channel(), session.runtime_call(&format!("rt/{i}"), need.row));
-        assert_eq!(receipt.status.code(), Some(code::ROW_NOT_BUILT), "{} from a program", need.row);
+        let expected = if pressed { code::NOT_GRANTED } else { code::ROW_NOT_BUILT };
+        assert_eq!(receipt.status.code(), Some(expected), "{} from a program", need.row);
 
         let overlay = Overlay { module: MODULE.to_owned(), entry: need.entry.unwrap_or("filter_counts").to_owned() };
         let conflict = session.layer.register_overlay(need.row, need.kind, &[], overlay).expect_err("a stored ID");

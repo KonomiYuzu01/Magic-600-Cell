@@ -23,12 +23,13 @@
 mod common;
 use c600_command::{
     code, draft_args, CommandLayer, Direction, Error, Fate, HeadlessFrames, JobOutput, Overlay, PlaybackState,
-    Provenance, RecordValue, Recorder, Recording, Secret, Shell, Status, Store, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW,
-    MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
+    Provenance, RecordValue, Recorder, Recording, Secret, Shell, Status, Store, Table, TransactionKind, JUMBLE_OFF_ROW,
+    JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
 };
 use c600_jumble::{twist::Menu, Context};
 use c600_kernel::{
     json::{self, object, Value},
+    request::{menu_request, Binding, MenuPin, Operation},
     ProtectedSet,
 };
 use c600_session::{
@@ -120,6 +121,8 @@ struct Solve {
     shell: Shell,
     frames: HeadlessFrames,
     path: PathBuf,
+    /// How many of the first actions have no note.
+    unnoted: usize,
 }
 impl Solve {
     fn new(tmp: &Temp) -> Self {
@@ -141,7 +144,7 @@ impl Solve {
         assert_eq!(layer.recovery(), None);
         layer.set_provenance(Box::new(Reader));
         layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
-        Self { layer, path, shell: Shell::new(secret(), id), frames: HeadlessFrames::new() }
+        Self { layer, path, shell: Shell::new(secret(), id), frames: HeadlessFrames::new(), unnoted: 0 }
     }
     fn act(&mut self, row: &str, args: Value) -> Status {
         let answer = self.shell.invoke(&mut self.layer, row, args).unwrap().status;
@@ -175,9 +178,12 @@ impl Solve {
     }
     fn step(&mut self, row: &str) {
         let direction = if row.ends_with(".undo") { Direction::Undo } else { Direction::Redo };
-        let hint =
-            if row.starts_with("layout") { self.layer.layout_hint(direction) } else { self.layer.undo_hint(direction) };
-        self.act(row, object([("hint", hint.unwrap().to_json())]));
+        let hint = match row.split('.').next() {
+            Some("layout") => self.layer.layout_hint(direction),
+            Some("desk") => self.layer.desk_hint(direction),
+            _ => self.layer.undo_hint(direction),
+        };
+        self.act(row, object([("confirm", Value::Bool(true)), ("hint", hint.unwrap().to_json())]));
     }
     fn save(&self, b: &Backup<'_>, path: &Path) -> Json {
         b.write(&self.layer.store().history_reader(), &self.path, path, &mut |_| {}, &run()).unwrap()
@@ -204,12 +210,9 @@ impl Solve {
         let after = store.history_reader().history().unwrap();
         assert_eq!(before, after, "genesis, epochs and every transaction, target, witness and digest");
         let notes = store.notes();
-        assert_eq!(notes.len(), before.transactions.len());
-        let lines = if before.transactions.is_empty() {
-            String::new()
-        } else {
-            fs::read_to_string(self.path.join("notes")).unwrap()
-        };
+        // An older journal of the fixtures came without its notes.
+        assert_eq!(notes.len(), before.transactions.len() - self.unnoted);
+        let lines = if notes.is_empty() { String::new() } else { fs::read_to_string(self.path.join("notes")).unwrap() };
         for line in lines.lines().filter(|l| !l.is_empty()) {
             let (_, note) = c600_command::Note::read(line.as_bytes()).unwrap();
             assert_eq!(notes.get(&note.order), Some(&note));
@@ -229,8 +232,16 @@ impl Solve {
         assert_eq!(layer.protected().orbits(), self.layer.protected().orbits());
         assert_eq!(layer.records(), self.layer.records());
         let saved = manifest.get("payload").unwrap().get("saved").unwrap();
-        for (key, pos) in [("moves", expected.moves), ("layout", expected.layout)] {
-            let c = saved.get(key).unwrap();
+        // A backup of a session whose desk history was never begun is as it was before that history (ADR-D01.14).
+        assert_eq!(
+            saved.get("desk").is_some(),
+            before.transactions.iter().any(|t| t.history == Some(c600_command::Stands::Desk))
+        );
+        for (key, pos) in [("moves", expected.moves), ("layout", expected.layout), ("desk", expected.desk)] {
+            let Some(c) = saved.get(key) else {
+                assert_eq!((key, pos.undo, pos.redo), ("desk", 0, 0));
+                continue;
+            };
             for (field, v) in [
                 ("undo", Some(pos.undo)),
                 ("redo", Some(pos.redo)),
@@ -241,12 +252,76 @@ impl Solve {
             }
         }
         pending.accept(layer.revision().epoch).unwrap();
-        Self::serve(layer, folder, id)
+        Self { unnoted: self.unnoted, ..Self::serve(layer, folder, id) }
+    }
+    /// The solve that a journal of an earlier build holds (`old_journals.rs`).
+    fn older(tmp: &Temp, name: &str) -> Self {
+        Self::older_at(tmp, name, usize::MAX)
+    }
+    /// The same solve as it was after its first `actions`.
+    fn older_at(tmp: &Temp, name: &str, actions: usize) -> Self {
+        let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/old-journals").join(format!("{name}.json"));
+        let kept = c600_kernel::json::parse(&fs::read(kept).unwrap()).unwrap();
+        let list = |field: &str| kept.get(field).unwrap().as_array().unwrap();
+        // The first frame is the solve's start.
+        let frames = || list("frames").iter().take(actions.saturating_add(1));
+        let (path, solved) = (tmp.empty("older"), common::kernel().solved());
+        fs::create_dir_all(path.join("objects")).unwrap();
+        let journal = frames().flat_map(|frame| c600_session::journal::frame(frame.canonical().as_bytes()));
+        fs::write(path.join("journal"), journal.collect::<Vec<u8>>()).unwrap();
+        fs::write(path.join("lock"), b"").unwrap();
+        let labels: Vec<u8> = solved.labels().iter().flat_map(|label| label.to_le_bytes()).collect();
+        fs::write(path.join("objects").join(solved.digest()), labels).unwrap();
+        for object in list("objects") {
+            let bytes = object.canonical();
+            fs::write(path.join("objects").join(c600_digest::sha256_hex(bytes.as_bytes())), bytes).unwrap();
+        }
+        let store = JournalStore::open(Box::new(FsDisk::new(&path).unwrap())).unwrap();
+        let layer = CommandLayer::open(common::kernel(), Table::h08().with_drafts(), secret(), store).unwrap();
+        let unnoted = frames().filter(|frame| frame.get("transaction").is_some()).count();
+        Self { unnoted, ..Self::serve(layer, path, "older") }
+    }
+}
+
+/// Never: the copy of an older solve says another place in the histories than the solve has. Its copy names no history
+/// of the desk before the solver's first new edit. That edit takes over what the moves hold of its records, in the copy
+/// as in the solve, and the copy goes back and forward from there.
+#[test]
+fn an_older_solve_is_backed_up_where_its_histories_stand() {
+    for name in ["a-draft-between-commits", "both-lists-and-a-tool"] {
+        let tmp = Temp::new();
+        let mut s = Solve::older(&tmp, name);
+        let older = s.layer.position().moves;
+        assert!(older.undo > 3, "{name}");
+        s.cycle(&tmp, "before", false);
+        let word = object([("recipe", word(&[11, 12]))]);
+        s.act("operation.phase.edit", object([("phase", text("Core")), ("word", word)]));
+        s.act(
+            "protection.orbit.set",
+            object([("confirm", Value::Bool(true)), ("orbits", Value::Array(vec![Value::Int(4)]))]),
+        );
+        let at = s.layer.position();
+        assert_eq!(at.moves.undo + at.desk.undo, older.undo + 1, "{name}: the edit, and no lock");
+        assert!(at.desk.undo > 1, "{name}: the older edits of the draft went over");
+        s.step("desk.undo");
+        let mut copy = s.cycle(&tmp, "after", false);
+        assert_eq!(copy.layer.protected().orbits(), [4], "{name}");
+        copy.act("protection.orbit.set", object([("confirm", Value::Bool(true)), ("orbits", Value::Array(vec![]))]));
+        copy.step("desk.redo");
+        while copy.layer.desk_hint(Direction::Undo).is_some() {
+            copy.step("desk.undo");
+        }
+        while copy.layer.undo_hint(Direction::Undo).is_some() {
+            copy.step("session.undo");
+        }
+        let end = copy.cycle(&tmp, "end", false);
+        assert_eq!(end.layer.snapshot().digest(), common::kernel().solved().digest(), "{name}");
+        assert_eq!((end.layer.position().moves.undo, end.layer.position().desk.undo), (0, 0), "{name}");
     }
 }
 
 #[test]
-fn mixed_branch_both_redo_stacks_marks_and_recorder_strictly_reopen() {
+fn mixed_branch_all_redo_stacks_marks_and_recorder_strictly_reopen() {
     let tmp = Temp::new();
     let mut s = Solve::new(&tmp);
     s.commit(word(&[1, 2, 3]));
@@ -255,13 +330,15 @@ fn mixed_branch_both_redo_stacks_marks_and_recorder_strictly_reopen() {
     s.step("session.undo");
     s.commit(word(&[4, 5]));
     s.layout("density");
+    s.step("session.undo");
     s.act("protection.orbit.set", object([("orbits", Value::Array(vec![Value::Int(1)]))]));
+    s.act("operation.phase.edit", object([("phase", text("Core")), ("word", object([("recipe", word(&[9]))]))]));
     s.act(
         "workspace.set",
         object([("record", text("note")), ("payload", text("mine")), ("provenance", text("block"))]),
     );
     s.step("layout.undo");
-    s.step("session.undo");
+    s.step("desk.undo");
     let mut recorder = s.layer.store().recorder();
     let recording = Recording {
         name: "rec".into(),
@@ -280,10 +357,11 @@ fn mixed_branch_both_redo_stacks_marks_and_recorder_strictly_reopen() {
     let mut restored = s.cycle(&tmp, "second", false);
     assert_eq!(restored.layer.position().moves.redo, 1);
     assert_eq!(restored.layer.position().layout.redo, 1);
+    assert_eq!((restored.layer.position().desk.undo, restored.layer.position().desk.redo), (1, 1));
     assert!(!restored.path.join("secret").exists());
     assert!(!restored.path.join("objects").join(orphan).exists());
     restored.step("layout.redo");
-    restored.step("session.redo");
+    restored.step("desk.redo");
     restored.cycle(&tmp, "third", false);
 }
 
@@ -300,23 +378,28 @@ fn arrangements(s: &Solve, at: c600_command::HistoryPosition) -> [Option<String>
     [at.undo_target, at.redo_target].map(|order| order.map(data))
 }
 
-/// The same two, as the session's log says them: the step on which its cursor stands, and the last one that leads on.
+/// The same two, as the session's log says them: the step on which its cursor stands, and the last one that leads on. The log
+/// has none of the window's own data, so a step is found by its place among the session's steps.
 fn logged_arrangements(s: &Solve) -> [Option<String>; 2] {
     let history = s.layer.store().history_reader().history().unwrap();
     let log = c600_session::documents::session_log(&common::kernel(), &Table::h08(), &history).unwrap();
     let log = c600_log::read(&c600_log::write(&log).unwrap()).unwrap();
-    let steps = log.layout_history.iter().filter_map(|entry| match &entry.action {
-        c600_log::LayoutAction::Step(step) => Some((Some(&entry.id), step)),
-        c600_log::LayoutAction::Cursor(_) => None,
-    });
+    let steps: Vec<_> = log
+        .layout_history
+        .iter()
+        .filter_map(|entry| match &entry.action {
+            c600_log::LayoutAction::Step(step) => Some((Some(&entry.id), step)),
+            c600_log::LayoutAction::Cursor(_) => None,
+        })
+        .collect();
+    let kept = history.transactions.iter().filter(|t| t.kind == TransactionKind::Workspace);
+    let kept = kept.flat_map(|t| &t.records).filter_map(|write| write.value.as_ref()?.payload.as_str());
+    let kept: Vec<_> = kept.filter(|data| !data.starts_with(BY_HAND)).collect();
+    assert_eq!(steps.len(), kept.len());
     let head = log.saved.layout.as_ref();
-    let data = |step: &c600_log::LayoutStep| {
-        let write = &step.value.get("records").unwrap().as_array().unwrap()[0];
-        write.get("value").unwrap().get("payload").unwrap().as_str().unwrap().to_owned()
-    };
-    let undo = steps.clone().find(|(id, _)| head.is_some() && *id == head);
-    let redo = steps.rev().find(|(_, step)| step.parent.as_ref() == head);
-    [undo, redo].map(|one| one.map(|(_, step)| data(step)))
+    let undo = steps.iter().position(|(id, _)| head.is_some() && *id == head);
+    let redo = steps.iter().rposition(|(_, step)| step.parent.as_ref() == head);
+    [undo, redo].map(|at| at.map(|at| kept[at].to_owned()))
 }
 
 /// Never: what the solver arranged by hand is a step in one place and none in another. The session, the same session
@@ -353,6 +436,136 @@ fn an_arrangement_by_hand_is_no_step_anywhere() {
     assert_eq!((s.layer.position().moves.undo, s.layer.position().moves.redo), (0, 1));
 }
 
+/// The same for a solve of an earlier build, whose actions do not say where they stand: it keeps the kept run and the undo
+/// that its solver had, with the panes moved by hand between them.
+#[test]
+fn an_older_arrangement_by_hand_is_no_step_anywhere() {
+    let tmp = Temp::new();
+    let mut s = Solve::older(&tmp, "an-arrangement-by-hand");
+    for (id, row, layout, moves) in [
+        ("opened", None, (0, 1), (1, 1)),
+        ("arranged", Some("layout.redo"), (1, 0), (1, 1)),
+        ("moved", Some("session.redo"), (1, 0), (2, 0)),
+        ("back", Some("layout.undo"), (0, 1), (2, 0)),
+    ] {
+        row.into_iter().for_each(|row| s.step(row));
+        for opened in [false, true] {
+            let at = s.layer.position();
+            assert_eq!((at.layout.undo, at.layout.redo), layout, "{id} {opened}");
+            assert_eq!((at.moves.undo, at.moves.redo), moves, "{id} {opened}");
+            assert_eq!(logged_arrangements(&s), arrangements(&s, at.layout), "{id} {opened}: the log");
+            if !opened {
+                s = s.cycle(&tmp, id, false);
+            }
+        }
+    }
+}
+
+/// Never: a lock or a block of the solver makes a solve that no backup takes, or stands otherwise in its copy: each row that
+/// writes one, its steps back and forward at the desk, a set that the solver saves, and the turns that join a block, with
+/// Jumble on as well (K2 P5-H). `cycle` compares the records, the histories and the moments.
+#[test]
+fn the_locks_and_the_blocks_are_the_same_in_a_backup() {
+    let k = common::kernel();
+    let (from, to) = k.letter_pairs(3).unwrap();
+    let at = |slot: i32| k.slot_positions()[slot as usize];
+    let mut moved: Vec<i64> =
+        from.iter().zip(to).filter(|(from, to)| at(**from) != at(**to)).map(|(from, _)| at(*from).into()).collect();
+    moved.sort_unstable();
+    moved.dedup();
+    let still = (0..).find(|&place| !from.iter().any(|&slot| i64::from(at(slot)) == place)).unwrap();
+    let list = |numbers: &[i64]| Value::Array(numbers.iter().copied().map(Value::Int).collect());
+
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.layer.pin_menu(ctx(), menu()).unwrap();
+    let layer = |version: i64| ("layer", object([("record", text("lock/1")), ("version", Value::Int(version))]));
+    let yes = || ("confirm", Value::Bool(true));
+    s.act("set.save", object([("kind", text("position")), ("members", list(&[still])), ("name", text("ring"))]));
+    let groups = ("groups", Value::Array(vec![text("set/ring")]));
+    let holds = object([groups, ("orbits", list(&[])), ("pieces", list(&[])), ("places", list(&[still]))]);
+    s.act("protection.layer.save", object([("holds", holds), ("name", text("Cross")), ("on", Value::Bool(true))]));
+    for place in [still, still + 1] {
+        s.act("protection.position.protect", object([("mode", text("exact")), ("position", Value::Int(place))]));
+    }
+    s.act("protection.position.release", object([yes(), ("mode", text("both")), ("position", Value::Int(still + 1))]));
+    s.commit(word(&[3]));
+    let mut s = s.cycle(&tmp, "locked", true);
+    s.act("block.add_home", object([("mode", text("exact")), ("positions", list(&[moved[0], moved[1], still]))]));
+    let now = s.layer.revision().to_json();
+    let turned = [("mode", text("exact")), ("positions", list(&moved[..3])), ("revision", now)];
+    s.act("block.add_current", object(turned));
+    s.act(
+        "block.remove",
+        object([("requirement", object([("block", text("home")), ("position", Value::Int(moved[1]))]))]),
+    );
+    s.step("desk.undo");
+    s.step("desk.redo");
+    s.commit(word(&[-3]));
+    s.commit(word(&[3]));
+    let joined = |s: &Solve| s.layer.completion().moments.iter().filter_map(|m| m.kind.block()).collect::<Vec<_>>();
+    assert_eq!(joined(&s), ["home", "current"]);
+    let mut s = s.cycle(&tmp, "joined", true);
+    assert_eq!(joined(&s), ["home", "current"]);
+
+    s.act("protection.layer.switch", object([yes(), layer(1), ("on", Value::Bool(false))]));
+    s.act("protection.layer.remove", object([yes(), layer(2)]));
+    s.act(JUMBLE_ON_ROW, object([("revision", s.layer.revision().to_json())]));
+    s.act("block.remove", object([("requirement", object([("position", Value::Int(moved[2]))]))]));
+    // Item 1 is a half turn, so twice leaves everything.
+    for _ in 0..2 {
+        let pin = MenuPin { set: menu().identity.clone(), order: menu().order.clone() };
+        let request = menu_request(&pin.set, &pin.order, 1);
+        let half = Binding { request, cap: 1, operation: Operation::MenuDirect, menu: Some(pin) };
+        let Value::Object(mut letter) = half.to_json() else { panic!("an object") };
+        let cap = ("cap", letter.remove("cap").unwrap());
+        let args = [cap, ("letter", Value::Object(letter)), ("revision", s.layer.revision().to_json())];
+        s.act(JUMBLE_TWIST_ROW, object(args));
+    }
+    assert_eq!(joined(&s), ["home", "current", "current"], "a block with other members");
+    let s = s.cycle(&tmp, "poses", true);
+    assert_eq!(joined(&s), ["home", "current", "current"]);
+}
+
+/// Never: a whole backup of an earlier build is refused because that build counted as a step what the solver arranged by hand
+/// or a completion without a record. No other count is taken, nor that one once an undo went past it.
+#[test]
+fn a_backup_that_counted_an_arrangement_by_hand_is_still_whole() {
+    let tmp = Temp::new();
+    // A turn, a kept run, a turn and a pane that was moved by hand.
+    let mut s = Solve::older_at(&tmp, "an-arrangement-by-hand", 4);
+    let (k, disk) = (common::kernel(), Fs::default());
+    let b = Backup::new(&k, None, &disk);
+    let read = |s: &Solve, name: &str, steps: u64, target: u64| {
+        let path = tmp.file(name);
+        let mut m = s.save(&b, &path);
+        let layout = field(field(field(&mut m, "payload"), "saved"), "layout");
+        *field(layout, "undo") = codec::nat_text(steps.into());
+        *field(layout, "undo_target") = codec::nat_text(target.into());
+        let (raw, wire) = (codec::canonical(&m), fs::read(&path).unwrap());
+        let mut entries = zip::read(&wire).unwrap();
+        entries[0].1 = &raw;
+        fs::write(&path, zip::write(&entries).unwrap()).unwrap();
+        b.unpack(&path, &tmp.empty(&format!("{name}-read")), &mut |_| {}, &run()).map(|read| assert_eq!(read, m))
+    };
+    let refused = |answer: Result<(), _>| {
+        let e: Error = answer.unwrap_err();
+        assert!(e.detail.contains("manifest saved disagrees"), "{e:?}");
+    };
+    read(&s, "now", 1, 2).unwrap();
+    read(&s, "before", 2, 4).unwrap();
+    refused(read(&s, "mixed", 2, 2));
+    refused(read(&s, "more", 3, 4));
+    let Status::Running(job) = s.act("theme.select", object([("family", text("dawn"))])) else { panic!() };
+    s.layer.take_program_job().unwrap();
+    let output = JobOutput { value: Value::Null, views: vec![], records: [].into() };
+    s.layer.finish_program_job_with(job, Ok(output)).unwrap();
+    read(&s, "completed", 1, 2).unwrap();
+    read(&s, "completed-before", 3, 5).unwrap();
+    s.step("layout.undo");
+    refused(read(&s, "undone", 2, 4));
+}
+
 /// Never: a completion that wrote no record, which no undo reaches, is a step in the backup or in the log.
 #[test]
 fn a_completion_without_a_record_is_no_step_anywhere() {
@@ -379,27 +592,26 @@ fn a_completion_without_a_record_is_no_step_anywhere() {
 fn a_way_of_the_table_is_the_same_in_a_backup() {
     let tmp = Temp::new();
     let mut s = Solve::new(&tmp);
-    let way = |s: &mut Solve| {
-        for (row, args) in common::a_way_around_core(s.layer.availability("orbit.switch").is_ok()) {
-            s.act(row, args);
-        }
-    };
-    way(&mut s);
+    for (row, args) in common::a_way_around_core(s.layer.availability("orbit.switch").is_ok()) {
+        s.act(row, args);
+    }
     let draft = c600_command::solving::draft_ref();
     s.execute(object([("draft", draft.clone())]));
     let notes = |s: &mut Solve| {
         let notes = s.layer.store_mut().notes();
         notes.into_values().map(|note| note.origin).collect::<Vec<_>>()
     };
-    let said = notes(&mut s).pop();
-    assert!(matches!(&said, Some(Some(c600_command::Origin::Way { ways, .. })) if ways.len() == 1));
-    // The commit emptied the draft, so the backup carries the same way once more, not yet committed.
-    way(&mut s);
+    let way = notes(&mut s).pop();
+    assert!(matches!(&way, Some(Some(c600_command::Origin::Way { ways, .. })) if ways.len() == 1));
+    // The commit emptied the draft, and the solver takes its steps back into it.
+    s.act("operation.phase.edit", object([("phase", text("Core")), ("word", draft.clone())]));
+    let before = notes(&mut s);
     let mut restored = s.cycle(&tmp, "second", false);
-    assert_eq!(notes(&mut restored), notes(&mut s));
+    assert_eq!(notes(&mut restored), before);
+    assert!(!s.layer.draft_phases()[0].parts.is_empty());
     assert_eq!(restored.layer.draft_phases()[0].parts, s.layer.draft_phases()[0].parts);
     restored.execute(object([("draft", draft)]));
-    assert_eq!(notes(&mut restored).pop(), said, "the draft of the backup still says it");
+    assert_eq!(notes(&mut restored).pop(), way, "the draft of the backup still says it");
 }
 
 #[test]
@@ -1454,25 +1666,31 @@ fn between_commit_and_note() {
     let disk = Fs::default();
     let b = Backup::new(&k, None, &disk);
     let (tx, rx) = std::sync::mpsc::channel();
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sent_hook = std::sync::Arc::clone(&sent);
+    struct ResetHook;
+    impl Drop for ResetHook {
+        fn drop(&mut self) {
+            c600_session::persist::backup::on_pending_note(None);
+        }
+    }
+    let _reset = ResetHook;
+    c600_session::persist::backup::on_pending_note(Some(Box::new(move |order| {
+        if !sent_hook.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let _ = tx.send(order);
+        }
+    })));
     let worker = std::thread::spawn(move || {
-        rx.recv().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(75));
+        let order = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("backup did not wait for the pending action note");
+        assert_eq!(order, 1);
         assert!(store.note(&note));
     });
-    let manifest = b
-        .write(
-            &reader,
-            &root,
-            &tmp.file("out"),
-            &mut |p| {
-                if p.phase == Phase::Capture && p.members == 0 {
-                    tx.send(()).unwrap();
-                }
-            },
-            &run(),
-        )
-        .unwrap();
+    let manifest = b.write(&reader, &root, &tmp.file("out"), &mut |_| {}, &run()).unwrap();
+    drop(_reset);
     worker.join().unwrap();
+    assert!(sent.load(std::sync::atomic::Ordering::Acquire), "backup must have observed pending_note");
     assert_eq!(manifest.get("payload").unwrap().get("notes"), Some(&Json::text("1")));
 }
 
@@ -2104,26 +2322,45 @@ fn split_tabs_are_complete_or_refused() {
     }
 }
 
+/// The solver turns, and a run of a program hands words out, before the worker comes to the copy: it is the one that would have
+/// been written at the admission, byte for byte.
 #[test]
-fn stale_basis_never_mixes_inputs() {
+fn what_comes_after_the_admission_neither_enters_nor_stops_a_backup() {
     let tmp = Temp::new();
     let mut s = Solve::new(&tmp);
-    let disk = Fs::default();
-    let k = common::kernel();
+    let (k, disk) = (common::kernel(), Fs::default());
     let reader = s.layer.store().history_reader();
     let docs = tabs(vec![1]);
-    for evidence in [true, false] {
+    let words = |n: u8| vec![(n as char).to_string().repeat(64)];
+    let path = s.path.clone();
+    s.commit(word(&[3]));
+    // First without any word handed out, then behind one.
+    for round in 0..2 {
         let pin = reader.basis().unwrap();
-        if evidence {
-            s.layer.run_handed_out(vec!["0".repeat(64)], "{}\n", None);
-        } else {
-            s.commit(word(&[3]));
-        }
         let b = Backup::new(&k, None, &disk).documents(&docs, &pin);
-        let file = tmp.file("old");
-        assert!(b.write(&reader, &s.path, &file, &mut |_| {}, &run()).is_err());
-        assert!(!file.exists());
+        let written = |name: &str| {
+            let file = tmp.file(&format!("{name}-{round}"));
+            b.write(&reader, &path, &file, &mut |_| {}, &run()).map(|_| fs::read(&file).unwrap())
+        };
+        let early = written("early").unwrap();
+        s.layer.run_handed_out(words(b'1' + round), "{}\n", None);
+        assert_eq!(written("handed").as_ref(), Ok(&early), "{round}");
+        s.commit(word(&[5]));
+        assert_eq!(written("turned").as_ref(), Ok(&early), "{round}");
+        let dir = tmp.empty(&format!("copy-{round}"));
+        b.unpack(&tmp.file(&format!("turned-{round}")), &dir, &mut |_| {}, &run()).unwrap();
+        let handed = fs::read_to_string(dir.join("handed")).unwrap_or_default();
+        assert_eq!((handed.contains(&words(b'1')[0]), handed.contains(&words(b'2')[0])), (round == 1, false));
+        assert!(fs::metadata(dir.join("journal")).unwrap().len() < fs::metadata(path.join("journal")).unwrap().len());
     }
+    // Another opening of the solve is not the one that was admitted.
+    let pin = reader.basis().unwrap();
+    drop((s, reader));
+    let other = JournalStore::open_pending(SessionDisk::existing(&path).unwrap().prepare()).unwrap();
+    let file = tmp.file("other");
+    let b = Backup::new(&k, None, &disk).documents(&docs, &pin);
+    assert!(b.write(&other.history_reader(), &path, &file, &mut |_| {}, &run()).is_err());
+    assert!(!file.exists());
 }
 
 #[test]
@@ -2195,4 +2432,225 @@ fn a_bad_text_never_becomes_a_complete_backup() {
     fs::write(&path, b"before").unwrap();
     assert_eq!(b.write(&reader, &s.path, &path, &mut |_| {}, &run()).unwrap_err().code, codes::FORMAT);
     assert_eq!(fs::read(&path).unwrap(), b"before");
+}
+
+/// Point 6 — Must never happen: refreshing the solve's capacity meter re-walks all 5,000 files on every refresh when
+/// the folder tree has not changed.
+#[test]
+fn meter_refresh_with_5000_files_does_not_rewalk_whole_tree() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1]));
+    let objects = s.path.join("objects");
+    for i in 0..5_000u64 {
+        let name = format!("{i:064x}");
+        let p = objects.join(name);
+        if !p.exists() {
+            fs::write(&p, b"0").unwrap();
+        }
+    }
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let mut meter = Meter::new(s.layer.store().history_reader(), &s.path);
+
+    let t0 = std::time::Instant::now();
+    let first = meter.refresh(&b, 1, &run(), &mut |_| {});
+    let first_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let Capacity::Known(rows0) = first.capacity else { panic!("initial refresh failed") };
+
+    let t1 = std::time::Instant::now();
+    for gen in 2..=6 {
+        let r = meter.refresh(&b, gen, &run(), &mut |_| {});
+        let Capacity::Known(rows) = r.capacity else { panic!("refresh {gen} failed") };
+        assert_eq!(rows, rows0);
+    }
+    let repeat_ms = t1.elapsed().as_secs_f64() * 1000.0 / 5.0;
+    eprintln!(
+        "MEASURE meter_refresh 5000 files: first={first_ms:.1} ms, repeat_avg={repeat_ms:.1} ms, walks={}",
+        meter.tree_walks()
+    );
+    assert_eq!(
+        meter.tree_walks(),
+        1,
+        "meter re-walked the whole 5,000-file tree on unchanged refreshes ({} walks)",
+        meter.tree_walks()
+    );
+
+    // Adding an unexpected file in objects/ invalidates the cache and updates bundle_stored.
+    fs::write(objects.join("extra"), b"not-an-object").unwrap();
+    let after = meter.refresh(&b, 7, &run(), &mut |_| {});
+    let Capacity::Known(rows1) = after.capacity else { panic!("post-change refresh failed") };
+    let dest = tmp.file("check.zip");
+    s.save(&b, &dest);
+    assert_eq!(rows1["bundle_stored"].used, dest.metadata().unwrap().len());
+}
+
+/// A notebook that names a picture of each of these bytes, and the pictures in the session's own files.
+fn illustrated(s: &Solve, pictures: &[Vec<u8>]) -> Snapshot {
+    use c600_editor::notebook::{self, Body, Cell, Edit, Notebook};
+    let mut book = Notebook::new("Rings").unwrap();
+    let store = s.path.join("saves/pictures");
+    fs::create_dir_all(&store).unwrap();
+    for (at, bytes) in pictures.iter().enumerate() {
+        let sha256 = c600_digest::sha256_hex(bytes);
+        fs::write(store.join(&sha256), bytes).unwrap();
+        let (name, bytes) = (format!("p{at}.png"), bytes.len() as u64);
+        let body = Body::Picture { name, sha256, bytes, caption: String::new() };
+        notebook::apply(&mut book, Edit::Insert { at, cell: Cell { id: format!("c{at}"), body, extra: vec![] } })
+            .unwrap();
+    }
+    let mut docs = tabs(notebook::write(&book));
+    docs.tabs[0].kind = DocumentKind::Notebook;
+    docs
+}
+/// The manifest's rows of pictures.
+fn picture_rows(m: &Json) -> Vec<Json> {
+    let Json::List(members) = m.get("payload").unwrap().get("members").unwrap() else { panic!() };
+    members.iter().filter(|m| m.get("role") == Some(&Json::text("pictures"))).cloned().collect()
+}
+const PICTURES_OUT: &str = "pictures that a notebook names";
+
+/// Never: a solve that is not backed up for the size of its pictures. The solve goes first, then each picture for which
+/// there is room, and the measure says the same as the writer.
+#[test]
+fn pictures_give_way_to_the_solve() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let (k, disk) = (common::kernel(), Fs::default());
+    let reader = s.layer.store().history_reader();
+    let pin = reader.basis().unwrap();
+    let mut log = documents(&s).session().unwrap();
+    let docs = illustrated(&s, &[vec![1; 200_000], vec![2; 1_500_000], vec![3; 200_000]]);
+    let row = ("bundle_stored", 1_560_000);
+    for (what, limits, expected) in [
+        ("room for all", vec![], 3),
+        ("room for two", vec![row], 2),
+        ("a member too large", vec![("record_decoded", 1_200_000)], 2),
+        ("no member more", vec![("bundle_members", 5)], 1),
+    ] {
+        let fresh = || Backup::new(&k, None, &disk).documents(&docs, &pin);
+        let b = limits.iter().fold(fresh(), |b, (row, max)| b.limited(row, *max));
+        let file = tmp.file(&format!("{expected}-{}", limits.len()));
+        let m = b.write(&reader, &s.path, &file, &mut |_| {}, &run()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let Json::List(left_out) = m.get("payload").unwrap().get("excluded").unwrap() else { panic!() };
+        assert_eq!(picture_rows(&m).len(), expected, "{what}");
+        assert_eq!(left_out.contains(&Json::text(PICTURES_OUT)), expected < 3, "{what}");
+        assert_eq!(m.get("version"), Some(&Json::Int(3)), "{what}");
+        let room = b.meter(&reader, &s.path).room().unwrap();
+        assert_eq!(room["bundle_stored"].used, file.metadata().unwrap().len(), "{what}");
+        assert!(room.iter().all(|(_, row)| row.used <= row.allowed), "{what}: {room:?}");
+        fs::remove_file(file).unwrap();
+    }
+    // The drafts of a log bring theirs along as well.
+    log.documents.push(c600_log::OpenDocument {
+        identity: c600_log::DocumentIdentity::Untitled("untitled-1".into()),
+        kind: "notebook".into(),
+        dirty: true,
+        saved: None,
+        contents: docs.tabs[0].contents.to_vec(),
+    });
+    let log = c600_log::write(&log).unwrap();
+    let m = Backup::new(&k, None, &disk).drafts(Drafts::Given(&log), true);
+    let m = m.write(&reader, &s.path, &tmp.file("log"), &mut |_| {}, &run()).unwrap();
+    let Json::List(members) = m.get("payload").unwrap().get("members").unwrap() else { panic!() };
+    assert!(members.iter().any(|m| m.get("role") == Some(&Json::text("drafts"))));
+    assert_eq!(picture_rows(&m).len(), 3);
+    // A notebook without a picture is one that an earlier build does not know either.
+    let docs = illustrated(&s, &[]);
+    let m = Backup::new(&k, None, &disk).documents(&docs, &pin);
+    let m = m.write(&reader, &s.path, &tmp.file("none"), &mut |_| {}, &run()).unwrap();
+    assert_eq!((picture_rows(&m).len(), m.get("version")), (0, Some(&Json::Int(3))));
+}
+
+/// Never: a backup that lacks a picture which one of its texts names and passes for whole, one with a picture that no text
+/// names, or one that says it lacks what it has.
+#[test]
+fn a_backup_that_is_silent_about_a_picture_is_refused() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let (k, disk) = (common::kernel(), Fs::default());
+    let reader = s.layer.store().history_reader();
+    let pin = reader.basis().unwrap();
+    let docs = illustrated(&s, &[vec![1; 300], vec![2; 300]]);
+    let file = tmp.file("whole");
+    let b = Backup::new(&k, None, &disk).documents(&docs, &pin);
+    let m = b.write(&reader, &s.path, &file, &mut |_| {}, &run()).unwrap();
+    let wire = fs::read(&file).unwrap();
+    let rows = picture_rows(&m);
+    let name = |row: &Json| row.get("name").and_then(Json::as_text).unwrap().to_owned();
+    let size = |payload: &mut Json, name: &str, by: i128| {
+        let size = codec::nat(field(payload, name)).unwrap() as i128 + by;
+        *field(payload, name) = codec::nat_text(size as u128);
+    };
+    // Takes the last picture out, and changes the rest of the manifest as it must be then.
+    let without = |version: i64, says: bool| {
+        let mut m = m.clone();
+        *field(&mut m, "version") = Json::Int(version);
+        let payload = field(&mut m, "payload");
+        let last = rows.iter().find(|row| row.get("index") == Some(&Json::text("1"))).unwrap();
+        let Json::List(members) = field(payload, "members") else { panic!() };
+        members.retain(|row| row != last);
+        size(payload, "member_stored_bytes", -300);
+        size(payload, "member_decoded_bytes", -300);
+        if says {
+            let Json::List(left_out) = field(payload, "excluded") else { panic!() };
+            left_out.push(Json::text(PICTURES_OUT));
+        }
+        (m, Some(name(last)))
+    };
+    let says_so = |mut m: Json| {
+        let Json::List(left_out) = field(field(&mut m, "payload"), "excluded") else { panic!() };
+        left_out.push(Json::text(PICTURES_OUT));
+        m
+    };
+    let version = |mut m: Json, version| {
+        *field(&mut m, "version") = Json::Int(version);
+        m
+    };
+    for (what, (m, gone), reads) in [
+        ("as it was", (m.clone(), None), true),
+        ("one is left out, and it says so", without(3, true), true),
+        ("one is left out without a word", without(3, false), false),
+        ("one is left out without a word in the older form", without(2, false), false),
+        ("it has them all and says that it lacks one", (says_so(m.clone()), None), false),
+        ("it has them in the older form", (version(m.clone(), 2), None), false),
+        ("a form of a later build", (version(m.clone(), 4), None), false),
+    ] {
+        let raw = codec::canonical(&m);
+        let mut entries = zip::read(&wire).unwrap();
+        entries.retain(|(name, _)| Some(name.to_string()) != gone);
+        entries[0].1 = &raw;
+        fs::write(&file, zip::write(&entries).unwrap()).unwrap();
+        let read = b.verify(&file, &mut |_| {}, &run());
+        assert_eq!(read.is_ok(), reads, "{what}: {:?}", read.err());
+    }
+
+    // A picture that the texts do not name.
+    let other = illustrated(&s, &[vec![1; 300]]);
+    let one = Backup::new(&k, None, &disk).documents(&other, &pin);
+    let one = one.write(&reader, &s.path, &file, &mut |_| {}, &run()).unwrap();
+    assert_eq!(picture_rows(&one).len(), 1);
+    let few = fs::read(&file).unwrap();
+    let mut entries = zip::read(&few).unwrap();
+    let full = zip::read(&wire).unwrap();
+    let more = rows.iter().find(|row| name(row) != name(&picture_rows(&one)[0])).unwrap().clone();
+    let bytes = full.iter().find(|(at, _)| name(&more) == *at).unwrap().1;
+    let mut m = one.clone();
+    let payload = field(&mut m, "payload");
+    let Json::List(members) = field(payload, "members") else { panic!() };
+    let mut row = more.clone();
+    *field(&mut row, "index") = Json::text("1");
+    members.push(row);
+    members.sort_by_key(|row| name(row));
+    size(payload, "member_stored_bytes", 300);
+    size(payload, "member_decoded_bytes", 300);
+    let raw = codec::canonical(&m);
+    let at = name(&more);
+    entries[0].1 = &raw;
+    entries.push((&at, bytes));
+    entries[1..].sort_by_key(|(name, _)| name.to_string());
+    fs::write(&file, zip::write(&entries).unwrap()).unwrap();
+    let refused = b.verify(&file, &mut |_| {}, &run()).unwrap_err();
+    assert_eq!((refused.code, refused.detail.as_str()), (codes::FORMAT, "a picture that no document names"));
 }

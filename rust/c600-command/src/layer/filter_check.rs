@@ -284,7 +284,7 @@ impl<'a> FilterWorkspace<'a> {
 
     /// The value record `name` holds.
     pub(super) fn value(&self, name: &str) -> Option<&'a RecordValue> {
-        self.records.get(name).and_then(|record| record.value.as_ref())
+        self.records.get(name).and_then(|record| record.value.as_deref())
     }
 
     /// Checks the workspace that saving `saved` would make: from its own name, over everything it reaches. A name that
@@ -533,9 +533,9 @@ impl<'a> FilterWorkspace<'a> {
         fault
     }
 
-    /// The order of the action that wrote record `name`'s value; 0 for a record that has none.
+    /// The order of the action by which a filter names record `name`'s value; 0 for a record that has none.
     fn origin(&self, name: &str) -> u64 {
-        self.origins.get(name).map_or(0, |origin| origin.order)
+        self.origins.get(name).map_or(0, RecordOrigin::named)
     }
 
     /// Adds the resolved node of a frozen set.

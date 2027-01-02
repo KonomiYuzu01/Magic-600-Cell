@@ -239,7 +239,15 @@ impl Solve {
         place
     }
 
+    /// A step of the history that the draft and the names stand in.
     fn step(&mut self, direction: Direction) {
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        let hint = self.layer.desk_hint(direction).unwrap();
+        self.done(row, json::object([("hint", hint.to_json())]));
+    }
+
+    /// A step over a turn or an operation.
+    fn turn_step(&mut self, direction: Direction) {
         let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
         let hint = self.layer.undo_hint(direction).unwrap();
         self.done(row, json::object([("hint", hint.to_json())]));
@@ -377,7 +385,7 @@ fn no_way_for_a_target_that_was_named_before_the_last_turn() {
     let base = position(33, 0);
     assert_eq!((s.place("target"), s.place("wanted")), (Ok(target), Ok(base)), "where the wanted piece is now");
     s.step(Direction::Undo);
-    s.step(Direction::Undo);
+    s.turn_step(Direction::Undo);
     assert_eq!((s.place("target"), s.place("wanted")), (Ok(target), Ok(target)));
 }
 
@@ -447,10 +455,7 @@ fn only_the_solver_s_press_through_the_host_is_a_search() {
     s.done(SEARCH, search("target", target));
     s.done("recording.stop", json::object([("recording", text("list"))]));
     assert_eq!((s.layer.revision().clone(), s.layer.records().clone(), s.layer.store().log.len()), before);
-    let convert = json::object([("recording", text("list")), ("target", text("source"))]);
-    let (code, words) = s.refused("recording.convert", convert);
-    assert_eq!(code, code::RECORDING_NOT_CONVERTIBLE, "{words}");
-    assert!(words.contains(SEARCH), "{words}");
+    assert_eq!(s.layer.recording("list"), None, "a recording kept the search");
 }
 
 /// Never 5: Prepare is written and Cleanup is not, an undo brings back only one of them, or Core changes. What stood in
@@ -587,7 +592,7 @@ fn a_way_that_no_longer_fits_is_refused_with_its_reason() {
     s.name(target, target);
     s.step(Direction::Undo);
     stale(&mut s, code::REVISION_CHANGED, turned);
-    s.step(Direction::Undo);
+    s.turn_step(Direction::Undo);
     for orbits in [vec![Value::Int(33)], vec![]] {
         let args = [("orbits", Value::Array(orbits)), ("confirm", Value::Bool(true))];
         s.done("protection.orbit.set", json::object(args));
@@ -753,12 +758,11 @@ fn cleanup_is_the_exact_inverse_of_prepare() {
     s.step(Direction::Redo);
     assert_eq!(s.phases(), made);
     // What undoes the inverse is the macro again; a turn may follow, and the whole reads the same after a reopen.
-    s.done(EDIT, edit("Prepare", &[]));
     let mut swapped = solve();
     swapped.layer = reopen(s.layer.store().clone());
     assert!(swapped.layer.recovery().is_none(), "{:?}", swapped.layer.recovery());
     swapped.layer.set_provenance(Box::new(Reader));
-    assert_eq!(swapped.layer.current_draft().unwrap(), [vec![], vec![], vec![-3, 67, -12, 5, -2]]);
+    assert_eq!(swapped.layer.current_draft().unwrap(), [vec![2, -5, 12, -67, 3], vec![], vec![-3, 67, -12, 5, -2]]);
     swapped.done("macro.add", json::object([("macro", version("macro/m")), ("phase", text("Cleanup"))]));
     assert_eq!(swapped.layer.current_draft().unwrap()[2], [-3, 67, -12, 5, -2, 12, -67, 3]);
     assert!(reopen(swapped.layer.store().clone()).recovery().is_none());
@@ -840,6 +844,59 @@ fn a_damaged_journal_of_the_two_rows_is_not_admitted() {
     let provenance = format!("{EDIT}/{CORE}/{digest}");
     bad.log[core].record.as_mut().unwrap().value = Some(RecordValue { payload: empty, provenance });
     assert_eq!(reopen(bad).recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION);
+}
+
+/// Never: a solve of an older build opens read-only because its way went around a Core that was committed already, as those
+/// builds had it, or a journal of this build is taken with a way that its press refuses: around a Core that was committed,
+/// or the way that stands there already. An action of an older build does not say where it stands in the history.
+#[test]
+fn a_replay_admits_the_ways_that_the_press_of_its_build_wrote_and_no_other() {
+    let mut s = solve();
+    let target = s.stand(33, 100);
+    s.done(EDIT, edit("Core", &[3, -4]));
+    s.commit();
+    s.stand(33, 100);
+    let committed = s.refused(USE, way_row("target", 33, target, 100));
+    assert_eq!(committed.1, "put your macro into Core first");
+    // The same press with a Core that stands gives the action, and the journal is then without the step that put it there.
+    s.done(EDIT, edit("Core", &[3, -4]));
+    s.done(USE, way_row("target", 33, target, 100));
+    let good = s.layer.store().clone();
+    assert_eq!(reopen(good.clone()).recovery(), None);
+    let without = |older: bool| {
+        let mut store = good.clone();
+        let mut way = store.log.pop().unwrap();
+        let edit = store.log.pop().unwrap();
+        assert_eq!((&*way.row, &*edit.row), (USE, EDIT));
+        (way.order, way.event) = (edit.order, edit.event);
+        (way.revision.workspace, way.job) = (edit.revision.workspace, way.job);
+        if older {
+            way.history = None;
+        }
+        store.log.push(way);
+        reopen(store)
+    };
+    let old = without(true);
+    assert_eq!(old.recovery(), None, "an older build wrote it");
+    assert!(!old.draft_phases()[0].parts.is_empty());
+    assert_eq!(without(false).recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION, "this build refuses it");
+    // The way that stands there already.
+    let twice = |older: bool| {
+        let mut store = good.clone();
+        let mut way = store.log.last().unwrap().clone();
+        way.order += 1;
+        way.event = format!("e{}", way.order);
+        way.command += "-again";
+        way.revision.workspace += 1;
+        way.job = way.job.map(|job| job + 1);
+        if older {
+            way.history = None;
+        }
+        store.log.push(way);
+        reopen(store)
+    };
+    assert_eq!(twice(true).recovery(), None, "an older build");
+    assert_eq!(twice(false).recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION);
 }
 
 /// The kept word of another maker stays named in what undoes it, so its label does not get lost, and a changed one is not
@@ -948,9 +1005,9 @@ fn an_operation_around_a_way_is_not_noted_as_typed() {
     let entry = s.layer.store().log.last().unwrap().order as i64;
     // The journal's block would be the macro's, which says that the solver alone made the word.
     assert_eq!(s.layer.store().log.last().unwrap().block, None);
-    s.step(Direction::Undo);
+    s.turn_step(Direction::Undo);
     assert_eq!(s.noted(), origin);
-    s.step(Direction::Redo);
+    s.turn_step(Direction::Redo);
     assert_eq!(s.noted(), origin);
     s.done("session.undo.partial", json::object([("entry", Value::Int(entry)), ("move", Value::Int(4))]));
     let part = [("first", Value::Int(4)), ("from", origin.clone()), ("kind", text("part")), ("of", Value::Int(7))];
@@ -1136,6 +1193,41 @@ fn an_edit_by_hand_keeps_the_way_and_takes_nothing_for_it() {
     }
 }
 
+/// Never: a way loses its mark because the solver moved a step of the row, or a turn of the solver's gets one (ADR round, P1).
+#[test]
+fn the_whole_row_keeps_the_way_and_takes_nothing_for_it() {
+    let (mut s, way) = around_a_macro();
+    let (there, back) = (marked(&[-256, -37], &way), marked(&[37, 256], &way));
+    let undone = |parts: &[Value]| -> Vec<Value> {
+        let turned =
+            |part: &Value| if *part == there { back.clone() } else { plain(&inverse(&numbers(part, "letters"))) };
+        parts.iter().rev().map(turned).collect()
+    };
+    let cycle = s.parts(CORE)[0].clone();
+    for (first, middle, want) in [
+        // The way by its place, and by its letters, which the window names one by one once it stood as single turns.
+        (r#"[{"letters": [5]}, 0]"#, "[1]", vec![plain(&[5]), there.clone()]),
+        (r#"[{"letters": [-256]}, {"letters": [-37]}, 0]"#, "[2]", vec![there.clone(), plain(&[5])]),
+        (r#"[{"letters": [-256]}, {"letters": [-37]}, 0]"#, "[2]", vec![plain(&[-256]), plain(&[-37]), there.clone()]),
+        // Taken apart it is no way any more.
+        (
+            r#"[{"letters": [-256]}, {"letters": [5]}, {"letters": [-37]}]"#,
+            "[3]",
+            vec![plain(&[-256]), plain(&[5]), plain(&[-37])],
+        ),
+        (r#"[{"letters": [-256]}, {"letters": [-37]}]"#, "[3]", vec![plain(&[-256]), plain(&[-37])]),
+    ] {
+        let word =
+            format!(r#"{{"row": {{"there": {first}, "act": {middle}}}, "of": {}}}"#, s.layer.revision().workspace);
+        s.done(EDIT, json::object([("phase", text("Core")), ("word", json::parse(word.as_bytes()).unwrap())]));
+        assert_eq!((s.parts(PREPARE), s.parts(CLEANUP)), (want.clone(), undone(&want)), "{first}");
+        assert_eq!(s.parts(CORE), [cycle.clone()]);
+        let restored = reopen(s.layer.store().clone());
+        assert!(restored.recovery().is_none(), "{first}: {:?}", restored.recovery());
+        assert_eq!(restored.records(), s.layer.records());
+    }
+}
+
 /// A journal from before the mark opens as it did: its phases are bare letters.
 #[test]
 fn a_journal_from_before_the_mark_reads_as_before() {
@@ -1161,6 +1253,8 @@ fn a_journal_from_before_the_mark_reads_as_before() {
 #[test]
 fn a_forged_mark_is_not_admitted() {
     let (mut s, way) = around_a_macro();
+    // Beside a Cleanup of the solver's own, Prepare is written alone.
+    s.done(EDIT, edit("Cleanup", &[37, 256, 9]));
     s.done(EDIT, edit("Prepare", &[-256, -37, 5]));
     let good = s.layer.store().clone();
     let put = |value: &mut RecordValue, row: &str, name: &str, parts: Vec<Value>| {
@@ -1213,6 +1307,27 @@ fn a_forged_mark_is_not_admitted() {
         tx.row = row.to_owned();
         put(tx.record.as_mut().unwrap().value.as_mut().unwrap(), row, PREPARE, parts);
         assert_eq!(reopen(bad).recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION, "{row}");
+    }
+    // The same where Cleanup follows, and the two stand in one action.
+    let (mut s, _) = around_a_macro();
+    s.done(EDIT, edit("Prepare", &[-256, -37, 5]));
+    for (own, back, admitted) in [
+        (plain(&[5]), plain(&[-5]), true),
+        (marked(&[5], &way), marked(&[-5], &way), false),
+        (
+            marked(&[-256, -37], &mark("target", 33, position(33, 7), 7)),
+            marked(&[37, 256], &mark("target", 33, position(33, 7), 7)),
+            false,
+        ),
+    ] {
+        let mut bad = s.layer.store().clone();
+        let tx = bad.log.last_mut().unwrap();
+        assert_eq!(tx.records.len(), 2);
+        put(tx.records[0].value.as_mut().unwrap(), EDIT, CLEANUP, vec![back, marked(&[37, 256], &way)]);
+        put(tx.records[1].value.as_mut().unwrap(), EDIT, PREPARE, vec![marked(&[-256, -37], &way), own]);
+        let payloads = tx.records.iter().map(|write| write.value.as_ref().unwrap().payload.clone()).collect();
+        tx.result = Some(c600_command::digest(&Value::Array(payloads)));
+        assert_eq!(reopen(bad).recovery().is_none(), admitted);
     }
 }
 

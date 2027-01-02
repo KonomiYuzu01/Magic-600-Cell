@@ -114,7 +114,11 @@ public sealed record SolveWitness(string? Literal, string Before, string After);
 // One entry of a history. Entry is its stable number, by which alone something is asked of it (SolveRequests.Action); its
 // place in the list says nothing. State: applied, undone, not_undoable, or how it ended, with the entry EndedBy.
 public sealed record SolveEntry(long Entry, string Class, string? Row, string State, long? EndedBy, long Letters, string? Utc, SolveOrigin? Origin,
-    SolveWitness? Witness, SolvePlace? Partial, IReadOnlyDictionary<string, SolveAction> Actions, string? Notice, string? Import = null);
+    SolveWitness? Witness, SolvePlace? Partial, IReadOnlyDictionary<string, SolveAction> Actions, string? Notice, string? Import = null)
+{
+    // The line of the solve on which it stands (solve.tree). Only the moves have one.
+    public long? Line { get; init; }
+}
 
 // A rollback that the last step belongs to: Landed of Of steps to the entry Target are done, and Resume goes on with it.
 public sealed record SolveRollback(long Order, string? Gesture, string Direction, long Landed, long Of, long? Target, SolveAction? Resume);
@@ -135,11 +139,20 @@ public sealed record SolveWord(string Alphabet, long Length, string Literal);
 // A macro of the library. Reference is what macro.select and macro.add take, as JSON text. Word is null where the record gives
 // no macro, and Refusal says why the draft does not take it now; one without a word always has a refusal. Effect is what all its
 // turns do together, as the host's text of [orbit, pieces, stickers], or null: not known, or, while Pending, still worked out.
+// Sockets: the list that macro.socket.set keeps with its name, as the host's text, which SocketForm.Of reads.
 public sealed record SolveMacro(string Record, long Version, string Name, string Reference, SolveWord? Word, SolveRefusal? Refusal,
-    SolveMacroOrigin? Origin = null, string? Saved = null, SolveMacroTile? Tile = null, string Note = "", string? Effect = null, bool Pending = false);
+    SolveMacroOrigin? Origin = null, string? Saved = null, SolveMacroTile? Tile = null, string Note = "", string? Effect = null, bool Pending = false, string Sockets = "[]");
 // How it was saved, from which phase or entries, whether a program had a part in it, how many ways of the program's table it has,
 // and whether a program that had a part in it read the state (Q9.5).
-public sealed record SolveMacroOrigin(string Kind, string? Phase, long? First, long? Last, bool Program, int Ways, string? Import = null, bool ReadState = false);
+public sealed record SolveMacroOrigin(string Kind, string? Phase, long? First, long? Last, bool Program, int Ways, string? Import = null, bool ReadState = false)
+{
+    // The macro that it is a changed copy of, whatever its kind says (macro.variant.create), or null.
+    public SolveVariant? Variant { get; init; }
+}
+// What a changed copy was made from, and how: turned (by Rotation), undone, or brought to a reference word. Other: in a way that this
+// window does not know.
+public enum VariantWay { Other, Inverse, Rotation, Reference }
+public sealed record SolveVariant(string Record, long Version, VariantWay Way, int Rotation = 0);
 public sealed record SolveMacroTile(int Lit, int Colour);
 // One turn of a macro's word: its letter, the cell that it turns, and how.
 public sealed record SolveTurn(int Letter, int Cell, string Turn);
@@ -198,6 +211,14 @@ public static class SolveRequests
                 page.GetProperty("unrecorded") is { ValueKind: JsonValueKind.Object } left ? left.GetProperty("notice").GetString() : null, root.GetProperty("reading").GetRawText());
         });
     }
+
+    // The newest step of the desk's history (ADR-D01.14), as a page of one entry. Nothing is asked of its entry here.
+    public static SolveRequest<SolveHistoryPage> Desk() => new("{\"read\":\"history.page\",\"history\":\"desk\",\"limit\":1,\"before\":null,\"at\":null}", root =>
+    {
+        JsonElement page = root.GetProperty("value"), head = page.GetProperty("head");
+        return new SolveHistoryPage(false, null, page.GetProperty("entries").EnumerateArray().Select(Entry).ToArray(), Number(page, "next"), head.GetProperty("entry").GetInt64(), null,
+            Action(head.GetProperty("undo")), Action(head.GetProperty("redo")), null, null, null, root.GetProperty("reading").GetRawText());
+    });
 
     // What "undo", "redo", "rollback", "partial", "copy", "preview", "save" or "branch" is for the entry of that page. Entry 0 is
     // the start, for a rollback only. keep is how many turns of the entry a partial undo leaves; from, the first entry of a save.
@@ -303,7 +324,7 @@ public static class SolveRequests
         return new(e.GetProperty("entry").GetInt64(), e.GetProperty("class").GetString()!, Words(e, "row"), e.GetProperty("state").GetString()!, Number(e, "ended_by"), e.GetProperty("letters").GetInt64(),
             Words(e, "utc"), Origin(e.GetProperty("origin")),
             witness.ValueKind == JsonValueKind.Null ? null : new(Words(witness, "literal"), witness.GetProperty("pre").GetString()!, witness.GetProperty("post").GetString()!),
-            Place(e.GetProperty("partial")), actions, Notice(e), MacroFiles.ReadImport(e));
+            Place(e.GetProperty("partial")), actions, Notice(e), MacroFiles.ReadImport(e)) { Line = e.TryGetProperty("line", out _) ? Number(e, "line") : null };
     }
 
     private static SolveRollback? Rollback(JsonElement of) => of.ValueKind == JsonValueKind.Null ? null
@@ -318,7 +339,7 @@ public static class SolveRequests
         return new(reference.GetProperty("record").GetString()!, reference.GetProperty("version").GetInt64(), m.GetProperty("name").GetString()!, reference.GetRawText(),
             word.ValueKind == JsonValueKind.Null ? null : new(word.GetProperty("alphabet").GetString()!, word.GetProperty("length").GetInt64(), word.GetProperty("literal").GetString()!), refusal,
             MacroOrigin(m.GetProperty("origin"), m.GetProperty("ways").GetArrayLength(), MacroFiles.ReadImport(m)), Words(m, "saved"), m.GetProperty("tile") is { ValueKind: JsonValueKind.Object } tile ? new(tile.GetProperty("lit").GetInt32(), tile.GetProperty("colour").GetInt32()) : null,
-            m.GetProperty("note").GetString()!, m.GetProperty("effect") is { ValueKind: JsonValueKind.Array } effect ? effect.GetRawText() : null, m.GetProperty("pending").GetBoolean());
+            m.GetProperty("note").GetString()!, m.GetProperty("effect") is { ValueKind: JsonValueKind.Array } effect ? effect.GetRawText() : null, m.GetProperty("pending").GetBoolean(), SocketForm.Json(SocketForm.Read(m.GetProperty("sockets"))));
     }
 
     private static SolveMacroOrigin? MacroOrigin(JsonElement of, int ways, string? rowImport = null)
@@ -326,7 +347,19 @@ public static class SolveRequests
         if (of.ValueKind == JsonValueKind.Null) return rowImport == null ? null : new("", null, null, null, false, ways, rowImport);
         JsonElement? entries = of.GetProperty("entries") is { ValueKind: JsonValueKind.Object } some ? some : null;
         return new(of.GetProperty("kind").GetString()!, Words(of, "phase"), entries?.GetProperty("first").GetInt64(), entries?.GetProperty("last").GetInt64(), of.GetProperty("label").ValueKind != JsonValueKind.Null, ways, rowImport ?? MacroFiles.ReadImport(of),
-            of.GetProperty("label") is { ValueKind: JsonValueKind.Object } label && label.TryGetProperty("read_state", out JsonElement read) && read.ValueKind == JsonValueKind.True);
+            of.GetProperty("label") is { ValueKind: JsonValueKind.Object } label && label.TryGetProperty("read_state", out JsonElement read) && read.ValueKind == JsonValueKind.True)
+            { Variant = of.TryGetProperty("variant", out JsonElement variant) && variant.ValueKind != JsonValueKind.Null ? Variant(variant) : null };
+    }
+
+    // A way that is none of the engine's is Other: the library is read, and nobody is told a way that is not the copy's.
+    private static SolveVariant Variant(JsonElement of)
+    {
+        JsonElement how = of.GetProperty("transform"); int turned = 0;
+        JsonProperty? only = how.ValueKind == JsonValueKind.Object && how.EnumerateObject().ToArray() is [var one] ? one : null;
+        VariantWay way = how.ValueKind == JsonValueKind.String && how.GetString() == "inverse" ? VariantWay.Inverse
+            : only is { Name: "rotation", Value.ValueKind: JsonValueKind.Number } turn && turn.Value.TryGetInt32(out turned) && turned is >= 0 and < StencilRequests.Rotations ? VariantWay.Rotation
+            : only is { Name: "reference", Value.ValueKind: JsonValueKind.Array } ? VariantWay.Reference : VariantWay.Other;
+        return new(of.GetProperty("record").GetString()!, of.GetProperty("version").GetInt64(), way, way == VariantWay.Rotation ? turned : 0);
     }
 
     private static SolvePhase Phase(JsonElement p)

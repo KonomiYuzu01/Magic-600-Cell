@@ -1,18 +1,18 @@
 //! M2. A trial keeps both original targets throughout, even across intervening attempts.
 use super::*;
 
-fn same(a:&Value,b:&Value,fields:&[&str]) -> Check<bool> {
+pub(super) fn same(a:&Value,b:&Value,fields:&[&str]) -> Check<bool> {
     for field in fields {
         if get(a,field)?!=get(b,field)? { return Ok(false) }
     }
     Ok(true)
 }
 
-fn targeted(e:&Value, row:&str, target:&Value) -> bool {
+pub(super) fn targeted(e:&Value, row:&str, target:&Value) -> bool {
     s(e,"row")==Ok(row) && e.get("target")==target.get("number")
 }
 
-fn looks(proof:&Proof,a:&Value,b:&Value,actions:&[&Value]) -> Check<Option<u64>> {
+pub(super) fn looks(proof:&Proof,a:&Value,b:&Value,actions:&[&Value]) -> Check<Option<u64>> {
     let numbered = |number:u64| actions.iter().copied().find(|e| n(e,"number")==Ok(number));
     for (pane,at,last,live) in &proof.views {
         if !live || n(pane,"order")?!=n(a,"number")? || get(pane,"state")?!=get(a,"after")? { continue }
@@ -24,8 +24,8 @@ fn looks(proof:&Proof,a:&Value,b:&Value,actions:&[&Value]) -> Check<Option<u64>>
     Ok(None)
 }
 
-const PUZZLE: &[&str] = &["moves","head","orbits","protection","after"];
-const LAYOUT: &[&str] = &["layout","layout_digest"];
+pub(super) const PUZZLE: &[&str] = &["moves","head","orbits","protection","after"];
+const LAYOUT: &[&str] = &["layout","layout_digest","arranged"];
 
 // The open and close are identified within their launch. Host and driver sequence numbers are independent.
 fn draft<'a>(rows:&'a [Value], open:&Value, end:u64) -> Check<&'a str> {
@@ -48,15 +48,30 @@ fn resumed(rows:&[Value], before:&Value, epoch:&Value) -> Check<bool> {
     Ok(kept!=sha256_hex(b"") && kept==draft(rows,new,0)?)
 }
 
-fn step(e:&Value) -> bool { is(e,"turn") || is(e,"word") }
+/// The chain of reopenings behind `before`, of which the one at `idx` is the first: a run of empty ones counts once, and every link holds.
+/// None where another entry stands between them.
+pub(super) fn reopened(rows:&[Value], entries:&[Value], idx:usize, before:&Value) -> Check<Option<Outcome>> {
+    let prior = |e:&Value| is(e,"epoch") || e.get("number").is_some();
+    if entries[..idx].iter().rev().find(|e|prior(e))!=Some(before) { return Ok(None) }
+    let mut old = before;
+    let mut restored = Passed;
+    for next in entries[idx..].iter().filter(|e|prior(e)).take_while(|e|is(e,"epoch")) {
+        restored = told(resumed(rows,old,next))?;
+        if restored != Passed { break }
+        old = next;
+    }
+    Ok(Some(restored))
+}
 
-fn undone(actions:&[&Value], after:u64, row:&str, target:&Value, proof:&Proof) -> Check<bool> {
+pub(super) fn step(e:&Value) -> bool { is(e,"turn") || is(e,"word") }
+
+pub(super) fn undone(actions:&[&Value], after:u64, row:&str, target:&Value, proof:&Proof) -> Check<bool> {
     let last = actions.iter().rev().find(|e| e.get("target")==target.get("number"));
     let Some(e) = last else { return Ok(false) };
     Ok(is(e,"undo") && targeted(e,row,target) && n(e,"number")?>after && proof.input(e)?)
 }
 
-fn redone(actions:&[&Value], cut:usize, target:&Value, proof:&Proof, layout:bool) -> Check<bool> {
+pub(super) fn redone(actions:&[&Value], cut:usize, target:&Value, proof:&Proof, layout:bool) -> Check<bool> {
     let (row,stack,other) = if layout { ("layout.redo","layout",PUZZLE) } else { ("session.redo","moves",LAYOUT) };
     for i in cut..actions.len() {
         let e = actions[i];
@@ -77,8 +92,10 @@ pub(super) fn judge(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof
     for (i,&b) in actions.iter().enumerate().skip(1).filter(|(_,e)|step(e)) {
         let parent = get(actions[i-1],"head")?;
         let Some(&a) = actions[..i].iter().find(|e|e.get("number")==Some(parent) && step(e)) else { continue };
-        if !own(a)? || !own(b)? || !proof.input(a)? || !proof.input(b)?
+        let made = told(both([a,b].into_iter().map(own)))?;
+        if made==Failed || !proof.input(a)? || !proof.input(b)?
             || n(a,"effect_size")?==0 || n(b,"effect_size")?==0 || get(a,"after")?!=get(b,"before")? { continue }
+        if made!=Passed { nameless=true; continue }
         let look = looks(proof,a,b,actions)?;
         let viewed = if proof.views.is_empty() { Unprovable } else { verdict(look.is_some()) };
         let after = look.unwrap_or(n(b,"number")?);
@@ -102,20 +119,7 @@ pub(super) fn judge(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof
                 if score(&trial)>score(lines) { *lines=trial }
                 if !same(before,a,&["after","head"])? || get(get(before,"moves")?,"redo")?!=get(b,"number")?
                     || get(get(before,"layout")?,"redo")?!=get(layout,"number")? { continue }
-                // Count a run of empty reopenings once and check every link.
-                let prior = |e:&Value| is(e,"epoch") || e.get("number").is_some();
-                if entries[..idx].iter().rev().find(|e|prior(e))!=Some(before) { continue }
-                let mut old = before;
-                let mut restored = Passed;
-                for next in entries[idx..].iter().filter(|e|prior(e)).take_while(|e|is(e,"epoch")) {
-                    restored = match resumed(rows,old,next) {
-                        Ok(ok) => verdict(ok),
-                        Err(Unprovable) => Unprovable,
-                        Err(other) => return Err(other),
-                    };
-                    if restored != Passed { break }
-                    old = next;
-                }
+                let Some(restored) = reopened(rows,entries,idx,before)? else { continue };
                 trial[3]=restored;
                 trial[4]=if restored==Passed {
                     verdict(redone(actions,cut,b,proof,false)? && redone(actions,cut,layout,proof,true)?)
@@ -125,7 +129,7 @@ pub(super) fn judge(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof
             }
         }
     }
-    // The window told no press for one of the layout steps, and it may be the solver's.
+    // The window told no press for one of the layout steps, or nobody knows where one of the steps came from. It may be the solver's.
     if nameless { lines.iter_mut().filter(|l|**l==Failed).for_each(|l|*l=Unprovable) }
     Ok(if lines.contains(&Unprovable) { Unprovable } else { Failed })
 }

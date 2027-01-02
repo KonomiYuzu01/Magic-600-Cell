@@ -3,7 +3,7 @@ mod common;
 
 use c600_command::{
     code, draft_args, CommandLayer, DocumentKind, Documents, Error as CmdError, Fate, HeadlessFrames, LogFormat,
-    Provenance, RecordValue, Secret, Shell, Status, Store, Table, SESSION_DOCUMENT,
+    Provenance, RecordValue, RecordWrite, Secret, Shell, Status, Store, Table, Transaction, SESSION_DOCUMENT,
 };
 use c600_digest::sha256_hex;
 use c600_jumble::{twist::Menu, Context};
@@ -142,6 +142,11 @@ impl Solve {
 }
 
 fn docs_with_places(folder: &Path, store: &JournalStore, places: Places) -> (SharedDocuments, Folders) {
+    let (d, files) = service(folder, store, places);
+    (SharedDocuments::new(d), files)
+}
+
+fn service(folder: &Path, store: &JournalStore, places: Places) -> (DocumentStore, Folders) {
     let files = Folders::new(folder).unwrap();
     let mut d = DocumentStore::new(
         common::kernel(),
@@ -153,7 +158,7 @@ fn docs_with_places(folder: &Path, store: &JournalStore, places: Places) -> (Sha
     d.set_session_files(Box::new(FsFiles::inside(folder, "saves").unwrap()));
     d.set_preferences(Some("{}".into()));
     d.set_places(places);
-    (SharedDocuments::new(d), files)
+    (d, files)
 }
 
 fn docs(folder: &Path, store: &JournalStore) -> (SharedDocuments, Folders) {
@@ -1186,6 +1191,13 @@ fn d020_unconfirmed_log_no_duplicate_and_returning_doc_keeps_detached_and_dirty(
             }
             self.inner.read_at(file, place)
         }
+        fn digest_at(
+            &self,
+            file: &str,
+            place: &c600_session::documents::FilePlace,
+        ) -> Result<String, c600_command::Error> {
+            self.read_at(file, place).map(|bytes| c600_digest::sha256_hex(&bytes))
+        }
     }
 
     let tmp = Temp::new("d020");
@@ -1211,6 +1223,9 @@ fn d020_unconfirmed_log_no_duplicate_and_returning_doc_keeps_detached_and_dirty(
         }
         fn read_at(&self, f: &str, p: &c600_session::documents::FilePlace) -> Result<Vec<u8>, c600_command::Error> {
             self.0.read_at(f, p)
+        }
+        fn digest_at(&self, f: &str, p: &c600_session::documents::FilePlace) -> Result<String, c600_command::Error> {
+            self.0.digest_at(f, p)
         }
     }
 
@@ -1718,6 +1733,35 @@ fn saves_snapshot(saves: &Path) -> Vec<(String, String)> {
     out
 }
 
+/// The saved texts are read, nothing is made or typed, and the solve is left again, as for a practice copy of it: nothing in
+/// its `saves` is written anew. A text that came since is kept as ever.
+#[test]
+fn a_solve_that_was_only_looked_at_keeps_its_saves_by_a_byte() {
+    let tmp = Temp::new("looked");
+    let mut s = Solve::new(&tmp);
+    s.commit(&[1]);
+    let saves = s.path.join("saves");
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    d.exit().unwrap();
+    for body in [None, Some("kept")] {
+        let before = saves_snapshot(&saves);
+        assert!(before.iter().any(|(name, _)| name == "recovery.json"), "{before:?}");
+        let (mut d, _) = docs(&s.path, s.layer.store());
+        d.restore().unwrap();
+        d.forget().unwrap();
+        assert_eq!(saves_snapshot(&saves), before);
+        if let Some(body) = body {
+            add_doc(&mut d, body);
+        }
+        d.exit().unwrap();
+        assert_ne!(saves_snapshot(&saves), before);
+    }
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    assert_eq!(d.with(|s| s.open_documents().len()), 1);
+}
+
 #[test]
 fn r2_1_recover_refuses_io_or_newer_version_and_renames_damaged_selected_texts() {
     // 1. Newer version in `recovery.json` must refuse with `VERSION` and leave files untouched.
@@ -1790,6 +1834,35 @@ fn r2_1_recover_refuses_io_or_newer_version_and_renames_damaged_selected_texts()
         .find(|e| e.file_name().to_string_lossy().starts_with(&format!("{sel_name}.unread-")))
         .expect("R2-1: damaged selected texts-* must remain under <file>.unread-<n> across next opening's sweep");
     assert_eq!(fs::read(kept_damaged.path()).unwrap(), damaged_sel);
+}
+
+/// Never: one flipped byte makes the kept texts look like those of a later version, so that nobody can have them back. Their
+/// digest stands in the selection, so it is asked before anything that they say of their version or of a document's kind.
+#[test]
+fn a_flipped_byte_is_damage_and_no_later_version() {
+    for (case, say, by) in [("version", "\"version\":1", 2), ("kind", "\"kind\":\"script\"", 1)] {
+        let tmp = Temp::new(&format!("flipped-{case}"));
+        let mut s = Solve::new(&tmp);
+        s.commit(&[1]);
+        let (mut d, _) = docs(&s.path, s.layer.store());
+        d.restore().unwrap();
+        let id = add_doc(&mut d, "precious");
+        d.exit().unwrap();
+        drop((d, s));
+        let (solve, saves) = (tmp.file("solve"), tmp.file("solve").join("saves"));
+        let selection = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+        let selected = saves.join(selection.get("file").and_then(Value::as_str).unwrap());
+        let mut bytes = fs::read(&selected).unwrap();
+        let at = bytes.windows(say.len()).position(|part| part == say.as_bytes()).unwrap() + say.len() - 1;
+        bytes[at - usize::from(case == "kind")] ^= by;
+        fs::write(&selected, &bytes).unwrap();
+
+        let store = JournalStore::open(Box::new(FsDisk::new(&solve).unwrap())).unwrap();
+        let (again, _) = docs(&solve, &store);
+        assert_ne!(again.restore().unwrap_err().code, c600_session::persist::codes::VERSION, "{case}");
+        again.recover().unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        assert_eq!(again.with(|st| st.document(&id)).unwrap().get("contents"), Some(&text("precious")), "{case}");
+    }
 }
 
 #[test]
@@ -2608,7 +2681,8 @@ fn r3_5_a_damaged_log_does_not_stop_a_backup_that_says_so() {
     assert!(matches!(made, Publication::Published(_)), "{made:?}");
 }
 
-/// D-016: the program stopped after the log and the places of the files were written, and before the first selection.
+/// D-016: the program stopped after the log and the places of the files were written, and before the first selection. The
+/// places have the folder since the first opening, and the files from the exit on.
 #[test]
 fn r3_6_a_saved_document_of_an_exit_log_has_its_file_again() {
     let tmp = Temp::new("r3_6");
@@ -2625,7 +2699,8 @@ fn r3_6_a_saved_document_of_an_exit_log_has_its_file_again() {
     let to = copy.clone();
     on_durable_step(Some(Box::new(move |_, _| {
         let saves = solve.join("saves");
-        if saves.join("places.json").exists() && !saves.join("recovery.json").exists() && !to.exists() {
+        let placed = fs::read_to_string(saves.join("places.json")).is_ok_and(|places| places.contains("same.6cs"));
+        if placed && !saves.join("recovery.json").exists() && !to.exists() {
             copy_tree(&solve, &to);
         }
     })));
@@ -2924,6 +2999,11 @@ fn pin_and_jumble_on(s: &mut Solve) -> c600_kernel::IdentityBlock {
     pin
 }
 
+/// Preferences with which the session has no log, since the log would be larger than any reader takes (W13).
+fn beyond_any_log() -> Option<String> {
+    Some(text(&"x".repeat(c600_log::wire::RECORD_DECODED)).canonical())
+}
+
 fn backdate(path: &Path, secs: u64) {
     let old = std::time::SystemTime::now() - Duration::from_secs(secs);
     fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(old).unwrap();
@@ -2947,7 +3027,7 @@ fn k2_2_1_journal_only_solve_keeps_unsaved_scripts_across_exit_reopen_and_backup
         "session.c600log",
     );
     store.set_session_files(Box::new(FsFiles::inside(&s.path, "saves").unwrap()));
-    store.set_preferences(Some("{}".into()));
+    store.set_preferences(beyond_any_log());
     store.exit_by_journal();
     let mut d = SharedDocuments::new(store);
     d.restore().unwrap();
@@ -2956,15 +3036,17 @@ fn k2_2_1_journal_only_solve_keeps_unsaved_scripts_across_exit_reopen_and_backup
     d.with(|st| st.edit(&linked, b"linked-v2")).unwrap();
     let untitled = add_doc(&mut d, "unsaved-jumble-script");
 
-    // Explicit save_as to a .c600log still refuses because Jumble converts to no log.
+    // Explicit save_as to a .c600log is refused: that file would have no log.
     let err_as = d.save_as(SESSION_DOCUMENT, &format!("{grant}/out.c600log")).unwrap_err();
-    assert_eq!(err_as.code, code::ROW_NOT_BUILT);
+    assert_eq!(err_as.code, c600_log::code::PERSISTENCE_SIZE);
 
     // Exit keeps unsaved scripts in saves/ via the existing texts generation format.
     let exited = d.exit().expect("point 1: journal-only solve exit must keep unsaved scripts");
     assert_eq!(exited.get("file"), Some(&Value::Null));
     assert_eq!(exited.get("documents"), Some(&Value::Int(2)));
     assert_eq!(exited.get("unwritten"), Some(&Value::Null));
+    let why = exited.get("no_log").expect("the exit says why there is no log");
+    assert_eq!(why.get("code"), Some(&text(c600_log::code::PERSISTENCE_SIZE)));
     assert!(s.path.join("saves/recovery.json").is_file());
     assert!(!s.path.join("saves/session.c600log").exists());
 
@@ -2972,6 +3054,7 @@ fn k2_2_1_journal_only_solve_keeps_unsaved_scripts_across_exit_reopen_and_backup
     d.with(|st| st.edit(&untitled, b"unsaved-jumble-script-v2")).unwrap();
     let saved = d.save(SESSION_DOCUMENT).expect("point 1: journal-only solve save must keep unsaved scripts");
     assert_eq!(saved.get("file"), Some(&Value::Null));
+    assert_eq!(saved.get("no_log").and_then(|why| why.get("code")), why.get("code"));
 
     // Backup of the solve carries the unsaved scripts from saves/texts-*.
     let k = common::kernel();
@@ -3023,6 +3106,49 @@ fn k2_2_1_journal_only_solve_keeps_unsaved_scripts_across_exit_reopen_and_backup
     let (_st_b, d_b) = reopen(&unpacked);
     d_b.restore().unwrap();
     assert_eq!(contents(&d_b), ["linked-v2", "unsaved-jumble-script-v2"]);
+}
+
+/// Never: a solver cannot leave, or is told nothing, because no log can say their solve, as one with more layers of locks
+/// than a log has room for. The journal has the whole solve and its folder the texts, and the answer says why there is no
+/// log. A log that they asked for by name is refused.
+#[test]
+fn a_solve_that_no_log_can_say_is_saved_and_left_by_its_journal() {
+    let tmp = Temp::new("no_log");
+    let mut s = Solve::new(&tmp);
+    let list = || Value::Array(vec![]);
+    let holds = object([("groups", list()), ("orbits", list()), ("pieces", list()), ("places", list())]);
+    let layer = object([("holds", holds), ("name", text("Cross")), ("on", Value::Bool(true))]);
+    let kept = s.shell.invoke(&mut s.layer, "protection.layer.save", layer.clone()).unwrap().status;
+    assert!(matches!(kept, Status::Completed(_)), "{kept:?}");
+    let last = s.layer.store().history_reader().history().unwrap().transactions.last().unwrap().clone();
+    let value = Some(RecordValue { payload: layer, provenance: "protection.layer.save".into() });
+    let names = (2..=65).map(|n| format!("lock/{n}")).collect::<std::collections::BTreeSet<_>>();
+    let records = names.into_iter().map(|name| RecordWrite { name, value: value.clone() }).collect();
+    let next = Transaction { order: last.order + 1, event: format!("{}-2", last.event), records, ..last };
+    assert!(matches!(s.layer.store_mut().transact(&next), Fate::Durable));
+
+    let scripts = tmp.empty("scripts");
+    let (mut d, files) = service(&s.path, s.layer.store(), Places::default());
+    d.exit_by_journal();
+    let mut d = SharedDocuments::new(d);
+    d.restore().unwrap();
+    let grant = files.grant(&scripts).unwrap();
+    let script = add_doc(&mut d, "// one");
+    let refused = d.save_as(SESSION_DOCUMENT, &format!("{grant}/out.c600log")).unwrap_err();
+    assert!(refused.detail.contains("at most 64 layers"), "{refused:?}");
+    for (exit, words) in [(false, "// two"), (true, "// three")] {
+        d.with(|store| store.edit(&script, words.as_bytes())).unwrap();
+        let answer = if exit { d.exit() } else { d.save(SESSION_DOCUMENT) }.unwrap();
+        assert_eq!(answer.get("file"), Some(&Value::Null), "{words}");
+        let why = answer.get("no_log").unwrap();
+        // They chose no file for the log, so none is named as behind.
+        assert_eq!((why.get("code"), why.get("file")), (Some(&text(refused.code)), Some(&Value::Null)));
+        assert_eq!(why.get("message"), Some(&text(&refused.detail)));
+        let (next, _) = docs(&s.path, s.layer.store());
+        next.restore().unwrap();
+        assert_eq!((contents(&next), next.with(|store| store.unsaved())), (vec![words.to_owned()], 1));
+    }
+    assert!(!s.path.join("saves/session.c600log").exists() && fs::read_dir(scripts).unwrap().next().is_none());
 }
 
 #[test]
@@ -3488,7 +3614,7 @@ fn k2_2_8_a_generation_that_does_not_read_hides_no_other() {
     let (solve, saves) = (tmp.file("solve"), tmp.file("solve/saves"));
     let head = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
     let whole = head.get("file").unwrap().as_str().unwrap().to_owned();
-    let catalogue = br#"{"version":2}"#;
+    let catalogue = br#"{"version":3}"#;
     let later = [&[0; 8][..], &(catalogue.len() as u32).to_le_bytes(), catalogue].concat();
     fs::write(saves.join("texts-0000000000000000"), later).unwrap();
     fs::create_dir(saves.join("texts-0000000000000001")).unwrap();
@@ -3510,6 +3636,7 @@ fn k2_2_9_a_journal_only_exit_that_cannot_keep_the_texts_is_refused() {
     let history = s.layer.store().history_reader();
     let mut store = DocumentStore::new(common::kernel(), Table::h08(), history, Box::new(files), "session.c600log");
     store.set_session_files(Box::new(FsFiles::inside(&s.path, "saves").unwrap()));
+    store.set_preferences(beyond_any_log());
     store.exit_by_journal();
     let mut d = SharedDocuments::new(store);
     d.restore().unwrap();
@@ -3536,4 +3663,191 @@ fn k2_2_9_a_journal_only_exit_that_cannot_keep_the_texts_is_refused() {
     let (_store, d) = reopen(&tmp.file("solve"));
     d.restore().unwrap();
     assert_eq!(contents(&d), ["first", "second"]);
+}
+
+// ----- k2-f-store: regression tests -----
+
+#[test]
+fn k2_f_1_damaged_solve_removes_nothing_on_sweep() {
+    let tmp = Temp::new("k2_f_1");
+    let mut s = Solve::new(&tmp);
+    s.commit(&[1]);
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    let solve = s.path.clone();
+    let saves = solve.join("saves");
+    add_doc(&mut d, "g1");
+    d.exit().unwrap();
+    let head1 = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+    let gen1_file = head1.get("file").unwrap().as_str().unwrap().to_owned();
+    let gen1_bytes = fs::read(saves.join(&gen1_file)).unwrap();
+    for label in ["g2", "g3"] {
+        add_doc(&mut d, label);
+        d.exit().unwrap();
+    }
+    let head = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+    let current_file = head.get("file").unwrap().as_str().unwrap().to_owned();
+    let retiring_file = head.get("retiring").unwrap().get("file").unwrap().as_str().unwrap().to_owned();
+    assert_eq!(retiring_file, gen1_file);
+    // Simulate a crash before the 3rd exit retired gen1 so retiring_file is still on disk.
+    fs::write(saves.join(&retiring_file), &gen1_bytes).unwrap();
+    assert!(saves.join(&retiring_file).is_file(), "retiring generation must exist before reopen");
+    let extra_texts = saves.join("texts-00000000000000aa");
+    fs::copy(saves.join(&current_file), &extra_texts).unwrap();
+    let solve_tmp = solve.join("c600-0000000000000001.tmp");
+    let saves_tmp = saves.join("c600-0000000000000002.tmp");
+    fs::write(&solve_tmp, b"leftover root").unwrap();
+    fs::write(&saves_tmp, b"leftover saves").unwrap();
+    backdate(&solve_tmp, 120);
+    backdate(&saves_tmp, 120);
+    drop((d, s));
+
+    // Append a valid frame holding an invalid record so the solve opens as damaged without truncation.
+    let bad_frame = c600_session::journal::frame(b"{\"record\":\"bad\"}");
+    fs::OpenOptions::new().append(true).open(solve.join("journal")).unwrap().write_all(&bad_frame).unwrap();
+
+    let store = JournalStore::open(Box::new(FsDisk::new(&solve).unwrap())).unwrap();
+    assert!(store.history_reader().history().unwrap().damaged.is_some(), "journal must be damaged");
+    let (reopened, _) = docs(&solve, &store);
+    reopened.restore().unwrap();
+
+    assert!(solve_tmp.is_file(), "point 1: damaged solve must not remove solve temp file");
+    assert!(saves_tmp.is_file(), "point 1: damaged solve must not remove saves temp file");
+    assert!(saves.join(&retiring_file).is_file(), "point 1: damaged solve must not remove retiring generation");
+    assert!(extra_texts.is_file(), "point 1: damaged solve must not remove unselected texts file");
+}
+
+#[test]
+fn k2_f_2_unknown_document_kind_reports_newer_program_not_damaged() {
+    let tmp = Temp::new("k2_f_2");
+    let mut s = Solve::new(&tmp);
+    s.commit(&[1]);
+    let (d, _) = docs(&s.path, s.layer.store());
+    let partly = log_of(&d, &[("untitled-1", "script", "reads"), ("untitled-2", "sketch", "from newer")]);
+    let (k, disk) = (common::kernel(), Fs::default());
+    let reader = s.layer.store().history_reader();
+
+    let err = Backup::new(&k, None, &disk)
+        .drafts(Drafts::Given(&partly), true)
+        .write(&reader, &s.path, &tmp.file("given.zip"), &mut |_| {}, &run())
+        .unwrap_err();
+    assert_eq!(err.code, c600_session::persist::codes::VERSION, "unknown kind must report PS2 version: {err:?}");
+    assert!(err.detail.contains("newer"), "unknown kind must say newer program: {}", err.detail);
+
+    // Framed document catalogue holding an unknown document kind.
+    let body = b"hello";
+    let catalogue = object([
+        ("active", Value::Null),
+        ("preferences", Value::Null),
+        (
+            "tabs",
+            Value::Array(vec![object([
+                ("bytes", Value::Int(body.len() as i64)),
+                ("dirty", Value::Bool(true)),
+                ("id", text("untitled-1")),
+                ("kind", text("sketch")),
+                ("name", Value::Null),
+                ("saved", Value::Null),
+                ("sha256", text(&sha256_hex(body))),
+            ])]),
+        ),
+        ("version", Value::Int(1)),
+    ])
+    .canonical()
+    .into_bytes();
+    let mut framed = Vec::new();
+    framed.extend_from_slice(&0u64.to_le_bytes());
+    framed.extend_from_slice(&(catalogue.len() as u32).to_le_bytes());
+    framed.extend_from_slice(&catalogue);
+    framed.extend_from_slice(&1u64.to_le_bytes());
+    framed.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    framed.extend_from_slice(body);
+
+    let cat_err = Snapshot::read(&mut io::Cursor::new(&framed)).unwrap_err();
+    assert_eq!(cat_err.code, c600_session::persist::codes::VERSION, "catalogue unknown kind must be PS2: {cat_err:?}");
+    assert!(cat_err.detail.contains("newer"), "catalogue message must say newer program: {}", cat_err.detail);
+
+    // Selected generation holding an unknown document kind must refuse with PS2 version, not damaged.
+    let saves = s.path.join("saves");
+    fs::create_dir_all(&saves).unwrap();
+    fs::write(saves.join("texts-0000000000000001"), &framed).unwrap();
+    let sel = object([
+        ("file", text("texts-0000000000000001")),
+        ("generation", Value::Int(1)),
+        ("manifest", Value::Null),
+        ("native", Value::Null),
+        ("previous", Value::Null),
+        ("retiring", Value::Null),
+        ("sha256", text(&sha256_hex(&framed))),
+        ("version", Value::Int(2)),
+    ])
+    .canonical();
+    fs::write(saves.join("recovery.json"), sel).unwrap();
+    drop((reader, d, s));
+
+    let (_store, reopened) = reopen(&tmp.file("solve"));
+    let restore_err = reopened.restore().unwrap_err();
+    assert_eq!(
+        restore_err.code,
+        c600_session::persist::codes::VERSION,
+        "restore of unknown-kind generation must be PS2 version: {restore_err:?}"
+    );
+    assert!(restore_err.detail.contains("newer"), "restore message must say newer program: {}", restore_err.detail);
+}
+
+#[test]
+fn k2_f_3_find_good_reports_unreadable_generations_and_log() {
+    let tmp = Temp::new("k2_f_3");
+    let s = Solve::new(&tmp);
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    add_doc(&mut d, "kept");
+    d.exit().unwrap();
+    drop((d, s));
+
+    let (solve, saves) = (tmp.file("solve"), tmp.file("solve/saves"));
+    let head = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+    let whole = head.get("file").unwrap().as_str().unwrap().to_owned();
+    // Version 2 is that of a catalogue with a notebook.
+    let catalogue = br#"{"version":1000}"#;
+    let later = [&[0; 8][..], &(catalogue.len() as u32).to_le_bytes(), catalogue].concat();
+    fs::write(saves.join("texts-0000000000000000"), later).unwrap();
+    fs::write(saves.join("texts-0000000000000001"), b"cut").unwrap();
+    fs::write(saves.join("session.c600log"), b"cut").unwrap();
+    fs::write(saves.join("recovery.json"), b"damaged").unwrap();
+
+    let (_store, d) = reopen(&solve);
+    d.restore().unwrap_err();
+    assert_eq!(names_in(&d, "good"), [whole.as_str()]);
+
+    let state = d.with(|st| st.drafts());
+    let unreadable = state
+        .get("unreadable")
+        .and_then(Value::as_array)
+        .expect("point 3: drafts() must report unreadable generations and log");
+    let mut found: Vec<(String, String)> = Vec::new();
+    for entry in unreadable {
+        let file = entry.get("file").and_then(Value::as_str).unwrap().to_owned();
+        let code = entry.get("code").and_then(Value::as_str).unwrap().to_owned();
+        let message = entry.get("message").and_then(Value::as_str).unwrap();
+        assert!(!message.is_empty(), "unreadable entry for {file} must carry a message");
+        found.push((file, code));
+    }
+    assert!(
+        found.contains(&("texts-0000000000000000".into(), c600_session::persist::codes::VERSION.into())),
+        "missing newer generation: {found:?}"
+    );
+    assert!(
+        found.contains(&("texts-0000000000000001".into(), c600_session::persist::codes::FORMAT.into())),
+        "missing damaged generation: {found:?}"
+    );
+    assert!(
+        found.contains(&("session.c600log".into(), c600_session::persist::codes::FORMAT.into())),
+        "missing damaged log: {found:?}"
+    );
+
+    // Once the newer-version generation is moved aside, recover succeeds and clears `unreadable`.
+    fs::remove_file(saves.join("texts-0000000000000000")).unwrap();
+    d.recover().unwrap();
+    assert!(d.with(|st| st.drafts()).get("unreadable").is_none(), "unreadable clears after recovery");
 }

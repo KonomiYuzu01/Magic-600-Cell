@@ -389,10 +389,19 @@ internal sealed class ScriptLines
 internal sealed class VoidOnce
 {
     private ulong? _job;
+    private readonly HashSet<ulong> _seen = new();
+
+    public void Seen(IEnumerable<ulong> jobs)
+    {
+        foreach (var job in jobs)
+        {
+            _seen.Add(job);
+        }
+    }
 
     public bool Take(ulong runJob, ulong resultJob)
     {
-        if (runJob != resultJob || _job == resultJob)
+        if (runJob != resultJob || _job == resultJob || _seen.Contains(resultJob))
         {
             return false;
         }
@@ -400,7 +409,7 @@ internal sealed class VoidOnce
         return true;
     }
 
-    public void Reset() { _job = null; }
+    public void Reset() { _job = null; _seen.Clear(); }
 }
 
 /// <summary>What a press on Activate does next.</summary>

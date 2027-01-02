@@ -59,9 +59,11 @@ public sealed partial class ContextMenuOverlay : ChromeOverlay
             content.AddChild(icon);
             content.AddChild(ChromeWidgets.Text(entry.Label ?? command.Label, "", true));
             string binding = keys.KeysFor(entry.Command, entry.Argument);
-            if (binding.Length > 0) content.AddChild(ChromeWidgets.Text(binding, "MicroLabel"));
+            // The key stands as a cap where the style has one for the line of the keys.
+            if (binding.Length > 0 && RowGround.Form != null) { var cap = new PanelContainer { ThemeTypeVariation = "KeyCap", MouseFilter = MouseFilterEnum.Ignore, SizeFlagsVertical = SizeFlags.ShrinkCenter }; cap.AddChild(ChromeWidgets.Text(binding, "KeyCapLabel")); content.AddChild(cap); }
+            else if (binding.Length > 0) content.AddChild(ChromeWidgets.Text(binding, "MicroLabel"));
             if (i < 9) content.AddChild(ChromeWidgets.Text((i + 1).ToString(CultureInfo.InvariantCulture), "MicroLabel"));
-            foreach (Label label in content.GetChildren())
+            foreach (Label label in content.FindChildren("*", nameof(Label), true, false))
             {
                 label.MouseFilter = MouseFilterEnum.Ignore;
                 if (why != null) label.AddThemeColorOverride("font_color", tokens.C("text.off"));

@@ -53,7 +53,7 @@ internal static partial class Program
     // Every text that a control draws itself goes by the rule, and every label and button by the keeper. What is named here draws no number.
     private static void K2NumbersNothingIsDrawnPastTheRule()
     {
-        var words = new Dictionary<string, string> { ["InstrumentGlyphs.cs"] = "glyph.Letter", ["NuBand.cs"] = "Numeral.Undefined.Word", ["PreviewCompare.cs"] = "\"BEFORE\"", ["SolvingSurface.cs"] = "\"buffer_a\" ? \"A\" : \"B\"", ["NumberKeeper.cs"] = "shown," };
+        var words = new Dictionary<string, string> { ["InstrumentGlyphs.cs"] = "glyph.Letter", ["NuBand.cs"] = "Numeral.Undefined.Word", ["PreviewCompare.cs"] = "\"BEFORE\"", ["SolvingSurface.cs"] = "\"buffer_a\" ? \"A\" : \"B\"", ["NumberKeeper.cs"] = "shown,", ["PartLines.cs"] = "ChromeIcons.Fallback(one.Icon)" };
         int found = 0; string shell = FileAt("../../renderer/shell/project");
         foreach (string file in Directory.GetFiles(FileAt("app/Chrome"), "*.cs", SearchOption.AllDirectories).Concat(Directory.GetFiles(shell, "*.cs", SearchOption.AllDirectories)).Where(file => !Regex.IsMatch(file, @"[\\/](\.godot|obj|bin)[\\/]")))
         {

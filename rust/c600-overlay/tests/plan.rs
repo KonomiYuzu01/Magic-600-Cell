@@ -6,7 +6,7 @@ use c600_command::customisation::{Change, FilterAsk, Operation, OverlayStep, Run
 use c600_command::keys::{default_specs, BindingSpec, RoutingClass};
 use c600_kernel::json::{self, Value};
 use c600_overlay::{
-    content, lay, plan, step, stored_changes, with_parts, without_effect, Binding, Overlay, Plan, Product,
+    content, lay, plan, stored_changes, with_parts, without_effect, Binding, Laid, Overlay, Plan, Product,
     LAYOUT_IN_USE,
 };
 use common::{PRODUCT, WITH_TOOL as FULL};
@@ -166,6 +166,11 @@ fn an_entry_left_out_before_does_not_hide_another() {
     assert_eq!(planned(&current, &[density("comfortable")]).unwrap().overlay.keymap, current.keymap);
 }
 
+/// A step of a solve that arranged nothing since.
+fn step(product: &Product, current: &Overlay, one: &OverlayStep) -> Result<(Overlay, Laid), String> {
+    c600_overlay::step(product, current, one, &[])
+}
+
 fn stepped(change: &Change, back: bool) -> OverlayStep {
     OverlayStep { order: 1, action: 1, back, change: change.clone() }
 }
@@ -218,6 +223,45 @@ fn a_step_is_checked_as_a_whole_each_time() {
     let tool = BindingSpec::new(&["F9"], RoutingClass::Global, "tool.mine.see", vec![]);
     taken.tool_bindings = vec![vec![tool.clone()], vec![tool]];
     assert!(step(&taken, &cleared.overlay, &undo).is_err(), "F9 held before the change, so its undo must put it back");
+}
+
+/// The solver arranged the window after a step. The step is put in force under that arrangement, both ways, also where it
+/// brought an arrangement of its own, since nothing brings the later one back. An arrangement that the solve does not
+/// know is a change from elsewhere.
+#[test]
+fn a_step_stays_under_a_later_arrangement() {
+    let product = product();
+    let pair = |share_permille: i64| Operation::Pair { stacked: true, share_permille };
+    // The arrangements that a solve knows: those of its changes.
+    let layouts = |change: &Change| {
+        [&change.before, &change.after].into_iter().filter_map(|part| part.get("layouts").cloned()).collect::<Vec<_>>()
+    };
+    let (look, both) = (vec![density("compact")], vec![density("compact"), pair(400)]);
+    for operations in [look, both] {
+        let settings = from_empty(&operations).unwrap();
+        let later = planned(&settings.overlay, &[pair(600)]).unwrap();
+        assert_eq!(later.change.after.keys().collect::<Vec<_>>(), ["layouts"]);
+        let known = [layouts(&settings.change), layouts(&later.change)].concat();
+        let step = |current: &Overlay, back: bool, known: &[Value]| {
+            c600_overlay::step(&product, current, &stepped(&settings.change, back), known).map(|(next, _)| next)
+        };
+        let undone = step(&later.overlay, true, &known).unwrap();
+        assert_eq!(undone, Overlay { layouts: later.overlay.layouts.clone(), ..Overlay::default() });
+        assert_eq!(step(&undone, false, &known), Ok(later.overlay.clone()));
+        for known in [&[][..], &known[..known.len() - 1]] {
+            let refused = step(&later.overlay, true, known).unwrap_err();
+            assert!(refused.contains("changed since this change was made"), "{refused}");
+        }
+        // Where its own arrangement stands, the step takes it along.
+        assert_eq!(step(&settings.overlay, true, &known), Ok(Overlay::default()));
+        assert_eq!(step(&Overlay::default(), false, &known), Ok(settings.overlay.clone()));
+    }
+    // An older solve holds an arrangement as a step. Its undo and its redo do what they say.
+    let older = from_empty(&[pair(400)]).unwrap();
+    let later = planned(&older.overlay, &[pair(600)]).unwrap();
+    let known = layouts(&later.change);
+    let undone = c600_overlay::step(&product, &later.overlay, &stepped(&older.change, true), &known);
+    assert_eq!(undone.map(|(next, _)| next), Ok(Overlay::default()));
 }
 
 /// A key that a file by hand binds twice is one place with one entry: the change is made over the binding that counts, so
@@ -357,9 +401,14 @@ fn an_entry_that_was_left_out_before_does_not_refuse_the_script() {
 fn no_script_reaches_the_kept_keys() {
     let product = product();
     let targets = ["session.undo", "operation.execute", "operation.phase.append_twist", "grip.next", "command.find"];
-    for target in
-        targets.into_iter().chain(["settings.show", "theme.select", "twist.apply", "camera.rotate", "layout.undo"])
-    {
+    for target in targets.into_iter().chain([
+        "settings.show",
+        "theme.select",
+        "twist.apply",
+        "camera.rotate",
+        "layout.undo",
+        "desk.undo",
+    ]) {
         let refused = from_empty(&[bind("editor", "Ctrl+Alt+F9", target)]);
         assert!(refused.is_err(), "{target}");
     }
@@ -385,6 +434,29 @@ fn no_script_reaches_the_kept_keys() {
     assert_eq!(from_empty(&[unbind("global", "F1")]).unwrap().overlay.keymap[0].command, "");
     let back = planned(&moved.overlay, &[bind("global", "F1", "help.open"), Operation::KeyDefaults]).unwrap();
     assert!(back.overlay.keymap.is_empty());
+}
+
+/// No script takes, moves or empties Escape, Shift alone or Alt+F4 (P11.14), and it is told so by the key's name. An overlay by
+/// hand that has such an entry already refuses no other change, and the entry does nothing before or after it.
+#[test]
+fn no_script_takes_a_way_out() {
+    for (key, why) in [("Escape", "closes"), ("Shift", "safe mode"), ("Alt+F4", "ends the program")] {
+        for context in ["global", "global-view", "editor", "preview"] {
+            for operation in [bind(context, key, "keyboard.toggle"), unbind(context, key)] {
+                let refused = from_empty(&[bind("global", "F7", "keyboard.toggle"), operation]).unwrap_err();
+                assert!(refused.starts_with(&format!("change 2: {key}")) && refused.contains(why), "{refused}");
+            }
+        }
+        let by_hand = Binding { key: key.into(), context: "editor".into(), command: "keyboard.toggle".into(), argument: None, label: None };
+        let mine = Overlay { keymap: vec![by_hand], ..Overlay::default() };
+        let plan = planned(&mine, &[bind("global", "F7", "keyboard.toggle")]).unwrap();
+        let after = lay(&product(), &plan.overlay);
+        assert_eq!((after.dropped.len(), after.dropped[0].code), (1, "kept-key"));
+        assert!(!after.keys.contains_key(&("editor".to_owned(), key.to_owned())));
+        // The dead entry can be cleared away, once, and nothing is bound by that.
+        assert_eq!(planned(&mine, &[unbind("editor", key)]).unwrap().overlay, Overlay::default());
+        assert!(planned(&mine, &[unbind("global", key)]).is_err());
+    }
 }
 
 /// A script binds a key to a press on a filter's own button and to no other row with an argument, and the key goes back.

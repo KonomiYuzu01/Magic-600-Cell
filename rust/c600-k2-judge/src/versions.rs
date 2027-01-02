@@ -3,10 +3,23 @@
 //! word came from, that one row says `unsaid` and the replay goes on.
 use super::*;
 use input::{Frame, Input};
+use lines::Lines;
 use std::collections::{BTreeMap, BTreeSet};
 
 const UNSAID: &str = "unsaid";
 const MAX_DEPTH: usize = 64;
+/// What the name of a marked stretch's record begins with, and the provenance of such a record.
+const STRETCH: &str = "stretch/";
+const STRETCH_PROVENANCE: &str = "recording.stretch";
+
+/// What a row about a recording tells: its digest, the one that it replaces, its turns and how many stickers they move.
+pub(crate) type Told = [(&'static str, Value); 4];
+
+/// The number of the marked stretch whose record has this name.
+fn numbered(name: &str) -> Option<u64> {
+    let own = name.strip_prefix(STRETCH)?;
+    own.parse().ok().filter(|n: &u64| n.to_string() == own)
+}
 
 /// Keep equality of macro references (including references in a worksheet) without echoing typed names.
 fn private_name(name: &str) -> String {
@@ -39,6 +52,13 @@ struct Held {
     literal: String,
 }
 
+/// A recording that is a stretch of the history between two marks. `called` is the digest of the solver's name for it, and
+/// none where it has none or one that reads as the name of a record.
+struct Marked {
+    called: Option<String>,
+    held: Held,
+}
+
 /// Every name stands here as its digest: the solver typed it.
 #[derive(Default)]
 pub(crate) struct Versions {
@@ -48,7 +68,11 @@ pub(crate) struct Versions {
     /// Content pins retain the mark across a rename, another phase or a recording.
     imports: BTreeSet<String>,
     imported_actions: BTreeSet<u64>,
+    /// Whether an import can stand anywhere in the journal so far, by a mark, by its own row, or in what a practice copy brought along.
+    foreign: bool,
     held: BTreeMap<String, Held>,
+    /// The marked stretches by their numbers.
+    marked: BTreeMap<u64, Marked>,
     /// The last playback of each name, and the recording that it plays.
     plays: BTreeMap<String, (String, String)>,
     /// What each action saved or played from a recording: its version, and the literal digest of the word.
@@ -115,6 +139,7 @@ impl Versions {
             for b in list.iter().filter_map(Value::as_str) { self.keep_block(b); }
         }
         if let Some(b) = tx.get("block").and_then(Value::as_str) { self.keep_block(b); }
+        if string(tx, "row")? == history::THINGS { return self.taken(input, index, tx, row) }
         let mut records = BTreeMap::new();
         let mut written_hashes = Vec::new();
         let mut direct = match note_import {
@@ -138,7 +163,7 @@ impl Versions {
         }
         let has_writes = history::writes(tx).next().is_some();
         if !has_writes {
-            if let Some(t) = tx.get("target").and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok()) {
+            if let Target::Action(t) = Target::of(tx)? {
                 pin_mark |= self.imported_actions.contains(&t);
             }
             if let Some(e) = row.get("partial").and_then(|p| p.get("entry")).and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok()) {
@@ -164,6 +189,10 @@ impl Versions {
                 }
             }
             let payload = content.get("payload").unwrap_or(&Value::Null);
+            // The orbit that the solver works on from here, or null where an undo takes the first one back.
+            if name == "solving/orbit" {
+                row = extend(row, [("work_orbit", payload.get("orbit").cloned().unwrap_or(Value::Null))]);
+            }
             let marked = |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(|d| self.imports.contains(d));
             pin_mark |= marked(payload.get("source").and_then(|s| s.get("digest")));
             pin_mark |= payload.get("parts").and_then(Value::as_array)
@@ -218,6 +247,7 @@ impl Versions {
         }
         pin_mark |= origin_digest.as_str().is_some_and(|d| self.imports.contains(d));
         let mark = direct.or_else(|| pin_mark.then_some("parts"));
+        self.foreign |= mark.is_some() || matches!(string(tx, "row")?, "file.log.import" | "file.macro.import" | "session.practice");
         if mark.is_some() {
             self.imported_actions.insert(nat(tx, "order")?);
             for hash in written_hashes {
@@ -231,6 +261,37 @@ impl Versions {
             ("records", Value::Object(records)),
             ("origin_digest", origin_digest),
             ("import", mark.map_or(Value::Null, text)),
+            ("nothing_imported", Value::Bool(!self.foreign)),
+        ]))
+    }
+
+    /// The solver's things that a practice copy took from its solve. Each word has its own mark, so an imported one makes none
+    /// beside it a stranger's. What a word was made of is no record or action of the copy, and where its block does not say
+    /// whose it was, nothing does: it counts as one with imported parts.
+    fn taken(&mut self, input: &Input, index: &mut Index, tx: &Value, row: Value) -> Result<Value> {
+        let hash = |write: &Value| Ok::<_, Failure>(string(field(write, "value")?, "object")?.to_owned());
+        index.take(tx, |write| input.object(&hash(write)?))?;
+        let (mut records, mut all) = (BTreeMap::new(), None);
+        for write in history::writes(tx) {
+            let (name, hash) = (string(write, "name")?, hash(write)?);
+            if !name.starts_with("macro/") { continue }
+            let content = input.object(&hash)?;
+            let (payload, block) = (field(&content, "payload")?, string(&content, "provenance")?);
+            self.keep_block(block);
+            let source = payload.get("source");
+            let of_solve = ["history", "record"].iter().any(|key| source.is_some_and(|source| source.get(key).is_some()));
+            let mark = if block == "macro.save" { of_solve.then_some("parts") } else { self.block_import(block) };
+            if mark.is_some() { self.imports.insert(hash.clone()); }
+            all = merge_mark(all, mark);
+            let pin = object([("record", text(name)), ("version", int(index.version(name))), ("digest", text(&hash))]);
+            let mut item = object([("pin", pin), ("value", payload.get("letters").unwrap_or(&Value::Null).clone())]);
+            hide_names(&mut item);
+            records.insert(private_name(name), item);
+        }
+        Ok(extend(row, [
+            ("records", Value::Object(records)),
+            ("origin_digest", Value::Null),
+            ("import", all.map_or(Value::Null, text)),
         ]))
     }
 
@@ -246,7 +307,7 @@ impl Versions {
         full: &Full,
         genesis: &Value,
         actions: u64,
-    ) -> Result<(&'static str, [(&'static str, Value); 4])> {
+    ) -> Result<(&'static str, Told)> {
         let (name, value) = (sha256_hex(string(&frame.value, "id")?.as_bytes()), field(&frame.value, "value")?);
         let kind = match string(&frame.value, "kind")? {
             "c600-recording-draft" => "recording",
@@ -258,7 +319,8 @@ impl Versions {
             // It plays what stood when it began. A later state of the same playback may follow a newer recording.
             let (play, plays) = (sha256_hex(string(value, "playback")?.as_bytes()), string(value, "recording")?);
             let begun = self.plays.get(&name).filter(|last| last.0 == play).map(|last| &last.1);
-            if begun.or(self.held.get(&name).map(|held| &held.recording)).is_none_or(|stood| stood != plays) {
+            let stands = self.stands(string(&frame.value, "id")?).map(|held| &held.recording);
+            if begun.or(stands).is_none_or(|stood| stood != plays) {
                 return Err(missing("a playback of another recording than the one that stood when it began"));
             }
             self.plays.insert(name, (play, plays.into()));
@@ -284,7 +346,7 @@ impl Versions {
             ensure(fits, "a recording of an action that the journal holds otherwise")?;
             match string(&tx, "kind")? {
                 kind @ ("undo" | "redo") => {
-                    if let Some(word) = words.get_mut(&nat(&tx, "target")?) {
+                    if let Some(word) = words.get_mut(&Target::action(&tx)?) {
                         word.1 = kind == "redo";
                     }
                 }
@@ -296,12 +358,61 @@ impl Versions {
         }
         let whole: Vec<i32> = words.into_values().filter(|word| word.1).flat_map(|word| word.0).collect();
         let held = Held { recording: digest.into(), literal: labels_hash(&whole) };
-        let before = self.held.insert(name, held).map(|held| held.recording).filter(|before| before != digest);
-        let mut labels: Vec<_> = (0..c600_kernel::SLOTS as i32).collect();
-        let size = full.apply(&mut labels, &whole, &[], false)?;
-        let steps = Value::Array(whole.into_iter().map(|m| Value::Int(m.into())).collect());
-        Ok((kind, [("recording", text(digest)), ("replaces", before.map_or(Value::Null, |before| text(&before))),
-            ("steps",steps), ("effect_size",int(size as u64))]))
+        let before = self.held.insert(name, held);
+        Ok((kind, told(full, digest, before, whole)?))
+    }
+
+    /// What stands under the name of a recording, as the program finds it: one of the earlier form, then the stretch whose
+    /// record has the name, then the newest stretch to which the solver gave it.
+    fn stands(&self, name: &str) -> Option<&Held> {
+        let digest = sha256_hex(name.as_bytes());
+        let called = || self.marked.values().rev().find(|marked| marked.called.as_ref() == Some(&digest));
+        let marked = || numbered(name).and_then(|n| self.marked.get(&n)).or_else(called);
+        self.held.get(&digest).or_else(|| marked().map(|marked| &marked.held))
+    }
+
+    /// The stretches that an action marked, whose ends it moved or which it named again. Each is read from the history
+    /// between its ends, and no turn of it is kept anywhere else. Gives what the report tells of each; a mark that the
+    /// solver takes away has no row.
+    pub fn stretches(
+        &mut self,
+        input: &Input,
+        index: &mut Index,
+        tx: &Value,
+        lines: &Lines,
+        (kernel, full, genesis): (&Kernel, &Full, &Value),
+    ) -> Result<Vec<Told>> {
+        let mut rows = Vec::new();
+        if !matches!(string(tx, "row")?, "recording.stop" | "recording.stretch.set") { return Ok(rows) }
+        for write in history::writes(tx) {
+            let Some(n) = numbered(string(write, "name")?) else { continue };
+            let content = input.object(string(field(write, "value")?, "object")?)?;
+            ensure(field(&content, "provenance")? == &text(STRETCH_PROVENANCE), "a stretch of another maker than the program")?;
+            let payload = field(&content, "payload")?;
+            let before = self.marked.remove(&n).map(|marked| marked.held);
+            if [field(payload, "first")?, field(payload, "last")?].contains(&&Value::Null) { continue }
+            let (first, last) = (nat(payload, "first")?, nat(payload, "last")?);
+            let (mut whole, mut foreign) = (Vec::new(), false);
+            for step in lines.stretch(first, last)? {
+                // A line's beginning and what Jumble does have no lattice turns.
+                if string(&index.action(step)?, "kind")? != "commit" { continue }
+                let node = index.get(step)?;
+                let made = index.action(node.entry)?;
+                if field(&made, "recipe")? == &Value::Null { continue }
+                let turns = letters(kernel, &made)?;
+                whole.extend(turns.get(..node.applied as usize).ok_or_else(|| bad("a step with more turns than it had"))?);
+                foreign |= self.imported_actions.contains(&node.entry) || self.imported_actions.contains(&step);
+            }
+            let bound = object([("first", int(first)), ("identity", field(genesis, "identity")?.clone()), ("last", int(last)),
+                ("session", field(genesis, "session")?.clone())]);
+            let digest = sha256_hex(bound.canonical().as_bytes());
+            if foreign { self.imports.insert(digest.clone()); }
+            let called = field(payload, "name")?.as_str().filter(|name| !name.starts_with(STRETCH));
+            let held = Held { recording: digest.clone(), literal: labels_hash(&whole) };
+            self.marked.insert(n, Marked { called: called.map(|name| sha256_hex(name.as_bytes())), held });
+            rows.push(told(full, &digest, before, whole)?);
+        }
+        Ok(rows)
     }
 
     /// The recording that an action comes from: its digest, `unsaid`, or null when nothing leads to one.
@@ -334,10 +445,15 @@ impl Versions {
         let (name, content) = (string(write, "name")?, input.object(string(field(write, "value")?, "object")?)?);
         let source = name.strip_prefix("source/recording/");
         let name = source.or(name.strip_prefix("draft/recording/")).ok_or_else(|| bad("the record of a conversion"))?;
-        let held = self.held.get(&sha256_hex(name.as_bytes()));
-        let held = held.ok_or_else(|| bad("a conversion of a recording that does not stand before it"))?;
+        // The record of a source has the digest of the steps as the program wrote them out, and of a stretch nothing in the
+        // journal says it.
+        let earlier = self.held.contains_key(&sha256_hex(name.as_bytes()));
+        let held = self.stands(name).ok_or_else(|| bad("a conversion of a recording that does not stand before it"))?;
         let payload = field(&content, "payload")?;
-        if source.is_some() {
+        let (mut from, literal) = (held.recording.clone(), held.literal.clone());
+        if source.is_some() && !earlier {
+            from = UNSAID.into();
+        } else if source.is_some() {
             let given = string(field(payload, "source")?, "recording")? == held.recording;
             ensure(given, "a conversion of another recording than the one that stands before it")?;
         } else {
@@ -349,8 +465,8 @@ impl Versions {
             ensure(payload == &object([("worksheet",sheet)]), "unexpected fields in a recording draft")?;
             ensure(word(letters)? == held.literal, "a conversion of another recording than the one in the journal")?;
         }
-        self.words.insert(held.literal.clone());
-        Ok((held.recording.clone(), held.literal.clone()))
+        self.words.insert(literal.clone());
+        Ok((from, literal))
     }
 
     /// A macro of a stored word pins the record and the digest of its value, and one of an entry of the history names it:
@@ -377,6 +493,16 @@ impl Versions {
         }
         Ok(self.words.contains(&literal).then(|| (UNSAID.into(), literal)))
     }
+}
+
+/// What the report tells of a recording with the turns `whole`, which took the place of `before`.
+fn told(full: &Full, digest: &str, before: Option<Held>, whole: Vec<i32>) -> Result<Told> {
+    let before = before.map(|held| held.recording).filter(|before| before != digest);
+    let mut labels: Vec<_> = (0..c600_kernel::SLOTS as i32).collect();
+    let size = full.apply(&mut labels, &whole, &[], false)?;
+    let steps = Value::Array(whole.into_iter().map(|m| Value::Int(m.into())).collect());
+    Ok([("recording", text(digest)), ("replaces", before.map_or(Value::Null, |before| text(&before))),
+        ("steps", steps), ("effect_size", int(size as u64))])
 }
 
 /// The literal digest of a list of letters.

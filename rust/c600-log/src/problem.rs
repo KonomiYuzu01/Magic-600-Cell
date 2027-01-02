@@ -22,6 +22,9 @@ pub mod code {
     /// `PS3:input.checkpoint_replay`: a replay path, a pre or post state, or the saved state cannot be verified by the
     /// replay of its legal witnesses (PS1.29, PS3.5).
     pub const CHECKPOINT_REPLAY: &str = "PS3:input.checkpoint_replay";
+    /// `KN5:input.row_not_built`: what is asked needs a part that is not here, as the steps with Jumble on need the pinned
+    /// twist menu.
+    pub const ROW_NOT_BUILT: &str = "KN5:input.row_not_built";
 }
 
 /// A step of the compile (ADR-D01.81; revision 6, R-2).

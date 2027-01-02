@@ -1,0 +1,30 @@
+{
+  "format": "magic600-show",
+  "version": 1,
+  "id": "turn-by-key",
+  "title": "A turn by key",
+  "needs": [],
+  "steps": [
+    {
+      "row": "view.local",
+      "argument": "choose",
+      "at": "local",
+      "press": "click Local",
+      "says": "Choose Local. The turn keys then act on the cell in the middle.",
+      "again": true
+    },
+    {
+      "turn": 1,
+      "at": "local",
+      "press": "drag a grip of the chosen cell",
+      "says": "One key turns the chosen cell. Both views show the turn, and the solve has not changed."
+    },
+    {
+      "row": "operation.phase.append_twist",
+      "at": "steps",
+      "press": "press \"Add\" beside the loose step",
+      "says": "The turn goes into the row of steps, where it waits."
+    }
+  ],
+  "then": "operation.execute"
+}

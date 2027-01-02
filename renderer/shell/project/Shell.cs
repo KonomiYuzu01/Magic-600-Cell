@@ -88,6 +88,7 @@ public partial class Shell : Control
     private Vector2I _size;
     /// <summary>The 3D frame submitted in this process frame, for the next ui_frame row.</summary>
     private ulong? _submittedThisFrame;
+    private readonly Magic600.Chrome.OwnPicture _own = new();
     private long _preDrawQpc;
     private bool _uiFrames;
     // SF6 (27 Nov 2026): the frame thread's marks in one Godot frame, noted only while the event log is on. A frame whose
@@ -109,6 +110,7 @@ public partial class Shell : Control
     private SceneTree? _markedTree;
     private void Note(Mark mark)
     {
+        if (Magic600.Chrome.Laps.On && mark is >= Mark.Shell and <= Mark.Bind) Magic600.Chrome.Laps.Step("after " + mark);
         if (_uiFrames)
         {
             _marks[(int)mark] = EventLog.Now();
@@ -139,17 +141,13 @@ public partial class Shell : Control
     private static D02.ShellCamera _camera => D02.ShellJumble.Camera;
     private Rect2I _wanted;
     private int _steady;
-    // ADR-D02 B18c: Local is open (with --d02), the cap it is focused on (-1 before the first step), and the two openings
-    // the pane table was last set for (both empty while one-view frames are drawn).
+    // ADR-D02 B18c: Local is open (with --d02), and the cap it is focused on (-1 before the first step).
     private bool _localOpen;
     // ADR-D02 B23: Global is drawn as the Hopf rings, so its camera is the linked 3D spin (the ring sheet ignores it).
     private bool _hopf;
     private int? _localCap = -1;
     private bool _localHidden;
     private const string HiddenLocalWords = "Local is hidden (view.local shows it again on its cap, linked to Global).";
-    private (Rect2I Global, Rect2I Local) _paned;
-    private bool _panedSplit; // ADR-D02 B20: whether the pane table holds the held split's two copies
-    private (bool On, bool Antipode) _panedRaw; // ADR-D02 B21: the raw view the pane table holds
     private double? _localRaw; // ADR-D02 B21: the raw view's clip Local's focus was sent with (null: no raw view)
     private Magic600.Chrome.PaneLayout? _layout;
 
@@ -162,6 +160,8 @@ public partial class Shell : Control
         }
         GetViewport().TransparentBg = true;
         InitUnit();
+        Magic600.Chrome.Laps.Begin(GetTree());
+        if (string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("M600_UNIT"))) Magic600.Chrome.ControlWatch.Begin(this, System.Environment.GetEnvironmentVariable);
         WindowIcon.Show();
         // K2 gap package 14: a practice copy's window has its title before its solve opens.
         if (PracticeWindow.Own) GetWindow().Title = PracticeWindow.Titled(GetWindow().Title, true);
@@ -272,7 +272,7 @@ public partial class Shell : Control
                     D03.RowsD.ViewDrag = null;
                 };
                 frame.HoverName = () => D02.ShellPick.HoverAtPointer is { } hover
-                    ? new Magic600.Chrome.PieceInspection(hover.Piece, hover.Sticker, hover.Cell, D02.ShellJumble.Feed.State.Mode, null) { Awaits = false }.Line : null;
+                    ? new Magic600.Chrome.PieceInspection(hover.Piece, hover.Sticker, hover.Cell, D02.ShellJumble.Feed.State.Mode, null) { Awaits = false, InPreview = hover.InPreview }.Line : null;
                 Action refresh = frame.RefreshHover;
                 D02.ShellPick.Changed += refresh;
                 frame.TreeExiting += () => D02.ShellPick.Changed -= refresh;
@@ -394,7 +394,7 @@ public partial class Shell : Control
         {
             _localShape = local with { Projection = projection, Gap = 1 - cell, StickerShrink = sticker };
             _localCap = -1;
-            _paned = default;
+            _seats.Stale();
         }
         else
         {
@@ -601,7 +601,11 @@ public partial class Shell : Control
             return;
         }
         var input = new Magic600.Chrome.MotionKey(code, KeyChord.Chord(key, code), key.Pressed, key.Echo, qpc, facts,
-            key.Pressed ? _chrome?.RowOf(key) : null) { Second = second };
+            key.Pressed ? _chrome?.RowOf(key) : null)
+        {
+            Second = second,
+            OfClick = key is { Pressed: true, Echo: false } && !second && D02.ShellPick.Picking && ShellAdapters.Steps.Takes && D02.ShellTurn.ItemOf(KeyChord.Chord(key, code)) != null ? D02.ShellPick.Count : null,
+        };
         if (key.Pressed && !key.Echo) _group.Went(input.Chord);
         if (!D02.ShellJumble.On || !D02.ShellMotion.TryQueue(input, SendTurn))
         {
@@ -648,6 +652,13 @@ public partial class Shell : Control
             }
             return;
         }
+        // ADR round, P1: a turning key is the row's. It shows its turn, and the same key once more makes it; held, it says it once. The second
+        // key of the session's group ends the group there, so that one is the session's.
+        if (!key.Second && ShellAdapters.Steps.Takes && D02.ShellTurn.ItemOf(chord) is { } item)
+        {
+            if (!key.Echo) AsPress(qpc, () => ShellAdapters.Steps.Key(chord, (int)item, key.OfClick));
+            return;
+        }
         // Brief SF2: the key goes to the host's ordered key queue and the frame thread keeps drawing; its commit, the
         // journal write and the digests run on the host's key worker. A twist key arms its certified row (ADR-D02 B18
         // rest), which the worker reads just before the key, at the head the key will twist. Nothing of the key shows
@@ -659,10 +670,12 @@ public partial class Shell : Control
             D02.ShellGrip.CancelGesture();
             arm = D02.ShellTurn.ArmFor(chord);
         }
+        // A key may open another solve: what was arranged by hand in this one goes before it.
+        ShellAdapters.Overlay.Session.KeepArrangement();
         var code = library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, key.Facts, out var ticket);
         if (code != HostLibrary.Ok)
         {
-            Refused($"m6h_key_post_as {chord}: {code}", library.LastError(_host), key.Echo);
+            Refused($"m6h_key_post_as {chord}: {code}", library.LastError(_host), key.Echo, code == HostLibrary.SessionRefused);
             _evidence?.Evidence(6, qpc);
             _group.Kept(key.Second);
             FollowSolve();
@@ -721,7 +734,7 @@ public partial class Shell : Control
         var handled = EventLog.Now();
         if (answer.Code != HostLibrary.Ok)
         {
-            Refused($"m6h_key_down {chord}: {answer.Code}", library.LastError(_host), false, posted.Row);
+            Refused($"m6h_key_down {chord}: {answer.Code}", library.LastError(_host), false, posted.Row || answer.Code == HostLibrary.SessionRefused);
             return;
         }
         if (answer.Press == HostLibrary.PressCommitted)
@@ -1097,6 +1110,11 @@ public partial class Shell : Control
         {
             return null;
         }
+        // K0: the ground beside a view's outline is no view.
+        if (_chrome?.Frame.OnGround(point) == true)
+        {
+            return null;
+        }
         if (InOpening(point))
         {
             return HostLibrary.View;
@@ -1164,119 +1182,12 @@ public partial class Shell : Control
         }
     }
 
-    /// <summary>
-    /// ADR-D02 B18c: the surface's window rectangle and the pane layout for the openings: Global's alone, or the
-    /// bounding box of Global's and Local's while Local is drawn.
-    /// </summary>
-    private (Rect2I Area, Magic600.Chrome.PaneLayout? Layout) Openings(Rect2I global)
-    {
-        if (!_localOpen || _chrome is not { } chrome || global.Size.X <= 0 || global.Size.Y <= 0)
-        {
-            return (global, null);
-        }
-        var local = chrome.LocalOpening();
-        if (local.Size.X <= 0 || local.Size.Y <= 0)
-        {
-            return (global, null);
-        }
-        try
-        {
-            var layout = Magic600.Chrome.ViewPanes.Layout(new[]
-            {
-                new Magic600.Chrome.PaneSpec("Global", new Magic600.Chrome.PaneRect(global.Position.X, global.Position.Y, global.Size.X, global.Size.Y)),
-                new Magic600.Chrome.PaneSpec("Local", new Magic600.Chrome.PaneRect(local.Position.X, local.Position.Y, local.Size.X, local.Size.Y)),
-            });
-            var s = layout.Surface;
-            return (new Rect2I(s.X, s.Y, s.Width, s.Height), layout);
-        }
-        catch (ArgumentException)
-        {
-            return (global, null);
-        }
-    }
-
-    /// <summary>
-    /// ADR-D02 B18c: sets the host's pane table for the layout the surface now has: Global in pane 0 and Local in pane
-    /// 1, or no pane (one-view frames) while Local is not drawn. Called once the surface has its new rectangle and
-    /// viewport, so the panes lie inside it.
-    /// </summary>
     // ADR-D02 B20: the cut slice's held keys (the split, the turn preview), after the router gave the key to the
     // session and never while the editor's text field has focus.
     private bool Sliced(InputEventKey key) => D02.ShellJumble.On && _session && _hostLibrary is { } library
         && (!key.Pressed || (_editor?.TextFocused != true && _chrome?.Frame.OpenOverlay == null
             && GetViewport().GuiGetFocusOwner() is not (LineEdit or TextEdit)))
         && (D02.ShellSlice.Follow(key, library, _host, _adoptedRevision) || D02.ShellRaw.Follow(key));
-
-    private void SetPanes(HostLibrary library, Rect2I global, Magic600.Chrome.PaneLayout? layout)
-    {
-        var local = layout is null ? default : _chrome!.LocalOpening();
-        var globalPane = layout is null && previewPanes.Length == 0 && pastPane is null && ownPane is null ? default : global;
-        if (_paned == (globalPane, local) && _panedSplit == D02.ShellSlice.Split && _panedRaw == D02.ShellRaw.PaneKey
-            && _panedPast == pastPane && _panedOwn == ownPane && panedPreview.SequenceEqual(previewPanes))
-        {
-            if (previewWaits) SetPreviewPanes(library, previewFirst);
-            if (pastWaits) SetPastPane(library, pastFirst);
-            return;
-        }
-        Require(library, "m6h_clear_pane", library.ClearPane(_host, 0));
-        Require(library, "m6h_clear_pane", library.ClearPane(_host, 1));
-        Require(library, "m6h_clear_pane", library.ClearPane(_host, 2));
-        if (previewPanes.Length > 0 || panedPreview.Length > 0 || pastPane is not null || _panedPast is not null
-            || ownPane is not null || _panedOwn is not null)
-            Require(library, "m6h_clear_pane", library.ClearPane(_host, 3));
-        uint nextPane = 1;
-        if (layout is not null)
-        {
-            // B17: Global's pane draws with style slot 1. ADR-D02 B20: Local draws its cut slice with slot 2, or, while
-            // the split key is held, as two linked copies of the one view, the outside layer (slot 2) and the inside
-            // layer (slot 3) side by side (D02.ShellStyle sets the three slots).
-            var g = layout.Panes[0].Rect;
-            Require(library, "m6h_set_pane", library.SetPane(_host, 0, HostLibrary.View, g.X, g.Y, (uint)g.Width, (uint)g.Height, 1));
-            // ADR-D02 B21: the raw view draws Local's chart with slot 2 and, with the antipode, the antipode chart beside it.
-            var raw = D02.ShellRaw.On ? D02.ShellRaw.Panes(layout.Panes[1]) : null;
-            var copies = D02.ShellSlice.Panes(layout.Panes[1]);
-            if (raw is not null)
-            {
-                copies = Array.Empty<Magic600.Chrome.SlicePane>();
-            }
-            for (var i = 0; i < copies.Count; i++)
-            {
-                var r = copies[i].Pane.Rect;
-                var slot = copies[i].Layer == Magic600.Chrome.SliceLayer.Inside ? 3u : 2u;
-                Require(library, "m6h_set_pane", library.SetPane(_host, (uint)i + 1, HostLibrary.Local, r.X, r.Y, (uint)r.Width, (uint)r.Height, slot));
-            }
-            for (var i = 0; raw is not null && i < raw.Count; i++)
-            {
-                var r = raw[i].Pane.Rect;
-                Require(library, "m6h_set_pane", library.SetPane(_host, (uint)i + 1, HostLibrary.Local, r.X, r.Y, (uint)r.Width, (uint)r.Height, 2));
-                if (raw[i].Antipode)
-                {
-                    Require(library, "m6h_set_pane_flags", library.SetPaneFlags(_host, (uint)i + 1, HostLibrary.PaneAntipode));
-                }
-            }
-            var first = raw is null ? copies[0].Pane.Rect : raw[0].Pane.Rect;
-            nextPane += (uint)(raw?.Count ?? copies.Count);
-            var aspect = first.Height > 0 ? (double)first.Width / first.Height : 1;
-            if (_localShape is { } shape)
-            {
-                Require(library, "m6h_set_view_shape", D02.ShellShape.Set(library, _host, HostLibrary.Local, D02.ShellLocal.ViewShape(shape, aspect, raw != null)));
-                Require(library, "m6h_set_view_shape", D02.ShellShape.ApplyZoom(library, _host, HostLibrary.Local, D02.ShellJumble.Zoom.Factor(HostLibrary.Local)));
-                D02.ShellPick.ViewMoved();
-            }
-        }
-        else if (previewPanes.Length > 0 || pastPane is not null || ownPane is not null)
-        {
-            var g = global.Position - _area.Position;
-            Require(library, "m6h_set_pane", library.SetPane(_host, 0, HostLibrary.View, g.X, g.Y, (uint)global.Size.X, (uint)global.Size.Y, 1));
-        }
-        SetPreviewPanes(library, nextPane);
-        SetPastPane(library, nextPane + (uint)previewPanes.Length);
-        SetOwnPane(library, nextPane + (uint)previewPanes.Length + (pastPane is null ? 0u : 1u));
-        _paned = (globalPane, local);
-        _panedSplit = D02.ShellSlice.Split;
-        _panedRaw = D02.ShellRaw.PaneKey;
-        _layout = layout;
-    }
 
     /// <summary>
     /// A rotation's layout spin as a view camera, as Look Lab's LocalShape.Frame takes it (column-major as it lies):
@@ -1488,7 +1399,7 @@ public partial class Shell : Control
         {
             var drawn = Magic600.Chrome.PuzzleMarks.DrawnGlobalRect(
                 _layout is { } panes ? panes.Panes[0].Rect : null,
-                _paned.Global is { Size.X: > 0, Size.Y: > 0 } pg ? new(pg.Position.X, pg.Position.Y, pg.Size.X, pg.Size.Y) : null,
+                _seats.Global is { IsEmpty: false } paned ? paned : null,
                 new(_area.Position.X, _area.Position.Y, _area.Size.X, _area.Size.Y),
                 new(opening.Position.X, opening.Position.Y, opening.Size.X, opening.Size.Y));
             var rect = new Rect2(drawn.X, drawn.Y, drawn.Width, drawn.Height);
@@ -1533,6 +1444,7 @@ public partial class Shell : Control
 
     public override void _Process(double delta)
     {
+        using var lap = Magic600.Chrome.Laps.In("the shell");
         _evidence?.Evidence(1, _received = _dragged = 0);
         Note(Mark.Shell);
         _chrome?.FrameBegan();
@@ -1560,9 +1472,6 @@ public partial class Shell : Control
         repairPreview?.Tick();
         FollowSolve();
         var (area, layout) = Openings(global);
-        (area, layout) = PreviewOpenings(global, area, layout);
-        (area, layout) = PastOpenings(global, area, layout);
-        (area, layout) = OwnOpenings(global, area, layout);
         _steady = area == _wanted ? _steady + 1 : 0;
         _wanted = area;
         // The core refuses a surface under SA2_MIN_TEXTURE_PX (sa2_interop.h) on a side: a smaller opening (a frame
@@ -1649,7 +1558,7 @@ public partial class Shell : Control
         }
         if (D02.ShellJumble.On)
         {
-            var globalSize = _paned.Global.Size.X > 0 ? _paned.Global.Size : _size;
+            var globalSize = _seats.Global is { IsEmpty: false } paned ? new Vector2I(paned.Width, paned.Height) : _size;
             if (globalSize.X > 0 && globalSize.Y > 0)
                 Require(library, "m6h_set_view_shape", D02.ShellShape.RefitGlobal(library, _host,
                     (double)globalSize.X / globalSize.Y, D02.ShellJumble.Zoom.Factor(HostLibrary.View)));
@@ -1685,15 +1594,23 @@ public partial class Shell : Control
         Note(Mark.Apply);
         _submittedThisFrame = null;
         var submitted = EventLog.Now();
-        var code = library.Frame(_host, out var frame);
+        var drawing = Magic600.Chrome.Laps.In("the core");
+        // A commit is written within its press, and the core takes 15 ms for the first picture of its state: that is the next picture.
+        var takes = _own.Takes();
+        var frame = default(HostLibrary.Submitted);
+        var code = takes ? library.Frame(_host, out frame) : HostLibrary.Ok;
+        drawing.Dispose();
         var returned = EventLog.Now();
-        if (_log is { } tintLog && _tintAdoptedAt is long adoptedAt)
+        if (takes && _log is { } tintLog && _tintAdoptedAt is long adoptedAt)
         {
             D02.ShellTint.Adopted(tintLog, _adoptedRevision, adoptedAt,
                 code == HostLibrary.Ok && frame.EngineRevision == _adoptedRevision);
             _tintAdoptedAt = null;
         }
-        if (code == HostLibrary.Ok)
+        if (!takes)
+        {
+        }
+        else if (code == HostLibrary.Ok)
         {
             _log?.Frame(frame, submitted, returned);
             _submittedThisFrame = frame.Sequence;
@@ -1750,6 +1667,7 @@ public partial class Shell : Control
                 {
                     _deviceEpoch = _presented[i].DeviceEpoch;
                     _firstShown = (_presented[i].Sequence, _presented[i].DisplayQpc);
+                    Magic600.Chrome.ReadyCode.Begin(GetType().Assembly, (number, took) => Magic600.Chrome.Laps.Say($"{number} methods were compiled in {took.TotalMilliseconds:0} ms"));
                     if (_exitAtFirstFrame)
                     {
                         GetTree().Quit();
@@ -2064,6 +1982,7 @@ public partial class Shell : Control
         {
             if (_hostLibrary is { } durable) EndKeys(durable);
         }
+        ShellAdapters.Overlay.Session.KeepArrangement();
         if (ClosesThen()) return;
         // An open file dialog goes first: the engine does not end well over it.
         if (!FileDialogs.Leaves(BeginClose))

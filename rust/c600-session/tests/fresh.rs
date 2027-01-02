@@ -407,6 +407,9 @@ fn a_session_that_somebody_else_took_first_stands_and_is_not_opened() {
         watch(None);
         let Err(NotOpen::Published(told)) = made else { panic!("{n}") };
         assert!(told.contains(&place.display().to_string()) && told.contains(why), "{told}");
+        // A code stands in front of the sentence and never in it.
+        let front = if n == 0 { "KN4:busy.session_locked: the session in `" } else { "the session in `" };
+        assert!(told.starts_with(front) && told.matches("KN4:").count() == usize::from(n == 0), "{told}");
         drop(held.take());
         assert!(SessionDisk::existing(&place).is_ok());
     }

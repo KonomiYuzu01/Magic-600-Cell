@@ -205,11 +205,25 @@ impl Fixture {
         assert!(matches!(status, Status::Committed(_)), "{status:?}");
     }
 
+    /// A step of the history that the roles stand in.
     #[track_caller]
     fn step(&mut self, direction: Direction) {
-        let hint = self.layer.undo_hint(direction).expect("a target");
-        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        let hint = self.layer.desk_hint(direction).expect("a target");
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
         self.done(row, json::object([("hint", hint.to_json()), ("confirm", Value::Bool(true))]));
+    }
+
+    /// A step back over a turn, a scramble or an opening.
+    #[track_caller]
+    fn back(&mut self) {
+        let hint = self.layer.undo_hint(Direction::Undo).expect("a target");
+        self.done("session.undo", json::object([("hint", hint.to_json()), ("confirm", Value::Bool(true))]));
+    }
+
+    #[track_caller]
+    fn forward(&mut self) {
+        let hint = self.layer.undo_hint(Direction::Redo).expect("a target");
+        self.done("session.redo", json::object([("hint", hint.to_json()), ("confirm", Value::Bool(true))]));
     }
 
     fn undo(&mut self) {
@@ -274,7 +288,8 @@ fn unfinished(layer: &CommandLayer, orbit: i64) -> Vec<(i64, Option<i64>, PieceI
 // ----- 1 -----
 
 /// Never: a role, a lock or the policy is another after closing and opening again, or after steps back and forward; a
-/// role of an undone step is still shown.
+/// role of an undone step is still shown. The locks and the policy stand in no history (ADR-D01.14), but in a solve of an
+/// earlier build, whose moves held them with the roles.
 #[test]
 fn roles_locks_and_policy_open_again_as_they_were() {
     let mut f = fixture();
@@ -304,20 +319,38 @@ fn roles_locks_and_policy_open_again_as_they_were() {
     assert_eq!((locked.as_slice(), *policy), (&[2, 30][..], ProtectionMode::Strict));
 
     let last = stood.len() - 1;
+    let mut older = f.layer.store().clone();
+    older.log.iter_mut().for_each(|action| action.history = None);
+    let mut older =
+        Fixture { layer: reopen(older), shell: Shell::new(secret(), "older"), frames: HeadlessFrames::new() };
     for at in (0..last).rev() {
-        f.undo();
-        assert_eq!(seen(&f.layer), stood[at], "step {at} back");
-        assert_eq!(seen(&f.reopened()), stood[at], "step {at} back, opened again");
+        older.back();
+        assert_eq!(seen(&older.layer), stood[at], "step {at} back");
+        assert_eq!(seen(&older.reopened()), stood[at], "step {at} back, opened again");
     }
     for (at, then) in stood.iter().enumerate().skip(1) {
+        older.forward();
+        assert_eq!(seen(&older.layer), *then, "step {at} again");
+    }
+    assert_eq!(seen(&older.reopened()), stood[last]);
+
+    // Of today's steps the five of the roles go back, under the locks and the policy as they stand.
+    let under = |at: usize| (stood[at].0.clone(), stood[last].1.clone(), stood[last].2, stood[last].3.clone());
+    for at in (0..5).rev() {
+        f.undo();
+        assert_eq!(seen(&f.layer), under(at), "role {at} back");
+        assert_eq!(seen(&f.reopened()), under(at), "role {at} back, opened again");
+    }
+    assert_eq!(f.layer.desk_hint(Direction::Undo), None);
+    for at in 1..=5 {
         f.redo();
-        assert_eq!(seen(&f.layer), *then, "step {at} again");
+        assert_eq!(seen(&f.layer), under(at), "role {at} again");
     }
     assert_eq!(seen(&f.reopened()), stood[last]);
 }
 
-/// Never: a role of one solve is shown for another. A scramble and a reset begin a solve in which nothing is named; the
-/// step back over them gives the solve before with all it had.
+/// Never: a role of one solve is shown for another. A scramble and a reset begin a solve in which nothing is named; a
+/// step back over them gives the solve before, and the steps back over the names all that it had.
 #[test]
 fn another_solve_begins_without_roles_and_a_step_back_brings_them() {
     let reset = |f: &mut Fixture| {
@@ -344,12 +377,15 @@ fn another_solve_begins_without_roles_and_a_step_back_brings_them() {
         f.done(ASSIGN, assign("B", O33[0]));
         assert_eq!(seen(&f.reopened()), seen(&f.layer));
 
-        while f.layer.snapshot().digest() != before.3 || f.layer.roles().unwrap() == nothing() {
-            f.undo();
+        // The step back goes over the scramble or the opening alone. The names of the solve after it are not those of
+        // this one, and the steps of their own history give this one's back.
+        while f.layer.snapshot().digest() != before.3 {
+            f.back();
         }
-        if which == 0 && f.layer.record("solving/draft/core").is_some() {
-            f.undo();
-        }
+        assert_eq!(f.layer.roles().unwrap(), nothing(), "solve {which}, with the names of the solve after it");
+        assert_eq!(seen(&f.reopened()), seen(&f.layer));
+        f.undo();
+        f.undo();
         assert_eq!(seen(&f.layer), before, "solve {which}");
         assert_eq!(seen(&f.reopened()), before, "solve {which}, opened again");
     }
@@ -525,11 +561,24 @@ fn an_unlock_takes_the_named_lock_alone_and_only_confirmed() {
     assert!(refused(&mut f), "every turn moves pieces of O33");
     f.done(UNLOCK, unlock(33));
     assert!(!refused(&mut f), "nothing is locked");
-    f.undo();
-    f.undo();
-    assert_eq!(f.layer.protected().orbits(), [33]);
-    assert!(refused(&mut f), "the undo of the unlock locks again");
+    // No step back closes a lock again: the solver does (ADR-D01.14). In a solve of an earlier build one does.
+    let mut older = f.layer.store().clone();
+    older.log.iter_mut().for_each(|action| action.history = None);
+    let mut older =
+        Fixture { layer: reopen(older), shell: Shell::new(secret(), "older"), frames: HeadlessFrames::new() };
+    f.back();
+    assert!([Direction::Undo, Direction::Redo].iter().all(|&way| f.layer.desk_hint(way).is_none()));
+    // What is left to go back over is the opening alone.
+    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(1));
+    assert!(f.layer.protected().orbits().is_empty());
+    f.done(LOCK, lock(&[33]));
+    assert!(refused(&mut f), "the solver locked it again");
     assert_eq!(seen(&f.reopened()), seen(&f.layer));
+    older.back();
+    older.back();
+    assert_eq!(older.layer.protected().orbits(), [33]);
+    assert!(refused(&mut older), "the undo of the unlock locks again");
+    assert_eq!(seen(&older.reopened()), seen(&older.layer));
 }
 
 // ----- 4 -----

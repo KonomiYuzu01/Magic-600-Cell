@@ -12,11 +12,13 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use c600_command::{
-    code, Caller, CommandLayer, Invocation, MemoryRecorder, MemoryStore, Overlay, Receipt, Secret, Shell, Status,
-    Table, POLICY_ROW,
+    code, Caller, CommandLayer, Invocation, MemoryRecorder, MemoryStore, Overlay, Receipt, Recorded, Secret, Shell,
+    Status, Table, POLICY_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, ProtectionMode};
+
+mod older;
 
 const SECRET: [u8; 32] = [7; 32];
 const ROWS: [&str; 4] = ["recording.start", "recording.stop", "recording.play", "recording.convert"];
@@ -101,6 +103,9 @@ fn answer(receipt: &Receipt) -> String {
 /// solver made, a run's `recording.play` is refused with `LG3:capability.not_granted` (no `recording.*` row is a run's,
 /// [`CommandLayer::invoke`]'s `runtime_may`): no job waits and no playback state is written. The solver's own play of
 /// the same recording starts.
+///
+/// Since OV-6 `recording.start` and `recording.stop` mark a stretch of the solve's history, and the recording here is one
+/// of the form before.
 #[test]
 fn a_run_cannot_start_a_served_playback() {
     let mut f = fixture();
@@ -109,14 +114,12 @@ fn a_run_cannot_start_a_served_playback() {
     assert_eq!(refused.code, code::OVERLAY_ROW_CONFLICT);
     assert!(f.layer.table().row("recording.play").is_some_and(|row| row.overlay.is_none()));
 
-    let recorder = MemoryRecorder::new();
+    let (recorder, mut tape) = (MemoryRecorder::new(), older::Tape::start(&f.layer, "r1"));
+    tape.press(&mut f.layer, &mut f.shell, POLICY_ROW, policy(None));
+    let recordings = [("r1".to_owned(), tape.stop(&f.layer, |_| None))].into();
+    recorder.put(Recorded { recordings, ..Recorded::default() });
     f.layer.set_recorder(Box::new(recorder.clone())).unwrap();
-    for (row, args) in [("recording.start", args("recording.start")), (POLICY_ROW, policy(None))] {
-        let _ = f.shell.invoke(&mut f.layer, row, args).unwrap();
-    }
-    let stopped = f.shell.invoke(&mut f.layer, "recording.stop", args("recording.stop")).unwrap();
-    assert!(matches!(stopped.status, Status::Completed(_)), "{:?}", stopped.status);
-    assert_eq!(recorder.held().recordings.get("r1").map(|r| r.steps.len()), Some(1));
+    assert_eq!(f.layer.recordings()["r1"], 1);
 
     for row in ROWS {
         let receipt = f.runtime("stray-run", row, args(row));
@@ -176,8 +179,9 @@ fn ld1_a_policy_change_needs_the_solvers_confirmed_press() {
     assert_eq!((f.layer.policy(), f.transactions()), (ProtectionMode::Strict, before.2 + 1));
 }
 
-/// Guard (class B, refuted): without the host's recorder, the layer does nothing for a recording row. From the shell
-/// and from a run, each of the four rows is refused, no job is admitted and nothing durable changes. The codes are
+/// Guard (class B, refuted): without the host's recorder, the layer plays and converts nothing, and a start and a stop,
+/// which need none since OV-6, mark nothing by themselves. From the shell, a play and a conversion are refused, and from
+/// a run each of the four rows is, no job is admitted and nothing durable changes. The codes are
 /// printed, not pinned: they are the layer's answer for a row it cannot run (since LP4-9, `KN5:input.row_not_built`
 /// from the shell, as before, and `LG3:capability.not_granted` from a run).
 #[test]
@@ -188,7 +192,9 @@ fn an_unserved_recording_row_does_nothing() {
         let from_shell = f.shell.invoke(&mut f.layer, row, args(row));
         let from_shell = match from_shell {
             Ok(receipt) => {
-                assert!(matches!(receipt.status, Status::Refused(_)), "{row} from the shell: {:?}", receipt.status);
+                let marks = ["recording.start", "recording.stop"].contains(&row);
+                let refused = matches!(receipt.status, Status::Refused(_));
+                assert!(refused != marks, "{row} from the shell: {:?}", receipt.status);
                 answer(&receipt)
             }
             Err(error) => error.code.to_owned(),

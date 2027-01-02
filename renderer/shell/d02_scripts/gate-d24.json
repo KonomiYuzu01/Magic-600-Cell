@@ -3,7 +3,7 @@
   "name": "gate-d24",
   "state": "wj-ia-300",
   "resolution": "2000x1200",
-  "note": "A gate row of renderer/shell/gate_d02.py and tools/perf/d02/presentmon_run.py (the PresentMon route, three cold runs of the 192 s trace): the steps before the repeat block set the views; the block runs for warm-up plus window seconds as quiet steps (d02_run.expand_repeat), and tools/perf/d02/gate_row.py (or presentmon_gate.py) times the window. No step follows the block, so the window holds only the row's views. ADR-D03 section 12.6 row 24 and section 9's four-pane row: the full chrome (--d02), the preview view and four panes. The state is wj-ia-300 since 27 December 2026 (owner: a short gate state, docs/progress/1.0/k2-plan.md). Cap C151 is named and repair row 2 staged as the preview, which opens the preview view; preview.side.both sets its stage to Before beside After, two panes beside the pair: four, the core's limit (SA2_PANES_MAX). In the block Global's camera turns by four left drags of 30 px a second (gate-g5s's drags), which both preview panes draw too.",
+  "note": "A gate row of renderer/shell/gate_d02.py and tools/perf/d02/presentmon_run.py (the PresentMon route, three cold runs of the 192 s trace): the steps before the repeat block set the views; the block runs for warm-up plus window seconds as quiet steps (d02_run.expand_repeat), and tools/perf/d02/gate_row.py (or presentmon_gate.py) times the window. No step follows the block, so the window holds only the row's views. ADR-D03 section 12.6 row 24: the full chrome (--d02) and the preview. Its four panes stay open until the third view is there. The state is wj-ia-300 since 27 December 2026 (owner: a short gate state, docs/progress/1.0/k2-plan.md). Cap C151 is named and repair row 2 staged as the preview, which Global and Local then draw; preview.side.before sets both to its beginning: two panes. In the block Global's camera turns by four left drags of 30 px a second (gate-g5s's drags).",
   "steps": [
     {
       "wait_ms": 4000
@@ -33,7 +33,7 @@
       "wait_ms": 1806
     },
     {
-      "command": "preview.side.both"
+      "command": "preview.side.before"
     },
     {
       "wait_ms": 1500

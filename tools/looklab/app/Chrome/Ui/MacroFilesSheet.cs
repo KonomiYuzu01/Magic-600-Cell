@@ -14,7 +14,7 @@ public sealed partial class MacroFilesSheet : ChromeOverlay
     private readonly MacroFiles model;
     private readonly VBoxContainer rows = new() { Name = RowsName, SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly ScrollContainer scroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, SizeFlagsVertical = SizeFlags.ExpandFill };
-    private readonly Label title = ChromeWidgets.Text("", "TitleLabel", true), problem = ChromeWidgets.Text("", "AccentLabel", true), status = ChromeWidgets.Text("", "MicroLabel", true);
+    private readonly Label title = ChromeWidgets.Text("", "SheetTitle", true), problem = ChromeWidgets.Text("", "AccentLabel", true), status = ChromeWidgets.Text("", "MicroLabel", true);
     private Button? importBtn;
     private float tall;
     private TokenSet? measured;
@@ -43,7 +43,7 @@ public sealed partial class MacroFilesSheet : ChromeOverlay
         problem.Visible = !check.Passed && check.Problems.Count > 0;
         if (problem.Visible) problem.Text = problem.TooltipText = MacroFiles.SafeText(check.Problems[0].Message, 120);
         scroll.CustomMinimumSize = new Vector2(0, tall * Math.Clamp(check.Macros.Count, 1, Shown));
-        column.AddChild(title); column.AddChild(problem); column.AddChild(scroll); column.AddChild(new HSeparator());
+        column.AddChild(title); column.AddChild(ChromeWidgets.Text(MacroFiles.NoSockets, "MicroLabel", true)); column.AddChild(problem); column.AddChild(scroll); column.AddChild(new HSeparator());
         var footer = new HBoxContainer();
         status.SizeFlagsHorizontal = SizeFlags.ExpandFill; footer.AddChild(status);
         Button stay = ChromeWidgets.Tool("Cancel", "Close without importing"); stay.Pressed += () => { if (CanAnswer(footer)) Close(); }; footer.AddChild(stay);

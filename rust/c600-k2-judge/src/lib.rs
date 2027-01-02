@@ -7,13 +7,17 @@ mod evidence;
 mod full;
 mod history;
 mod input;
+mod lines;
+mod locks;
 pub mod m1;
 pub mod m5;
 pub mod m6;
 mod m9;
+mod model;
 mod poses;
 mod replay;
 mod setups;
+pub mod stream;
 pub mod unit;
 mod versions;
 
@@ -23,9 +27,12 @@ use c600_kernel::{
     Kernel,
 };
 pub use evidence::evidence;
+pub use model::OWN_FILES;
 pub use unit::{unit, UnitOptions, USAGE};
 use full::{labels_hash, letters, Full};
 use history::Index;
+use lines::{Lines, Target};
+use locks::Layers;
 use poses::{Exact, Poses};
 use std::{
     fs::{self, File},
@@ -150,8 +157,7 @@ impl Report {
         let length = nat(&expect, "length")?;
         let frames = nat(&expect, "frames")?;
         ensure(frames > length, "expected frame count must include genesis")?;
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let assets = root.join("assets");
+        let root = model::root()?;
         let mut reader = BufReader::new(File::open(folder.join("journal"))?);
         self.frame = 1;
         let first = input::frame(&mut reader)?.ok_or_else(|| bad("empty journal"))?;
@@ -163,13 +169,13 @@ impl Report {
             "foreign genesis or identity",
         )?;
         ensure(string(&expect, "kernel")? == c600_kernel::build(), "wrong kernel identity")?;
-        let kernel = Kernel::load(&assets).map_err(engine)?;
+        let kernel = Kernel::load(&root.join("assets")).map_err(model::unread)?;
         let genesis = first.value.clone();
         let mut whole = Sha256::new();
         whole.update(&first.bytes);
         let (mut input, labels) = input::Input::open(folder, first, &kernel, length)?;
         let mut index = Index::new(index_file, File::open(folder.join("journal"))?)?;
-        let mut fold = replay::Fold::new(&root, &kernel, &genesis, &expect, labels)?;
+        let mut fold = replay::Fold::new(root, &kernel, &genesis, &expect, labels)?;
         let mut versions = versions::Versions::default();
         let mut preparing = false;
         self.emit(fold.boundary("genesis", self.frame))?;
@@ -181,6 +187,7 @@ impl Report {
                 break;
             };
             whole.update(&frame.bytes);
+            let mut marked = Vec::new();
             let row = match string(&frame.value, "record")? {
                 "command_session" => return Err(bad("second genesis")),
                 "command_epoch" => {
@@ -203,6 +210,7 @@ impl Report {
                     let (origin, import) = input.origin(&frame.hash, self.actions, preparing)?;
                     let row = fold.action(&input, &mut index, tx, (offset, self.frame), class, origin.clone())?;
                     let from = versions.action(&input, &mut index, tx, &origin)?;
+                    marked = versions.stretches(&input, &mut index, tx, &fold.lines, (&kernel, &fold.full, &genesis))?;
                     versions.facts(&input, &mut index, tx, &origin, import.as_deref(), extend(row, [("recording", from)]))?
                 }
                 "command_workspace" => {
@@ -219,6 +227,8 @@ impl Report {
             if let Some(what) = differs.as_str() {
                 return Err(bad(format!("action {} differs at {what}", self.actions)));
             }
+            // A stretch that the action marked is a recording of its own, which moved nothing.
+            for own in marked { self.emit(extend(fold.boundary("recording", self.frame), own))?; }
         }
         if self.actions < length || self.frame < frames {
             return Err(missing(format!("short journal, expected {length} actions in {frames} frames")));
@@ -234,12 +244,14 @@ impl Report {
 }
 
 /// Replay a closed copy. Create the report exclusively outside the evidence
-/// tree, including when an existing path is an alias or hard link.
+/// tree, including when an existing path is an alias or hard link. Without the
+/// judge's own files there is none.
 pub fn replay(folder: &Path, expect: &Path, out: &Path) -> Result<()> {
     let folder = folder.canonicalize()?;
     let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).canonicalize()?;
     let file = out.file_name().ok_or_else(|| bad("missing output file name"))?;
     ensure(!parent.starts_with(&folder) && !file.to_string_lossy().contains(':'), "output inside session or stream")?;
+    model::root()?;
     let out = BufWriter::new(File::create_new(parent.join(file))?);
     let mut report = Report { out, frame: 0, actions: 0, rows: 0, ignored: Value::Null };
     report.out.write_all(b"{\"entries\":[\n")?;

@@ -1,6 +1,8 @@
 //! Short Jumble tasks. Only the original solve's current opening counts.
 use super::*;
 use c600_jumble::{observe::cuts, q5, state::State, twist::Twist};
+#[cfg(test)]
+mod tests;
 
 pub fn m7(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>) -> (Outcome,[Outcome;3]) {
     let mut lines = [Unprovable;3];
@@ -59,7 +61,14 @@ pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value],
         return Ok(())
     }
 
-    lines[4] = verdict(history(moved,initial)?);
+    // One way there and back or more, each of the whole word, which stands at the end.
+    lines[4] = match moved {
+        [commit,ways @ ..] if !ways.is_empty() && ways.len()%2 == 0 => {
+            let whole = ways.chunks(2).map(|way| history(&[*commit,way[0],way[1]],initial)).collect::<Check<Vec<_>>>()?;
+            verdict(!whole.contains(&false))
+        }
+        _ => Failed,
+    };
     if let Some(first) = host("events").next() {
         // Even a sample (job zero) is a display. An unexplained name cannot prove
         // that the solver named a cap, and a contradictory input stays contradictory.

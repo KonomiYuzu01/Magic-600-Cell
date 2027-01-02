@@ -39,7 +39,7 @@ def spans(line: str) -> list[str]:
 def read() -> tuple[dict[str, set[str]], list[str]]:
     packages, wrong = {}, []
     for path in sorted(HERE.glob("*.md")):
-        if path.name == "README.md":
+        if path.name in ("README.md", "DUET.md", "DUET-STATUS.md"):
             continue
         name, found = path.stem, sections(path.read_text(encoding="utf-8"))
         listed = [m[1] for line in part(found, "to build") if (m := ITEM.match(line)) and m[1].rsplit(".", 1)[0] == name]

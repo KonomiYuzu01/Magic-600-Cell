@@ -2,8 +2,9 @@
 //! show and the solver to open one of.
 //!
 //! A thread of its own looks at that folder, which is [`sessions_root`] and no other one: a request names none, and no link is
-//! followed out of it. It reads the first records of each journal and nothing behind them, whatever the journal's length. It
-//! takes no lock, writes nothing and replays nothing, so an entry says nothing of the state of its solve.
+//! followed out of it. It reads the first records of each journal, whatever the journal's length, and the whole journals of
+//! the newest solves of a page up to [`WHOLE`] bytes in all, to find damage (K2 W12). It takes no lock, writes nothing and
+//! replays nothing, so an entry says nothing of the state of its solve.
 //!
 //! ## The answer of [`m6h_solve_list`]
 //!
@@ -11,7 +12,7 @@
 //! `{"version", "look", "status": "ready", "from", "total", "solves"}`. `look` is the window's own number for one look at the
 //! folder: another number looks anew, and the pages of one number hold together, whatever changes on the disk meanwhile. The
 //! last written solve comes first, and what has a practice copy's name comes after all others. An entry is
-//! `{"folder", "written", "size", "practice", "puzzle", "open", "why"}`:
+//! `{"folder", "written", "size", "practice", "puzzle", "open", "why", "checked", "whole"}`:
 //!
 //! - `written` is when its journal was last written, in milliseconds since 1970, or the folder where it has none, and `size`
 //!   the journal's length in bytes.
@@ -20,7 +21,13 @@
 //! - `open` says that a program has it open now, this one included. It is null where the platform does not tell.
 //! - `why` is null, or why it is no solve that opens: its creation is `unfinished`, it is a `link`, its journal is `missing`,
 //!   `damaged`, of another `version` of the program, of `other` work than a solve, or it is `unread`, as the system refused it.
-//!   Null is no promise: only an opening reads the whole journal.
+//!   Null is no promise: only an opening replays the journal, and where `checked` is false, nobody read it whole.
+//! - `checked` says that the whole journal was read, with the objects that it cites. A solve that is open is not read, and
+//!   nor is one behind the first [`WHOLE`] bytes of its page; its opening finds the damage.
+//! - `whole` is null, or what stays of a damaged solve: `{"steps", "lost", "least", "says"}`. It is whole up to the step
+//!   `steps`, `lost` steps after it are known to be lost, `least` says that more may be, and `says` is the sentence for the
+//!   solver. The row `session.rescue` with `{"from": folder, "steps": steps, "confirm": true}` makes a new solve of the whole
+//!   steps on the solver's yes to that sentence ([`crate::lifecycle`]). A damaged solve without `whole` has nothing to rescue.
 
 use std::cmp::Reverse;
 use std::fs::{self, File};
@@ -30,11 +37,13 @@ use std::sync::mpsc::TryRecvError;
 use std::time::UNIX_EPOCH;
 
 use c600_kernel::json::{self, Value};
+use c600_session::code::DISK_FULL;
+use c600_session::command_store::{self, SessionDisk, Whole};
 use c600_session::journal::{self, Tail};
-use c600_session::{command_store, fresh, sessions_root};
+use c600_session::{fresh, sessions_root};
 
 use crate::computing::Worker;
-use crate::lifecycle::resolved;
+use crate::lifecycle::{resolved, told};
 use crate::turns::Puzzle;
 use crate::{utf8, with_host, Failure, ShellHost, WorkerWatch, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
@@ -42,6 +51,8 @@ use crate::{utf8, with_host, Failure, ShellHost, WorkerWatch, M6H_E_INVALID_ARGU
 const VERSION: i64 = 1;
 /// The entries of one page.
 const PAGE: usize = 50;
+/// How many bytes of journals one page reads whole. A journal that has no room is not read, and a smaller one behind it is.
+const WHOLE: u64 = 64 << 20;
 
 /// The look that a page belongs to, and the number of its first entry.
 type Page = (i64, usize);
@@ -90,8 +101,8 @@ impl Solves {
 
 /// One name in the folder of the solves, before anything in it is read.
 pub(crate) struct Found {
-    folder: PathBuf,
-    link: bool,
+    pub(crate) folder: PathBuf,
+    pub(crate) link: bool,
     pub(crate) copy: bool,
     written: Option<i64>,
     size: u64,
@@ -102,13 +113,14 @@ fn look((look, from): Page, listed: &mut Option<(i64, Vec<Found>)>) -> Result<Va
         *listed = Some((look, list()?));
     }
     let all = listed.as_ref().map_or(&[][..], |(_, all)| all);
+    let mut room = WHOLE;
     Ok(json::object([
         ("version", Value::Int(VERSION)),
         ("look", Value::Int(look)),
         ("status", Value::String("ready".into())),
         ("from", Value::Int(from as i64)),
         ("total", Value::Int(all.len() as i64)),
-        ("solves", Value::Array(all.iter().skip(from).take(PAGE).map(entry).collect())),
+        ("solves", Value::Array(all.iter().skip(from).take(PAGE).map(|found| entry(found, &mut room)).collect())),
     ]))
 }
 
@@ -154,22 +166,43 @@ pub(crate) fn named_as_copy(name: &str) -> bool {
     })
 }
 
-fn entry(found: &Found) -> Value {
-    let (made, why) = match begun(found) {
+fn entry(found: &Found, room: &mut u64) -> Value {
+    let (made, mut why) = match begun(found) {
         Ok(made) => (Some(made), None),
         Err(why) => (None, Some(why)),
     };
     let text = |text: &str| Value::String(text.into());
-    let whole = why.is_none() && cfg!(windows);
+    let open = (why.is_none() && cfg!(windows)).then(|| held(&found.folder.join("lock")));
+    let (mut checked, mut whole) = (false, None);
+    if why.is_none() && open != Some(true) && found.size <= *room {
+        *room -= found.size;
+        (checked, why, whole) = damage(&found.folder);
+    }
     json::object([
         ("folder", text(&found.folder.to_string_lossy())),
         ("written", found.written.map_or(Value::Null, Value::Int)),
         ("size", Value::Int(found.size as i64)),
         ("practice", made.map_or(Value::Null, |(practice, _)| Value::Bool(practice))),
         ("puzzle", made.and_then(|(_, puzzle)| puzzle).map_or(Value::Null, |puzzle| text(puzzle.name()))),
-        ("open", if whole { Value::Bool(held(&found.folder.join("lock"))) } else { Value::Null }),
+        ("open", open.map_or(Value::Null, Value::Bool)),
         ("why", why.map_or(Value::Null, text)),
+        ("checked", Value::Bool(checked)),
+        ("whole", whole.filter(Whole::worth).as_ref().map_or(Value::Null, told)),
     ])
+}
+
+/// Reads the whole journal of a solve that begins well, without its lock: whether that could be done, why the solve does not
+/// open, and what stays of it. What a program appends at this very moment is a torn end, which is no damage.
+fn damage(folder: &Path) -> (bool, Option<&'static str>, Option<Whole>) {
+    // Where it stands is the opening's to refuse.
+    let Ok(disk) = SessionDisk::read_only(folder) else { return (false, None, None) };
+    match disk.read_once(true).and_then(|read| Ok((read.newer(), read.whole()?))) {
+        Ok((true, _)) => (true, Some("version"), None),
+        Ok((_, None)) => (true, None, None),
+        Ok((_, whole)) => (true, Some("damaged"), whole),
+        Err(e) if e.code == DISK_FULL => (false, Some("unread"), None),
+        Err(_) => (true, Some("damaged"), None),
+    }
 }
 
 /// Whether a program holds the lock file. On Windows its lock refuses every other handle the reading of the file, so this one
@@ -197,7 +230,20 @@ fn begun(found: &Found) -> Result<(bool, Option<Puzzle>), &'static str> {
         about => about.map_err(|_| "unread")?,
     };
     let mut file = File::open(journal).map_err(|_| "unread")?;
-    let start = record(&mut file)?.ok_or("damaged")?;
+    kind(|| record(&mut file))
+}
+
+/// The session of the solve in `folder`, by the first record of its journal, if that reads.
+pub(crate) fn session(folder: &Path) -> Option<String> {
+    let start = record(&mut File::open(folder.join("journal")).ok()?).ok()??;
+    start.get("session").and_then(Value::as_str).map(str::to_owned)
+}
+
+/// [`begun`] by the first records themselves, which `next` gives one after the other.
+pub(crate) fn kind(
+    mut next: impl FnMut() -> Result<Option<Value>, &'static str>,
+) -> Result<(bool, Option<Puzzle>), &'static str> {
+    let start = next()?.ok_or("damaged")?;
     let of = |record: &Value, name: &str| record.get(name).and_then(Value::as_str).map(str::to_owned);
     if of(&start, "record").as_deref() != Some("command_session") {
         return Err("other");
@@ -215,7 +261,7 @@ fn begun(found: &Found) -> Result<(bool, Option<Puzzle>), &'static str> {
             of(action, "row").as_deref() == Some(row) && of(action, "command").is_some_and(|c| c.starts_with("start/"))
         })
     };
-    let (first, second) = (record(&mut file)?, record(&mut file)?);
+    let (first, second) = (next()?, next()?);
     let practice = made_by(&first, "session.practice");
     let puzzle = if made_by(&second, "jumble.on") { Puzzle::JumbleOn } else { Puzzle::JumbleOff };
     Ok((practice, (practice || made_by(&first, "session.new")).then_some(puzzle)))

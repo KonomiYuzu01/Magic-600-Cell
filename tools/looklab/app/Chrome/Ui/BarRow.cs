@@ -80,6 +80,9 @@ public partial class BarGroup : HFlowContainer
 // A part of the top bar whose words give way to icons. Saved: how much narrower it is without them.
 public interface IShortForm { bool Short { get; set; } float Saved { get; } }
 
+// A part of the top bar that shows signs where `plain` has room for words, if the style's bar says so. What a reader is told stays the words.
+public interface ISigns { bool Signs { get; set; } }
+
 // The room of the top bar. First the short names of the icons go (NameGroup), then the words of the parts that have a short form, then
 // the bar takes a second line.
 public static class BarFit
@@ -96,7 +99,7 @@ public static class BarFit
     public static void Fit(Control frame, Control bar, Control tracks, (Control Seen, Control Row) left, (Control Seen, Control Row) right)
     {
         float room = Room(tracks, frame);
-        if (room <= 0) return;
+        if (room <= 0) return; using var lap = Laps.In("BarFit");
         IShortForm[] forms = right.Row.FindChildren("*", nameof(Control), true, false).OfType<IShortForm>().ToArray();
         float first = left.Row.GetCombinedMinimumSize().X, now = right.Row.GetCombinedMinimumSize().X, saved = forms.Sum(form => form.Saved);
         float words = now + forms.Where(form => form.Short).Sum(form => form.Saved); bool brief = FrameFit.Brief(room, first, words, saved);

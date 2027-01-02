@@ -31,6 +31,7 @@ internal static partial class Program
         (nameof(K2RecordTheMomentsTimes), K2RecordTheMomentsTimes),
         (nameof(K2RecordIsReadWhenItMust), K2RecordIsReadWhenItMust),
         (nameof(K2RecordStandsInTheWindow), K2RecordStandsInTheWindow),
+        (nameof(K2RecordSavedLineSaysWhatWasSaved), K2RecordSavedLineSaysWhatWasSaved),
     };
 
     private const string K2RecShell = "renderer/shell/project/", K2RecSentence = "A true milestone in human capabilities, congratulations";
@@ -173,8 +174,8 @@ internal static partial class Program
         // It hears a key or a press only to end the wait, and hands it on.
         Check(Regex.IsMatch(view, @"public override void _Input\(InputEvent input\)\s*\{\s*if \(input is InputEventKey \{ Pressed: true, Echo: false \} or InputEventMouseButton \{ Pressed: true \}\) Safe\.Raise\(Heard\);\s*\}"), "what it does with a key");
         // A press, the wheel and the pointer over it are its own, so that nothing turns behind it.
-        Check(input.Contains("private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at) || _frame.OverViews(at);", StringComparison.Ordinal), "nobody knows where it lies");
-        foreach (string where in new[] { "var floats = Floats(down.Position);", "private bool Floats(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at) || _frame.OnDrawer(at) ||", "internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at) || OnCheckList(at);", "|| ShellAdapters.Record.InView;" }) Check(input.Contains(where, StringComparison.Ordinal), "the window's input does not have: " + where);
+        // The frame finds it by what stands on the screen, as everything that lies over a view.
+        Check(!input.Contains("ShellAdapters.Record.Covers", StringComparison.Ordinal) && input.Contains("|| ShellAdapters.Record.InView;", StringComparison.Ordinal), "the window's input asks for it by name");
     }
 
     // Never 3.
@@ -247,7 +248,6 @@ internal static partial class Program
         var host = new K2RecHost(); host.Model.Type("Mine,\nfor good, and more than a line of a question can hold in its whole length"); Sequence(host.Model.Unsaved.Select(one => one.Name), new[] { "Words of the record: \u201cMine, for good, and more than a line of…\u201d" });
         host.Model.Choose(host.Of(20)); Equal(host.Model.Unsaved.Count, 0); host.Refuses = "no"; host.Model.Type("a"); host.Model.Choose(host.Of(30)); host.Model.Type("b"); Sequence(host.Model.Unsaved.Select(one => one.Name), new[] { "Words of the record: \u201ca\u201d", "Words of the record: \u201cb\u201d" });
         Check(Repo(K2RecShell + "ShellAdapters.Services.cs").Contains("Draft.Unentered.Concat(Record.Unsaved).Concat(Filters.Unentered).Select(one => new Loss(one.Name, Of: one.Of)).Concat(Macros.Recording is { } recording", StringComparison.Ordinal), "the close is silent about them");
-        Check(Repo(K2RecShell + "ShellAdapters.Lifecycle.cs").Contains("Drops = ShellAdapters.Typed,", StringComparison.Ordinal), "a change of the solve is silent about them");
         string view = Repo("tools/looklab/app/Chrome/Ui/RecordView.cs"); foreach (string saves in new[] { "field.FocusExited += model.Save;", "save.Pressed += model.Save;", "TreeExiting += model.Save;" }) Check(view.Contains(saves, StringComparison.Ordinal), "the field does not save: " + saves);
     }
 
@@ -306,7 +306,7 @@ internal static partial class Program
         int sent = host.Sent.Count; model.Type("New"); model.WithWords = true; Check(model.File() != null && host.Sent.Count == sent + 1, "the file would have the words of before"); host.Step(); model.Type("Newer"); host.Refuses = "no"; model.WithWords = true; Check(model.File() == null, "a file is offered with older words"); Equal(host.Said.LastOrDefault(), "! " + RecordText.WordsFirst, "nothing says why there is no file"); host.Said.Clear(); Check(model.File() != null, "a file without words needs none"); host.Refuses = null;
         // A file that is there is asked about, and goes by the answer alone; the end of the job says that it is saved.
         host.There = true; sent = host.Sent.Count; model.Write(plain, "f/a.json"); Equal((host.Sent.Count, host.Asked.Count, host.Said.Count), (sent + 1, 1, 0)); Equal(host.Sent[^1].Expect, Expect.Opening(plain.Opening)); host.There = false; host.Job = 9; model.Write(host.Asked[0].File, host.Asked[0].Destination, true);
-        Equal(host.Sent[^1], (SolveRecord.Export, plain.Args("f/a.json"), Expect.Opening(plain.Opening, true))); Equal(host.Said.Count, 0, "it is said to be saved before it is"); host.Solve.Did(SolveRecord.Export, "no_effect", 9); host.Take(); Equal(host.Said[^1], "Saved a.json");
+        Equal(host.Sent[^1], (SolveRecord.Export, plain.Args("f/a.json"), Expect.Opening(plain.Opening, true))); Equal(host.Said.Count, 0, "it is said to be saved before it is"); host.Solve.Did(SolveRecord.Export, "no_effect", 9); host.Take(); Equal(host.Said[^1], "Saved f/a.json (whole solve, without your words)");
         host.Job = 10; model.Write(plain, "f/b.json"); host.Solve.Did(SolveRecord.Export, "refused", 10); host.Take(); Check(host.Said[^1].StartsWith("! ", StringComparison.Ordinal), "a file that was not written: " + host.Said[^1]);
     }
 
@@ -326,6 +326,32 @@ internal static partial class Program
         // The colours alone: one line with the host's number, and no window. A number that is not known is not made up.
         window = K2RecWindow(); Check(window.Show(host.Event(SolveKind.ColoursRestored, 12), true, host.At, false, 0), "the smaller moment"); Equal((window.Line, window.Wants), ("Colours restored · 12 pieces not at home", false)); for (double at = 0; at < 12; at++) Equal(window.Step(at, false, true, true, true), RecordAct.Nothing, "a window for the colours");
         Equal((RecordText.Colours(1, false), RecordText.Colours(null, false)), ("Colours restored · 1 piece not at home", "Colours restored · how many pieces are not at home is not known"));
+    }
+
+    // Must never happen: saving a solve record file says only "Saved <name>" without saying where, how much, words, or unknown parts.
+    private static void K2RecordSavedLineSaysWhatWasSaved()
+    {
+        var host = new K2RecHost(); RecordModel model = host.Model;
+        RecordFile whole = model.File()!;
+        host.Job = 11; model.Write(whole, "f/a.json"); host.Solve.Did(SolveRecord.Export, "no_effect", 11); host.Take();
+        string line = host.Said[^1];
+        Check(line.Contains("f/a.json", StringComparison.Ordinal), "missing destination: " + line);
+        Check(line.Contains("whole solve", StringComparison.Ordinal), "missing scope: " + line);
+        Check(line.Contains("without your words", StringComparison.Ordinal), "missing words note: " + line);
+
+        // Stretch with words and unknown fields.
+        host.Value["days"] = null; host.Value["macros"] = null;
+        host.Lay(true, "mixed", new[] { K2RecStep(20, "2026-12-20T08:00:00Z", 7) });
+        host.Solve.Turn(); host.Step();
+        model.Choose(host.Of(20)); model.WithWords = true;
+        RecordFile stretch = model.File()!;
+        host.Job = 12; model.Write(stretch, "f/s.json"); host.Solve.Did(SolveRecord.Export, "no_effect", 12); host.Take();
+        string stretchLine = host.Said[^1];
+        Check(stretchLine.Contains("f/s.json", StringComparison.Ordinal), "missing destination: " + stretchLine);
+        Check(stretchLine.Contains("stretch to step 20", StringComparison.Ordinal), "missing stretch scope: " + stretchLine);
+        Check(stretchLine.Contains("with your words", StringComparison.Ordinal), "missing words note: " + stretchLine);
+        Check(stretchLine.Contains("not known", StringComparison.Ordinal) && stretchLine.Contains("days", StringComparison.Ordinal) && stretchLine.Contains("macros", StringComparison.Ordinal),
+            "missing unknown fields: " + stretchLine);
     }
 
     private static void K2RecordIsReadWhenItMust()

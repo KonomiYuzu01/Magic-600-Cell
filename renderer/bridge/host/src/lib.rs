@@ -110,7 +110,7 @@ use c600_kernel::{Kernel, LoadError, Snapshot};
 use c600_render::abi::{
     piece_style_valid, Sa2Pane, Sa2RoleStyle, Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle,
     StickerColours, PANES_MAX, PIECES, SLICE_OFF, SLOTS, STATUS_WORDS, STICKER_CLASSES, STYLE_CHANNEL_STATUS,
-    STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED, STYLE_SLOTS, TARGET_SURFACE, VIEW_PAN_MAX,
+    STYLE_SLOTS, TARGET_SURFACE, VIEW_PAN_MAX,
 };
 use c600_render::backend::PickTicket;
 use c600_render::{DisplayTime, PaneSpec, RenderBackend};
@@ -118,6 +118,7 @@ pub use c600_render_ffi::CoreFunctions;
 use c600_render_ffi::DllCore;
 
 pub mod acts;
+pub mod backup;
 pub mod charts;
 pub mod computing;
 mod deferred;
@@ -131,6 +132,7 @@ mod further_views;
 mod grip;
 pub mod jumble;
 mod keys;
+pub mod lessons;
 pub mod lifecycle;
 pub mod observation;
 pub mod overlay;
@@ -138,6 +140,7 @@ pub mod own_stage;
 pub mod own_views;
 pub mod panels;
 pub mod past;
+pub mod pictures;
 pub mod place;
 pub mod preload;
 pub mod preview;
@@ -150,6 +153,7 @@ mod roles;
 mod route;
 pub mod services;
 mod setups;
+pub mod solve_pictures;
 pub mod solves;
 pub mod turns;
 pub mod view;
@@ -176,8 +180,10 @@ use turns::{Head, Opening, Pending, Press, Puzzle, Turns};
 /// brief SF2); version 16 a view's pan ([`m6h_set_view_pan`], the owner's item of 1 December 2026, over the core's
 /// ABI 11); version 17 the receipts, the jobs and the checker's record ([`results`], K2 P1), and the facts of a press
 /// ([`m6h_press_facts`] and [`m6h_key_post_as`], K2 P4); version 18 where a turn goes, in each key's answer
-/// ([`M6hKey::route`], [`M6hKeyAnswer::route`]) and in the facts of a press ([`M6hPressFacts::route`]), whose row grew.
-pub const M6H_ABI_VERSION: u32 = 18;
+/// ([`M6hKey::route`], [`M6hKeyAnswer::route`]) and in the facts of a press ([`M6hPressFacts::route`]), whose row grew;
+/// version 19 the third history (ADR-D01.14): what an action answers has the desk's place beside those of the moves and of
+/// the layout, a page of history lists it, and [`readings`] has the kinds of the round of the ADR changes.
+pub const M6H_ABI_VERSION: u32 = 19;
 
 pub const M6H_OK: i32 = 0;
 /// A null or malformed argument.
@@ -361,7 +367,8 @@ pub struct M6hPick {
     /// The sticker's piece; [`M6H_NONE`] without a hit.
     pub piece: u32,
     /// The slot the sticker occupies at that revision; [`M6H_NONE`] without a hit or for a piece off the lattice,
-    /// which has no slot (none is invented).
+    /// which has no slot (none is invented). In a pane of the state after a preview it is the slot where that picture
+    /// has the sticker, and [`M6H_NONE`] partway through a letter, in a repair and once the preview is another one.
     pub slot: u32,
     /// 1 when the piece's pose is on the lattice.
     pub lattice: u32,
@@ -510,12 +517,27 @@ pub struct ShellHost {
     pub lifecycle: lifecycle::Lifecycle,
     /// The solve that is being opened beside this one ([`lifecycle::m6h_lifecycle_start`]).
     openings: lifecycle::Openings,
+    /// The 0.4 solve that is looked at or imported ([`lifecycle::import`]).
+    imports: lifecycle::Imports,
     pub research: research::Research,
     pub observation: observation::Observation,
     /// K2: what the read of a piece's place keeps ([`place`]).
     places: place::Places,
     /// K2: the look at the user's solves ([`solves`]).
     solves: solves::Solves,
+    /// K2: the look at a backup ([`backup`]).
+    looks: backup::Looks,
+    /// The pictures of notebooks that the window asked for, and those that it puts in ([`pictures`]).
+    pictures: pictures::Pictures,
+    /// K2: the levels that the solver passed ([`lessons`]).
+    marks: c600_overlay::Marks,
+    /// What they used and made of the lessons ([`lessons::used`]).
+    uses: c600_overlay::Uses,
+    /// The opening in which the solver gave a command a key of their own last ([`overlay`]), for a level that asks for it,
+    /// and the command.
+    gave_key: Option<(String, String)>,
+    /// What is computed of a jumbled state for the check of a level.
+    facts: lessons::facts::Facts,
     pub jumble: jumble::Jumble,
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
@@ -536,16 +558,19 @@ pub struct ShellHost {
     beside: BTreeMap<ViewId, Beside>,
     /// ADR-D02 B18b: the pane table, by pane index ([`m6h_set_pane`]); empty for one-view frames.
     panes: [Option<Pane>; M6H_PANES_MAX as usize],
-    /// The style slots that leave pieces out, by a slice or by hiding some ([`m6h_set_view_style`]).
-    leaving_out: [bool; STYLE_SLOTS as usize],
+    /// The style slots that draw a slice of the puzzle ([`m6h_set_view_style`]). A filter that hides pieces cuts nothing:
+    /// the window tells how many of them a preview moves, and the solver goes on working with it.
+    sliced: [bool; STYLE_SLOTS as usize],
     /// The views whose focus leaves out the stickers far from its pole ([`m6h_set_view_focus`]).
     cropped: BTreeSet<ViewId>,
     /// The last frame submitted, which a held frame names.
     last_frame: M6hFrame,
+    /// The window's size and the pane that each view had in the last submission; none for a one-view frame.
+    last_seats: ((u32, u32), Vec<Sa2Pane>),
     /// Reference rectangles of the last submission, independent of subsequent pane edits and holds.
     last_references: Vec<Sa2Pane>,
-    /// ADR-D02 B17: each live pick's ticket and the engine revision its frame drew.
-    picks: BTreeMap<u64, u64>,
+    /// ADR-D02 B17: each live pick's ticket, the engine revision its frame drew and what that frame had of a preview.
+    picks: BTreeMap<u64, (u64, preview::Seen)>,
     views: view::Views,
     presented: VecDeque<M6hPresented>,
     /// The engine's pending preview the view shows ([`ShellHost::sync_preview`]).
@@ -561,6 +586,7 @@ pub struct ShellHost {
     trees: own_views::PoseTrees,
     /// K2 past pane: reference slots, off-thread bundle worker and record pane bindings ([`past`]).
     past: past::Past,
+    solve_pictures: solve_pictures::Pictures,
     own: own_stage::OwnStage,
     /// The view runs that the record of the run has no end of yet, by ticket.
     viewed: Vec<(u64, evidence::Work)>,
@@ -593,6 +619,11 @@ impl Pane {
     /// The rectangle as the core's pane, for its geometry checks.
     fn rect(&self) -> Sa2Pane {
         Sa2Pane { x: self.x, y: self.y, width: self.width, height: self.height, ..Sa2Pane::default() }
+    }
+
+    /// Whose picture stands where.
+    fn seat(&self) -> Sa2Pane {
+        Sa2Pane { view: self.view.0, ..self.rect() }
     }
 }
 
@@ -748,10 +779,17 @@ impl ShellHost {
             results: results::Results::default(),
             lifecycle: lifecycle::Lifecycle::default(),
             openings: lifecycle::Openings::default(),
+            imports: lifecycle::Imports::default(),
             research: research::Research::default(),
             observation: observation::Observation::default(),
             places: place::Places::default(),
             solves: solves::Solves::default(),
+            marks: c600_overlay::Marks::default(),
+            uses: c600_overlay::Uses::default(),
+            gave_key: None,
+            facts: lessons::facts::Facts::default(),
+            looks: backup::Looks::default(),
+            pictures: pictures::Pictures::default(),
             jumble: jumble::Jumble::default(),
             overlay,
             keys: keys::Keys::default(),
@@ -762,9 +800,10 @@ impl ShellHost {
             reference: None,
             beside: BTreeMap::new(),
             panes: [None; M6H_PANES_MAX as usize],
-            leaving_out: [false; STYLE_SLOTS as usize],
+            sliced: [false; STYLE_SLOTS as usize],
             cropped: BTreeSet::new(),
             last_frame: M6hFrame::default(),
+            last_seats: Default::default(),
             last_references: Vec::new(),
             picks: BTreeMap::new(),
             views: view::Views::default(),
@@ -777,6 +816,7 @@ impl ShellHost {
             bench,
             trees: own_views::PoseTrees::default(),
             past: past::Past::default(),
+            solve_pictures: solve_pictures::Pictures::default(),
             own: own_stage::OwnStage::default(),
             viewed: Vec::new(),
             _recorded: evidence::Host::new()?,
@@ -970,21 +1010,27 @@ impl ShellHost {
         }
     }
 
+    /// The display is lost, and with it every picture of an earlier state.
+    fn lose_earlier(&mut self) {
+        self.past.on_device_lost();
+        self.solve_pictures.on_device_lost();
+        self.end_film();
+    }
+
     /// [`m6h_recover`]: brings a removed device back with the view's newest publication, then gives a head whose picture
     /// failed a new one at the next engine revision. It reads the session's head and sends no command.
     fn recover(&mut self) -> Result<(), Failure> {
         let was_lost = self.device_lost();
         if was_lost {
-            self.past.on_device_lost();
-            self.end_film();
+            self.lose_earlier();
         }
         self.unpresent();
         let device = self.host.recover().map_err(host_error);
         if device.is_ok() {
             self.own_recovered();
+            self.last_seats.1.clear();
             if !was_lost {
-                self.past.on_device_lost();
-                self.end_film();
+                self.lose_earlier();
             }
             if self.host.installed(VIEW).is_some_and(|installed| Some(installed.command) == self.reference) {
                 self.host.pump();
@@ -1028,7 +1074,7 @@ impl ShellHost {
         self.past.exact = turns.jumbled_snapshot().map(|(e, _)| e);
         self.opening = services::fresh_opening();
         turns.services().opening = self.opening.clone();
-        turns.begin(&self.bench, self.lifecycle.of_the_solver());
+        turns.begin(&self.bench, self.lifecycle.whose());
         self.texts = turns.services().texts();
         let mut opening = Step::session(self.retired.take(), turns.position().clone());
         turns.solve.handed(&mut self._recorded, Some(opening.after.order), revision);
@@ -1061,12 +1107,17 @@ impl ShellHost {
     // the switch. Picture failures use the same recovery path as a committed turn.
     fn finish_retirement(&mut self) {
         self.trees.close();
+        self.end_gauges();
         self.past.on_session_end(&mut self.host.backend);
+        self.solve_pictures.on_session_end(Some(&mut self.host.backend));
         self.close_own();
+        lessons::used::closes(self);
         let mut turns = self.turns.take().expect("an open session");
         let steps = turns.end();
         self.retired = Some(turns.position().clone());
         drop(turns);
+        // What a practice copy had of its own goes with it.
+        overlay::practice::enter(self, None);
         self.apply(steps);
         self.opening = services::fresh_opening();
         // Clear the pane preview without clobbering `self.error`. If the core clear fails while
@@ -1196,7 +1247,10 @@ impl ShellHost {
                 self.retired = self.keys.away.take().map(|away| away.position);
                 self.opening = services::fresh_opening();
                 // The solve went with the worker. Its folder is let go, or nobody could open it again here.
+                self.end_gauges();
+                self.uses.lose();
                 let _ = lifecycle::closing(&mut self.lifecycle);
+                overlay::practice::enter(self, None);
                 return Err((M6H_E_SESSION, error));
             }
         };
@@ -1464,15 +1518,17 @@ impl ShellHost {
     }
 
     /// Delivers the view jobs that ended, polls the host, closes the runs it ended, and polls the research session, the
-    /// observation of the jumbled solve and the solve that is being opened.
+    /// observation of the jumbled solve, the solve that is being opened and the 0.4 solve that is being imported.
     fn poll(&mut self) -> Result<(), Failure> {
         self.land_opening();
+        self.land_import();
         self.observe(false);
         self.poll_jumble();
         self.poll_pose_trees();
         self.collect_views();
         self.host.pump();
         self.poll_own();
+        overlay::write_ends(self);
         self.settle_views();
         self.end_viewed();
         Refusal::optional(research::pump(&mut self.research)).map(|_| ()).map_err(refused)
@@ -1507,6 +1563,12 @@ impl ShellHost {
     #[doc(hidden)]
     pub fn watch_solves(&mut self, watch: Option<WorkerWatch>) {
         self.solves.watch = watch;
+    }
+
+    /// [`ShellHost::watch_pose_trees`] for the worker of the notebooks' pictures, before each of them. A worker that runs has none.
+    #[doc(hidden)]
+    pub fn watch_pictures(&mut self, watch: Option<WorkerWatch>) {
+        self.pictures.watch = watch;
     }
 
     /// [`ShellHost::watch_pose_trees`] for the worker of a research session, before it opens and before each of its
@@ -1628,6 +1690,7 @@ impl ShellHost {
             held: 0,
         };
         self.last_frame = frame;
+        self.last_seats.1.clear();
         self.last_references.clear();
         self.past.record_submitted(frame.sequence, 0, &[], &[]);
         self.results.submitted(&frame);
@@ -1637,10 +1700,11 @@ impl ShellHost {
     }
 
     /// The single pane classification for frames, `m6h_views`, evidence `frame` rows and picking:
-    /// visibility first (a hidden view has no pane, record or not), then record/reference binding.
-    pub(crate) fn classify_panes(&self) -> (Vec<Pane>, Vec<Pane>) {
+    /// visibility first (a hidden view has no pane, record or not), then record/reference binding. The live panes, those
+    /// of earlier states, and those that no frame draws now because they show a preview and none stands.
+    pub(crate) fn classify_panes(&self) -> (Vec<Pane>, Vec<Pane>, Vec<Pane>) {
         let preview = self.preview.current(self.revision, self.assigned);
-        let (mut live, mut references) = (Vec::with_capacity(M6H_PANES_MAX as usize), Vec::new());
+        let (mut live, mut references, mut bare) = (Vec::with_capacity(M6H_PANES_MAX as usize), Vec::new(), Vec::new());
         for (idx, slot) in self.panes.iter().enumerate() {
             let Some(mut pane) = *slot else { continue };
             if pane.view != VIEW && !self.beside.get(&pane.view).is_some_and(|b| b.visible) {
@@ -1657,18 +1721,27 @@ impl ShellHost {
                 references.push(pane);
             } else if pane.flags & c600_render::abi::PANE_PREVIEW == 0 || preview {
                 live.push(pane);
+            } else {
+                bare.push(pane);
             }
         }
-        (live, references)
+        (live, references, bare)
     }
 
     /// ADR-D02 B18b: the composite frame of the pane table's drawn panes (a hidden Local's are skipped), in pane order,
     /// when every live pane shows its installed publication of the adopted revision; otherwise nothing is
-    /// submitted and the last frame is named as held. A pane outside the surface (after a resize) answers
-    /// [`M6H_E_INVALID_ARGUMENT`]; a view whose publication has no resources on the device yet, [`M6H_E_UNAVAILABLE`].
+    /// submitted and the last frame is named as held. So it is while a view has no live pane but one of a preview that
+    /// ended or is not there yet, since a frame of the other views alone would leave it black; but only while every pane
+    /// stands where the last frame of this solve drew its view, so that no view stands under the name of another. A pane
+    /// outside the surface (after a resize) answers [`M6H_E_INVALID_ARGUMENT`]; a view whose publication has no resources
+    /// on the device yet, [`M6H_E_UNAVAILABLE`].
     fn frame_panes(&mut self) -> Result<M6hFrame, Failure> {
         let viewport = self.host.view(VIEW).map_or((0, 0), |v| v.viewport);
-        let (live, references) = self.classify_panes();
+        let (live, references, bare) = self.classify_panes();
+        let black = bare.iter().any(|pane| live.iter().all(|other| other.view != pane.view))
+            && self.last_frame.engine_revision >= self.start
+            && self.last_seats.0 == viewport
+            && live.iter().chain(&references).chain(&bare).all(|pane| self.last_seats.1.contains(&pane.seat()));
         let mut drawn = Vec::with_capacity(live.len() + references.len());
         drawn.extend_from_slice(&live);
         drawn.extend_from_slice(&references);
@@ -1711,7 +1784,7 @@ impl ShellHost {
                 flags: pane.flags,
             });
         }
-        if live.is_empty() || specs.len() < drawn.len() {
+        if live.is_empty() || black || specs.len() < drawn.len() {
             return Ok(M6hFrame { held: 1, ..self.last_frame });
         }
         self.before_own_frame(live);
@@ -1743,6 +1816,7 @@ impl ShellHost {
             held: 0,
         };
         self.last_frame = frame;
+        self.last_seats = (viewport, drawn.iter().map(Pane::seat).collect());
         self.last_references.clear();
         self.last_references.extend(references.iter().map(Pane::rect));
         let frame_id = self.host.backend.newest_frame().unwrap_or(0);
@@ -1792,6 +1866,13 @@ impl ShellHost {
         }
     }
 
+    /// The slot where the preview's picture at `step` has `sticker`, which the state has in `slot`.
+    fn slot_in_preview(&self, step: Option<(u64, usize)>, sticker: u32, slot: u32) -> Result<u32, Failure> {
+        let exact = self.turns.as_ref().and_then(Turns::session).map(|session| session.exact);
+        let (Some(step), Some(exact), true) = (step, exact, slot != M6H_NONE) else { return Ok(M6H_NONE) };
+        Ok(self.preview.slot(exact, step, sticker, slot).map_err(|error| (M6H_E_HOST, error))?.unwrap_or(M6H_NONE))
+    }
+
     /// Whether `view` is a view of this host that a call may name: the view, or another one once it is open.
     fn names_open_view(&self, view: ViewId) -> bool {
         view == VIEW || self.beside.contains_key(&view)
@@ -1819,8 +1900,10 @@ impl Drop for ShellHost {
         if self.past.bound {
             if self.device_lost() {
                 self.past.on_device_lost();
+                self.solve_pictures.on_session_end(None);
             } else {
                 self.past.retire_all(&mut self.host.backend);
+                self.solve_pictures.on_session_end(Some(&mut self.host.backend));
             }
         }
     }
@@ -1920,8 +2003,7 @@ unsafe fn with_host(handle: *mut ShellHost, body: impl FnOnce(&mut ShellHost) ->
     let done = catch_unwind(AssertUnwindSafe(|| {
         let result = body(shell);
         if matches!(result, Err((M6H_E_UNAVAILABLE, _))) && shell.device_lost() {
-            shell.past.on_device_lost();
-            shell.end_film();
+            shell.lose_earlier();
         }
         result
     }));
@@ -2266,7 +2348,8 @@ pub unsafe extern "C" fn m6h_pick_request(handle: *mut ShellHost, x: u32, y: u32
                 return Err((M6H_E_UNAVAILABLE, "a reference pane has no live pick".to_owned()));
             }
             let ticket = shell.host.backend.request_pick(frame, x, y).map_err(host_error)?;
-            shell.picks.insert(ticket.0, shell.last_frame.engine_revision);
+            let seen = shell.preview.seen(shell.last_frame.sequence);
+            shell.picks.insert(ticket.0, (shell.last_frame.engine_revision, seen));
             out_ticket.write(ticket.0);
             Ok(())
         })
@@ -2289,8 +2372,11 @@ pub unsafe extern "C" fn m6h_pick_poll(handle: *mut ShellHost, ticket: u64, out:
             if out.is_null() {
                 return Err((M6H_E_INVALID_ARGUMENT, "out is null".to_owned()));
             }
-            let revision =
-                *shell.picks.get(&ticket).ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("no live pick {ticket}")))?;
+            let (revision, (ahead, step)) = shell
+                .picks
+                .get(&ticket)
+                .cloned()
+                .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("no live pick {ticket}")))?;
             let row = match shell.host.backend.poll_pick_row(PickTicket(ticket)) {
                 Ok(row) => row,
                 Err(error) => {
@@ -2310,7 +2396,10 @@ pub unsafe extern "C" fn m6h_pick_poll(handle: *mut ShellHost, ticket: u64, out:
                 pick.state = M6H_PICK_READY;
                 if row.instance != 0 {
                     let sticker = row.instance - 1;
-                    let (piece, slot, lattice) = shell.resolve_sticker(sticker)?;
+                    let (piece, mut slot, lattice) = shell.resolve_sticker(sticker)?;
+                    if ahead.contains(&ViewId(row.view)) {
+                        slot = shell.slot_in_preview(step, sticker, slot)?;
+                    }
                     pick = M6hPick { hit: 1, sticker, piece, slot, lattice: u32::from(lattice), ..pick };
                 }
             }
@@ -2698,9 +2787,7 @@ pub unsafe extern "C" fn m6h_set_view_style(handle: *mut ShellHost, slot: u32, s
                 ));
             }
             shell.host.backend.set_view_style(slot, style).map_err(host_error)?;
-            shell.leaving_out[slot as usize - 1] = style.is_some_and(|style| {
-                style.slice_mode != SLICE_OFF || matches!(style.dim_mode, STYLE_HIDE_MARKED | STYLE_HIDE_UNMARKED)
-            });
+            shell.sliced[slot as usize - 1] = style.is_some_and(|style| style.slice_mode != SLICE_OFF);
             Ok(())
         })
     }
@@ -2872,6 +2959,7 @@ pub unsafe extern "C" fn m6h_pump(handle: *mut ShellHost) -> i32 {
             shell.poll()?;
             shell.sync_preview()?;
             shell.sync_past();
+            shell.sync_pictures();
             shell.preview.told()?;
             picture
         })
@@ -2886,8 +2974,11 @@ pub unsafe extern "C" fn m6h_pump(handle: *mut ShellHost) -> i32 {
 /// read and dropped here. The frame names the preview the view shows, if any.
 ///
 /// With panes set (version 11, ADR-D02 B18b) the frame is a composite frame of the drawn panes, submitted only when
-/// at least one live pane is drawn and every live pane shows the adopted revision. Otherwise `*out` names the last frame with
-/// `held` 1, and the call answers [`M6H_OK`]. `panes` counts the drawn panes.
+/// at least one live pane is drawn and every live pane shows the adopted revision, and while no view is left with a pane of a
+/// preview alone that ended or is not there yet. Otherwise `*out` names the last frame, with the revision that it drew and
+/// `held` 1, and the call answers [`M6H_OK`]. `panes` counts the drawn panes. So once a preview ended the caller sets that
+/// view's panes anew, and the frames go on. A view whose pane was moved meanwhile, or that the last frame did not draw, is
+/// left out of the frame instead.
 ///
 /// # Safety
 ///
@@ -2902,6 +2993,7 @@ pub unsafe extern "C" fn m6h_frame(handle: *mut ShellHost, out: *mut M6hFrame) -
             shell.poll()?;
             shell.sync_preview()?;
             shell.sync_past();
+            shell.sync_pictures();
             shell.preview.told()?;
             picture?;
             // ADR-D02 B18b: with no pane set, today's one-view frame.
@@ -3330,6 +3422,10 @@ pub unsafe extern "C" fn m6h_view_draft(handle: *mut ShellHost, digest: *const u
 /// draw ([`m6h_pump`]), never here: the commit stays, and the key is not sent again. [`m6h_receipts`](results::m6h_receipts)
 /// gives the command's receipt.
 ///
+/// An undo key that would leave the open solve for the one before it does nothing by itself. It answers [`M6H_E_SESSION`]
+/// with a sentence that is for the solver, a question or why it cannot: [`m6h_lifecycle`](lifecycle::m6h_lifecycle) says
+/// what the window sends then.
+///
 /// # Safety
 ///
 /// `handle` is a live handle that no other thread is using; `chord` points to its readable bytes; `out` is null or
@@ -3720,7 +3816,9 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             shell.finish_opening();
             Refusal::optional(lifecycle::closing(&mut shell.lifecycle)).map_err(refused)?;
             shell.trees.close();
+            shell.end_gauges();
             shell.past.on_session_end(&mut shell.host.backend);
+            shell.solve_pictures.on_session_end(Some(&mut shell.host.backend));
             shell.close_own();
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let steps = turns.end();
@@ -3825,7 +3923,8 @@ pub unsafe extern "C" fn m6h_destroy(handle: *mut ShellHost) {
     if !handle.is_null() {
         // SAFETY: the contract; a panic in a destructor is not carried across the C boundary.
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            let shell = unsafe { Box::from_raw(handle) };
+            let mut shell = unsafe { Box::from_raw(handle) };
+            lifecycle::dropped(&mut shell);
             let bench = shell.bench.clone();
             drop(shell);
             bench.close();
@@ -4312,7 +4411,8 @@ pub unsafe extern "C" fn m6h_key_post_as(
 /// [`m6h_key_down`] does; `out.ticket` is 0 when none is ready. A key that is refused behind an input that takes long is
 /// answered before that input. The call never waits: a batch still running answers 0. With
 /// nothing left to answer it hands the keys still waiting to the worker, so a frame that polls until 0 has handled
-/// every answer before the next batch takes the session.
+/// every answer before the next batch takes the session. `out.code` is [`M6H_E_SESSION`] for an undo that would leave the
+/// open solve, as at [`m6h_key_down`], and the keys behind it act in the open solve.
 ///
 /// # Safety
 ///

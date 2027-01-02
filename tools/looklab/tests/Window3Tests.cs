@@ -58,7 +58,7 @@ internal static partial class Program
     private static void Window3EscapeClosesThePage()
     {
         EscAct Next(bool popUp = false, bool keyMap = false, bool drawer = false, bool tuning = false, bool preview = false, bool job = false, bool readied = false, bool frame = false, bool page = true) =>
-            EscOrder.Next(popUp, keyMap, drawer, tuning, preview, job, readied, frame, page);
+            EscOrder.Next(popUp, keyMap, drawer, tuning, preview, job, readied, frame, page: page);
         Equal(Next(), EscAct.Page, "a page alone"); Equal(Next(page: false), EscAct.Nothing, "no page");
         Equal(Next(job: true), EscAct.Page, "a job behind the page"); Equal(Next(job: true, readied: true), EscAct.Page, "a stop that is ready behind the page");
         Equal(Next(frame: true), EscAct.Page, "focus mode behind the page");

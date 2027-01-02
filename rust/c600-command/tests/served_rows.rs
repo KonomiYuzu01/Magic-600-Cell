@@ -25,7 +25,7 @@ const SCOPE: &str = "view.effect.scope";
 const PLAY: &str = "stored.recording.play";
 
 /// The stored rows the command layer builds itself.
-const LAYER_ROWS: [&str; 20] = [
+const LAYER_ROWS: [&str; 26] = [
     "operation.preview",
     "operation.execute",
     "operation.preview.cancel",
@@ -47,6 +47,13 @@ const LAYER_ROWS: [&str; 20] = [
     "recording.convert",
     "operation.phase.edit",
     "session.scramble",
+    // Older rows whose handlers stand in the layer.
+    "session.branch.select",
+    "protection.position.protect",
+    "protection.position.release",
+    "block.add_current",
+    "block.add_home",
+    "block.remove",
 ];
 
 /// One row per shape condition, each alone on a row the layer could otherwise serve; the first six are served.
@@ -271,9 +278,10 @@ fn a_served_query_row_runs_its_entry_as_a_program_job() {
 /// A served workspace row: the entry's output completes it as one durable workspace action, with a result reference,
 /// at a revision whose workspace number is one higher and whose other fields are unchanged. For `set.save` the action
 /// writes the saved set's record `set/pair` and the reference carries the exact set's digest. H-08 gives `set.save` the
-/// undo class `workspace` (LB7.2, since the command table's freeze), so the action is undoable and the next undo
-/// targets it, not the commit before it. Serving is not journaled: a reopen keeps the receipt and the workspace
-/// revision, and the reopened layer refuses the row as not built until the host serves it again (draft).
+/// undo class `workspace` (LB7.2, since the command table's freeze), so the action is undoable: the next undo of the
+/// desk targets it, and that of the moves the commit before it (ADR-D01.14). Serving is not journaled: a reopen keeps
+/// the receipt and the workspace revision, and the reopened layer refuses the row as not built until the host serves it
+/// again (draft).
 #[test]
 fn a_served_workspace_row_completes_as_one_durable_action() {
     let mut f = fixture();
@@ -303,7 +311,8 @@ fn a_served_workspace_row_completes_as_one_durable_action() {
     let kinds: Vec<TransactionKind> = f.layer.store().log.iter().map(|t| t.kind).collect();
     assert_eq!(kinds, [TransactionKind::Commit, TransactionKind::Workspace]);
     let action = f.layer.store().log.last().map(|t| t.order);
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|h| h.target), action, "the save is the next undo's target");
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|h| h.target), action, "the save is the desk's next undo");
+    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|h| h.target), Some(hint.target), "the commit is the moves'");
     assert_ne!(action, Some(hint.target));
     assert_eq!(f.layer.invoke(&Caller::Shell, asked.clone()), done);
 
@@ -314,8 +323,9 @@ fn a_served_workspace_row_completes_as_one_durable_action() {
     assert_eq!((g.revision().workspace, g.store().log.len()), (moved.workspace, 2));
     assert_eq!(g.record("set/pair").map(|value| &value.payload), Some(&saved));
     let mut shell = Shell::new(Secret::fixed(SECRET), "shell-2");
-    let again = shell.invoke(&mut g, SAVE, save_args("again")).unwrap();
-    assert_eq!(code_of(&again), code::ROW_NOT_BUILT);
+    // Without the program the row is the solver's own press, which saves at once.
+    let own = shell.invoke(&mut g, SAVE, save_args("own")).unwrap();
+    assert!(matches!(own.status, Status::Completed(_)), "{:?}", own.status);
     g.serve_row(SAVE, overlay("save_set")).unwrap();
     assert!(running(&shell.invoke(&mut g, SAVE, save_args("again")).unwrap()));
 }
@@ -428,8 +438,6 @@ fn serving_refuses_a_row_the_layer_cannot_check_and_changes_nothing() {
         "jumble.release.check",
         "jumble.scramble",
         "keymap.save",
-        "file.keymap.check",
-        "file.keymap.apply",
     ];
     let mut h08 = Table::h08().with_drafts();
     let service = h08.services()[0].clone();

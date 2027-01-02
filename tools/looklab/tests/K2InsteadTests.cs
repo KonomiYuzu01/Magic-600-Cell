@@ -20,12 +20,19 @@ internal static partial class Program
     // host or takes it with an argument of its own, only a sample answers it, or its name is an icon's. When a package answers one
     // of them for the solver, its sentence goes and it leaves this table. structure.compare is also the name of a read of the
     // language, which the editor's reference lists: a script reads it, and the window still answers no row of that name.
+    // The models of the ADR round name the rows of sockets before a control stands for them.
+    // P3: so does the model of the solve's tree with those of goals, lines and stretches. They leave the table with the time line and the list.
+    // P6: the desk of macros names those of a kept copy and of a combination too. They leave the table with the shelf and its controls (P6.28).
+    // P1: the draft line of the samples names the route of the keys and the clean-up, which a solver's row of steps has no use for.
+    // P4: the model of the solver's plan names its two rows before the map and the sheet stand for them (P4.21 takes them out of both lists).
+    // P11: the models of the keys, of the log's file, of the backup and of the day send file.* and solve.plan.set to the host. Their sentences go with the step that seats the window's parts.
     private static readonly string[] K2InsteadNamed =
     {
-        "block.add_current", "block.remove", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit",
-        "keymap.defaults", "macro.metadata.set", "macro.replace", "object.inspect.clear", "operation.execute", "operation.phase.append_twist", "palette.pin", "protection.position.protect",
-        "protection.position.release", "radial.edit", "session.branch.select", "session.scramble", "structure.compare", "structure.filter.compose", "target.frame.set", "target.next.activate",
-        "twist.apply", "view.names", "view.residuals", "work.surface.close", "work.surface.show",
+        "file.keymap.check", "file.keymap.export", "file.log.summary", "file.session.backup", "input.destination.set", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit",
+        "keymap.defaults", "macro.compose", "macro.metadata.set", "macro.replace", "macro.socket.set", "macro.variant.create", "object.inspect.clear", "operation.cleanup.from_prepare", "palette.pin", "radial.edit",
+        "recording.stretch.set", "research.claim.edit", "research.claim.make", "session.branch.drop", "session.branch.name", "session.branch.open", "session.branch.select", "session.branch.take", "session.scramble",
+        "solve.goal.begin", "solve.goal.end", "solve.goal.name", "solve.plan.set", "solve.plan.take", "structure.compare", "structure.filter.compose", "target.frame.set", "twist.apply", "view.names", "view.residuals",
+        "work.surface.close", "work.surface.show",
     };
 
     // The names of rows that the window's code holds, but for the two lists of what is not answered.
@@ -62,7 +69,7 @@ internal static partial class Program
         string[] jumbled = registry.Commands.Where(row => row.Key.StartsWith("jumble.", StringComparison.Ordinal) || row.Key is "grip.select" or "grip.frame.next" or "card.pin" or "card.reference.set")
             .Where(row => row.Key != "jumble.on").Select(row => row.Value.Label).ToArray();
         string[] answered = registry.Commands.Where(row => !missing.Contains(row.Key) && !SampleRows.Has(row.Key)).Select(row => row.Value.Label).ToArray();
-        foreach ((string of, string words) in Instead.Rows.Concat(Instead.OfSamples).Select(row => (row, Instead.Of(row))).Concat(Instead.Places.Select(place => (place, Instead.At(place)))))
+        foreach ((string of, string words) in Instead.Rows.Concat(Instead.OfSamples).Select(row => (row, Instead.Of(row))))
         {
             Check(words != RowWords.NotBuilt && words.Length <= 120, of + ": " + words);
             Equal(RowWords.Plain(words), words, "a development name");
@@ -73,7 +80,7 @@ internal static partial class Program
                 Check(of.StartsWith("jumble.", StringComparison.Ordinal) || !jumbled.Contains(label.Groups[1].Value), of + " leads to a row that is refused while Jumble is off: " + label.Value);
             }
         }
-        Equal(Instead.Of("target.next.set"), "not in this build yet; keep the piece on a card with \"Follow piece\""); Equal(Instead.Of("solve.open"), "use \"Resume\"");
+        Equal(Instead.Of("target.frame.set"), "not in this build yet; \"Set Target\" takes a piece to its home"); Equal(Instead.Of("solve.open"), "use \"Resume\"");
     }
 
     private static void K2InsteadTheWindowAndTheFeedSayIt()
@@ -83,13 +90,14 @@ internal static partial class Program
         Equal(Instead.Told("solve.open", RowWords.NotBuilt), Instead.Of("solve.open"));
         string chrome = Repo(K2P4Shell + "ShellChrome.cs");
         foreach (string line in new[] { "ShellJumble.Solving ? Instead.Told(command, RowWords.Plain(explored(command, argument))) : RowWords.Plain(explored(command, argument));",
-            "Stands(string place) => ShellJumble.Solving ? Instead.At(place) : NotHere;", "panel.Title + \": \" + Stands(panel.Id)", "pane.Title + \": \" + Stands(pane.Id)" })
+            "Stands => ShellJumble.Solving ? RowWords.NotBuilt : NotHere;", "ShellParts.Panels.Where(panel => ShellParts.Here(panel.Id))", "ShellParts.Panes.Where(pane => ShellParts.Here(pane.Id))" })
             Check(chrome.Contains(line, StringComparison.Ordinal), line);
         // The rows that only a sample carries out: those of the table are told above, and every other one here.
         Equal(string.Join(" ", Instead.Rows.Where(SampleRows.Has).Concat(Instead.OfSamples).Order(StringComparer.Ordinal)), string.Join(" ", K2StartSampleRows.Concat(ResearchRows.Cr17).Order(StringComparer.Ordinal)), "the rows of a sample");
-        // Every panel and pane that stands empty at first has a sentence, but for those that a part of the window fills.
-        string[] filled = { "library", "slot.1", "problems", "console", "tasks", "editor", "preview", "orbits", "record" };
-        string[] places = Regex.Matches(chrome.Split("Panels =\n")[1].Split("public const string NotHere")[0], "\\((?:DockSide\\.\\w+, )?\"([a-z.0-9]+)\", \"").Select(place => place.Groups[1].Value).ToArray();
-        Sequence(places.Except(filled).Order(StringComparer.Ordinal), Instead.Places.Order(StringComparer.Ordinal), "the empty places");
+        // Every panel and pane of the lists is filled by a part of the window, or is one of the empty places, which only a sample still has.
+        string[] filled = { "library", "slot.1", "problems", "console", "tasks", "editor", "orbits", "record" };
+        string[] places = Regex.Matches(Repo(K2P4Shell + "ShellParts.cs").Split("Panels =\n")[1].Split("// End of today")[0], "\\((?:DockSide\\.\\w+, )?\"([a-z.0-9]+)\", \"").Select(place => place.Groups[1].Value).ToArray();
+        Sequence(places.Except(filled).Order(StringComparer.Ordinal), Parts.Gone.Keys.Order(StringComparer.Ordinal), "the empty places"); WorkspaceSet layouts = WorkspaceSet.Load(FileAt("data/design/workspaces.json"));
+        foreach (string id in layouts.Order) foreach (string gone in Parts.Gone.Keys.Where(gone => gone != "preview" || id != "analyse")) Check(!layouts.Stored[id].Contains($"\"{gone}\"", StringComparison.Ordinal), $"the layout {id} opens the empty {gone}");
     }
 }

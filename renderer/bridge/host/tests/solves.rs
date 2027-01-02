@@ -147,7 +147,11 @@ impl Desk {
     }
 
     fn row(&self, row: &str, args: Value) -> Value {
-        let request = json::object([("row", text(row)), ("args", args)]).canonical();
+        self.lifecycle(json::object([("row", text(row)), ("args", args)]))
+    }
+
+    fn lifecycle(&self, request: Value) -> Value {
+        let request = request.canonical();
         assert_eq!(unsafe { m6h_lifecycle(self.host, request.as_ptr(), request.len()) }, M6H_OK, "{}", self.error());
         self.answer()
     }
@@ -158,7 +162,11 @@ impl Desk {
             "session.new",
             json::object([("puzzle", text(puzzle)), ("menu", menu()), ("confirm", Value::Bool(true))]),
         );
-        PathBuf::from(field(&made, "folder").as_str().unwrap())
+        let folder = PathBuf::from(field(&made, "folder").as_str().unwrap());
+        for object in fs::read_dir(folder.join("objects")).unwrap().map(|entry| entry.unwrap()) {
+            fs::copy(object.path(), objects().join(object.file_name())).unwrap();
+        }
+        folder
     }
 
     fn close(&self) {
@@ -173,9 +181,20 @@ impl Desk {
     }
 }
 
+/// Where the objects of the solves are kept that a test made, for the folders that [`put`] makes.
+fn objects() -> PathBuf {
+    let folder = root().parent().unwrap().join("kept-objects");
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
 fn put(root: &Path, name: &str, journal: &[u8]) -> PathBuf {
     let folder = root.join(name);
     fs::create_dir_all(folder.join("objects")).unwrap();
+    // The objects of every solve that this process made.
+    for object in fs::read_dir(objects()).unwrap().map(|entry| entry.unwrap()) {
+        fs::copy(object.path(), folder.join("objects").join(object.file_name())).unwrap();
+    }
     fs::write(folder.join("lock"), b"").unwrap();
     fs::write(folder.join("journal"), journal).unwrap();
     folder
@@ -247,6 +266,8 @@ fn a_look_changes_no_solve_and_takes_no_lock() {
                 Ok(Ok(())) => taken += 1,
                 _ => refused += 1,
             }
+            // Linux lets a lock go a moment late once in some million turns, also where nobody looks at the file.
+            std::thread::sleep(Duration::from_micros(50));
         }
         (taken, refused)
     });
@@ -283,6 +304,9 @@ fn a_solve_that_does_not_read_stays_in_the_list_with_its_reason() {
     flipped[second + 20] ^= 1;
     desk.put("damaged later", &flipped);
     desk.put("newer", &changed(&whole, |first| drop(first.insert("format".into(), text("c600-command-journal-9")))));
+    // A record that only a newer version knows, behind a start that this one reads.
+    let later = frame(br#"{"record":"command_later"}"#);
+    desk.put("newer later", &[&whole[..], &later].concat());
     desk.put("research", &changed(&whole, |first| drop(first.insert("profile".into(), text("research")))));
     fs::remove_file(desk.put("bare", &whole).join("journal")).unwrap();
     fs::write(desk.put("marked", &whole).join("unfinished"), b"").unwrap();
@@ -302,6 +326,7 @@ fn a_solve_that_does_not_read_stays_in_the_list_with_its_reason() {
         ("cut later", None),
         ("damaged later", Some("damaged")),
         ("newer", Some("version")),
+        ("newer later", Some("version")),
         ("research", Some("other")),
         ("bare", Some("missing")),
         ("marked", Some("unfinished")),
@@ -328,10 +353,104 @@ fn an_entry_says_only_what_was_looked_at() {
         ("size", Value::Int(whole.len() as i64)),
         ("practice", Value::Bool(false)),
         ("puzzle", text("jumble-off")),
-        ("open", Value::Bool(false)),
+        ("open", if cfg!(windows) { Value::Bool(false) } else { Value::Null }),
         ("why", Value::Null),
+        ("checked", Value::Bool(true)),
+        ("whole", Value::Null),
     ]);
     assert_eq!(solve.canonical(), expected.canonical());
+}
+
+/// K2 W12: a solve that is damaged behind its first records is marked in the list with the steps that are whole, and the
+/// solver's yes to its sentence makes a new solve of them, which the list has beside the old one. Nothing of the old one
+/// changes. A solve of which no step is whole has no such sentence, and an open one is not read.
+#[test]
+fn a_damaged_solve_says_how_far_it_is_whole_and_comes_back() {
+    let mut desk = Desk::new();
+    let made = desk.create("jumble-off");
+    let own = made.file_name().unwrap().to_str().unwrap().to_owned();
+    for _ in 0..3 {
+        let session = field(&desk.lifecycle(json::object([])), "session").clone();
+        desk.row("session.reset", json::object([("session", session), ("confirm", Value::Bool(true))]));
+    }
+    if cfg!(windows) {
+        assert_eq!(field(&desk.look()[&own], "checked"), &Value::Bool(false), "an open solve was read");
+    }
+    desk.close();
+    let journal = fs::read(made.join("journal")).unwrap();
+    let steps: Vec<usize> = {
+        let (mut at, mut steps) = (0, Vec::new());
+        for payload in scan(&journal).payloads {
+            if json::parse(&payload).unwrap().get("transaction").is_some() {
+                steps.push(at);
+            }
+            at += frame(&payload).len();
+        }
+        steps
+    };
+    let damage = |step: usize| {
+        let mut damaged = journal.clone();
+        damaged[steps[step - 1] + 60] ^= 1;
+        fs::write(made.join("journal"), damaged).unwrap();
+    };
+    damage(1);
+    let listed = desk.look();
+    assert_eq!((why(&listed[&own]), field(&listed[&own], "whole")), (Some("damaged"), &Value::Null));
+
+    let (kept, lost) = (steps.len() - 2, 2);
+    damage(kept + 1);
+    let before = everything(&made);
+    let listed = desk.look();
+    let solve = &listed[&own];
+    let whole = field(solve, "whole");
+    let says = format!("The solve is whole up to step {kept}. The {lost} steps after it do not read and are lost.");
+    let expected = json::object([
+        ("steps", Value::Int(kept as i64)),
+        ("lost", Value::Int(lost)),
+        ("least", Value::Bool(false)),
+        ("says", text(&says)),
+    ]);
+    assert_eq!((why(solve), whole.canonical()), (Some("damaged"), expected.canonical()));
+    for more in ["", "-2"] {
+        let yes = [
+            ("from", field(solve, "folder").clone()),
+            ("steps", field(whole, "steps").clone()),
+            ("confirm", Value::Bool(true)),
+            ("menu", menu()),
+        ];
+        let answer = desk.row("session.rescue", json::object(yes));
+        let new = made.with_file_name(format!("{own}-rescued{more}"));
+        assert_eq!(field(&answer, "folder"), &text(new.to_str().unwrap()));
+        assert_eq!(field(field(&answer, "rescued"), "says"), &text(&says));
+        desk.close();
+        let listed = desk.look();
+        assert_eq!(why(&listed[new.file_name().unwrap().to_str().unwrap()]), None);
+        assert_eq!(why(&listed[&own]), Some("damaged"));
+        assert!(everything(&made) == before, "the damaged solve changed");
+    }
+}
+
+/// K2 W12: one page reads so many bytes of journals whole and no more, the newest first, and says of each whether it did.
+#[test]
+fn a_page_reads_whole_journals_only_up_to_its_bound() {
+    let mut desk = Desk::new();
+    let made = desk.create("jumble-off");
+    desk.close();
+    let whole = fs::read(made.join("journal")).unwrap();
+    fs::remove_dir_all(&made).unwrap();
+    // A wrong byte behind the whole records, and then as much as a long solve has.
+    for (name, size, since) in [("newest", 40 << 20, 3), ("long", 40 << 20, 2), ("short", 0, 1)] {
+        let folder = desk.put(name, &[&whole[..], b"no frame"].concat());
+        if size > 0 {
+            File::options().write(true).open(folder.join("journal")).unwrap().set_len(size).unwrap();
+        }
+        written(&folder, 1_700_000_000 + since);
+    }
+    let listed = desk.look();
+    let of = |name: &str| (field(&listed[name], "checked") == &Value::Bool(true), why(&listed[name]));
+    assert_eq!(of("newest"), (true, Some("damaged")));
+    assert_eq!(of("long"), (false, None));
+    assert_eq!(of("short"), (true, Some("damaged")));
 }
 
 /// A solve that is open anywhere is marked so, and the mark goes with its lock. A practice copy is known by its journal.

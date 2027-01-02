@@ -7,13 +7,19 @@
 //! to `c600-run` (`tests/dependencies.rs`). The saved state is bound only when the format, `model_match`, `moves` and
 //! `final_hash` gates all passed; otherwise the log is read-only with its problems and no state, and nothing is drawn
 //! from a partial replay. The result names the SHA-256 of the bytes it compiled, so any edit makes it stale.
+//!
+//! The steps with Jumble on are turned again by the engine that the caller gives ([`compile_with`]), each with its exact
+//! rotations. A log that has such steps fails `model_match` without an engine, or under another menu than its own.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use c600_editor::{diagnose, Document, Envelope, ModuleContext, Units, Verdict};
-use c600_kernel::{Derivation, Error, Kernel, ProtectedSet, Snapshot, Step};
+use c600_kernel::{Derivation, Error, Kernel, ProtectedSet, Refusal, Snapshot, Step};
 
-use crate::log::{self, Author, Commit, Log, MoveAction, Start};
+use crate::jumble::{self, Jumble, JumbleAct, Jumbling, NoEngine, Off, On, Turn};
+use crate::log::{self, Author, Commit, Log, MoveAction, MoveEntry, Start};
+use crate::notebooks;
 use crate::problem::{code, Gate, Problem};
 
 /// What a gate did.
@@ -43,6 +49,7 @@ pub struct Compiled {
     problems: Vec<Problem>,
     log: Option<Log>,
     state: Option<Snapshot>,
+    poses: Option<String>,
     scripts: Vec<ScriptCheck>,
 }
 
@@ -76,14 +83,21 @@ impl Compiled {
         self.log.as_ref()
     }
 
-    /// The saved state, only when the format, `model_match`, `moves` and `final_hash` gates passed.
+    /// The saved state, only when the format, `model_match`, `moves` and `final_hash` gates passed. A log that was saved
+    /// with Jumble on has none: its solve stands at poses ([`Compiled::poses`]), and the labels from before the crossing are
+    /// not where it stands.
     pub fn state(&self) -> Option<&Snapshot> {
         self.state.as_ref()
     }
 
+    /// The digest of the poses where the solve stands, when it was saved with Jumble on and the same gates passed.
+    pub fn poses(&self) -> Option<&str> {
+        self.poses.as_deref()
+    }
+
     /// Whether the log opens read-only with its diagnostics and no binding (revision 6, R-2).
     pub fn read_only(&self) -> bool {
-        self.state.is_none()
+        self.state.is_none() && self.poses.is_none()
     }
 
     /// Whether every gate passed.
@@ -96,17 +110,26 @@ impl Compiled {
     }
 }
 
-/// Compiles a log's stored bytes against the loaded model.
+/// Compiles a log's stored bytes against the loaded model. A log with steps with Jumble on binds no state:
+/// [`compile_with`] turns them.
 pub fn compile(kernel: &Kernel, bytes: &[u8]) -> Compiled {
+    compile_with::<NoEngine>(kernel, None, bytes)
+}
+
+/// Compiles a log's stored bytes against the loaded model and, for its steps with Jumble on, against the jumbled puzzle under
+/// the engine's pinned menu.
+pub fn compile_with<E: Jumbling>(kernel: &Kernel, engine: Option<&E>, bytes: &[u8]) -> Compiled {
     let mut compiled = Compiled {
         bytes_sha256: c600_digest::sha256_hex(bytes),
         gates: Vec::new(),
         problems: Vec::new(),
         log: None,
         state: None,
+        poses: None,
         scripts: Vec::new(),
     };
-    let log = match log::read(bytes) {
+    // The reader keeps the notebooks as an extension that it does not look into.
+    let log = match log::read(bytes).and_then(|log| notebooks::read(&log).map(|_| log)) {
         Ok(log) => log,
         Err(problem) => {
             compiled.problems.push(problem);
@@ -121,11 +144,12 @@ pub fn compile(kernel: &Kernel, bytes: &[u8]) -> Compiled {
 
     let model = kernel
         .check_identity(&log.identity)
-        .map_err(|refusal| Problem::new(refusal.code, Gate::ModelMatch, "identity", refusal.message));
-    let model_ok = record(&mut compiled, Gate::ModelMatch, model.map(|_| ()));
+        .map_err(|refusal| Problem::new(refusal.code, Gate::ModelMatch, "identity", refusal.message))
+        .and_then(|()| menu_match(engine, &log));
+    let model_ok = record(&mut compiled, Gate::ModelMatch, model);
 
     let head = if model_ok {
-        let replayed = replay(kernel, &log);
+        let replayed = replay(kernel, engine, &log);
         let ok = record(&mut compiled, Gate::Moves, replayed.as_ref().map(|_| ()).map_err(Clone::clone));
         ok.then(|| replayed.ok()).flatten()
     } else {
@@ -133,19 +157,19 @@ pub fn compile(kernel: &Kernel, bytes: &[u8]) -> Compiled {
         None
     };
     match head {
-        Some(state) => {
-            let result = if state.digest() == log.saved.state {
-                Ok(())
+        Some(Standing { labels, poses }) => {
+            let differs = |at: &str, message: &str| Problem::new(code::CHECKPOINT_REPLAY, Gate::FinalHash, at, message);
+            let result = if labels.digest() != log.saved.state {
+                let message = "the replayed state at the saved cursor differs from the saved full-state hash";
+                Err(differs("payload.log.saved.state", message))
+            } else if poses.as_deref() != log.solve.jumble.as_ref().and_then(|jumble| jumble.saved.as_deref()) {
+                let message = "the replayed poses at the saved cursor differ from the saved ones";
+                Err(differs(&format!("extensions.{}.saved", jumble::NAME), message))
             } else {
-                Err(Problem::new(
-                    code::CHECKPOINT_REPLAY,
-                    Gate::FinalHash,
-                    "payload.log.saved.state",
-                    "the replayed state at the saved cursor differs from the saved full-state hash",
-                ))
+                Ok(())
             };
             if record(&mut compiled, Gate::FinalHash, result) {
-                compiled.state = Some(state);
+                (compiled.state, compiled.poses) = (poses.is_none().then_some(labels), poses);
             }
         }
         None => compiled.gates.push((Gate::FinalHash, GateResult::NotRun)),
@@ -195,7 +219,7 @@ pub(crate) fn start_state(kernel: &Kernel, log: &Log) -> Result<Snapshot, Proble
     }
 }
 
-fn moves_problem(code: &'static str, at: String, message: impl Into<String>) -> Problem {
+fn moves_problem(code: &'static str, at: impl Into<String>, message: impl Into<String>) -> Problem {
     Problem::new(code, Gate::Moves, at, message)
 }
 
@@ -230,9 +254,164 @@ pub(crate) fn witness(kernel: &Kernel, commit: &Commit, at: &str) -> Result<c600
     Ok(recipe)
 }
 
-/// Replays every node of the move history from the start with its legal witness and returns the state at the saved
-/// cursor. A state is kept only while a later node or the saved cursor still needs it.
-pub(crate) fn replay(kernel: &Kernel, log: &Log) -> Result<Snapshot, Problem> {
+/// The steps with Jumble on need an engine under the log's own menu.
+fn menu_match<E: Jumbling>(engine: Option<&E>, log: &Log) -> Result<(), Problem> {
+    let Some(jumble) = &log.solve.jumble else { return Ok(()) };
+    let at = format!("extensions.{}.identity", jumble::NAME);
+    let problem = |code, message: &str| Err(Problem::new(code, Gate::ModelMatch, at, message));
+    match engine {
+        None => problem(code::ROW_NOT_BUILT, "the steps with Jumble on need the twist menu, and none is pinned here"),
+        Some(engine) if engine.identity() != jumble.identity => {
+            problem(code::IDENTITY_MISMATCH, "the steps with Jumble on were made under another twist menu")
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+/// Where a solve stands at a node: the labels and, while Jumble is on, the poses. The labels are then those from before the
+/// crossing, as the session keeps them.
+struct Standing<P> {
+    labels: Snapshot,
+    poses: Option<P>,
+}
+
+impl<P: Clone> Clone for Standing<P> {
+    fn clone(&self) -> Standing<P> {
+        Standing { labels: self.labels.clone(), poses: self.poses.clone() }
+    }
+}
+
+/// The steps with Jumble on, turned again by the engine.
+struct Steps<'a, E: Jumbling> {
+    kernel: &'a Kernel,
+    engine: &'a E,
+    entries: HashMap<&'a str, &'a MoveEntry>,
+    /// Each step of the extension by its node.
+    acts: HashMap<&'a str, (usize, &'a JumbleAct)>,
+    /// The log's rotations as turns of the engine's menu.
+    twists: Vec<E::Twist>,
+    /// The poses of each exit, while a later crossing starts from it, and that crossing's place in the history.
+    exits: HashMap<&'a str, Rc<E::Poses>>,
+    wanted: HashMap<&'a str, usize>,
+}
+
+impl<'a, E: Jumbling> Steps<'a, E> {
+    fn new(kernel: &'a Kernel, engine: &'a E, log: &'a Log, jumble: &'a Jumble) -> Result<Steps<'a, E>, Problem> {
+        let twists = jumble.rotations.iter().enumerate().map(|(i, rotation)| {
+            let at = format!("extensions.{}.rotations[{i}]", jumble::NAME);
+            engine.twist(rotation).map_err(|refusal| moves_problem(refusal.code, at, refusal.message))
+        });
+        let twists = twists.collect::<Result<_, _>>()?;
+        let acts: HashMap<_, _> =
+            jumble.steps.iter().enumerate().map(|(i, step)| (step.entry.as_str(), (i, &step.act))).collect();
+        let entries = log.moves.iter().map(|entry| (entry.id.as_str(), entry)).collect();
+        let mut wanted = HashMap::new();
+        for (i, entry) in log.moves.iter().enumerate() {
+            if let Some((_, JumbleAct::On(On { from: Some(exit), .. }))) = acts.get(entry.id.as_str()) {
+                wanted.insert(exit.as_str(), i);
+            }
+        }
+        Ok(Steps { kernel, engine, entries, acts, twists, exits: HashMap::new(), wanted })
+    }
+
+    /// Where the solve stands after the node `entry`, the `i`th of the history, which follows `base`.
+    fn take(
+        &mut self,
+        i: usize,
+        entry: &'a MoveEntry,
+        base: Standing<Rc<E::Poses>>,
+    ) -> Result<Standing<Rc<E::Poses>>, Problem> {
+        let Some(&(n, act)) = self.acts.get(entry.id.as_str()) else { return Ok(base) };
+        let at = |field: &str| format!("extensions.{}.steps[{n}]{field}", jumble::NAME);
+        let same = |field: &str, said: &str, made: &str| {
+            let message = "the step differs from what its turns come to";
+            let problem = || moves_problem(code::CHECKPOINT_REPLAY, at(field), message);
+            (said == made).then_some(()).ok_or_else(problem)
+        };
+        let refused = |refusal: Refusal| moves_problem(refusal.code, at(""), refusal.message);
+        // The reader of the extension saw that each step can stand where it stands.
+        let no_poses = || moves_problem(code::CHECKPOINT_REPLAY, at(""), "the poses before this step are not known");
+        let Standing { labels, poses } = base;
+        match act {
+            JumbleAct::On(On { from, letters, word, pre, post }) => {
+                same(".pre", pre, labels.digest())?;
+                let way = self.way(entry.action.parent().flatten(), from.as_deref(), &at(""))?;
+                same(".letters", &letters.to_string(), &way.len().to_string())?;
+                let bytes: Vec<u8> = way.iter().flat_map(|letter| letter.to_le_bytes()).collect();
+                same(".word", word, &c600_digest::sha256_hex(&bytes))?;
+                let root = match from {
+                    None => None,
+                    Some(exit) => Some(self.exits.get(exit.as_str()).cloned().ok_or_else(no_poses)?),
+                };
+                let poses = self.engine.enter(root.as_deref(), &way, labels.digest()).map_err(refused)?;
+                same(".post", post, self.engine.digest(&poses))?;
+                if let Some(exit) = from.as_deref().filter(|exit| self.wanted.get(exit) == Some(&i)) {
+                    self.exits.remove(exit);
+                }
+                Ok(Standing { labels, poses: Some(Rc::new(poses)) })
+            }
+            JumbleAct::Turn(Turn { rotations, literal, pre, post, .. }) => {
+                let poses = poses.ok_or_else(no_poses)?;
+                same(".pre", pre, self.engine.digest(&poses))?;
+                let word: Vec<_> = rotations.iter().map(|&at| self.twists[at as usize].clone()).collect();
+                let (poses, turned) = self.engine.turn(&poses, &word).map_err(refused)?;
+                same(".literal", literal, &turned)?;
+                same(".post", post, self.engine.digest(&poses))?;
+                Ok(Standing { labels, poses: Some(Rc::new(poses)) })
+            }
+            JumbleAct::Off(Off { letters, word, certificate, pre, post, .. }) => {
+                let poses = poses.ok_or_else(no_poses)?;
+                same(".pre", pre, self.engine.digest(&poses))?;
+                let left = self.engine.leave(self.kernel, &poses).map_err(refused)?;
+                same(".letters", &letters.to_string(), &left.letters.to_string())?;
+                same(".word", word, &left.word)?;
+                if !jumble::same_certificate(certificate, &left.certificate) {
+                    let message = "the certificate is not this exit's";
+                    return Err(moves_problem(code::CHECKPOINT_REPLAY, at(".certificate"), message));
+                }
+                same(".post", post, left.state.digest())?;
+                if self.wanted.contains_key(entry.id.as_str()) {
+                    self.exits.insert(entry.id.as_str(), poses);
+                }
+                Ok(Standing { labels: left.state, poses: None })
+            }
+        }
+    }
+
+    /// The signed primitives of the turns from the exit `from`, or from the start, to the node `to`, all with Jumble off.
+    fn way(&self, to: Option<&str>, from: Option<&str>, at: &str) -> Result<Vec<i32>, Problem> {
+        let mut turns = Vec::new();
+        let mut node = to;
+        while node != from {
+            let Some(entry) = node.and_then(|id| self.entries.get(id)) else {
+                return Err(moves_problem(code::CHECKPOINT_REPLAY, at, "no way leads to this crossing"));
+            };
+            if matches!(entry.action, MoveAction::Commit(_) | MoveAction::PartialUndo(_)) {
+                turns.push(entry);
+            }
+            node = entry.action.parent().flatten();
+        }
+        let mut letters = Vec::new();
+        for entry in turns.iter().rev() {
+            let (commit, keep) = match &entry.action {
+                MoveAction::PartialUndo(undo) => (self.entries.get(undo.entry.as_str()), undo.keep),
+                _ => (Some(*entry), u64::MAX),
+            };
+            let Some(MoveAction::Commit(commit)) = commit.map(|entry| &entry.action) else {
+                return Err(moves_problem(code::CHECKPOINT_REPLAY, at, "no commit has this id"));
+            };
+            let recipe = witness(self.kernel, commit, at)?;
+            let word = self.kernel.letters(&recipe).map_err(|r| moves_problem(r.code, at, r.message))?;
+            letters.extend_from_slice(&word[..usize::try_from(keep).unwrap_or(usize::MAX).min(word.len())]);
+        }
+        Ok(letters)
+    }
+}
+
+/// Replays every node of the move history from the start with its legal witness and returns where the solve stands at the
+/// saved cursor: its state and, with Jumble on there, the digest of its poses. A state is kept only while a later node or the
+/// saved cursor still needs it.
+fn replay<E: Jumbling>(kernel: &Kernel, engine: Option<&E>, log: &Log) -> Result<Standing<String>, Problem> {
     let none = ProtectedSet::none();
     let commits: HashMap<&str, (usize, &Commit)> = log
         .moves
@@ -251,15 +430,21 @@ pub(crate) fn replay(kernel: &Kernel, log: &Log) -> Result<Snapshot, Problem> {
         }
     }
     last_use.insert(log.saved.moves.as_deref(), usize::MAX);
-    let mut states: HashMap<Option<&str>, Snapshot> = HashMap::new();
-    states.insert(None, start_state(kernel, log)?);
+    let mut steps = match engine.zip(log.solve.jumble.as_ref()) {
+        Some((engine, jumble)) => Some(Steps::new(kernel, engine, log, jumble)?),
+        None => None,
+    };
+    let mut states: HashMap<Option<&str>, Standing<Rc<E::Poses>>> = HashMap::new();
+    states.insert(None, Standing { labels: start_state(kernel, log)?, poses: None });
 
     for (i, entry) in log.moves.iter().enumerate() {
         let at = format!("payload.log.history.moves[{i}]");
         let Some(parent) = entry.action.parent() else { continue };
-        let base = states.get(&parent).cloned().ok_or_else(|| {
+        let standing = states.get(&parent).cloned().ok_or_else(|| {
             moves_problem(code::CHECKPOINT_REPLAY, at.clone(), "the node's parent state is not known")
         })?;
+        let base = &standing.labels;
+        let turned = |labels| Standing { labels, poses: None };
         let state = match &entry.action {
             MoveAction::Commit(commit) => {
                 if base.digest() != commit.pre {
@@ -270,7 +455,7 @@ pub(crate) fn replay(kernel: &Kernel, log: &Log) -> Result<Snapshot, Problem> {
                     ));
                 }
                 let recipe = witness(kernel, commit, &at)?;
-                let derivation = kernel.derive(&base, &recipe, &none).map_err(|e| kernel_error(e, at.clone()))?;
+                let derivation = kernel.derive(base, &recipe, &none).map_err(|e| kernel_error(e, at.clone()))?;
                 let state = derived(derivation, at.clone())?;
                 if state.digest() != commit.post {
                     return Err(moves_problem(
@@ -279,7 +464,7 @@ pub(crate) fn replay(kernel: &Kernel, log: &Log) -> Result<Snapshot, Problem> {
                         "the post state differs from the replay of the legal witness",
                     ));
                 }
-                state
+                turned(state)
             }
             MoveAction::PartialUndo(undo) => {
                 let Some(&(_, commit)) = commits.get(undo.entry.as_str()) else {
@@ -289,7 +474,7 @@ pub(crate) fn replay(kernel: &Kernel, log: &Log) -> Result<Snapshot, Problem> {
                 let letters = kernel.letters(&recipe).map_err(|r| moves_problem(r.code, at.clone(), r.message))?;
                 let keep = usize::try_from(undo.keep).unwrap_or(usize::MAX).min(letters.len());
                 let mut replay =
-                    kernel.replay(&base, &none).map_err(|r| moves_problem(r.code, at.clone(), r.message))?;
+                    kernel.replay(base, &none).map_err(|r| moves_problem(r.code, at.clone(), r.message))?;
                 for chunk in letters[..keep].chunks(65_536) {
                     let chunk: Vec<i64> = chunk.iter().map(|&m| i64::from(m)).collect();
                     replay.push(&chunk).map_err(|r| moves_problem(r.code, at.clone(), r.message))?;
@@ -302,9 +487,12 @@ pub(crate) fn replay(kernel: &Kernel, log: &Log) -> Result<Snapshot, Problem> {
                         "the post state differs from the replay of the kept letters",
                     ));
                 }
-                state
+                turned(state)
             }
-            MoveAction::Workspace(_) => base,
+            MoveAction::Workspace(_) => match &mut steps {
+                Some(steps) => steps.take(i, entry, standing)?,
+                None => standing,
+            },
             MoveAction::Cursor(_) => unreachable!("a cursor action has no parent"),
         };
         if last_use.get(&parent) == Some(&i) {
@@ -315,9 +503,11 @@ pub(crate) fn replay(kernel: &Kernel, log: &Log) -> Result<Snapshot, Problem> {
             states.insert(id, state);
         }
     }
-    states.remove(&log.saved.moves.as_deref()).ok_or_else(|| {
+    let Standing { labels, poses } = states.remove(&log.saved.moves.as_deref()).ok_or_else(|| {
         Problem::new(code::CHECKPOINT_REPLAY, Gate::Moves, "payload.log.saved.moves", "the saved cursor names no state")
-    })
+    })?;
+    let poses = poses.zip(engine).map(|(poses, engine)| engine.digest(&poses).to_owned());
+    Ok(Standing { labels, poses })
 }
 
 /// Every embedded macro's witness: it normalizes, its count is the expansion's, and its expansion digest is the

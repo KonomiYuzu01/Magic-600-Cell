@@ -4,9 +4,9 @@
  "task": "M3",
  "title": "A protected Home block with a guarded star",
  "start": {
-  "text": "Solved, then one prepared commit: the inverse of a certified star on orbit O33, with the certified buffers A and B and a non-buffer target X whose setup path is not empty and not its own inverse. The piece of X then lies at B and one star brings it home. Z is a Home member that the star does not touch. One earlier orbit P is locked. The library holds three macros with neutral names: the relocated O33 seed, its inverse, and a seed of another orbit. The three saves and the lock are entries before that commit. Nothing is selected and no role is set: P5 brings the first command that stores a role, so step 1b sets one. Precondition: the working orbit is another one than orbit 33. No stored command sets it, so the player checks it before step 1 and stops if it does not hold.",
+  "text": "Solved, then one prepared commit: the inverse of a certified star on orbit O33, with the certified buffers A and B and a non-buffer target X whose setup path is not empty and not its own inverse. The piece of X then lies at B and one star brings it home. Z is a Home member that the star does not touch. One earlier orbit P is locked. The library holds three macros with neutral names: the relocated O33 seed, its inverse, and a seed of another orbit. The three saves are steps of the desk before that commit, and the lock is an action before it that stands in no history. Nothing is selected and no role is set: P5 brings the first command that stores a role, so step 1b sets one. Precondition: the working orbit is another one than orbit 33. No stored command sets it, so the player checks it before step 1 and stops if it does not hold.",
   "sessions": {
-   "solve": {"state": "prepared", "orbit_not": 33, "moves": ["save 1", "save 2", "save 3", "lock", "prepared"], "layout": []}
+   "solve": {"state": "prepared", "orbit_not": 33, "moves": ["prepared"], "desk": ["save 1", "save 2", "save 3"], "layout": []}
   }
  },
  "twin": "Undoing the prepared commit. The state is solved and no work was done (caught by G3).",
@@ -31,6 +31,7 @@
     "outcome": "done",
     "state": "prepared",
     "moves": ["prepared", null],
+    "desk": ["save 3", null],
     "layout": [null, null],
     "check": ["G1 holds before anything else is done.", "The working orbit is not orbit 33 (the start's precondition)."]
    }
@@ -47,6 +48,7 @@
     "outcome": "refused",
     "state": "prepared",
     "moves": ["prepared", null],
+    "desk": ["save 3", null],
     "layout": [null, null],
     "check": ["No target was picked (R3)."]
    }
@@ -60,7 +62,8 @@
    "expect": {
     "outcome": "done",
     "state": "prepared",
-    "moves": ["first role", null],
+    "moves": ["prepared", null],
+    "desk": ["first role", null],
     "layout": [null, null],
     "check": ["The target is set, and orbit 33 is not yet the working orbit."]
    },
@@ -77,7 +80,8 @@
    "expect": {
     "outcome": "cancelled",
     "state": "prepared",
-    "moves": ["first role", null],
+    "moves": ["prepared", null],
+    "desk": ["first role", null],
     "layout": [null, null],
     "check": ["A confirmation appears.", "The roles are kept.", "P is still locked."]
    },
@@ -96,7 +100,8 @@
    "expect": {
     "outcome": "done",
     "state": "prepared",
-    "moves": ["orbit", null],
+    "moves": ["prepared", null],
+    "desk": ["orbit", null],
     "layout": [null, null],
     "check": ["Orbit 33 is the working orbit.", "P is still locked."]
    },
@@ -113,7 +118,8 @@
    "expect": {
     "outcome": "done",
     "state": "prepared",
-    "moves": ["buffer A", null],
+    "moves": ["prepared", null],
+    "desk": ["buffer A", null],
     "layout": [null, null],
     "check": ["Buffer A is that place."]
    }
@@ -127,7 +133,8 @@
    "expect": {
     "outcome": "done",
     "state": "prepared",
-    "moves": ["buffer B", null],
+    "moves": ["prepared", null],
+    "desk": ["buffer B", null],
     "layout": [null, null],
     "check": ["Buffer B is that place."]
    }
@@ -141,7 +148,8 @@
    "expect": {
     "outcome": "done",
     "state": "prepared",
-    "moves": ["buffer B", null],
+    "moves": ["prepared", null],
+    "desk": ["buffer B", null],
     "layout": [null, null],
     "check": ["X is shown where it lies."]
    }
@@ -155,7 +163,8 @@
    "expect": {
     "outcome": "done",
     "state": "prepared",
-    "moves": ["target", null],
+    "moves": ["prepared", null],
+    "desk": ["target", null],
     "layout": [null, null],
     "check": ["Exactly these roles are set, and no other."]
    }
@@ -170,7 +179,8 @@
    "expect": {
     "outcome": "done",
     "state": "prepared",
-    "moves": ["target", null],
+    "moves": ["prepared", null],
+    "desk": ["target", null],
     "layout": [null, null],
     "check": ["The rows are for X and these buffers only.", "They come in the frozen order, none marked."]
    }
@@ -184,7 +194,8 @@
    "expect": {
     "outcome": "done",
     "state": "prepared",
-    "moves": ["target", null],
+    "moves": ["prepared", null],
+    "desk": ["target", null],
     "layout": [null, null],
     "check": ["The macro is selected in the library."]
    }
@@ -198,7 +209,8 @@
    "expect": {
     "outcome": "done",
     "state": "prepared",
-    "moves": ["core", null],
+    "moves": ["prepared", null],
+    "desk": ["core", null],
     "layout": [null, null],
     "check": ["Core holds the macro."]
    }
@@ -213,7 +225,8 @@
    "expect": {
     "outcome": "done",
     "state": "prepared",
-    "moves": ["setup row", null],
+    "moves": ["prepared", null],
+    "desk": ["setup row", null],
     "layout": [null, null],
     "check": [
      "The row used is the one row of step 4's live list with the operand's node, orbit and setup (check.live_row).",
@@ -237,7 +250,8 @@
    "expect": {
     "outcome": "done",
     "state": "prepared",
-    "moves": ["setup row", null],
+    "moves": ["prepared", null],
+    "desk": ["setup row", null],
     "layout": [null, null],
     "check": ["The three-cycle on O33 and every other change are listed.", "The locks are clear."]
    }
@@ -252,7 +266,8 @@
    "expect": {
     "outcome": "done",
     "state": "prepared",
-    "moves": ["setup row", null],
+    "moves": ["prepared", null],
+    "desk": ["setup row", null],
     "layout": [null, null],
     "check": ["The full effect is presented."]
    }
@@ -268,6 +283,7 @@
     "outcome": "done",
     "state": "solved",
     "moves": ["star", null],
+    "desk": ["setup row", null],
     "layout": [null, null],
     "check": [
      "One commit.",
@@ -288,6 +304,7 @@
     "outcome": "done",
     "state": "solved",
     "moves": ["star", null],
+    "desk": ["setup row", null],
     "layout": [null, null],
     "check": ["The process has really ended."]
    }
@@ -301,6 +318,7 @@
     "outcome": "done",
     "state": "solved",
     "moves": ["star", null],
+    "desk": ["setup row", null],
     "layout": [null, null],
     "check": ["The epoch is new."]
    }
@@ -315,6 +333,7 @@
     "outcome": "done",
     "state": "solved",
     "moves": ["star", null],
+    "desk": ["setup row", null],
     "layout": [null, null],
     "check": ["The same digest and locks."]
    }

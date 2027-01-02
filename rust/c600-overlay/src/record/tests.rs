@@ -79,8 +79,8 @@ fn each_class_comes_back_in_the_next_start_with_its_origin() {
     }
     assert_eq!(found(&folder, "own, and changed by another program"), Finding::Nothing);
     assert_eq!(names(&folder), [RECORD, RECORD_LOCK]);
-    let entries = Entries::parse(file(&folder).unwrap().as_bytes()).unwrap();
-    assert_eq!(entries.text(), file(&folder).unwrap(), "one form");
+    let entries = Entries::parse(file(&folder).unwrap().as_bytes()).unwrap().0;
+    assert_eq!(entries.text(None), file(&folder).unwrap(), "one form");
 }
 
 /// Neither a path nor a text gets into the record: what is no digest is not taken, and a fork of something that is no
@@ -349,7 +349,7 @@ fn a_full_record_drops_the_longest_unused_and_never_an_open_script() {
     fill(&mut other, 3, MAX_ENTRIES);
     end(record);
     assert_eq!(found(&folder, "open"), Finding::Nothing);
-    let entries = Entries::parse(file(&folder).unwrap().as_bytes()).unwrap();
+    let entries = Entries::parse(file(&folder).unwrap().as_bytes()).unwrap().0;
     assert_eq!(entries.came.len(), MAX_ENTRIES);
     end(other);
 }
@@ -420,6 +420,132 @@ fn a_preloaded_record_is_known_before_the_first_look() {
     assert_eq!(names(&folder), [RECORD, RECORD_LOCK, "workspace-record.set-aside-1.json"]);
 }
 
+/// The place of the solver's own record in `folder`.
+fn own(folder: &Path) -> Place {
+    Place { folder: folder.to_owned(), account: None }
+}
+
+/// A practice copy has each class as the solve has it, also of a text that is not written down yet, and so has a copy of
+/// that copy. What is noted there is never known in the solve, and the copy may be moved.
+#[test]
+fn a_copy_knows_what_its_solve_knows_and_gives_nothing_back() {
+    let (solve, first, second) = (folder("copied-solve"), folder("copied-first"), folder("copied-second"));
+    let told = [
+        ("own", Came::Own),
+        ("fork", forked("shipped", &["mine", "std"])),
+        ("import", imported("import")),
+        ("mixed", Came::Unknown),
+    ];
+    let mut record = Record::new(&solve);
+    for (name, came) in &told[1..] {
+        record.note(&digest(name), came);
+    }
+    written(&record);
+    // Another program window keeps the lock, so this one is known and not written.
+    let lock = FolderLock::try_acquire(&solve, RECORD_LOCK).unwrap();
+    record.note(&digest("own"), &Came::Own);
+    let text = record.known().copied("account", &[]).unwrap();
+    fs::create_dir_all(&first).unwrap();
+    fs::write(first.join(RECORD), text).unwrap();
+    let mut copy = Record::of_copy(&first, "account");
+    for (name, came) in &told {
+        assert_eq!(copy.find(&digest(name)), Finding::Came(came.clone()), "{name}");
+    }
+    assert_eq!(copy.find(&digest("nobody's")), Finding::Nothing);
+    copy.note(&digest("typed in the copy"), &Came::Own);
+    copy.note(&digest("import"), &imported("another origin"));
+    written(&copy);
+
+    let text = copy.known().copied("account", &[]).unwrap();
+    fs::create_dir_all(&second).unwrap();
+    fs::write(second.join(RECORD), text).unwrap();
+    let read = Record::of_copy(&second, "account");
+    read.read();
+    let moved = second.with_file_name("copied-moved");
+    let _ = fs::remove_dir_all(&moved);
+    fs::rename(&second, &moved).unwrap();
+    let mut read = read.goes_on_in(&moved);
+    for (name, came) in told.iter().chain([&("typed in the copy", Came::Own)]) {
+        assert_eq!(read.find(&digest(name)), Finding::Came(came.clone()), "{name}");
+    }
+    assert_eq!((copy.take_line(), read.take_line()), (None, None));
+    read.note(&digest("after the move"), &Came::Own);
+    end(read);
+    assert!(!second.exists(), "nothing is written where the copy was");
+    assert_eq!(Record::of_copy(&moved, "account").find(&digest("after the move")), Finding::Came(Came::Own));
+
+    drop(lock);
+    written(&record);
+    end(copy);
+    let mut again = Record::new(&solve);
+    for of in [&mut record, &mut again] {
+        for name in ["typed in the copy", "after the move"] {
+            assert_eq!(of.find(&digest(name)), Finding::Nothing, "{name}");
+        }
+        assert_eq!(of.find(&digest("import")), Finding::Came(imported("import")));
+    }
+}
+
+/// What somebody else wrote about their texts is not believed: in a copy that came from them, in one that does not say whose
+/// it is, and in the place of the solver's own record. It is kept, and the solver is told once.
+#[test]
+fn a_strangers_list_says_nothing() {
+    let theirs = folder("theirs");
+    let mut record = Record::new(&theirs);
+    record.note(&digest("stranger's"), &Came::Own);
+    end(record);
+    let plain = file(&theirs).unwrap();
+    let named = Record::new(&theirs).known().copied("another", &[]).unwrap();
+    for (case, text, account) in [
+        ("another account", &named, Some("account")),
+        ("no account", &plain, Some("account")),
+        ("a copy's in the account", &named, None),
+    ] {
+        let folder = folder("strangers");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(RECORD), text).unwrap();
+        let open = || account.map_or_else(|| Record::new(&folder), |account| Record::of_copy(&folder, account));
+        let known = open().known().copied("account", &[]).unwrap();
+        assert!(!known.contains(&digest("stranger's")), "{case}: no copy of it has it");
+        let mut record = open();
+        assert_eq!(record.find(&digest("stranger's")), Finding::Nothing, "{case}");
+        let line = record.take_line().expect(case);
+        assert!(line.contains(RECORD) && line.contains("not made for you"), "{case}: {line}");
+        record.note(&digest("typed here"), &Came::Own);
+        written(&record);
+        assert_eq!((record.find(&digest("stranger's")), record.take_line()), (Finding::Nothing, None), "{case}: once");
+        end(record);
+        let mut again = open();
+        assert_eq!(again.find(&digest("typed here")), Finding::Came(Came::Own), "{case}");
+        assert_eq!((again.find(&digest("stranger's")), again.take_line()), (Finding::Nothing, None), "{case}");
+        assert_eq!(fs::read_to_string(folder.join("workspace-record.set-aside-1.json")).unwrap(), *text, "{case}");
+        // A note of a worker follows the same rule.
+        fs::write(folder.join(RECORD), text).unwrap();
+        open().known().note_now(&digest("noted"), &Came::Own, &|| false).unwrap();
+        let mut again = open();
+        assert_eq!(again.find(&digest("noted")), Finding::Came(Came::Own), "{case}");
+        assert_eq!(again.find(&digest("stranger's")), Finding::Nothing, "{case}");
+    }
+}
+
+/// A record that does not read now says nothing of any class, so no copy is made of it. One that is damaged says as much
+/// as in the solve: what the program knew before.
+#[test]
+fn a_copy_of_a_record_that_does_not_read() {
+    let folder = folder("copied-unread");
+    let mut record = Record::new(&folder);
+    record.note(&digest("one"), &Came::Own);
+    written(&record);
+    fs::write(folder.join(RECORD), "damaged").unwrap();
+    let text = record.known().copied("account", &[]).unwrap();
+    assert!(text.contains(&digest("one")), "{text}");
+    fs::remove_file(folder.join(RECORD)).unwrap();
+    fs::create_dir(folder.join(RECORD)).unwrap();
+    let before = names(&folder);
+    Record::new(&folder).known().copied("account", &[]).unwrap_err();
+    assert_eq!(names(&folder), before, "nothing is written or set aside");
+}
+
 /// Long entries fill the file before the number does. The file stays one that reads.
 #[test]
 fn the_file_never_gets_larger_than_what_is_read() {
@@ -428,7 +554,7 @@ fn the_file_never_gets_larger_than_what_is_read() {
     let told: Vec<_> = (0..700).map(|n| (digest(&n.to_string()), came.clone())).collect();
     let mut entries = Entries::default();
     assert!(Load { told, held: vec![(digest("0"), came.clone())], replaced: Vec::new() }.apply(&mut entries));
-    let text = entries.text();
+    let text = entries.text(None);
     assert!(text.len() as u64 <= MAX_BYTES && text.len() as u64 > MAX_BYTES - 4_096, "{} bytes", text.len());
     assert!(entries.get(&digest("0")).is_some() && entries.get(&digest("1")).is_none());
     assert!(entries.get(&digest("699")).is_some());
@@ -450,7 +576,7 @@ fn a_write_that_ends_at_any_step_leaves_a_whole_record() {
             }
             let load = Load { told: vec![(digest("one"), Came::Own)], held: Vec::new(), replaced: Vec::new() };
             let mut met = false;
-            let done = write(&folder, &load, &Entries::default, PATIENCE, &mut |at| {
+            let done = write(&own(&folder), &load, &Entries::default, PATIENCE, &mut |at| {
                 met |= at == step;
                 if at == step {
                     return Err(io::Error::other("cut off"));
@@ -466,7 +592,7 @@ fn a_write_that_ends_at_any_step_leaves_a_whole_record() {
             if !damaged {
                 assert_eq!(found(&folder, "before"), Finding::Came(Came::Own), "{step:?}");
             }
-            assert!(write(&folder, &load, &Entries::default, PATIENCE, &mut |_| Ok(())).is_ok(), "{step:?}");
+            assert!(write(&own(&folder), &load, &Entries::default, PATIENCE, &mut |_| Ok(())).is_ok(), "{step:?}");
             assert_eq!(found(&folder, "one"), Finding::Came(Came::Own), "{step:?}");
         }
     }
@@ -481,8 +607,28 @@ fn a_known_text_is_not_written_again() {
     end(record);
     let load =
         Load { told: vec![(digest("one"), Came::Own)], held: vec![(digest("one"), Came::Own)], replaced: Vec::new() };
-    let done = write(&folder, &load, &Entries::default, PATIENCE, &mut |step| panic!("{step:?}")).unwrap();
-    assert_eq!((done.entries.came.len(), done.aside), (1, false));
+    let done = write(&own(&folder), &load, &Entries::default, PATIENCE, &mut |step| panic!("{step:?}")).unwrap();
+    assert_eq!((done.entries.came.len(), done.aside), (1, None));
+}
+
+/// A question that is no use of a text finds the same and writes nothing, also where a use gives the entry a newer place.
+#[test]
+fn a_look_at_a_text_is_no_use_of_it() {
+    let folder = folder("look");
+    let mut record = Record::new(&folder);
+    record.note(&digest("old"), &Came::Own);
+    (0..=MAX_ENTRIES / 2).for_each(|n| record.note(&digest(&n.to_string()), &Came::Own));
+    end(record);
+    let before = file(&folder);
+    let record = Record::new(&folder);
+    assert_eq!(record.look(&digest("old")), Finding::Came(Came::Own));
+    assert_eq!(record.look(&digest("never seen")), Finding::Nothing);
+    end(record);
+    assert_eq!(file(&folder), before);
+    let mut record = Record::new(&folder);
+    assert_eq!(record.find(&digest("old")), Finding::Came(Came::Own));
+    end(record);
+    assert_ne!(file(&folder), before, "a use is written down");
 }
 
 /// The costs on the caller's thread and of a write, for a full record. `cargo test --release -- --ignored --nocapture`.
@@ -521,6 +667,6 @@ fn a_full_record_on_a_disk() {
     records.drain(..).for_each(end);
     timed("a write", 100, &mut |n| {
         let load = Load { told: vec![(name(3 * MAX_ENTRIES + n), Came::Own)], held: Vec::new(), replaced: Vec::new() };
-        write(&folder, &load, &Entries::default, PATIENCE, &mut |_| Ok(())).unwrap();
+        write(&own(&folder), &load, &Entries::default, PATIENCE, &mut |_| Ok(())).unwrap();
     });
 }

@@ -664,7 +664,7 @@ public sealed class PaletteModel
     private readonly Dictionary<string, int> expandedKinds = new(StringComparer.Ordinal);
     private string lastFinderQuery = "";
     private Dictionary<string, IReadOnlyList<string>> kept = new(StringComparer.Ordinal);
-    public static readonly IReadOnlyList<string> KindOrder = Array.AsReadOnly(new[] { "Command", "Piece", "Place", "Cap", "Script", "Macro", "Help", "Setting" });
+    public static readonly IReadOnlyList<string> KindOrder = Array.AsReadOnly(new[] { "Command", "Part", "Piece", "Place", "Cap", "Script", "Macro", "Help", "Setting" });
     public const int KindLimit = 4, KindStep = 100;
     public const string MoreCommand = "finder.more";
     public Func<PaletteRow, string?, PalettePrerequisite?>? Prerequisite { get; set; }
@@ -1078,12 +1078,12 @@ public static class CheckChipWords
     // said of this state, and "unchecked" for everything else.
     public static (string Text, string Tip, string Colour) Draft(bool runs, DraftVerdict? said)
     {
-        if (runs) return ("Draft \u00b7 checking", "The draft is checked now. Nothing is previewed or turned.", "text.dim");
-        if (said == null) return ("Draft \u00b7 unchecked", "Check what the draft would do here, without a preview", "text.dim");
-        string of = $"{said.Mode} check of {SolveHistory.Counted(said.Turns, "turn")}, for the draft, the state and the locks as they are now. ";
-        if (said.Moves.Count == 0) return ("Draft \u00b7 checked: clear", of + "No locked orbit moves.", "chip.check_mode." + said.Mode.ToString().ToLowerInvariant());
+        if (runs) return ("Steps \u00b7 checking", "The steps are checked now. Nothing is previewed or turned.", "text.dim");
+        if (said == null) return ("Steps \u00b7 unchecked", "Check what the steps would do here, without a preview", "text.dim");
+        string of = $"{said.Mode} check of {SolveHistory.Counted(said.Turns, "turn")}, for the steps, the state and the locks as they are now. ";
+        if (said.Moves.Count == 0) return ("Steps \u00b7 checked: clear", of + "No locked orbit moves.", "chip.check_mode." + said.Mode.ToString().ToLowerInvariant());
         string names = string.Join(", ", said.Moves.Take(3).Select(OrbitAtlas.Name)) + (said.Moves.Count > 3 ? $" and {said.Moves.Count - 3} more" : "");
-        return ("Draft \u00b7 checked: moves " + names, of + (said.First is { } first ? $"Turn {first} is the first that moves a locked orbit." : "Locked orbits do not end where they were."), "state.invalid");
+        return ("Steps \u00b7 checked: moves " + names, of + (said.First is { } first ? $"Turn {first} is the first that moves a locked orbit." : "Locked orbits do not end where they were."), "state.invalid");
     }
 }
 
@@ -1114,12 +1114,16 @@ public static class FinderSources
     // Asked at each key, so it makes only the rows that the list wants and counts the others. `names` gives the first names that begin
     // as a text does, and how many do (PlaceNames.Beginning).
     public static FinderFound Search(string query, Func<string, int> wanted, Func<string, int, (IReadOnlyList<string> Names, int Total)>? names = null, Func<int, string>? capLabel = null,
-        IEnumerable<(string Word, string Name)>? scripts = null, IEnumerable<string>? macros = null, HelpCatalog? help = null)
+        IEnumerable<(string Word, string Name)>? scripts = null, IEnumerable<string>? macros = null, HelpCatalog? help = null, IEnumerable<(string Id, string Title)>? parts = null)
     {
         string q = (query ?? "").Trim();
         var entries = new List<FinderEntry>(); var totals = new Dictionary<string, int>(StringComparer.Ordinal);
         if (q.Length == 0) return new(entries, totals);
         string[] terms = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        // A part of the window, which comes to the front where it stands.
+        foreach (var (id, title) in parts ?? Array.Empty<(string, string)>())
+            if (MatchesName(title, terms)) entries.Add(new FinderEntry("Part", title, "part of the window", SeatWays.Row, SeatWays.Argument + id, Help: "Show " + title));
 
         // The view that is named after a name goes with each row of it.
         (string objName, string? view) = SolveFind.Read(q);

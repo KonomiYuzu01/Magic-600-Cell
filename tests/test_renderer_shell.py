@@ -198,9 +198,10 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(csharp_list("Exports", "HostLibrary.cs"), exports)
         # K2 P1: each package's exports live in its own Rust module and are declared in its own partial class file.
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
-        for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
+        for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Import": "lifecycle/import", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
-                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past"}.items():
+                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past",
+                                     "Backup": "backup", "Pictures": "pictures"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial_file = "HostLibrary.Films.cs" if package == "Past" else f"HostLibrary.{package}.cs"
             partial = text(PROJECT / partial_file)
@@ -209,7 +210,7 @@ class ShellProject(unittest.TestCase):
                              re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_[a-z_]+)\(', module), package)
             self.assertIn(f"{package}Exports", csharp, "Load resolves the package's exports")
         rust_owners = dict(re.findall(r"pub const M6H_JOB_([A-Z]+): u32 = (\d+);", results))
-        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2", "OPENING": "3"})
+        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2", "OPENING": "3", "IMPORT": "4"})
         self.assertEqual({name.upper(): value for name, value in
                           re.findall(r"public const uint Job(\w+) = (\d+);", csharp)}, rust_owners)
         rust_version = re.search(r"pub const M6H_ABI_VERSION: u32 = (\d+);", source)
@@ -341,8 +342,11 @@ class ShellProject(unittest.TestCase):
         """LP4-3: the editor library's exports, version and codes, the same on both sides."""
         source = text(ROOT / "renderer" / "bridge" / "editor" / "src" / "lib.rs")
         csharp = text(PROJECT / "Editor" / "EditorLibrary.cs")
-        exports = re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6e_[a-z_]+)\(', source)
+        notebook = text(ROOT / "renderer" / "bridge" / "editor" / "src" / "notebook.rs")
+        exports = [name for of in (source, notebook)
+                   for name in re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6e_[a-z_]+)\(', of)]
         self.assertIn("m6e_create", exports)
+        self.assertIn("m6e_notebook_open", exports)
         self.assertEqual(csharp_list("Exports", "Editor/EditorLibrary.cs"), exports)
         rust_version = re.search(r"pub const M6E_ABI_VERSION: u32 = (\d+);", source)
         csharp_version = re.search(r"public const uint AbiVersion = (\d+);", csharp)
@@ -525,7 +529,7 @@ class ShellProject(unittest.TestCase):
         self.assertLess(turn.index("var handled = EventLog.Now();"), turn.index('Refused($"m6h_key_down {chord}: {answer.Code}'))
         self.assertEqual(turn.count("_log?.Press(qpc, handled, "), 2)
         process = shell[shell.index("public override void _Process"):shell.index("private void OnFramePreDraw")]
-        self.assertLess(process.index("library.Frame(_host, out var frame);"),
+        self.assertLess(process.index("library.Frame(_host, out frame)"),
                         process.index("var returned = EventLog.Now();"))
         self.assertLess(process.index("var returned = EventLog.Now();"), process.index("if (code == HostLibrary.Ok)"))
         self.assertIn("_log?.Frame(frame, submitted, returned);", process)
@@ -559,7 +563,7 @@ class ShellProject(unittest.TestCase):
         self.assertGreater(apply.index("AppliedTint = (revision, tint, heights);"), apply.rindex("return code;"))
         shell = text(PROJECT / "Shell.cs")
         self.assertEqual(shell.count("D02.ShellTint.Adopted("), 1)
-        self.assertLess(shell.index("library.Frame(_host, out var frame);"), shell.index("D02.ShellTint.Adopted("))
+        self.assertLess(shell.index("library.Frame(_host, out frame)"), shell.index("D02.ShellTint.Adopted("))
         self.assertIn("code == HostLibrary.Ok && frame.EngineRevision == _adoptedRevision", shell)
         self.assertLess(shell.index("D02.ShellTint.Adopted("), shell.index("_adoptedRevision = frame.EngineRevision;"))
 
@@ -590,7 +594,7 @@ class ShellProject(unittest.TestCase):
         shell += text(PROJECT / "Shell.Results.cs")
         self.assertEqual(shell.count("SwapChain(surface.SwapChain());"), 3, "after the attach, a resize and a recovery")
         process = shell[shell.index("public override void _Process"):shell.index("private void OnFramePreDraw")]
-        self.assertLess(process.index("_submittedThisFrame = null;"), process.index("library.Frame(_host, out var frame)"))
+        self.assertLess(process.index("_submittedThisFrame = null;"), process.index("library.Frame(_host, out frame)"))
         close = shell[shell.index("private void CloseCore()"):]
         self.assertLess(close.index("StopFrameRows();"), close.index("_log?.Dispose();"))
         stop = shell[shell.index("private void StopFrameRows()"):shell.index("private void CloseCore()")]
@@ -891,12 +895,13 @@ class ProductBuild(unittest.TestCase):
         listed = {row["path"]: row["part"] for row in product.kernel_list(self.build)["files"]}
         self.assertEqual({listed["native/" + name] for name in product.COMPILER}, {"engine"})
 
-    def test_the_faces_and_the_icons_go_with_the_program_and_none_may_be_missing(self):
+    def test_the_faces_go_with_the_program_without_the_icon_font_and_none_may_be_missing(self):
         product, source = self.build_product, self.build.parent / "packages"
         names = product.font_files()
-        icons = json.loads(text(ROOT / "tools/looklab/data/design/icons.json"))
-        self.assertLessEqual({icons["font"], icons["codepoints"]}, set(names))
-        self.assertGreater(len([name for name in names if name.endswith(".woff2")]), 4)
+        # The signs are drawn from styles/<id>/icons.json: no font with signs is in the program.
+        self.assertEqual([name for name in names if "lucide" in name or not name.endswith(".woff2")], [])
+        self.assertGreater(len(names), 4)
+        regular = names[0]
         for name in names:
             (source / name).parent.mkdir(parents=True, exist_ok=True)
             (source / name).write_bytes(name.encode())
@@ -911,14 +916,14 @@ class ProductBuild(unittest.TestCase):
             package, inner = name.split("/node_modules/")
             folder = source / package / "node_modules" / Path(*inner.split("/")[:2 if inner.startswith("@") else 1])
             (folder / "LICENSE").write_text(package, encoding="utf-8")
-        self.assertEqual(product.copy_fonts(fonts, [source]), len(names) + 4)
+        self.assertEqual(product.copy_fonts(fonts, [source]), len(names) + len({name.split("/node_modules/")[0] for name in names}))
         # The shell looks for tools/node in every folder above its design data.
         above = (self.build / product.PROJECT / "design").parents
-        self.assertTrue(any((folder / "tools" / "node" / icons["font"]).is_file() for folder in above))
+        self.assertTrue(any((folder / "tools" / "node" / regular).is_file() for folder in above))
         parts = {name for name in product.part_paths(self.build) if name.startswith("fonts:")}
         self.assertLessEqual({"fonts:" + name for name in names}, parts)
-        (source / icons["font"]).unlink()
-        with self.assertRaisesRegex(product.ProductError, "bootstrap.py install lucide-static"):
+        (source / regular).unlink()
+        with self.assertRaisesRegex(product.ProductError, "bootstrap.py install " + regular.split("/node_modules/")[0]):
             product.copy_fonts(fonts, [source])
 
     def test_the_host_build_sets_product_mode(self):
@@ -972,6 +977,16 @@ class ProductBuild(unittest.TestCase):
                 self.assertIn(str(fake_fixture_target), cmd)
                 (fake_fixture_target / "release").mkdir(parents=True, exist_ok=True)
                 (fake_fixture_target / "release" / "c600-shell-session-fixture.exe").write_bytes(b"dev-fixture")
+                self.assertIn("c600-k2-lessons", cmd)
+            elif name == "lessons":
+                self.assertEqual(cmd[0], str(fake_fixture_target / "release" / "c600-k2-lessons.exe"))
+                flags = dict(zip(cmd[1::2], cmd[2::2]))
+                self.assertEqual(Path(flags.pop("--assets")).name, "assets")
+                self.assertTrue(Path(flags.pop("--menu")).is_file(), "the menu is staged before the starts are made")
+                starts = Path(flags.pop("--out"))
+                self.assertEqual((flags, starts.parts[-4:]), ({}, ("shell", "project", "learn", "practice")))
+                (starts / "lv1").mkdir(parents=True)
+                (starts / "lv1" / "fixture.json").write_bytes(b"{}")
             elif name in ("fixture", "fixture-jumble-on"):
                 self.assertEqual(Path(cmd[0]), fake_fixture_target / "release" / "c600-shell-session-fixture.exe")
                 out_dir = Path(cmd[cmd.index("--out") + 1])
@@ -1005,6 +1020,11 @@ class ProductBuild(unittest.TestCase):
             (target / "icons.woff2").write_bytes(b"icons")
             return 1
 
+        def fake_check_starts(learn):
+            steps.append(("check_starts", None))
+            self.assertTrue((learn / "practice" / "lv1" / "fixture.json").is_file())
+            return 1
+
         real_write_new = self.build_product.prepare_host.write_new
 
         def fake_write_new(path, data):
@@ -1022,6 +1042,7 @@ class ProductBuild(unittest.TestCase):
              unittest.mock.patch.object(self.build_product.prepare_host, "run_logged", side_effect=fake_run_logged), \
              unittest.mock.patch.object(self.build_product.prepare_host, "write_new", side_effect=fake_write_new), \
              unittest.mock.patch.object(self.build_product.build_shell, "build", side_effect=fake_build_shell), \
+             unittest.mock.patch.object(self.build_product.build_shell, "check_starts", side_effect=fake_check_starts), \
              unittest.mock.patch.object(self.build_product, "copy_assets", side_effect=fake_copy_assets), \
              unittest.mock.patch.object(self.build_product, "copy_menu", side_effect=fake_copy_menu), \
              unittest.mock.patch.object(self.build_product, "copy_fonts", side_effect=fake_copy_fonts), \
@@ -1041,14 +1062,19 @@ class ProductBuild(unittest.TestCase):
                 ("assets", None),
                 ("menu", None),
                 ("fixture-builder", None),
+                ("lessons", None),
+                ("check_starts", None),
                 ("fixture", None),
                 ("fixture-jumble-on", None),
                 ("kernel.json", None),
                 ("product.json", None),
             ],
         )
-        # Fixture executable must NOT be part of the product or kernel list.
+        # Neither the fixture executable nor the maker of the lessons' starts is part of the product or the kernel list,
+        # and a start that is changed or added after the build is refused like any other part.
         product = self.build_product.verify(out)
+        self.assertIn("shell:learn/practice/lv1/fixture.json", product["parts"])
+        self.assertFalse(any("k2-lessons" in p["path"] for p in product["parts"].values()))
         self.assertFalse(any("fixture.exe" in p["path"] for p in product["parts"].values()))
         listed = json.loads((out / self.build_product.KERNEL_LIST).read_text(encoding="utf-8"))
         self.assertFalse(any("fixture.exe" in e["path"] for e in listed["files"]))
@@ -1870,7 +1896,7 @@ class ShellDocks(unittest.TestCase):
     named panel stays shut (Frame.cs), which left both Solve docks shut until B4a."""
 
     def test_every_dock_panel_a_layout_names_is_on_that_side(self):
-        chrome = text(PROJECT / "ShellChrome.cs")
+        chrome = text(PROJECT / "ShellChrome.cs") + text(PROJECT / "ShellParts.cs")
         placed = {}
         for side, panel in re.findall(r"\(DockSide\.(\w+), \"([\w.]+)\"", chrome):
             placed.setdefault(panel, set()).add(side.lower())
@@ -1883,7 +1909,7 @@ class ShellDocks(unittest.TestCase):
             for side, panel in layout["arrangement"]["docks"].items():
                 if panel is not None:
                     self.assertIn(side, placed.get(panel, set()), f"{layout['name']}: {panel} is not in the {side} dock")
-        self.assertEqual([layout["name"] for layout in layouts], ["Solve", "Script", "Analyse", "Learn", "Finish", "Gallery"])
+        self.assertEqual([layout["name"] for layout in layouts], ["Solve", "Write", "Research", "Learn", "Review", "Gallery"])
 
 class SampleMode(unittest.TestCase):
     """B4a: ADR-D01's whole frame in the product shell on sample data (launch.py --sample), with Look Lab's sample
@@ -1978,11 +2004,10 @@ class SampleMode(unittest.TestCase):
         self.assertIn("inspect = LabInspect.Create(app, frame, demo);", text(ROOT / "tools" / "looklab" / "app" / "Live" / "LabFrame.cs"))
 
     def test_a_twist_key_reaches_a_live_session_in_sample_mode(self):
-        # The owner's list: J did not twist in sample mode. The keymap binds J to the twist row, which sample mode's
-        # draft phase carries out, so the chrome took J. With a live session a twist key is not taken; the frame's own
+        # The owner's list: J did not twist in sample mode. The keymap binds J to the twist row, so the chrome took J. With a live session a twist key is not taken; the frame's own
         # keys are still asked first (Claims), and the twist scripts run in sample mode.
         keymap = json.loads(text(ROOT / "tools" / "looklab" / "data" / "design" / "keymap.json"))
-        twists = [b for b in keymap["bindings"] if b["command"] == "operation.phase.append_twist"]
+        twists = [b for b in keymap["bindings"] if b["command"] == "twist.apply"]
         self.assertEqual([(b["key"], b["context"]) for b in twists], [("J", "global")])
         chrome = text(PROJECT / "ShellChrome.cs")
         takes = chrome[chrome.index("    public bool Takes(InputEventKey key)"):chrome.index("    private readonly TypedRun _typed")]
@@ -2257,10 +2282,10 @@ class D02Fixtures(unittest.TestCase):
 
     def test_the_host_gives_the_state_digest_and_the_shell_binds_only_by_it(self):
         lib = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lib.rs")
-        self.assertIn("pub const M6H_ABI_VERSION: u32 = 18;", lib)
+        self.assertIn("pub const M6H_ABI_VERSION: u32 = 19;", lib)
         self.assertIn('pub unsafe extern "C" fn m6h_state_digest(handle: *mut ShellHost) -> i32', lib)
-        self.assertIn("public const uint AbiVersion = 18;", text(PROJECT / "HostLibrary.cs"))
-        self.assertIn("refuses another version than its `AbiVersion` (18 since K2's draft route; 17 at K2 P1's receipts and jobs; 16 since the owner's pan over the core's ABI 11; "
+        self.assertIn("public const uint AbiVersion = 19;", text(PROJECT / "HostLibrary.cs"))
+        self.assertIn("refuses another version than its `AbiVersion` (19 since the desk's history of ADR-D01.14; 18 since K2's draft route; 17 at K2 P1's receipts and jobs; 16 since the owner's pan over the core's ABI 11; "
                       "15 at brief SF2's key queue; 14 at ADR-D02 B17's "
                       "picks; 13 at B23's Hopf "
                       "rings; 12 at B18c's view focus; 11 at B18b's two views; 10 at B14's style, 9 at the view shape, 8 at B5)",
@@ -2504,6 +2529,29 @@ class D02NameCap(unittest.TestCase):
         rows = json.loads(text(ROOT / "tools" / "looklab" / "data" / "design" / "command-rows-d02.json"))["commands"]
         self.assertTrue({"jumble.cap.name", "jumble.cap.unname", "jumble.capmap.threshold.set", "jumble.capmap.threshold.clear"}
                         <= {row["id"] for row in rows if row["request"] == "CR-14"})
+
+    def test_the_over_views_expectation_sees_each_part(self):
+        # K0: the run fails for a press that reaches the puzzle, for a button that is not there and for a look that was not written.
+        run = shell_module("d02_run")
+        script = json.loads(text(SHELL / "d02_scripts" / "k0-over-views.json"))
+        self.assertEqual(sum("over_views" in step for step in script["steps"]), 5)
+        self.assertIn("k0-over-views", run.ON_FIXTURE)
+        self.assertNotIn("k0-over-views", run.IN_SAMPLE_MODE)
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn('step.TryGetProperty("over_views", out _)', driver)
+        self.assertIn("_doing = ShellOverViews.Play(_frame);", driver)
+        look = "over views 2 (PairPlace, StateBand) wrong 0"
+        steps = ["start", look, "command work.layout.set layout:script", look, "click PairPlace", "wait 1501 ms", look, "click PairPlace", "wait 1502 ms",
+                 look, look]
+        good = [{"do": step, "camera_turns": 4, "pick": {"clicked": 7}} for step in steps]
+        self.assertEqual(run.EXPECT["k0-over-views"](good, {}, "wj-ia-300"), [])
+        for at, change in ((3, {"do": "over views 1 (PairPlace) wrong 1: Button PairPlace: drag"}), (6, {"do": "over views 1 (StateBand) wrong 0"}),
+                           (4, {"do": "click PairPlace (not found)"}), (9, {"do": "wait 9 ms"}), (5, {"pick": {"clicked": 8}}), (8, {"camera_turns": 5}),
+                           (1, {"do": look + " no free picture"}), (10, {"do": "over views 0 () wrong 0 no free picture"})):
+            with self.subTest(at=at, change=change):
+                bad = [dict(row) for row in good]
+                bad[at].update(change)
+                self.assertNotEqual(run.EXPECT["k0-over-views"](bad, {}, "wj-ia-300"), [])
 
     def test_the_name_cap_expectation_sees_each_part(self):
         run = shell_module("d02_run")
@@ -3035,7 +3083,14 @@ class D02Repair(unittest.TestCase):
         # C2-1's nit: a UserEvent is made only by an input handler, in the list control.
         app = ROOT / "tools" / "looklab" / "app"
         makers = sorted(path.name for path in app.rglob("*.cs") if "UserEvent.Key(" in text(path) or "UserEvent.Click(" in text(path))
-        self.assertEqual(makers, ["JumbleHost.cs", "JumbleLists.cs", "PieceFilterUi.cs"])
+        # AdrP1Ui.cs is a check of the lab that plays the person. The build of the shell takes the files of app/Live by
+        # name, and this is none of them.
+        # P2's three controls make theirs in the press of a button and in _GuiInput: the slider, the chip, and Commit with Cancel.
+        self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CheckLine.cs", "CommitPart.cs", "JumbleHost.cs", "JumbleLists.cs",
+                                  "PieceFilterUi.cs", "StepsRowView.cs"])
+        taken = re.search(r"^LIVE_FILES = \((.*?)\)$", text(SHELL / "build_shell.py"), re.M).group(1)
+        self.assertIn('"LabSolve.cs"', taken)
+        self.assertNotIn("AdrP1Ui.cs", taken)
         # The host makes them only for the palette's Enter: on filter.apply, and (B32 findings) on the repair list's
         # focus and stage rows, where the solver names the row; the focus layer editor makes its Apply click.
         host_text = text(app / "Chrome" / "Ui" / "JumbleHost.cs")
@@ -3053,14 +3108,14 @@ class D02Repair(unittest.TestCase):
         self.assertNotIn("PreviewArgs(", preview)
         # K2 P4-02: the call goes through the session's gate, with the solver's action behind it, and by no other way.
         self.assertEqual(preview.count("library.Invoke("), 0)
-        # K2 P4-05: the model names the row: the word commit row for a menu word, the host's own one for a program's word.
-        self.assertEqual(preview.count("send(preview.CommitRow, "), 1)
-        self.assertIn("return WordCommit.Refused(send(preview.CommitRow, args, asked));", preview)
-        self.assertIn("string? error = CommitWord(preview.CommitArgs(), asked);", preview)
+        # K2 P4-05: the preview's word names the row: the word commit row for a menu word, the host's own one for a program's word.
+        self.assertEqual(preview.count("send(row, args, asked)"), 1)
+        self.assertIn("(row, args) == (word.Row, word.Args) ? current.Make(word, go) : go();", preview)
+        self.assertIn("string? error = WordCommit.Refused(sent);", preview)
         self.assertIn("protectedPieces: () => ShellStatus.ProtectedPieces, wordCommit: () => wordCommit ? null : WordCommit.Missing", preview)
         self.assertIn("wordCommit = library.Palette(host) == HostLibrary.Ok && WordCommit.Offered(library.Answer(host));", preview)
         self.assertIn('json.WriteBoolean("word_commit", current.wordCommit);', preview)
-        self.assertIn("committed(string.Join(\" \", pending.Moves), revision);\n                ShellStyle.Committed(revision);", preview)
+        self.assertIn('committed(Model.Pending is { } shown ? string.Join(" ", shown.Moves) : "", now);\n                ShellStyle.Committed(now);', preview)
         model = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "RepairPreview.cs")
         self.assertEqual(model.count("WordCommit.Args("), 1)
         self.assertIn("public string CommitRow => Foreign?.Row ?? WordCommit.Row;", model)
@@ -3109,10 +3164,10 @@ class D02Repair(unittest.TestCase):
         words = {s["id"]: s for s in json.loads(text(ROOT / "tools" / "looklab" / "data" / "design" / "jumble-words.json"))["sentences"]}
         self.assertIn('"' + words["repair.whole"]["text"] + '"', model)
         self.assertIn('public const string Context = "repair.list.focused";', model)
-        # The preview's step keys walk a row's steps: view.preview.scrub is Left and Right in the keymap.
+        # The preview's step keys walk a row's steps: view.preview.scrub is Left and Right in the keymap, and Home and End go to its ends.
         keymap = json.loads(text(ROOT / "tools" / "looklab" / "data" / "design" / "keymap.json"))
         scrub = sorted(b["key"] for b in keymap["bindings"] if b.get("command") == "view.preview.scrub")
-        self.assertEqual(scrub, ["Left", "Right"])
+        self.assertEqual(scrub, ["End", "Home", "Left", "Right"])
         self.assertIn('case Key.Left: scrub.Scrub("back"); break;', lists)
         self.assertIn('case Key.Right: scrub.Scrub("forward"); break;', lists)
 
@@ -3538,7 +3593,7 @@ class D02TrackJ0(unittest.TestCase):
                 lines += [str(n), *turns, str(dn)]
             return {"lines": [["view:Local", text] for text in lines], "repair": {"rows": len(want), "focused": 0}}
 
-        for glyph in ("", "ok", "~", "x", "r", None):
+        for glyph in (None, "Done", "Running", "Error", "Run again"):
             screen = dump([glyph] if glyph else [])
             self.assertEqual(track.repair_shown(screen)[0], len(want))
             self.assertEqual(len(track.repair_shown(screen)[1]), len(want), repr(glyph))
@@ -3546,7 +3601,7 @@ class D02TrackJ0(unittest.TestCase):
                 self.assertEqual(track.J0_CHECKS[check]([screen] * 10, [], {"at": [["step 9", 150]]}, "wj-ia-300"),
                                  [], (check, repr(glyph)))
         self.assertEqual(track.repair_shown(dump(["?"]))[1], [], "only the state glyph is read past")
-        self.assertEqual(track.repair_shown(dump(["", ""]))[1], [], "and only one of it")
+        self.assertEqual(track.repair_shown(dump(["Done", "Done"]))[1], [], "and only one of it")
 
     def test_j0_scores_the_runs_and_seals_the_packet_key(self):
         track = shell_module("track_j")
@@ -4343,19 +4398,17 @@ class D02TrackJ(unittest.TestCase):
 
     def test_j1_counts_every_draft_section_the_product_registers(self):
         """D02-19: J1's rows are every row of every section of command-rows-d02.json, which the product registers
-        (commands by ShellJumble.AddRows, grip by GripFrame.AddDraftRows, preview by ShellPreview.AddRows). A session
-        that never types the preview overlay row, or a build whose palette has no route to it, fails J1 by its name."""
+        (commands by ShellJumble.AddRows, grip by GripFrame.AddDraftRows). A session that never types one of them, or a
+        build whose palette has no route to it, fails J1 by its name."""
         track = shell_module("track_j")
         source = shell_module("d02_run").data()
         drafts = json.loads(text(ROOT / "tools" / "looklab" / "data" / "design" / "command-rows-d02.json"))
         sections = {name: rows for name, rows in drafts.items() if isinstance(rows, list)}
-        self.assertEqual(set(sections), {"commands", "grip", "preview"})
-        self.assertIn('GetProperty("preview")', text(PROJECT / "D02" / "ShellPreview.cs"))
-        self.assertIn("ShellPreview.AddRows(registry, folder)", text(PROJECT / "ShellChrome.cs"))
+        self.assertEqual(set(sections), {"commands", "grip"})
         rows = track.operations(source["table"], source["rows"])
         for name, section in sections.items():
             self.assertLessEqual({row["id"] for row in section}, set(rows), name)
-        overlay = "preview.overlay.script.toggle"
+        overlay = "grip.frame.next"
         named = track.labels(source["table"], source["rows"])
         steps = [{"op": row} for row in rows if row != overlay]
         session = {"format": track.FORMAT, "observation": [], "not_run": {},
@@ -4978,8 +5031,10 @@ class ControlRows(unittest.TestCase):
         "work.changes.restore": "it is one step of the layout history, made of the rows of what it puts back (K2 C1)",
         "work.layout.retry": "it asks again for a change of the layout that waits (K2 C1)",
         "work.modules.open": "the list of the program's modules is a surface of the window; what is pressed in it is no row, so no key, script or macro has it (K2 gap 26w)",
+        "view.left_pieces": "it shows or hides the window's own marks on the pieces that are left; the host keeps nothing of it (K2 W3)",
         "research.folder.open": "opens or starts a research session folder; takes a typed path or opens the file dialog (K2 M9)",
         "research.files.add": "grants files for reading in the open research session; takes a typed path or opens the file dialog (K2 M9)",
+        "file.session.restore": "the host's own name for the job that opens a backup beside the solve; the solver presses it on the page of the backup, and no key, script or macro has it (K2 P9)",
         "script.layout.orbit_plan": "it is the shipped script of an orbit's plan, and a script's row has the script's name",
     }
     # What the solver sets by a press or a gesture that has no row, or a draft row. Each has its reason.
@@ -5249,13 +5304,14 @@ class K2Hooks(unittest.TestCase):
         self.assertIn("public (double Seconds, double[] Curve) Resolve(string id, DesignSystem system, bool reduced, bool byKeyboard = false)", gallery)
         self.assertIn("byKeyboard && IsInstantByKeyboard(id)", gallery)
         palette = text(FRAME / "CommandPalette.cs")
-        self.assertIn("Motions?.Resolve(MotionUses.DockOpen, t.System, t.ReducedMotion, byKeyboard)", palette)
+        # S7.9: what opens over the window and the panels ask the one player, which has them stand at once by keyboard.
+        self.assertIn("Clock?.Invoke().Glide(\"over.\" + Name, MotionUses.DockOpen, true,", palette)
         strip = text(FRAME / "SolvingSurface.cs")
         self.assertIn("table.Resolve(MotionUses.StripChange, t.System, t.ReducedMotion)", strip)
-        frame = text(FRAME / "ChromeFrame.cs")
-        self.assertIn("MotionUses.PanelOpen", frame)
-        self.assertIn("MotionUses.PanelClose", frame)
-        self.assertIn("Motions?.Resolve(", frame)
+        moves = text(FRAME / "FrameMoves.cs")
+        self.assertIn("=> Moves(name, move, opens, edge, places, cell, lastKey);", moves)
+        self.assertIn("WindowMoves.PanelOpen", moves)
+        self.assertIn("WindowMoves.PanelClose", moves)
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn("motions.Resolve(id, design, look.ReducedMotion)", chrome)
 

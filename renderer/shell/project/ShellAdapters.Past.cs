@@ -49,7 +49,7 @@ internal sealed class PastAdapter : IPastHost
     {
         if (_panel != null && GodotObject.IsInstanceValid(_panel) && seat.Frame.Model.IsOpen(HistoryViews.Pane)) { seat.Frame.Model.Itself(() => seat.Frame.Model.Activate(HistoryViews.Pane)); return; }
         DropPane(); _panel = new PastViewPanel(_view, _describe ?? (_ => (null, 0))); _openingPane = true;
-        try { seat.Frame.AddPane(HistoryViews.Pane, HistoryViews.Title, _panel, null, _panel.Openings); seat.Frame.Model.Itself(() => seat.Frame.Model.Drop(HistoryViews.Pane, FrameModel.Pair, DropZone.Right)); }
+        try { seat.Frame.AddPane(HistoryViews.Pane, HistoryViews.Title, _panel, null, () => _view is { Fits: true, HasSlot: true } ? _panel.Openings() : [], () => _view.IsOpen); seat.Frame.Model.Itself(() => seat.Frame.Model.Drop(HistoryViews.Pane, FrameModel.Pair, DropZone.Right)); }
         finally { _openingPane = false; }
     }
 
@@ -76,46 +76,19 @@ internal sealed class PastAdapter : IPastHost
 public partial class Shell
 {
     private readonly D02.ShellFurther _further = new();
-    private PaneSpec? pastPane, _panedPast;
-    private uint pastFirst;
-    private bool pastWaits;
 
-    private (Rect2I Area, PaneLayout? Layout) PastOpenings(Rect2I global, Rect2I area, PaneLayout? main)
+    // The view of an earlier state takes a pane of Global's camera, or says why it cannot. Its picture may come later than its pane.
+    private void SeatPast()
     {
-        pastPane = null;
-        if (ShellAdapters.Past.StageRect() is not { } rect || global.Size.X <= 0 || global.Size.Y <= 0) return (area, main);
-        var primary = main is { } pair ? pair.Panes.Select(p => p with { Rect = p.Rect.Offset(pair.Surface.X, pair.Surface.Y) }).ToArray()
-            : new[] { new PaneSpec("Global", new PaneRect(global.Position.X, global.Position.Y, global.Size.X, global.Size.Y)) };
-        var previews = previewPanes.Select(p => p with { Rect = p.Rect.Offset(area.Position.X, area.Position.Y) }).ToArray();
-        bool split = main != null && (D02.ShellRaw.On ? D02.ShellRaw.PaneKey.Antipode : D02.ShellSlice.Split);
-        if (PastView.AllocatePaneSlot(primary.Length + (split ? 1 : 0) + previews.Length, true) is null) { ShellAdapters.Past.Room(false, true); return (area, main); }
-        var size = DisplayServer.WindowGetSize();
-        bool fits = ViewPanes.Inside(new PaneRect(0, 0, size.X, size.Y), rect) && !primary.Concat(previews).Any(p => p.Rect.Overlaps(rect));
-        ShellAdapters.Past.Room(true, fits);
-        if (!fits) return (area, main);
-        var all = ViewPanes.Layout(primary.Concat(previews).Append(new PaneSpec("History", rect)).ToArray());
-        var s = all.Surface; previewPanes = all.Panes.Skip(primary.Length).Take(previews.Length).ToArray(); pastPane = all.Panes[^1];
-        return (new Rect2I(s.X, s.Y, s.Width, s.Height), main == null ? null : new PaneLayout(s, all.Panes.Take(primary.Length).ToArray()));
+        if (ShellAdapters.Past.StageRect() is not { } rect) return;
+        var answer = AskFor(HistoryViews.Pane, "Past", new[] { new ViewSeat("History", HostLibrary.View, rect, 0, Record: HistoryViews.Source) }, ShellAdapters.Past.BindFailed);
+        ShellAdapters.Past.Room(answer != SeatAnswer.NoPane, answer is SeatAnswer.Taken or SeatAnswer.NoPane);
     }
 
-    private void SetPastPane(HostLibrary library, uint slot)
-    {
-        pastFirst = slot; pastWaits = false;
-        if (pastPane is not { } pane) { _panedPast = null; return; }
-        if (slot >= ViewPanes.MaxPanes) { ShellAdapters.Past.Room(false, true); _panedPast = null; return; }
-        var r = pane.Rect;
-        Require(library, "m6h_set_pane", library.SetPane(_host, slot, HostLibrary.View, r.X, r.Y, (uint)r.Width, (uint)r.Height, 0));
-        if (library.SetPaneRecord(_host, slot, HistoryViews.Source) != HostLibrary.Ok)
-        { Require(library, "m6h_clear_pane", library.ClearPane(_host, slot)); pastWaits = true; ShellAdapters.Past.BindFailed(library.LastError(_host)); }
-        _panedPast = pastPane;
-    }
-
-    private bool InPast(Vector2 point) => _panedPast is not null && ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
-
-    private bool InPreview(Vector2 point) => !previewWaits && panedPreview.Any(pane => pane.Rect.Contains((int)point.X - _area.Position.X, (int)point.Y - _area.Position.Y));
+    private bool InPast(Vector2 point) => _seats.Shows("History") && ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height && _chrome?.Frame.Over(point) is null;
 
     // A further pane is drawn there and nothing of the window lies over it. Each has Global's camera, zoom and pan (ShellFurther).
-    private bool InFurther(Vector2 point) => (InPast(point) || InOwn(point) || InPreview(point)) && _chrome?.Routes.Free(point) != false;
+    private bool InFurther(Vector2 point) => (InPast(point) || InOwn(point)) && _chrome?.Frame.Over(point) is null;
 
     private bool FollowFurther(InputEvent input, bool blocked) => _further.Follow(input, blocked, InFurther, HostLibrary.View, _camera,
         D02.ShellJumble.Pan, PaneSize, D02.ShellJumble.Zoom.Factor, D02.ShellJumble.Zoom.Follow);

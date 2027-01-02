@@ -72,9 +72,10 @@ internal static class LabFrame
 
     public static ChromeFrame Attach(LabApp app, string root)
     {
-        ChromeFonts.SetRoots(PackageFolders(root));
-        IconSet iconSet = IconSet.Load(Path.Combine(root, "tools/looklab/data/design/icons.json")); ChromeIcons.Use(iconSet);
+        // A checkout without the packaged faces, as GitHub's, draws in the system's; the lane looks at both (lane_d03.py).
+        ChromeFonts.SetRoots(System.Environment.GetEnvironmentVariable("LOOKLAB_PACKAGED_FACES") == "0" ? Array.Empty<string>() : PackageFolders(root));
         string folder = Path.Combine(root, "tools/looklab/data/design");
+        IconSet iconSet = IconSet.Load(Path.Combine(folder, "icons.json")); ChromeIcons.Use(iconSet, folder);
         DesignSystem design = DesignSystem.Load(Path.Combine(folder, "system.json"));
         MotionTable motions = MotionTable.Parse(File.ReadAllText(Path.Combine(folder, "motion.json")), design);
         var palettes = StickerPalette.Parse(File.ReadAllText(Path.Combine(folder, "palettes.json")));
@@ -86,6 +87,9 @@ internal static class LabFrame
         // The chrome follows the scale of the screen it opens on (96 dpi is 1), in quarter steps.
         double screen = Math.Clamp(Math.Round(DisplayServer.ScreenGetDpi() / 96.0 * 4) / 4, 1, 3);
         look.SetSystemScale(screen);
+        // The one reader of the styles, as in the program (ShellChrome): `plain` comes out of its file.
+        var styles = new StyleResolver(folder, design, themes, motions); Controls.Into(styles); PartStyles.Plain = (tokens, _) => styles.Look(PlainStyle.Id, tokens);
+        Baker.Folder = Path.Combine(folder, "styles", "materials");
         var frame = new ChromeFrame(look.Resolve(), WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"))) { Motions = motions };
         app.EnterFrame();
         foreach (var panel in Panels) frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, ChromeWidgets.Empty(panel.Glyph, panel.Hint));
@@ -205,7 +209,7 @@ internal static class LabFrame
         Glyphs(); frame.Rebuilt += Glyphs;
         // The key map: shown while the help key is held, pinned by a short press or by this button.
         var keys = new KeyMapPanel(frame, registry) { Refuses = Unavailable }; frame.Overlays.AddChild(keys); keys.List += sheet.Open; KeyMaps.Add(frame, keys);
-        foreach ((string key, string label) in new[] { ("O", "Orbit jump: hold, then two digits"), ("F4", "Command bar"), ("F7", "Compare"), ("F8", "Compare"), ("F9", "Tour: next stop"), ("F10", "Inactive cells"),
+        foreach ((string key, string label) in new[] { ("O", "Orbit jump: hold, then two digits"), ("F4", "Command bar"), ("Ctrl+F7", "Compare"), ("Ctrl+F8", "Compare"), ("F9", "Tour: next stop"), ("F10", "Inactive cells"),
             ("F11", "Next demo state"), ("F12", "Panel states (demo)"), ("6", "Pick layer"), ("7", "Pick layer"), ("8", "Pick layer"), ("9", "Pick layer"), ("0", "Pick layer") }) keys.Host[key] = label;
         find.Pressed += palette.Open; help.Pressed += () => keys.Shown.Pin(!keys.Shown.Pinned);
         frame.BarTools.AddChild(find); frame.BarTools.AddChild(help);
@@ -213,6 +217,7 @@ internal static class LabFrame
         LabDemo demo = null!; SampleInspect inspect = null!; LabSolve solve = null!;
         void Execute(string command, string? argument)
         {
+            if (command == Rooms.Row && Rooms.Older("workspace.set", argument)) command = "workspace.set";
             if (Unavailable(command, argument) is { } why) { frame.Say($"{registry.Commands[command].Label}: {why}", true); return; }
             // K2 P0 (R5 of ADR-D03's acceptance): as in the shell, the echo follows the row's handler, and a call that its
             // handler refused has none. A script row's own commands are echoed first; a program's run is echoed at its turn.
@@ -409,8 +414,8 @@ internal static class LabFrame
             frame.Local.SetStatus($"{app.Linked.FocusCells} moving cells", new[] { "drag: turn" }, null);
         }
         // Compare keys of the lab: the other Local, the other Global.
-        frame.HostKeys["F7"] = () => { app.Linked.LocalChoice = (app.Linked.LocalChoice + 1) % Math.Max(1, app.Linked.LocalChoices); Describe(); };
-        frame.HostKeys["F8"] = () => app.State.Set("projection", new EnumValue(app.State.Preset.Params.Choice("projection") == "hopfRings" ? "perspective" : "hopfRings"));
+        frame.HostKeys["Ctrl+F7"] = () => { app.Linked.LocalChoice = (app.Linked.LocalChoice + 1) % Math.Max(1, app.Linked.LocalChoices); Describe(); };
+        frame.HostKeys["Ctrl+F8"] = () => app.State.Set("projection", new EnumValue(app.State.Preset.Params.Choice("projection") == "hopfRings" ? "perspective" : "hopfRings"));
         frame.HostKeys["F4"] = () => Execute("script.bar", null);
         // The tour key steps through the screens this showing changed.
         int tour = 0;

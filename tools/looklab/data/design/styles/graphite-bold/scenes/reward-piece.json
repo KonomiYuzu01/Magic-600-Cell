@@ -1,0 +1,11 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "reward.mark", "ms": 180, "for": []}
+  ],
+  "full": [
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "reward.mark", "ms": 500, "for": []},
+    {"at": 500, "part": "rail", "point": "cell.n", "move": "light.pass", "ms": 600, "for": [], "to": {"part": "el.mount", "point": "out"}}
+  ]
+}

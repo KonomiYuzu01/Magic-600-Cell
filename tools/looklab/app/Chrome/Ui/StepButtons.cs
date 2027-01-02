@@ -5,13 +5,15 @@ namespace Magic600.Chrome;
 
 // Undo and redo of the solve in the top bar. In a wide window each says what its next press does, at a width that no word
 // changes, so that nothing moves under the pointer; in a narrow one the words are its tooltip and stand in the History dock.
-public sealed partial class StepButtons : HBoxContainer
+public sealed partial class StepButtons : HBoxContainer, ISigns
 {
     private readonly Func<TokenSet> tokens;
     private readonly Func<bool, string> words;
     private readonly Func<string, string?> why;
     private readonly Action<string> press;
     private Button undo = null!, redo = null!;
+    private bool signs;
+    public bool Signs { get => signs; set { if (signs == value) return; signs = value; Refresh(); } }
 
     public StepButtons(Func<TokenSet> tokens, Func<bool, string> words, Func<string, string?> why, Action<string> press)
     {
@@ -40,7 +42,7 @@ public sealed partial class StepButtons : HBoxContainer
     public void Refresh()
     {
         if (!IsInstanceValid(this)) return;
-        bool room = IsInsideTree() && NextSteps.HasRoom(GetViewportRect().Size.X, tokens().Px("control.height"));
+        bool room = !signs && IsInsideTree() && NextSteps.HasRoom(GetViewportRect().Size.X, tokens().Px("control.height"));
         Say(undo, true, room); Say(redo, false, room);
     }
 
@@ -51,15 +53,14 @@ public sealed partial class StepButtons : HBoxContainer
     {
         string row = back ? SessionRows.Undo : SessionRows.Redo; TokenSet t = tokens();
         Say(button, words(back), why(row), back ? "Ctrl+Z" : "Ctrl+Y");
-        // In a wide window the words take the icon's place, and with it the font of the icon and the short name below it (Q3.1). In a
+        // In a wide window the words take the icon's place, and with it the short name below it (Q3.1). In a
         // narrow one the short name makes its own room, so the least size goes back first.
         button.CustomMinimumSize = Vector2.Zero;
         if (room)
         {
-            IconMark.Drop(button); button.RemoveThemeFontOverride("font"); button.RemoveThemeFontSizeOverride("font_size"); button.RemoveMeta("icon");
-            button.Text = words(back); button.CustomMinimumSize = new Vector2(t.Px("control.height") * 6, 0);
+            ChromeIcons.Bare(button); button.Text = words(back); button.CustomMinimumSize = new Vector2(t.Px("control.height") * 6, 0);
         }
-        else ChromeIcons.Apply(button, row, t, t.Px("icon.small"));
+        else { ChromeIcons.Apply(button, row, t, t.Px("icon.small")); if (signs) button.AccessibilityName = words(back); }
         (button.ClipText, button.TextOverrunBehavior, button.Alignment) = (room, room ? TextServer.OverrunBehavior.TrimEllipsis : TextServer.OverrunBehavior.NoTrimming, room ? HorizontalAlignment.Left : HorizontalAlignment.Center);
     }
 }

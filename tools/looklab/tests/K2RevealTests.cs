@@ -49,7 +49,7 @@ internal static partial class Program
         {
             ("Rail", "else OnRail(SolveRail.SwitchRow, () => _rail?.Open(orbit));"), ("Rail", "else OnRail(command, () => _model?.Lock(orbit, command == SolveRail.LockRow));"),
             ("Rail", "OnRail(SolveRail.SwitchRow, () => _model?.Press(orbit));"), ("Rail", "ShellAdapters.Reveal(seat, row, () => _rail, _ => { }, ask);"),
-            ("Draft", "ShellAdapters.Reveal(seat, command, () => _line, ShellAdapters.OpenSteps, () => Carry(command, argument, asked));"),
+            ("Preview", "ShellAdapters.Reveal(seat, command, () => ShellPreview.PartsOf(seat.Frame)?.Commit, frame => frame.ShowPart(Parts.Commit), () => preview.Execute(command, argument, asked));"),
             ("Strip", "ShellAdapters.Reveal(seat, command, () => _strip, ShellAdapters.OpenSteps, () => _model?.Search(SolveStrip.Way(argument)!));"),
             ("Macros", "ShellAdapters.Reveal(seat, command, () => _panel, OpenPanel, () => _macros.Hold(command, argument, why =>"),
             ("History", "ShellAdapters.Reveal(seat, SolveHistory.OpenRow, () => _panel, OpenPanel, () => { });"),
@@ -102,13 +102,13 @@ internal static partial class Program
         foreach (var (what, set) in new (string, Action<FrameModel>)[]
         {
             ("closed", _ => { }), ("focus mode", model => model.SetFocusMode(true)), ("the pair alone", model => model.SetPairMaximised(true)),
-            ("with a preview", model => model.Bring(SolvingSteps.Preview)), ("in focus mode with a preview", model => { model.Bring(SolvingSteps.Preview); model.SetFocusMode(true); }),
-            ("behind the preview", model => { model.Bring(SolvingSteps.Pane); model.Bring(SolvingSteps.Preview); model.Itself(() => { model.Drop(SolvingSteps.Preview, SolvingSteps.Pane, DropZone.Tab); model.Activate(SolvingSteps.Preview); }); }),
+            ("with another view", model => model.Bring(HistoryViews.Pane)), ("in focus mode with another view", model => { model.Bring(HistoryViews.Pane); model.SetFocusMode(true); }),
+            ("behind another view", model => { model.Bring(SolvingSteps.Pane); model.Bring(HistoryViews.Pane); model.Itself(() => { model.Drop(HistoryViews.Pane, SolvingSteps.Pane, DropZone.Tab); model.Activate(HistoryViews.Pane); }); }),
         })
         {
-            var model = new FrameModel(); set(model); bool preview = model.IsOpen(SolvingSteps.Preview); string theirs = model.Arranged(); Open(model);
+            var model = new FrameModel(); set(model); bool preview = model.IsOpen(HistoryViews.Pane); string theirs = model.Arranged(); Open(model);
             Check(!model.OnlyPairShown && K2RevealShown(model.Centre).Contains(SolvingSteps.Pane), what + ": the steps are not in sight: " + K2EditorTree(model.Centre));
-            Equal((model.IsOpen(SolvingSteps.Preview), model.Arranged()), (preview, theirs), what + ": the preview and the solver's arrangement");
+            Equal((model.IsOpen(HistoryViews.Pane), model.Arranged()), (preview, theirs), what + ": the other view and the solver's arrangement");
         }
     }
 

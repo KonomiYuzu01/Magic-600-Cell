@@ -238,7 +238,7 @@ public sealed partial class ConsentSheet : ChromeOverlay
             return mark;
         }
         var head = new HBoxContainer(); column.AddChild(head);
-        head.AddChild(Glyph("package", "script.frame")); head.AddChild(ChromeWidgets.Text(package.Title, "TitleLabel", true));
+        head.AddChild(Glyph("package", "script.frame")); head.AddChild(ChromeWidgets.Text(package.Title, "SheetTitle", true));
         column.AddChild(ChromeWidgets.Text("by " + package.Author, "DimLabel"));
         var digest = new HBoxContainer(); column.AddChild(digest);
         digest.AddChild(Glyph(package.Verified ? "task.ok" : "severity.error", package.Verified ? "severity.ok" : "severity.error"));

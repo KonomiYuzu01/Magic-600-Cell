@@ -10,7 +10,7 @@ python docs/progress/1.0/k2-round/check.py --open     # what is not done yet, by
 python docs/progress/1.0/k2-round/check.py --open P6  # of one package
 ```
 
-A number is done when `state.tsv` has a line `number<TAB>commit<TAB>what was tried`. The one who joins a piece writes the line in the same commit as the join. **The round's pull request opens only when `--open` names nothing** except what an owner decision took out, which also has a line, with the decision's page in place of a commit.
+A number is done when `state.tsv` has a line `number<TAB>commit<TAB>what was tried`. The one who joins a piece writes the line in the same commit as the join. **The round is done only when `--open` names nothing** except what an owner decision took out, which also has a line, with the decision's page in place of a commit.
 
 `register-<letter>.tsv` leads from every item of every source (the briefs of the round, the clauses of revision 7, the pages of wiring round 2, the style format and its 136 parts for six styles, the owner's decisions, the lists of faults) to the number that builds it, or to the reason why none does. Whoever finds an item without a row adds the row first and the number second.
 
@@ -22,8 +22,10 @@ Branch `claude/k2-round`. All engine halves of the ADR round; the back end of wi
 
 1. **S5 to S9**, the base that all six styles share.
 2. In parallel, each joined as soon as it is done: the windows **P2, P6, P8, P9, P3, P4, P10, P11, P7, P12, P13** in this order where two of them write the same registry; the two reserved styles **GRAPHITE** and **PAPER**, then **GRAPHITE-EXPANDED**, **PAPER-EXPANDED**, **GRAPHITE-BOLD**, **PAPER-BOLD**; the wiring windows **W3, W4, W5, W12** (needed by run 2; W4 is the practice copy with its choice of what comes along) and then **W6, W7, W8, W9**; **SOUND** with P11's list of sounds; **LL** at any time, alone in its files.
+   **The first style proves the smoothness** (1 January 2027, after the owner asked how the program will be as smooth as the passed pages): as soon as GRAPHITE has its ground, keys, pins and the play of a commit, JOINT-LOOK.30 is measured for it in the real program, beside its page, on the same machine. The other five styles are built only when it holds; if it does not, the way of building is changed first. What is seen and felt is built by Claude; Gemini Neon writes data and checks.
+   **Questions of detail in the six styles go to the owner** (1 January 2027): whoever builds a style writes down each place where the page and the program cannot agree, where the page shows nothing, or where there are several ways, and builds the nearest to the page meanwhile. The integrator puts them into one card, the recommended option first. The owner also decides for each whether a moving picture is made; none is made before.
 3. **JOINT-LOOK**: all six styles in the real program beside the pages that the owner passed.
-4. One check of the whole round, one read by somebody who wrote none of it, one pull request.
+4. One check of the whole round. Its pieces have reached main by then with the pull request of each day, read before it.
 5. **DRIVER** and **JUDGE**, all that is left of them (owner, 1 January 2027: only when the windows, the looks and the wiring are done, since places, keys and words change until then).
 6. **REHEARSAL**, then run 2.
 

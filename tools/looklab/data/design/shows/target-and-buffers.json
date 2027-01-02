@@ -1,0 +1,37 @@
+{
+  "format": "magic600-show",
+  "version": 1,
+  "id": "target-and-buffers",
+  "title": "Target and buffers",
+  "needs": [],
+  "steps": [
+    {
+      "row": "target.current.set",
+      "argument": "next",
+      "at": "global",
+      "press": "choose a place, then \"Target\"",
+      "says": "The Target is the place that you want to fill."
+    },
+    {
+      "row": "buffer.assign",
+      "argument": "A:next",
+      "at": "global",
+      "press": "choose a place, then \"A\"",
+      "says": "Buffer A is the first place that you let change on the way."
+    },
+    {
+      "row": "buffer.assign",
+      "argument": "B:next",
+      "at": "global",
+      "press": "choose a place, then \"B\"",
+      "says": "Buffer B is the second one."
+    },
+    {
+      "row": "target.frame.set",
+      "at": "piece",
+      "press": "press \"Frame\" on the page of the piece",
+      "says": "The frame says which way round the piece has to stand there."
+    }
+  ],
+  "then": null
+}

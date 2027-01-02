@@ -15,6 +15,8 @@
 //! - A list whose computation panics, or whose thread is lost, fails alone. Without a thread it is computed where it stands.
 //! - The release check has a thread of its own, started by the first slice that is let go: a list runs for up to 45 seconds
 //!   and a check for one at most, and the solver waits for the check with the slice in the air. Both read copies.
+//! - The checks keep what was let go at the head ([`Release`]), so that the lesson of the kept list can ask for it. The
+//!   window tells it with [`m6h_slice_release`] and [`m6h_slice_withdraw`]; a question alone lets nothing go.
 
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -32,6 +34,8 @@ use c600_kernel::json::Value;
 use c600_kernel::request::Binding;
 
 use crate::computing::Worker;
+use crate::keys::Wait;
+use crate::{with_host, ShellHost, M6H_E_SESSION, M6H_E_UNAVAILABLE};
 
 /// Where the worker is, for a test that holds it there or counts what it does ([`crate::ShellHost::watch_reads`]).
 #[doc(hidden)]
@@ -165,6 +169,35 @@ impl CheckJob {
     }
 }
 
+/// What became of a turn that was let go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    Pending,
+    /// Its check was handed out.
+    Checked,
+    /// The turn `item` at `cap` was let go before that.
+    Passed { cap: u32, item: u64 },
+}
+
+/// A turn that was let go at the present head, as the window's kept list has it (ADR-D02.35, .36). The numbers count every
+/// one of the session, so one that was taken back leaves a hole.
+#[derive(Debug)]
+struct Release {
+    number: u64,
+    of: LetGo,
+    fate: Fate,
+}
+
+/// The newest run of turns that were let go one right after the other at one cap and not checked: a folded row of the
+/// kept list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unchecked {
+    pub cap: u32,
+    pub items: Vec<u64>,
+    /// The turn that was let go next, by its cap and item.
+    pub then: (u32, u64),
+}
+
 /// The check that was asked for last. Letting it go stops it.
 struct Newest {
     of: LetGo,
@@ -179,6 +212,9 @@ struct Newest {
 struct Checks {
     /// It stands before the thread, which is joined: the session's end stops the check first.
     newest: Option<Newest>,
+    /// What was let go at the head, oldest first.
+    released: Vec<Release>,
+    count: u64,
     worker: Option<Worker<CheckJob, (Arc<AtomicBool>, Option<Checked>)>>,
 }
 
@@ -188,16 +224,65 @@ impl Checks {
     fn ask(&mut self, of: LetGo, job: impl FnOnce(Arc<AtomicBool>) -> CheckJob) -> Result<Option<String>, String> {
         self.land();
         if self.newest.as_ref().is_none_or(|newest| newest.of != of) {
-            let stopped = Arc::new(AtomicBool::new(false));
-            // The older check is told to stop here.
-            self.newest = Some(Newest { of, stop: Stop(Arc::clone(&stopped)), ended: None });
-            self.start(job(stopped));
+            self.begin(of.clone(), job);
         }
         let ended = self.newest.as_mut().and_then(|newest| newest.ended.clone()).transpose();
-        if ended.is_err() {
-            self.newest = None;
+        let released = self.released.last().is_some_and(|last| last.of == of);
+        match &ended {
+            Err(_) => {
+                self.newest = None;
+                self.released.pop_if(|last| released && last.fate == Fate::Pending);
+            }
+            Ok(Some(_)) if released => self.settle(Fate::Checked),
+            Ok(_) => {}
         }
         ended
+    }
+
+    /// The turn `of` is let go: the one before it goes unchecked, unless its check was handed out, and the check of this
+    /// one starts on `job`'s copy of the head.
+    fn let_go(&mut self, of: LetGo, job: impl FnOnce(Arc<AtomicBool>) -> CheckJob) {
+        if self.released.last().is_some_and(|last| last.of.head != of.head) {
+            self.released.clear();
+        }
+        self.settle(Fate::Passed { cap: of.cap, item: of.item });
+        self.count += 1;
+        self.released.push(Release { number: self.count, of: of.clone(), fate: Fate::Pending });
+        self.begin(of, job);
+    }
+
+    fn begin(&mut self, of: LetGo, job: impl FnOnce(Arc<AtomicBool>) -> CheckJob) {
+        let stopped = Arc::new(AtomicBool::new(false));
+        // The older check is told to stop here.
+        self.newest = Some(Newest { of, stop: Stop(Arc::clone(&stopped)), ended: None });
+        self.start(job(stopped));
+    }
+
+    fn settle(&mut self, fate: Fate) {
+        if let Some(last) = self.released.last_mut().filter(|last| last.fate == Fate::Pending) {
+            last.fate = fate;
+        }
+    }
+
+    /// The newest turn is taken back before its check was handed out, and the list is as it was without it (J-7). Of any
+    /// other nothing changes (N-1).
+    fn withdraw(&mut self) {
+        if let Some(gone) = self.released.pop_if(|last| last.fate == Fate::Pending) {
+            self.newest.take_if(|newest| newest.of == gone.of);
+        }
+    }
+
+    fn unchecked(&self) -> Option<Unchecked> {
+        let passed = |release: &Release| matches!(release.fate, Fate::Passed { .. });
+        let end = self.released.iter().rposition(passed)?;
+        let last = &self.released[end];
+        let Fate::Passed { cap, item } = last.fate else { return None };
+        let joined = |pair: &[Release]| {
+            passed(&pair[0]) && pair[0].number + 1 == pair[1].number && pair[0].of.cap == pair[1].of.cap
+        };
+        let run = self.released[..=end].windows(2).rev().take_while(|pair| joined(pair)).count();
+        let items = self.released[end - run..=end].iter().map(|release| release.of.item).collect();
+        Some(Unchecked { cap: last.of.cap, items, then: (cap, item) })
     }
 
     /// Hands `job` to the thread. Without one the check fails: the frame thread computes none.
@@ -237,7 +322,28 @@ impl Checks {
     /// The session stands at `head` now: a check of another head stops.
     fn stands(&mut self, head: &Revision) {
         self.newest.take_if(|newest| newest.of != LetGo::new(head, newest.of.cap, newest.of.item));
+        let others = |last: &Release| last.of != LetGo::new(head, last.of.cap, last.of.item);
+        if self.released.last().is_some_and(others) {
+            self.released.clear();
+        }
     }
+}
+
+/// The pairs that `list` tried, if it is complete and has no row.
+fn tried_in_vain(list: &Value) -> Option<u64> {
+    let complete = list.get("status").and_then(Value::as_str) == Some("completed");
+    let empty = list.get("rows").and_then(Value::as_array).is_some_and(<[Value]>::is_empty);
+    let tried = list.get("coverage")?.get("pairs_tried")?.as_i64()?;
+    u64::try_from(tried).ok().filter(|_| complete && empty)
+}
+
+/// A slice over the head of the session: the letter `letter`, item `item` of its cap's menu, on `state` at `head`.
+pub(crate) struct Slice<'a> {
+    pub exact: &'a Arc<Exact>,
+    pub head: &'a Revision,
+    pub state: &'a State,
+    pub letter: Binding,
+    pub item: u64,
 }
 
 /// The Jumble reads of one session. It is dropped after the session's layer, whose end stops the list.
@@ -251,6 +357,8 @@ pub(crate) struct Reads {
     /// Set when the session ends, to stop the tables' build.
     ended: Arc<AtomicBool>,
     checks: Checks,
+    /// How many pairs the newest complete list of this session without a row had tried.
+    empty: Option<u64>,
     watch: Option<Watch>,
 }
 
@@ -285,8 +393,10 @@ impl Reads {
     }
 
     fn land<S: Store>(&mut self, layer: &mut CommandLayer<S>, built: BuiltRepairList) {
+        let id = built.id();
         if layer.finish_repair_job(built).is_some() {
             self.lost = None;
+            self.empty = layer.repair_list(id).and_then(tried_in_vain).or(self.empty);
         }
     }
 
@@ -324,22 +434,78 @@ impl Reads {
         }
     }
 
-    /// The release check of `letter`, item `item` of its cap's menu, on `state` at `head`: its canonical text, `None` while it
-    /// is computed, or why there is none. It returns at once; only a check that is not known yet copies the state.
-    pub(crate) fn check(
-        &mut self,
-        exact: &Arc<Exact>,
-        head: &Revision,
-        state: &State,
-        letter: Binding,
-        item: u64,
-    ) -> Result<Option<String>, String> {
-        let (of, watch) = (LetGo::new(head, letter.cap, item), self.watch.clone());
-        let job = |stopped| CheckJob { exact: Arc::clone(exact), state: state.clone(), letter, item, stopped, watch };
+    /// The release check of a slice: its canonical text, `None` while it is computed, or why there is none. It returns at
+    /// once; only a check that is not known yet copies the state.
+    pub(crate) fn check(&mut self, slice: Slice) -> Result<Option<String>, String> {
+        let (of, job) = self.job(slice);
         self.checks.ask(of, job)
+    }
+
+    /// A slice is let go, anew even where its check is known.
+    pub(crate) fn let_go(&mut self, slice: Slice) {
+        let (of, job) = self.job(slice);
+        self.checks.let_go(of, job);
+    }
+
+    fn job<'a>(&self, slice: Slice<'a>) -> (LetGo, impl FnOnce(Arc<AtomicBool>) -> CheckJob + use<'a>) {
+        let Slice { exact, head, state, letter, item } = slice;
+        let (of, watch) = (LetGo::new(head, letter.cap, item), self.watch.clone());
+        (of, move |stopped| CheckJob { exact: Arc::clone(exact), state: state.clone(), letter, item, stopped, watch })
+    }
+
+    /// The newest slice is taken back before its check was handed out.
+    pub(crate) fn take_back(&mut self) {
+        self.checks.withdraw();
+    }
+
+    pub(crate) fn unchecked(&self) -> Option<Unchecked> {
+        self.checks.unchecked()
+    }
+
+    /// How many pairs the newest complete repair list of this session without a row had tried.
+    pub(crate) fn tried_in_vain(&self) -> Option<u64> {
+        self.empty
     }
 
     pub(crate) fn watch(&mut self, watch: Watch) {
         self.watch = Some(watch);
+    }
+}
+
+/// The turn of menu item `item` at cap `cap` is let go over the adopted head `revision`, and its exact check starts:
+/// [`crate::m6h_slice_check`] asks for it. The turn before it goes unchecked unless its check was handed out, also when it is
+/// the same turn. The host keeps what was let go at the head for the lesson of the kept list (ADR-D02.35, .36), and
+/// nothing else depends on it: the check of a turn that is only asked about runs all the same.
+///
+/// # Safety
+/// The handle is live and exclusively owned.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_slice_release(handle: *mut ShellHost, revision: u64, cap: u32, item: u64) -> i32 {
+    unsafe {
+        with_host(handle, |shell| {
+            let gone = |why: &str| (M6H_E_UNAVAILABLE, why.to_owned());
+            if !shell.settle_keys(Wait::No)? {
+                return Err(gone("a key batch holds the session"));
+            }
+            if revision != shell.revision || revision != shell.assigned {
+                return Err(gone("the slice preview's revision is no longer current"));
+            }
+            shell.turns_read()?.let_go(cap, item).map_err(|error| (M6H_E_SESSION, error))
+        })
+    }
+}
+
+/// The turn that was let go last is taken back: its check stops, and what the host keeps is as it was without it. Once the
+/// check was handed out, and with no such turn, nothing changes.
+///
+/// # Safety
+/// The handle is live and exclusively owned.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_slice_withdraw(handle: *mut ShellHost) -> i32 {
+    unsafe {
+        with_host(handle, |shell| {
+            shell.turns_read()?.take_back();
+            Ok(())
+        })
     }
 }

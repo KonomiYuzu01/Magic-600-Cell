@@ -111,6 +111,7 @@ struct ViewShape {
     std::array<float, 4> turn_u{}, turn_v{};
     float turn = 0.0f;
     uint32_t antipode = 0; // ADR-D02 B21: a pane's SA2_PANE_ANTIPODE, written into its shape when it is planned
+    bool by_place = false; // D01.10: a preview pane's slice: inside is what its poses put into the cut, not the style's bit
     int32_t pan_x = 0, pan_y = 0; // ABI 11: the view's pan in pixels, x right and y down (sa2_view_pan_set)
     bool operator==(const ViewShape&) const = default;
 };
@@ -193,8 +194,10 @@ struct PanePlan {
 // The preview has its own pose path and packed outline/moving bytes. The adopted labels still supply the colours.
 struct PreviewImage {
     EngineImage poses;
-    std::vector<uint32_t> style;
-    uint64_t version = 0;
+    std::vector<uint32_t> own; // the preview's outline and moving bits
+    std::vector<uint32_t> style; // the adopted revision's style words with the preview's own: what its panes draw
+    uint64_t version = 0; // of the poses and the own bits: a pick of an older one is stale
+    uint64_t words = 0; // the upload key: of the poses and the style words
     bool outlined = false;
 };
 // What a frame draws: the engine ring copy (uploaded first when upload is
@@ -254,6 +257,9 @@ struct PassInput {
     // says whether its engine copy holds a piece style (else the zero buffer stands in).
     bool styled = false, piece_style = false;
     ViewStyle view_style;
+    // D01.10: a preview pane draws every slot with these poses, or with the adopted ones (before). Null: a state.
+    const PreviewImage* preview = nullptr;
+    bool before = false;
 };
 struct PickPlan {
     uint64_t frame = 0;
@@ -406,6 +412,7 @@ public:
     // writes its turn into a planned frame's or pane's shape.
     void set_transform(uint64_t revision, const float* u, const float* v, float angle, const uint8_t* mask, float phase);
     void turn(ViewShape& shape) const;
+    void preview_words(); // the preview's style words anew, after a change of the style or of its own bits
     void set_preview_poses(uint64_t revision, const int32_t* index, uint32_t pieces, const float* poses,
                            const int32_t* lattice, uint32_t count, const uint8_t* outlined);
     void set_preview_transform(uint64_t revision, const float* u, const float* v, float angle,
@@ -490,6 +497,7 @@ private:
         // (0: none), for its picks.
         bool styled = false; ViewStyle view_style; uint64_t style_version = 0;
         uint64_t charts_version = 0; // ADR-D02 B22 item 1: the chart channel its copy held (0: none), for its picks
+        uint64_t preview_version = 0; // D01.10: the preview its preview panes drew (0: none), for their picks
         bool produced = false, reported = false;
         int32_t error = SA2_OK;
         uint64_t gpu_ns = 0, evals = 0;

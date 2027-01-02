@@ -146,6 +146,9 @@ public static class ShellSlice
         if (Say is { } say) say(words);
     }
 
+    /// <summary>Whether Enter in a view is Local's now (<see cref="SliceKeys.HasEnter"/>). row: the row of steps has something to make.</summary>
+    public static bool HasEnter(ulong revision, bool row) => ShellJumble.On && SliceKeys.HasEnter(Model, Now(revision), row);
+
     private static SliceNow Now(ulong revision) => (Window is { } window ? window() : new SliceNow()) with
     {
         Raw = ShellRaw.On, Cap = ShellLocal.Plan.Framed, Revision = revision,

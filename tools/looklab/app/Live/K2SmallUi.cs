@@ -117,11 +117,11 @@ internal static class K2SmallUi
         RailCells rail = frame.FindChildren("*", nameof(Control), true, false).OfType<RailCells>().First(cells => cells.IsVisibleInTree()); var band = (Control)frame.FindChild("StateBandScroll", true, false);
         foreach ((string name, Control part) in new[] { ("a rail cell", (Control)rail), ("the band", band) })
         {
-            Vector2 at = part.GetGlobalRect().GetCenter(); Point(at); await Frames(1); Check(frame.Keyless(at), $"a press on {name} takes the choice from the view");
+            Vector2 at = part.GetGlobalRect().GetCenter(); Point(at); await Frames(1); Check(frame.OwnerAt(at).On == PressOn.Keyless, $"a press on {name} takes the choice from the view");
             var over = new Panel { Position = at - new Vector2(40, 40), Size = new Vector2(80, 80) }; frame.Overlays.AddChild(over); await Frames(2); Point(at + Vector2.One); await Frames(1);
-            Check(!frame.Keyless(at + Vector2.One), $"a press on a window over {name} is one on {name}"); over.QueueFree(); await Frames(1);
+            Check(frame.OwnerAt(at + Vector2.One).On != PressOn.Keyless, $"a press on a window over {name} is one on {name}"); over.QueueFree(); await Frames(1);
         }
-        Vector2 free = frame.Global.Slot.GetGlobalRect().GetCenter(); Point(free); await Frames(1); Check(!frame.Keyless(free), "a press on the picture of a view has no view"); frame.States.Say(Special.Recording, null); await Frames(2);
+        Vector2 free = frame.Global.Slot.GetGlobalRect().GetCenter(); Point(free); await Frames(1); Check(frame.OwnerAt(free).On == PressOn.View, "a press on the picture of a view has no view"); frame.States.Say(Special.Recording, null); await Frames(2);
         if (bad.Count > 0) throw new Exception("the small repairs: " + string.Join("; ", bad));
         GD.Print("LOOKLAB_K2_SMALL_PASS");
     }

@@ -49,7 +49,7 @@ public partial class Shell : ISessionHost
     /// <summary>The frame stands: the receipts so far are read, and each package's adapter gets its seat.</summary>
     private void AttachResults(ShellChrome chrome)
     {
-        Gate = new SessionGate(chrome.Registry, chrome.Feed, this);
+        Gate = new SessionGate(chrome.Registry, chrome.Feed, this) { First = ShellAdapters.Overlay.Session.KeepArrangement };
         // K2 P3: a text that the session refused is not left behind, and the documents' rows go through this gate.
         ShellAdapters.Services.Follows(Gate, Losses);
         chrome.Feed.Jobs.ViewEnd = ViewEnded;
@@ -65,6 +65,8 @@ public partial class Shell : ISessionHost
         seat = seat with { Pressed = () => _received, AsPress = AsPress };
         if (_evidence is { } record) seat = seat with { Evidence = record.Evidence };
         _attached = true;
+        // P5: a lock that is dropped on a view asks which piece is there.
+        ShellAdapters.Piece.At = point => SurfacePoint(point) is { } at ? (at.X, at.Y, ViewAt(point)) : null;
         ShellAdapters.Each(adapter => adapter.Attach(seat));
         ListenEvidence();
     }
@@ -176,12 +178,17 @@ public partial class Shell : ISessionHost
         // K2 P2: the host ends the keys on their way before it takes the row, so they end here first: after one that opened
         // another solve, the row is not that one's.
         var opened = _openRevision;
+        var settles = Magic600.Chrome.Laps.In("the keys before it");
         ((ISessionHost)this).SettleKeys();
+        settles.Dispose();
         if (_openRevision != opened)
         {
             return (false, 0, SessionRows.OtherSession);
         }
+        var writes = Magic600.Chrome.Laps.In("the session's row");
         var taken = library.Invoke(_host, row, args, out var job) == HostLibrary.Ok;
+        writes.Dispose();
+        if (_chrome?.Registry.Commands.TryGetValue(row, out var command) == true && command.Kind == "commit") _own.Wrote();
         _command = taken ? CommandReceipt.CommandOf(library.Answer(_host)) : null;
         var why = taken ? null : Told(library.LastError(_host));
         FollowSolve();
@@ -244,7 +251,7 @@ public partial class Shell : ISessionHost
         {
             return (false, false, SessionRows.NoSession);
         }
-        var owner = job.Owner switch { "view" => HostLibrary.JobView, "research" => HostLibrary.JobResearch, "opening" => HostLibrary.JobOpening, _ => HostLibrary.JobSession };
+        var owner = job.Owner switch { "view" => HostLibrary.JobView, "research" => HostLibrary.JobResearch, "opening" => HostLibrary.JobOpening, "import" => HostLibrary.JobImport, _ => HostLibrary.JobSession };
         var taken = library.CancelJob(_host, owner, job.Job, out var ended) == HostLibrary.Ok;
         var told = taken ? library.Answer(_host) : library.LastError(_host);
         FollowSolve();
@@ -262,6 +269,7 @@ public partial class Shell : ISessionHost
     private void Confirmed(ulong sequence)
     {
         _chrome?.Feed.Presented(sequence);
+        repairPreview?.Seen(sequence);
         if (_chrome is null || _chrome.Feed.Picture == PictureState.Current)
         {
             _recovery.Drawn();
@@ -378,6 +386,6 @@ public partial class Shell : ISessionHost
             ShellAdapters.Each(adapter => (adapter as IServicesAdapter)?.Views(views.Global, views.Local));
         }
         var adopted = _adoptedRevision;
-        ShellAdapters.Each(adapter => adapter.Step(adopted));
+        ShellAdapters.Each(adapter => { using var lap = Magic600.Chrome.Laps.On ? Magic600.Chrome.Laps.In(adapter.GetType().Name) : default; adapter.Step(adopted); });
     }
 }

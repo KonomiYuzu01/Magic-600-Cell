@@ -31,17 +31,17 @@
         {
           "command": "workspace.set",
           "argument": "layout:solve",
-          "label": "Workspace: Solve"
+          "label": "Room: Solve"
         },
         {
           "command": "workspace.set",
           "argument": "layout:script",
-          "label": "Workspace: Script"
+          "label": "Room: Write"
         },
         {
           "command": "workspace.set",
           "argument": "layout:analyse",
-          "label": "Workspace: Analyse"
+          "label": "Room: Research"
         },
         {
           "command": "workspace.set",
@@ -51,7 +51,7 @@
         {
           "command": "workspace.set",
           "argument": "layout:finish-",
-          "label": "Workspace: Finish"
+          "label": "Room: Review"
         },
         {
           "command": "workspace.set",
@@ -94,21 +94,21 @@
       "context": "global",
       "command": "workspace.set",
       "argument": "layout:solve",
-      "label": "Workspace: Solve"
+      "label": "Room: Solve"
     },
     {
       "key": "2",
       "context": "global",
       "command": "workspace.set",
       "argument": "layout:script",
-      "label": "Workspace: Script"
+      "label": "Room: Write"
     },
     {
       "key": "3",
       "context": "global",
       "command": "workspace.set",
       "argument": "layout:analyse",
-      "label": "Workspace: Analyse"
+      "label": "Room: Research"
     },
     {
       "key": "4",
@@ -122,7 +122,7 @@
       "context": "global",
       "command": "workspace.set",
       "argument": "layout:finish-",
-      "label": "Workspace: Finish"
+      "label": "Room: Review"
     },
     {
       "key": "F",
@@ -170,12 +170,12 @@
     {
       "key": "Ctrl+Alt+Z",
       "context": "global",
-      "command": "layout.undo"
+      "command": "desk.undo"
     },
     {
       "key": "Ctrl+Alt+Y",
       "context": "global",
-      "command": "layout.redo"
+      "command": "desk.redo"
     },
     {
       "key": "V",
@@ -247,6 +247,20 @@
       "label": "Forward one move"
     },
     {
+      "key": "Home",
+      "context": "preview",
+      "command": "view.preview.scrub",
+      "argument": "start",
+      "label": "To before the first move"
+    },
+    {
+      "key": "End",
+      "context": "preview",
+      "command": "view.preview.scrub",
+      "argument": "end",
+      "label": "To after the last move"
+    },
+    {
       "key": "F6",
       "context": "global",
       "command": "theme.select",
@@ -295,19 +309,9 @@
       "command": "target.next.clear"
     },
     {
-      "key": "Q",
-      "context": "global",
-      "command": "input.destination.set"
-    },
-    {
-      "key": "P",
-      "context": "global",
-      "command": "operation.phase.select"
-    },
-    {
       "key": "J",
       "context": "global",
-      "command": "operation.phase.append_twist"
+      "command": "twist.apply"
     },
     {
       "key": "U",

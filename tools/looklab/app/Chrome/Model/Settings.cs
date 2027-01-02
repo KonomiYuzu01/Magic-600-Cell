@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 
 namespace Magic600.Chrome;
 
@@ -30,7 +31,7 @@ public sealed record KeySettings(string KeySet, bool Disclosure, bool Disclosure
 // Every setting of appearance, motion, keys and tuning as one list, in the panels' order. The palette's "Settings"
 // group lists it (PaletteModel.Settings), each row running settings.show with the setting's id, which opens the panel
 // at the setting's live control; each panel draws the mark beside a control whose value differs from its default.
-public static class SettingsList
+public static partial class SettingsList
 {
     public const string Group = "Settings", Row = "settings.show", Mark = "*", None = "none";
     public const string AppearanceArea = "Appearance", MotionArea = "Motion", KeysArea = "Keys", TuningArea = "Tuning";
@@ -71,6 +72,7 @@ public static class SettingsList
         Add("appearance.signs", AppearanceArea, Chrome.EdgeSigns.Setting, AppearancePanel, SignsControl, OnOff(look.EdgeSigns), OnOff(true));
         Add("appearance.checklist", AppearanceArea, CheckListLabel, AppearancePanel, ChoiceControl(CheckListLabel), Chrome.CheckList.Words(look.CheckList), Chrome.CheckList.Words(CheckListOpens.Long));
         Add("motion.reduced", MotionArea, "Reduced motion", AppearancePanel, "ReducedMotion", OnOff(look.ReducedMotion), OnOff(false));
+        Add("motion.movements", MotionArea, MovementWords.Setting, AppearancePanel, ChoiceControl(MovementWords.Setting), MovementWords.Of(look.Movements), MovementWords.Of(Movements.Quiet));
         if (keys != null) all.AddRange(OfKeys(keys));
         foreach (string id in ThemeFamily.KnobIds)
         {
@@ -95,6 +97,11 @@ public static class SettingsList
         return all;
     }
 
+    // A switch that another part holds (P11: the summary of Review; P7: a cell that runs again), as a line of the list. On is its usual state.
+    public const string ReviewArea = "Review", SettingsPanel = "settings", SummarySetting = "review.summary";
+    public static Setting Switch(string id, string area, string label, bool on, bool usual = true) => new(id, area, label, SettingsPanel, "Switch_" + id.Replace('.', '_'), OnOff(on), OnOff(usual));
+    public static Setting Summary(bool on) => Switch(SummarySetting, ReviewArea, "Summary first", on);
+
     public static Setting? Named(IReadOnlyList<Setting>? all, string? id) => id == null ? null : all?.FirstOrDefault(s => s.Id == id);
 
     // Why settings.show cannot run with this argument, or null.
@@ -106,4 +113,108 @@ public static class SettingsList
 
     // The role a setting's id names, where it is a role's colour; null otherwise.
     public static string? RoleOf(Setting setting) => setting.Id.StartsWith("tuning.role.", StringComparison.Ordinal) ? setting.Id.Substring("tuning.role.".Length) : null;
+}
+
+// The words of a search on a page: each of them stands somewhere in the texts, in any order.
+public static class WordSearch
+{
+    public static bool Has(IReadOnlyList<string> words, params string?[] texts) => words.All(word => texts.Any(text => text?.Contains(word, StringComparison.OrdinalIgnoreCase) == true));
+    public static string[] Of(string? query) => (query ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+}
+
+// A text of another author that the solver agreed to (ADR-D01.32): it runs by this consent for exactly these bytes. Words is what it may do, as the sheet
+// said it.
+public sealed record Consent(string Digest, string Module, string Words, DateTimeOffset Since)
+{
+    /// <summary>One of the "consents" of m6h_overlay_copies' list, or null for one that was taken back.</summary>
+    public static Consent? Read(JsonElement one)
+    {
+        string? Text(string name) => one.GetProperty(name) is { ValueKind: JsonValueKind.String } text && text.GetString() is { Length: > 0 } said ? said : null;
+        if (one.GetProperty("withdrawn").ValueKind != JsonValueKind.Null || one.GetProperty("agreed").ValueKind != JsonValueKind.Number) return null;
+        string[] words = one.GetProperty("capabilities").EnumerateArray().Select(word => word.GetString() is { } said && PackageManifest.Known.TryGetValue(said, out string? plain) ? plain : word.GetString() ?? "").ToArray();
+        return new(Text("digest") ?? throw new FormatException("a consent without a digest"), Text("title") ?? Text("id") ?? "A script of another author", words.Length == 0 ? "It asks for nothing" : string.Join("; ", words),
+            DateTimeOffset.FromUnixTimeSeconds(one.GetProperty("agreed").GetInt64()));
+    }
+    public string Withdraw => JsonSerializer.Serialize(new { @do = "withdraw", digest = Digest });
+}
+
+// What the page of the settings asks of the window. It reads the settings where they live each time and keeps no copy of one.
+public interface ISettingsHost
+{
+    IReadOnlyList<Setting> All();
+    // Sets one back by its own control or row, as the solver's own act. Null: done. Else why not.
+    string? Back(Setting setting, UserEvent asked);
+    // The consents, or why they cannot be listed.
+    (IReadOnlyList<Consent>? All, string? Why) Consents();
+    string? Withdraw(Consent consent, UserEvent asked);
+}
+
+// A line of the page: a setting or a consent, never both.
+public sealed record SettingsLine(string Id, string Area, string Text, string Detail, bool Marked, Setting? Setting, Consent? Consent)
+{
+    public string? Act => Consent != null ? SettingsPage.TakeBack : Marked ? SettingsPage.SetBack : null;
+}
+
+// The one page of the settings (window package P11; ADR-D01.44, .32): areas, a search over all of them, a mark where a value is not the
+// usual one, and the consents. Delete sets the chosen line back.
+public sealed class SettingsPage(ISettingsHost host)
+{
+    public const string SetBack = "Set back", TakeBack = "Take back", ConsentArea = "Packages of others", Usual = "it is at its default already", NoLine = "no line is chosen";
+    private string query = ""; private string? area;
+    public event Action? Changed;
+    public string Query { get => query; set { if (query == value) return; query = value; Keep(); } }
+    // The one area that is shown, or null for all.
+    public string? Area { get => area; set { if (area == value) return; area = value; Keep(); } }
+    public string? Chosen { get; private set; }
+    public string? Line { get; private set; }
+
+    private void Say(string? line) { Line = line; Safe.Raise(Changed); }
+    // A line that the search leaves out is not the one that Delete is for.
+    private void Keep() { if (Chosen != null && Lines().All(one => one.Id != Chosen)) Chosen = null; Say(null); }
+
+    private IReadOnlyList<SettingsLine> Every()
+    {
+        var all = host.All().Select(one => new SettingsLine(one.Id, one.Area, one.Line, one.DefaultLine, one.Differs, one, null)).ToList();
+        if (host.Consents().All is { } given) all.AddRange(given.Select(one => new SettingsLine("consent." + one.Digest, ConsentArea, one.Module, $"{one.Words}. Agreed on {one.Since.ToString("d MMMM yyyy", CultureInfo.InvariantCulture)}", false, null, one)));
+        return all;
+    }
+    // Why the consents are not in the list, or null.
+    public string? ConsentsNote => host.Consents().Why;
+
+    public IReadOnlyList<string> Areas => Every().Select(one => one.Area).Distinct().ToArray();
+    public IReadOnlyList<SettingsLine> Lines()
+    {
+        string[] words = WordSearch.Of(query);
+        return Every().Where(one => (area == null || one.Area == area) && WordSearch.Has(words, one.Text, one.Detail, one.Area, one.Id, one.Setting?.Words)).ToArray();
+    }
+
+    /// <summary>How many settings are not at their default and are not in the list now, in words, or null.</summary>
+    public string? Outside
+    {
+        get
+        {
+            HashSet<string> shown = Lines().Select(one => one.Id).ToHashSet(StringComparer.Ordinal);
+            int n = Every().Count(one => one.Marked && !shown.Contains(one.Id));
+            return n == 0 ? null : n == 1 ? "1 more changed setting is not in this list" : $"{n} more changed settings are not in this list";
+        }
+    }
+
+    public void Choose(string? id) { Chosen = Lines().Any(one => one.Id == id) ? id : null; Say(null); }
+
+    /// <summary>Delete, or the press beside the line: sets the chosen line back, or takes the consent back.</summary>
+    public void Back(UserEvent asked)
+    {
+        if (Chosen == null || Lines().FirstOrDefault(one => one.Id == Chosen) is not { } line) { Say(NoLine); return; }
+        if (line.Consent is { } consent)
+        {
+            string? kept = host.Withdraw(consent, asked);
+            Say(kept != null ? $"{consent.Module}: {kept}" : $"{consent.Module} does not run until you agree again");
+            return;
+        }
+        if (!line.Marked) { Say($"{line.Setting!.Label}: {Usual}"); return; }
+        string? why = host.Back(line.Setting!, asked);
+        // What the setting itself says now, and not what was asked for.
+        Setting? now = host.All().FirstOrDefault(one => one.Id == line.Id);
+        Say(why != null ? $"{line.Setting!.Label} stays: {why}" : now is { Differs: false } ? now.Line : $"{line.Setting!.Label} did not change");
+    }
 }

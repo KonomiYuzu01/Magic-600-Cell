@@ -29,7 +29,7 @@ public sealed class SolveTime
     private long? hostSeconds, shown, lastShown;
     private long drift;
     private double anchorAt, lastReadAt, lastNow;
-    private bool hasReading, running, due, hasWork, older, mayMixed, interruptionTold, sending, stoppedByHand, autoStartPending, autoStartSent, inFlightAuto;
+    private bool hasReading, running, due, hasWork, older, mayMixed, interruptionTold, sending, stoppedByHand, autoStartPending, autoStartSent, inFlightAuto, left;
     private string? countedSince, lastRefusal;
     private ulong? inFlightJob;
     private (string Row, UserEvent Asked, string Opening)? pending;
@@ -55,7 +55,7 @@ public sealed class SolveTime
         ClearRefusal();
         (present, hostSeconds, shown, lastShown, drift, anchorAt, lastReadAt) = (null, null, null, null, 0, 0, 0);
         (hasReading, running, due, hasWork, older, mayMixed, interruptionTold, sending) = (false, false, false, false, false, false, false, false);
-        (stoppedByHand, autoStartPending, autoStartSent, inFlightAuto) = (false, false, false, false);
+        (stoppedByHand, autoStartPending, autoStartSent, inFlightAuto, left) = (false, false, false, false, false);
         (countedSince, lastRefusal, inFlightJob, pending) = (null, null, null, null);
         Safe.Raise(Changed);
     }
@@ -110,10 +110,24 @@ public sealed class SolveTime
         Safe.Raise(Changed);
     }
 
+    /// <summary>The session's exit goes out, which stops the clock in the host.</summary>
+    public void Exits() => left |= running;
+
+    /// <summary>The solver stays after all: a clock that the exit stopped goes on. One that stood before stands on.</summary>
+    public void Stays()
+    {
+        if (!left) return;
+        left = false;
+        if (present == null || stoppedByHand) return;
+        // The host is asked first: an exit that it refused has stopped nothing.
+        (due, autoStartPending) = (true, true);
+        Safe.Raise(Changed);
+    }
+
     private static bool IsAct(CommandReceipt r) =>
         r.Outcome == CommandOutcome.Committed && r.Source != "session" && !r.Opens
         && r.Row is not ("session.reset" or "file.log.import" or StartRow or StopRow)
-        && (r.Changed == HistoryChange.Mechanical
+        && (r.Changed is HistoryChange.Mechanical or HistoryChange.Desk
             || r.Row is "twist.apply" or "jumble.twist.menu" or "operation.execute" or "jumble.word.commit" or "session.undo" or "session.redo" or "session.rollback" or "session.undo.partial");
 
     /// <param name="busy">Why the session does nothing now, or null: a press that waits for it would come at a moment that the solver

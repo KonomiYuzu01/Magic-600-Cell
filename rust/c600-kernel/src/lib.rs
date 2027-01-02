@@ -721,6 +721,11 @@ impl Played {
     pub fn recipe(&self) -> &Recipe {
         &self.recipe
     }
+
+    /// What the letters do together.
+    pub fn into_effect(self) -> Effect {
+        self.effect
+    }
 }
 
 /// Home positions 0 to 177,119, refused with 0.4's `PuzzleState.piece` text.
@@ -889,6 +894,28 @@ impl Kernel {
         protected.model_id.as_deref().map_or(Ok(()), |model_id| self.same_model(model_id))
     }
 
+    /// What the literal letter `letter` moves: the slots that it takes stickers from and, in the same places of the second
+    /// list, the slots that it takes them to. A letter and its inverse move the same slots. `None` for a number that names
+    /// no letter.
+    pub fn letter_pairs(&self, letter: i32) -> Option<(&[i32], &[i32])> {
+        (1..=GENERATORS as u32).contains(&letter.unsigned_abs()).then(|| self.model.pairs(letter))
+    }
+
+    /// The position that every slot is a part of.
+    pub fn slot_positions(&self) -> &[i32] {
+        &self.model.slot_piece
+    }
+
+    /// The slots of the position `place`, ascending. `None` for a number that no position has.
+    pub fn home_slots(&self, place: usize) -> Option<&[i32]> {
+        (place < PIECES).then(|| self.model.home_slots(place))
+    }
+
+    /// The orbit of every position, and so of the piece whose home it is; -1 for a fixed cell centre.
+    pub fn position_orbits(&self) -> &[i32] {
+        &self.model.piece_orbit
+    }
+
     /// The solved state.
     pub fn solved(&self) -> Snapshot {
         self.solved.clone()
@@ -1012,6 +1039,19 @@ impl Kernel {
     pub fn orbit_third(&self, orbit: usize) -> Option<usize> {
         let slot = *self.model.trees.get(orbit)?.frames.first()?.first()?;
         Some(self.model.slot_piece[slot as usize] as usize)
+    }
+
+    /// The stickers of the third piece of `orbit`'s star at frame node `node`, in the order in which the star carries the
+    /// stickers of its two buffers to them ([`Kernel::buffer_frames`]): the star takes the first sticker of each frame to the
+    /// first of the next, and so on.
+    pub fn star_frame(&self, orbit: usize, node: usize) -> Option<&[i32]> {
+        Some(self.model.trees.get(orbit)?.frames.get(node)?)
+    }
+
+    /// The stickers of the two buffers of `orbit`, in the order that [`Kernel::star_frame`] speaks of.
+    pub fn buffer_frames(&self, orbit: usize) -> Option<[&[i32]; 2]> {
+        let [a, b, _] = &self.model.atlas.get(orbit)?.frames;
+        Some([a, b])
     }
 
     /// Normalizes a recipe in 0.4's JSON form, a list of `{"kind": "word", "moves": [...]}` and

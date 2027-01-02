@@ -96,7 +96,9 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     }
     if matches!(twin,"M4_rollback"|"M4_turns") {
         let check = |stream:&[Value]| c600_k2_judge::m1::m4(&report,stream,&choices,&pictures,Ok(initial));
-        assert_eq!(actions(&report).iter().filter(|r| is(r,"rollback_step")).count(),2);
+        // Only the turns have a way back over several steps in one press.
+        let (kind,row) = if twin=="M4_turns" { ("rollback_step","session.rollback") } else { ("undo","desk.undo") };
+        assert_eq!(actions(&report).iter().filter(|r| is(r,kind) && v(r,"row")==&text(row)).count(),2);
         assert_eq!(check(&rows),(Passed,[Passed;5]),"{twin}");
         let mut duplicate = rows.clone();
         let mut commands = duplicate.iter_mut().filter(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"twist.apply")));
@@ -318,6 +320,10 @@ fn library_trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
         }
         test("wrong conjugate",2,Failed,&alter("word","steps",Value::Array(vec![int(1)])),rows);
         test("no single origin",2,Unprovable,&alter("word","origin",Value::Null),rows);
+        // A note that knows no origin and no import does not say that the solver made it here.
+        for name in ["macro.add","setup.row.use"] {
+            test("nobody knows who chose it",1,Unprovable,&alter(name,"origin",Value::Null),rows);
+        }
         test("release then relock",3,Failed,&alter("macro.add","orbits",Value::Array(vec![])),rows);
         test("automatic target",4,Failed,report,&zero("target.current.set"));
         let mut commit_target = report.clone();
@@ -346,6 +352,9 @@ fn library_trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
         test("intervening turn",2,Failed,&alter("recording.convert","kind",text("turn")),rows);
         test("unsaid",3,Failed,&alter("macro.save","recording",text("unsaid")),rows);
         test("import",3,Failed,&alter("macro.save","import",text("whole")),rows);
+        for (name,line) in [("recording.convert",3),("macro.save",3),("macro.add",4)] {
+            test("nobody knows who made it",line,Unprovable,&alter(name,"origin",Value::Null),rows);
+        }
         test("automatic convert",3,Failed,report,&zero("recording.convert"));
         test("automatic save",3,Failed,report,&zero("macro.save"));
         test("no library add",4,Failed,report,&zero("macro.add"));
@@ -556,6 +565,9 @@ fn trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
         test("picked after the preview",2,Failed,report,&later);
         test("wrong index",2,Failed,report,&mutate("actions","row",int(0)));
         test("not chosen",2,Unprovable,report,&rows.iter().filter(|r| !is(r,"actions")).cloned().collect::<Vec<_>>());
+        // The commit is the first action behind the three of the start.
+        test("nobody knows where the word came from",2,Unprovable,&alter(3,"origin",Value::Null),rows);
+        test("typed word",2,Failed,&alter(3,"origin",object([("kind",text("typed"))])),rows);
         test("wrong delta",3,Failed,report,&mutate("actions","events",int(0)));
         test("partial undo",4,Failed,&alter(4,"target",int(2)),rows);
         test("partial redo",4,Failed,&alter(5,"target",int(2)),rows);

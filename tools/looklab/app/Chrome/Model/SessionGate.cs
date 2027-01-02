@@ -107,9 +107,13 @@ public sealed class SessionGate
     /// may have a text that the session refused.</summary>
     public Func<string?>? Guard { get; set; }
 
+    /// <summary>What the window still has to write in the open session: it goes before any other row, since a row may leave that session.</summary>
+    public Action? First { get; set; }
+    private bool first;
+
     /// <summary>Whether a row reads the text that the solver types, or leaves the state that it was typed in: a macro's, and the
     /// ways back in the history, which may open another session.</summary>
-    public static bool Takes(string row) => row is SessionRows.Undo or SessionRows.Redo or "session.rollback" or SolveHistory.ReturnRow || row.StartsWith("tool.", StringComparison.Ordinal);
+    public static bool Takes(string row) => row is SessionRows.Undo or SessionRows.Redo or SessionRows.DeskUndo or SessionRows.DeskRedo or "session.rollback" or SolveHistory.ReturnRow || row.StartsWith("tool.", StringComparison.Ordinal);
 
     /// <summary>The sends so far, taken or not. A call that came here is echoed from its receipt and by nothing else, so one
     /// that still runs has no echo yet.</summary>
@@ -137,6 +141,7 @@ public sealed class SessionGate
         if ((!host.Open ? SessionRows.NoSession : asked == null && Changes(row) ? SolverOnly : Confirms(args) && asked is not { Confirms: true } ? NotConfirmed : null) is { } refused)
             return new SentCall(SentState.NotSent, Why: refused);
         if (Takes(row) && Guard?.Invoke() is { } held) return new SentCall(SentState.NotSent, Why: held);
+        if (!first && First is { } writes) { first = true; try { writes(); } finally { first = false; } }
         var seen = new List<CommandReceipt>();
         void Collect(CommandReceipt receipt) => seen.Add(receipt);
         feed.Received += Collect;

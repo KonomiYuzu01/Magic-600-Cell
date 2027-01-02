@@ -110,8 +110,9 @@ enum Row {
     List { id: u64, command: Digest, cap: u64, state: Digest, revision: u64, protection: u64, len: u64, hash: Digest, end: u64 },
     Displayed(u64, u64),
     Staged(u64, u64, u64),
-    /// `laid` is the input that changed the layout which this row stores, 0 where the window knows of none.
-    Route { id: u64, press: u64, ticket: u64, row: Digest, preview: u64, cap: u64, item: u64, laid: u64 },
+    /// `laid` is what the window told of the arrangement that this row stores: the input that changed it, 0 where the window knows of
+    /// none, and the sum of what that changed.
+    Route { id: u64, press: u64, ticket: u64, row: Digest, preview: u64, cap: u64, item: u64, laid: Option<(u64, u64)> },
     Refusal { work: Kind, id: u64, press: u64, reason: Digest, changed: bool },
     Preview { opening: u64, id: u64, order: u64, base: Digest, draft: Digest, literal: Digest, size: u64 },
     Assigned(u64, u64, u64),
@@ -184,8 +185,11 @@ impl Line {
                     ("id", int(*id)), ("press", int(*press)), ("events", int(*ticket)), ("row", digest(row)),
                     ("previews", int(*preview)), ("look", int(*cap)), ("decision", int(*item)),
                 ];
-                if *laid != 0 {
-                    own.push(("layout_press", int(*laid)));
+                if let Some((by, parts)) = laid {
+                    if *by != 0 {
+                        own.push(("layout_press", int(*by)));
+                    }
+                    own.push(("layout_parts", int(*parts)));
                 }
                 ("dispatch", own)
             }
@@ -426,8 +430,8 @@ struct State {
     press: u64,
     /// The press that asked last for an object by its name.
     sought: u64,
-    /// The input that changed the layout which the window is about to store, 0 for none.
-    laid: u64,
+    /// What the window told of the arrangement that it is about to store ([`Row::Route`]).
+    laid: Option<(u64, u64)>,
     /// The input of each posted ticket, and of each command that ran a script of the solver's: that input, or the ticket
     /// that the window has not named yet ([`behind`]).
     posted: VecDeque<(u64, u64)>,
@@ -595,7 +599,7 @@ impl Record {
         let state = State {
             out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open,
             research_openings: 0, research_open: Vec::new(), research_begun: 0, research_jobs: BTreeMap::new(),
-            press: 0, sought: 0, laid: 0, posted: VecDeque::new(), asked: VecDeque::new(), states: VecDeque::new(), shown: Shown::default(),
+            press: 0, sought: 0, laid: None, posted: VecDeque::new(), asked: VecDeque::new(), states: VecDeque::new(), shown: Shown::default(),
         };
         Some(Record { launch, hosts: AtomicUsize::new(0), state: Mutex::new(state) })
     }
@@ -792,7 +796,7 @@ pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
         }
         8 => { state.press = value; return }
         13 => { state.sought = state.press; return }
-        17 => { state.laid = value; return }
+        17 => { state.laid = Some((value, other)); return }
         // The window showed the piece of the low 20 bits at the place of the next 20, in the views of the bits above. Of a revision
         // whose state nobody knows here there is no row.
         14 => match state.states.iter().rev().find(|(revision, _)| *revision == value) {
@@ -956,6 +960,8 @@ impl Work {
             (number("cap"), item.max(0) as u64)
         } else { (0, 0) };
         let stores = row == "work.layout.set";
+        // A prepared change of the customisations goes by the same row, and the window tells nothing of it.
+        let arranged = args.get("layout").is_some_and(|layout| layout.get("hand1").is_some());
         let script = command.filter(|_| row.starts_with("tool."));
         let (preview, row) = (number("preview"), sha256(row.as_bytes()));
         let ticket = input.and_then(|key| key.ticket).unwrap_or(0);
@@ -967,7 +973,7 @@ impl Work {
             let by = if ticket == 0 || repeat { Ok(press) } else { named.ok_or(ticket) };
             keep(&mut state.asked, (sha256(command.as_bytes()), by));
         }
-        let laid = if stores { std::mem::take(&mut state.laid) } else { 0 };
+        let laid = if stores { state.laid.take().filter(|_| arranged) } else { None };
         state.tell(Row::Route { id, press, ticket, row, preview, cap, item, laid });
     }
 
@@ -1227,7 +1233,11 @@ impl Solve {
         if self.record.is_none() {
             return Work::default();
         }
+        // What a command did in actions of their own, which its receipt does not name: a rollback's steps, or the place in the
+        // box of a file that was opened or saved under a name.
         let steps = receipt.map(|receipt| layer.rollback_steps(&receipt.command)).unwrap_or_default();
+        let boxed = receipt.filter(|_| steps.is_empty()).and_then(|receipt| layer.box_step(&receipt.command));
+        let steps: Vec<_> = steps.into_iter().chain(boxed).collect();
         self.ends(paused, &steps, work, receipt, after)
     }
 
@@ -1308,6 +1318,16 @@ impl Held {
             self.0.borrow_mut().push((answer.as_ref().ok().cloned(), layer.position().order));
         }
         answer
+    }
+
+    /// The writes of the solver's things into a practice copy ([`c600_command::things`]), which stands at the order `after`
+    /// behind the last of them.
+    pub(crate) fn brought(&self, receipts: &[Receipt], after: u64) {
+        if record().is_some() {
+            let first = after - receipts.len() as u64;
+            let told = (first + 1..).zip(receipts).map(|(order, receipt)| (Some(receipt.clone()), order));
+            self.0.borrow_mut().extend(told);
+        }
     }
 
     /// The solve stands in `folder` with everything that was sent to it in its first epoch, which is over. It would not

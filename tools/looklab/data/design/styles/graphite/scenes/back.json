@@ -1,0 +1,20 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "timeline", "point": "now", "move": "cursor.rollback", "ms": 140, "for": ["TurnedBack"]},
+    {"at": 0, "part": "timeline", "point": "handle", "move": "cursor.rollback", "ms": 140, "for": ["TurnedBack", "Redone"]},
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "strip.change", "ms": 160, "for": ["TurnedBack"]},
+    {"at": 0, "part": "timeline", "point": "now", "move": "reward.mark", "ms": 160, "for": ["Redone"]},
+    {"at": 60, "part": "rail", "point": "cell.n", "move": "reward.mark", "ms": 160, "for": ["Redone"]},
+    {"at": 0, "part": "timeline", "point": "handle", "move": "cursor.rollback", "ms": 320, "for": ["Jumped"]}
+  ],
+  "full": [
+    {"at": 0, "part": "timeline", "point": "now", "move": "cursor.rollback", "ms": 220, "for": ["TurnedBack"]},
+    {"at": 0, "part": "timeline", "point": "handle", "move": "cursor.rollback", "ms": 140, "for": ["TurnedBack", "Redone"]},
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "strip.change", "ms": 860, "for": ["TurnedBack"], "spread": {"step": 160, "order": "order", "cap": 5}},
+    {"at": 0, "part": "timeline", "point": "now", "move": "reward.mark", "ms": 220, "for": ["Redone"]},
+    {"at": 100, "part": "rail", "point": "cell.n", "move": "reward.mark", "ms": 860, "for": ["Redone"], "spread": {"step": 160, "order": "order", "cap": 5}},
+    {"at": 0, "part": "timeline", "point": "handle", "move": "cursor.rollback", "ms": 320, "for": ["Jumped"]}
+  ]
+}

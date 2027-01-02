@@ -39,27 +39,26 @@ internal static partial class Program
         Check(frame.SetPairMaximised(true) && frame.OnlyPairShown && frame.SetPairMaximised(false) && frame.SetFocusMode(true) && frame.OnlyPairShown, "maximise or focus mode");
     }
 
-    private static void A5IconSetNamesGlyphsAndFallbacks()
+    private static void A5IconSetNamesSignsAndLabels()
     {
         string text = Read("data/design/icons.json");
         IconSet icons = IconSet.Parse(text);
-        Check(icons.Font.EndsWith("lucide.woff2", StringComparison.Ordinal) && icons.Icons.Count >= 20, "icon set");
-        Equal(icons.Icons["panel.history"], new IconEntry("history", "H"));
-        Check(icons.Icons.Values.Select(i => i.Glyph).Distinct().Count() == icons.Icons.Count, "two meanings share a glyph");
-        Refuse(() => IconSet.Parse(text.Replace("\"fallback\": \"H\"", "\"fallback\": \"History\"")), "panel.history");
-        Refuse(() => IconSet.Parse(text.Replace("\"font\": \"lucide-static", "\"font\": \"../lucide-static")), "icons");
-        Refuse(() => IconSet.Parse(text.Replace("lucide.woff2", "lucide.ttf")), "icons");
-        Refuse(() => IconSet.Parse(text.Replace("\"glyph\": \"history\",", "")), "panel.history");
+        Check(icons.Icons.Count >= 20 && !text.Contains("node_modules", StringComparison.Ordinal), "icon set");
+        Equal(icons.Icons["panel.history"], new IconEntry("History"));
+        Refuse(() => IconSet.Parse(text.Replace("\"panel.history\": \"History\"", "\"panel.history\": \"History of this solve\"")), "panel.history");
+        Refuse(() => IconSet.Parse(text.Replace("\"panel.history\": \"History\"", "\"panel.history\": \"\"")), "panel.history");
+        Refuse(() => IconSet.Parse(text.Replace("\"panel.history\": \"History\"", "\"panel.history\": {\"glyph\": \"history\", \"fallback\": \"H\"}")), "panel.history");
     }
 
     private static void A5CommandsRegistryKeymapAndPalette()
     {
         CommandRegistry registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
-        // 222: H-08 with LP5's research delta (docs/progress/1.0/command-rows-research.json), LP4's document rows
+        // 242: H-08 with LP5's research delta (docs/progress/1.0/command-rows-research.json), LP4's document rows
         // (docs/progress/1.0/command-rows-lp4.json, ADR-D01.84), ADR-D02's word commit and the setup slot's two rows
         // (docs/progress/1.0/command-rows-d02.json), K2's two rows of the program's own settings (command-rows-28a.json),
-        // its row of the solver's words on a record (command-rows-28b.json) and its row of the record as a file (command-rows-28c.json).
-        Equal(registry.Order.Count, 222); Equal(registry.Commands["session.new"].Label, "New solve"); Equal(CommandRegistry.Location("view.preview.open"), "view");
+        // its row of the solver's words on a record (command-rows-28b.json), its row of the record as a file (command-rows-28c.json)
+        // and the 20 rows of the round of the ADR changes (command-rows-round.json).
+        Equal(registry.Order.Count, 242); Equal(registry.Commands["session.new"].Label, "New solve"); Equal(CommandRegistry.Location("view.preview.open"), "view");
         string text = Read("data/design/keymap.json");
         Keymap keys = Keymap.Parse(text, registry);
         Check(registry.Commands.ContainsKey("radial.view") && keys.Radials["radial.view"].Entries.Count == 6, "a radial menu is not a command");
@@ -255,7 +254,7 @@ internal static partial class Program
         Refuse(() => StatusLine.Compose("a", Array.Empty<string>(), null, 3), "cap");
         WorkspaceSet shipped = WorkspaceSet.Load(FileAt("data/design/workspaces.json"));
         Sequence(shipped.Order, new[] { "solve", "script", "analyse", "reference", "finish-", "gallery" });
-        Sequence(shipped.Order.Select(id => shipped.Names[id]), new[] { "Solve", "Script", "Analyse", "Learn", "Finish", "Gallery" });
+        Sequence(shipped.Order.Select(id => shipped.Names[id]), new[] { "Solve", "Write", "Research", "Learn", "Review", "Gallery" });
         foreach (string id in shipped.Order) { FrameModel f = Frame(); Check(f.Apply(shipped.Stored[id]) && f.IsOpen(FrameModel.Pair) && !f.FocusMode, id + " not applied"); }
         string text = Read("data/design/workspaces.json");
         Refuse(() => WorkspaceSet.Parse(text.Replace("\"id\": \"script\"", "\"id\": \"solve\"")), "solve");

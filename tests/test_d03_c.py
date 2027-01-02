@@ -555,7 +555,7 @@ class StatusLineHover(unittest.TestCase):
         self.assertIn("string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());", frame)
         self.assertIn("Global.Hovered = Local.Hovered = () => HoverName?.Invoke();", frame)
         shell = text(PROJECT / "Shell.cs")
-        self.assertIn("? new Magic600.Chrome.PieceInspection(hover.Piece, hover.Sticker, hover.Cell, D02.ShellJumble.Feed.State.Mode, null) { Awaits = false }.Line : null;", shell)
+        self.assertIn("? new Magic600.Chrome.PieceInspection(hover.Piece, hover.Sticker, hover.Cell, D02.ShellJumble.Feed.State.Mode, null) { Awaits = false, InPreview = hover.InPreview }.Line : null;", shell)
         self.assertIn("D02.ShellPick.Changed += refresh;", shell)
         self.assertIn("frame.TreeExiting += () => D02.ShellPick.Changed -= refresh;", shell)
         self.assertIn('views["status_lines"]', text(PROJECT / "D03" / "RowsC.cs"))
@@ -1301,13 +1301,11 @@ class C11LocalPlans(unittest.TestCase):
         self.assertIn("if (Plans is { } plans && plans.RestoreReason(argument) == null && plans.Restore() == null)", c)
         self.assertIn('["local_plan"] = Plans?.Current.Name,', c)
 
-    def test_the_shell_gives_the_plan_its_framing_and_the_script_overlay(self):
+    def test_the_shell_gives_the_plan_its_framing(self):
         chrome = text(PROJECT / "ShellChrome.cs")
         on = chrome.index("if (ShellJumble.On && sample != null)")
         block = chrome[on:on + 3600]
         self.assertIn("plans.Framing = ShellLocal.Plan;", block)
-        self.assertIn("if (_preview is { } shown && shown.ScriptOverlay != plans.Current.Pending) Execute(ShellPreview.OverlayRow, null);", block)
-        self.assertIn("internal bool ScriptOverlay => preview.Overlay;", text(PROJECT / "D02" / "ShellPreview.cs"))
         # Outside the shell nothing gives a plan a framing rule.
         every = "".join(text(path) for path in (LAB / "app").rglob("*.cs"))
         self.assertNotIn(".Framing = ", every)
@@ -1509,7 +1507,7 @@ class CaptureViews(unittest.TestCase):
         self.assertIn('if (row.FindChild("EntryWords", true, false)?.GetChild(0) is Label named) named.Name = EntryName(index);', selects[:900])
         self.assertIn('button.Name = "DockRail_" + panel.Id.Replace(\'.\', \'_\');', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
         self.assertIn('public const string HistoryPanel = "history.sample";', text(LAB / "app" / "Live" / "SampleMount.cs"))
-        self.assertIn('(DockSide.Right, "inspector", "Inspector", "panel.inspector")', text(PROJECT / "ShellChrome.cs"))
+        self.assertIn('(DockSide.Right, "inspector", "Inspector", "panel.inspector")', text(PROJECT / "ShellParts.cs"))
         self.assertIn('choose.Name = "Scope" + scope;', text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs"))
         self.assertIn('ViewName = name; Name = name + "Frame";', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
         clicks = [step.get("click_control") or step.get("hover_control") for step in self.script["steps"] if "click_control" in step or "hover_control" in step]
@@ -1570,7 +1568,7 @@ class TwoDefaultKeys(unittest.TestCase):
         self.assertIn("PreviewFlips.Row => PreviewFlips.Reason(Compared?.Invoke(), argument),", c)
         self.assertIn('if (PreviewFlips.Run(Compared?.Invoke(), argument, asked?.Kind == "key") is { } flipped) Frame?.Invoke()?.Say(flipped);', c)
         self.assertIn("HistoryView = null; Views = null; Presets = null; Compared = null;", c)
-        self.assertIn('["flipped"] = Compared?.Invoke()?.Flipped,', c)
+        self.assertIn('["flipped"] = Compared?.Invoke()?.Flipped ?? D02.ShellPreview.Pair?.Flipped,', c)
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn('var keyHold = new KeyHold { Name = "KeyHold" };', chrome)
         self.assertIn("frame.AddChild(keyHold);", chrome)
@@ -1582,10 +1580,9 @@ class TwoDefaultKeys(unittest.TestCase):
         # The stage is the sample's preview in sample mode and the session's otherwise, each set with D02 on.
         sample = chrome.index("RowsC.Compared = () => sample.Demo.Preview;")
         self.assertLess(chrome.index("sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();"), sample)
-        # A session with no core has no preview: the stage is set only where there is one, so no dump reads a stage
-        # of nothing.
-        self.assertIn("if (preview is { } flips) RowsC.Compared = () => flips.Stage;", chrome)
-        self.assertNotIn("ShellPreview flips = preview;", chrome)
+        # Outside sample mode the row is the preview's own (P2.31), and its key lets go by the slider's hand.
+        self.assertEqual(chrome.count("RowsC.Compared = "), 1)
+        self.assertIn("if (_preview is { } flips && row.Command == PreviewFlips.Row) keyHold.Hold(binding.Key, () => flips.Slider.LetGo(StopsHand.ByKey));", chrome)
         self.assertIn("internal PreviewModel Stage => Model;", text(PROJECT / "D02" / "ShellPreview.cs"))
         hold = text(LAB / "app" / "Chrome" / "Ui" / "KeyHold.cs")
         self.assertIn("if (binding.Command == PreviewFlips.Row && stage is { Flipped: true }) Hold(binding.Key, () => stage.Flip(false));", hold)
@@ -1852,12 +1849,9 @@ class C15Compare(unittest.TestCase):
             self.assertIn(needs, held)
         # The control is direct manipulation, as the scrub's click is: it runs no row, and no row is named for it.
         self.assertNotIn("Safe.Raise(Command", held[:held.index("head.AddChild(flip);")])
-        # Off until a host turns it on: the shell does, with D02 on; Look Lab's own preview view has none.
+        # Off until a host turns it on: the shell does in sample mode, with D02 on; Look Lab's own preview view has none.
         live = "".join(text(path) for path in (LAB / "app" / "Live").rglob("*.cs") if path.name not in ("D03UiC.cs", "K2DraftUi.cs"))
         self.assertNotIn("Flips", live)
-        preview = text(PROJECT / "D02" / "ShellPreview.cs")
-        self.assertIn("panel = new PreviewPanel(Model, () => frame.Tokens, drawn: true) { Flips = true };", preview)
-        self.assertIn("comparison = Model.Flipped ? PreviewModel.Other(plain) : plain;", preview)
         chrome = text(PROJECT / "ShellChrome.cs")
         on = chrome.index("if (ShellJumble.On && sample != null)\n        {\n            FeedbackModel jobs")
         self.assertIn("sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();", chrome[on:chrome.index("\n        }\n", on)])
@@ -2015,9 +2009,8 @@ class C17PanelStates(unittest.TestCase):
         self.assertIn("public static string CancelName(string id) => \"PanelCancel_\" + id.Replace('.', '_');", box)
         self.assertIn("cancel.Name = CancelName(id); cancel.FocusMode = Control.FocusModeEnum.All;", box)
         self.assertIn('frame.HostKeys["F12"] = () => ShowPanelState(panelState + 1);', text(LAB / "app" / "Live" / "SampleMount.cs"))
-        chrome = text(PROJECT / "ShellChrome.cs")
-        self.assertIn('(DockSide.Left, "scripts", "Scripts", "panel.scripts")', chrome)
-        self.assertIn('(DockSide.Bottom, "tasks", "Tasks", "panel.tasks")', chrome)
+        self.assertIn('(DockSide.Left, "scripts", "Scripts", "panel.scripts")', text(PROJECT / "ShellParts.cs"))
+        self.assertIn('(DockSide.Bottom, "tasks", "Tasks", "panel.tasks")', text(PROJECT / "ShellParts.cs"))
 
     def test_the_shell_turns_the_axes_on_with_d02_and_shows_the_sample_jobs(self):
         chrome = text(PROJECT / "ShellChrome.cs")
@@ -2275,7 +2268,7 @@ class C19LayoutKeeps(unittest.TestCase):
             self.assertNotIn(row["id"], table)
         # They mirror the key map's rows, which the table holds.
         self.assertEqual((table["file.keymap.export"]["kind"], table["file.keymap.check"]["kind"]), ("file", "query"))
-        self.assertEqual((table["work.layout.reset"]["undo"], table["work.layout.set"]["undo"], table["workspace.set"]["label"]), ("layout", "layout", "Write workspace record"))
+        self.assertEqual((table["work.layout.reset"]["undo"], table["work.layout.set"]["undo"], table["workspace.set"]["label"]), ("none", "none", "Write workspace record"))
         over = json.loads(text(LAB / "data" / "design" / "keymap-d03.json"))["bindings"]
         self.assertEqual([b for b in over if b["command"] in ("file.layout.export", "file.layout.check", "work.layout.reset")], [])
         framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
@@ -2284,7 +2277,7 @@ class C19LayoutKeeps(unittest.TestCase):
     def test_the_shell_gives_the_frame_what_a_layout_keeps_with_d02(self):
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn("if (ShellJumble.On) { frame.Keeps = new LayoutKeeps(); frame.ResetRow = RowsC.LayoutResetRow; }", chrome)
-        self.assertIn('case "workspace.reset": frame.ResetWorkspace(); break;', chrome)
+        self.assertIn('case "workspace.reset": ShellAdapters.LayoutBack(frame, null); break;', chrome)
         self.assertIn('"workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName => LayoutKeeps.NameReason(saveName, frame.PresetNames),', chrome)
         self.assertIn('case "workspace.set" when frame.Keeps is { } kept && LayoutKeeps.SwitchOf(argument) is { } load: frame.Say(kept.SetLoadSession(load)); break;', chrome)
         # The two forms come before the row's own arm, which reads every other argument as a layout's name.
@@ -2295,7 +2288,7 @@ class C19LayoutKeeps(unittest.TestCase):
         # ADR-D03 A20: the row that loads a layout file is carried beside the two.
         self.assertIn("|| ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow || command == LayoutKeeps.ApplyRow) && Keeps != null)\n", c)
         self.assertIn("LayoutResetRow => Frame?.Invoke()?.ResetReason(argument),", c)
-        self.assertIn("Frame?.Invoke()?.ResetWorkspace(LayoutKeeps.ResetLayout(argument));", c)
+        self.assertIn("if (Frame?.Invoke() is { } framed) ShellAdapters.LayoutBack(framed, LayoutKeeps.ResetLayout(argument));", c)
         self.assertIn("framed.Say(LayoutKeeps.CheckLine(argument, System.Text.Encoding.UTF8.GetString(bytes), framed.PresetNames, out bool refused), refused);", c)
         self.assertIn('["in_use"] = kept.Workspace, ["rearranged"] = kept.WorkspaceModified, ["saved"] = keeps.Saved.Select(id => keeps.Name(id)).ToArray(),', c)
         # Look Lab's own host keeps no layouts: its frame is as it was.
@@ -2590,15 +2583,16 @@ class C21LayoutChange(unittest.TestCase):
         self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-layout-change", "jumble-off"))
         self.assertIn("d03-c-layout-change", run.IN_SAMPLE_MODE)
         self.assertNotIn("d03-c-layout-change", run.ON_FIXTURE)
-        # The keys the script presses are the D03 overlay's layout keys and the default keymap's one layout.undo key.
+        # The keys the script presses are the D03 overlay's layout keys. layout.undo has none: its keys are the desk's (ADR-D01.14).
         overlay = json.loads(text(LAB / "data" / "design" / "keymap-d03.json"))["bindings"]
         bound = {(b["key"], b["context"]): (b["command"], b.get("argument")) for b in overlay}
         self.assertEqual(bound[("3", "global")], ("work.layout.set", "layout:analyse"))
         self.assertEqual(bound[("F", "global")], ("layout.focus.toggle", None))
         self.assertEqual(bound[("M", "global")], ("layout.maximise.toggle", None))
         default = json.loads(text(LAB / "data" / "design" / "keymap.json"))["bindings"]
-        self.assertEqual([b["key"] for b in default if b["command"] == "layout.undo"], [self.c.CHANGE_UNDO])
-        self.assertFalse([b for b in overlay if b["command"] == "layout.undo" or b["key"] == self.c.CHANGE_UNDO])
+        self.assertFalse([b for b in default + overlay if b["command"] in ("layout.undo", "layout.redo")])
+        steps = [(b["key"], b["command"]) for b in default + overlay if b["key"].startswith("Ctrl+Alt+")]
+        self.assertEqual(steps, [("Ctrl+Alt+Z", "desk.undo"), ("Ctrl+Alt+Y", "desk.redo")])
         # The longer wait outlasts a mark and both waits outlast a burst; the steps of a burst have no wait between.
         previews = text(LAB / "app" / "Chrome" / "Model" / "LayoutChanges.cs")
         self.assertIn("public const double BurstSeconds = 2, MarkSeconds = 3;", previews)
@@ -2626,7 +2620,7 @@ class C21LayoutChange(unittest.TestCase):
         self.assertTrue(any("step 5: the line is 'Maximise: on by M; undo Ctrl+Alt+Z', not" in problem for problem in expect(undo, {}, None)))
         named = self.good(); named[9]["d03"]["c_views"]["layout_change"]["line"] = "Labels: on"
         self.assertTrue(any("step 9: the line is 'Labels: on', not None" in problem for problem in expect(named, {}, None)))
-        stale = self.good(); stale[10]["d03"]["c_views"]["layout_change"]["line"] = "Labels: off by Ctrl+Alt+Z"
+        stale = self.good(); stale[10]["d03"]["c_views"]["layout_change"]["line"] = "Labels: off by Ctrl+Z"
         self.assertTrue(any("step 10: the line is" in problem for problem in expect(stale, {}, None)))
         unmarked = self.good(); unmarked[2]["d03"]["c_views"]["layout_change"]["marked"] = []
         self.assertTrue(any("step 2: the two views do not carry the mark" in problem for problem in expect(unmarked, {}, None)))
@@ -2675,7 +2669,8 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn("bool burst = Line != null && sinceChange <= BurstSeconds;", model)
         # The maximised pair takes the centre in the cells; a stored layout never holds it.
         boxes = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
-        self.assertIn("if (shown.PairMaximised) Views(shown, left, 0, 1 - left - right, 1 - bottom, boxes);\n        else Walk(shown, shown.Centre, left, 0, 1 - left - right, 1 - bottom, boxes);", boxes)
+        self.assertIn("if (shown.PairMaximised) Views(shown, left, 0, 1 - left - right, 1 - bottom, boxes);\n        else if (shown.Corner is { } corner)", boxes)
+        self.assertIn("        else Walk(shown, shown.Seen, left, 0, 1 - left - right, 1 - bottom, boxes);", boxes)
 
     def test_review_a8_the_maximised_pair_is_a_part_of_the_layout_history(self):
         """The outside review of 8 December 2026, A-8 (ADR-D03.7, CR-D03-5): the maximised pair was no part of the layout
@@ -2711,15 +2706,15 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn("private LayoutChanges? changes;", frame)
         # Each route of a change notes it at the change: the model, the labels, and a density of the tokens.
         self.assertIn("FollowDocks(); dirty = true; NoteLayoutChange();", frame)
-        self.assertIn("if (labels != always) { labels = always; dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); }", frame)
+        self.assertIn("if (labels != always) { labels = always; newcomer = dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); }", frame)
         self.assertIn("if (tokens.Density != Tokens.Density) NoteLayoutChange();\n        Tokens = tokens;", frame)
         self.assertIn("private void NoteLayoutChange() { changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0); previews?.Look(); }", frame)
         # The change is seen before the bar that says it is made, and the marks are shown once the cells are.
         build = frame[frame.index("    private void Build()"):frame.index("    private void ShowActivity()")]
-        self.assertLess(build.index("changes?.See(LayoutFacts());"), build.index("column.AddChild(TopBar());"))
+        self.assertLess(build.index("changes?.See(LayoutFacts());"), build.index("Control bar = TopBar(); column.AddChild(Of(Parts.Bar, bar)!);"))
         self.assertLess(build.index("Safe.Raise(Rebuilt);"), build.index("ShowLayoutMarks();"))
-        self.assertIn("if (LayoutLine is { } changed)\n", frame)
-        self.assertIn('layoutLine = ChromeWidgets.Text(changed, "DimLabel", true); layoutLine.Name = LayoutLineName;', frame)
+        self.assertIn('(LayoutLine ?? "") is var words && layoutLine.Text != words) { layoutLine.Text = words;', frame)   # the line alone is said anew, and not the bar
+        self.assertIn('layoutLine = ChromeWidgets.Text("", "DimLabel", true); (layoutLine.Name, layoutLine.Visible) = (LayoutLineName, false);', frame)
         self.assertIn("public string? LayoutLine => changes?.Text;", frame)
         # The pointer acts at a button and at a drag, until the frame's next process step; a key ends it.
         self.assertIn("if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left or MouseButton.Right or MouseButton.Middle } || input is InputEventMouseMotion { ButtonMask: not 0 }) changes.Pointer = true;", frame)
@@ -3250,13 +3245,12 @@ class C23ViewLines(unittest.TestCase):
                      "if (Math.Abs(asked - 1) < Slack && Math.Abs(drawn - 1) < Slack) return null;",
                      'return Math.Abs(asked - drawn) < Slack ? "zoom " + Times(asked) : $"zoom {Times(asked)} asked, {Times(drawn)} drawn";'):
             self.assertIn(line, model)
-        # The three icons are the icon set's, each with a glyph no other icon has; a key has the key binding's icon.
+        # The three icons are the icon set's, each with its own label; a key has the key binding's icon.
         icons = json.loads(text(LAB / "data" / "design" / "icons.json"))["icons"]
-        self.assertEqual(icons["gesture.drag"], {"glyph": "hand-grab", "fallback": "d"})
-        self.assertEqual(icons["gesture.wheel"], {"glyph": "mouse", "fallback": "w"})
-        self.assertEqual(icons["gesture.click"], {"glyph": "pointer", "fallback": "c"})
+        self.assertEqual(icons["gesture.drag"], "Drag")
+        self.assertEqual(icons["gesture.wheel"], "Wheel")
+        self.assertEqual(icons["gesture.click"], "Click")
         self.assertIn("bind.key", icons)
-        self.assertEqual(len({entry["glyph"] for entry in icons.values()}), len(icons))
         # The Python mirror the window run uses agrees with the model's rules.
         c = imported("d03_c")
         self.assertEqual((c.LINES_CAP, c.LINES_JOIN), (96, "  \u00b7  "))
@@ -3280,8 +3274,8 @@ class C23ViewLines(unittest.TestCase):
                      "bool same = status.Gestures.SequenceEqual(gestures);", "if (!same) ShowGestures();",
                      "int kept = ViewGestures.Kept(status.Gestures);",
                      "foreach (ViewGesture gesture in status.Gestures.Take(kept))",
-                     # An icon only where the icon font has its glyph; the words are there always.
-                     'if (ChromeIcons.Glyph(gesture.Icon) != null) { Label icon = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px("icon.small")); chip.AddChild(icon); }',
+                     # An icon only where it has a drawing; the words are there always.
+                     'if (ChromeIcons.Drawn(gesture.Icon)) { Label icon = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px("icon.small")); chip.AddChild(icon); }',
                      'Label words = ChromeWidgets.Text(gesture.Words, "DimLabel"); words.SetMeta("gesture", gesture.Icon); chip.AddChild(words);',
                      "Gestures.TooltipText = ViewGestures.Line(status.Gestures);",
                      "if (Gestures.GetParent() is Control row) row.Visible = kept > 0;",
@@ -3382,9 +3376,10 @@ class C23ViewLines(unittest.TestCase):
         self.assertIn(c.LINES, c.IN_SAMPLE_MODE)
         self.assertIs(c.EXPECT[c.LINES], c.expect_view_lines)
         expect = c.expect_view_lines
-        # Good runs: the limit cuts Local's largest zoom, or does not; with the icon font, or without.
-        for good in (self.dumps(), self.dumps(limit=18.3), self.dumps(glyphs=False)):
+        # Good runs: the limit cuts Local's largest zoom, or does not. A row without its signs is none.
+        for good in (self.dumps(), self.dumps(limit=18.3)):
             self.assertEqual(expect(good, {}, None), [])
+        self.assertIn("draws 0 glyphs", expect(self.dumps(glyphs=False), {}, None)[0])
         said = self.dumps()[5]["d03"]["c_views"]["status_lines"]["Local"]
         self.assertTrue(said.endswith("zoom \u00d716 asked, \u00d714.2 drawn"), said)
         self.assertTrue(self.dumps(limit=18.3)[5]["d03"]["c_views"]["status_lines"]["Local"].endswith(c.LINES_JOIN + "zoom \u00d716"))

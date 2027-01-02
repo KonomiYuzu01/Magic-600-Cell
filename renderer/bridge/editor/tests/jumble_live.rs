@@ -1,7 +1,7 @@
 //! K2: a solver's own script reads and draws the live jumbled solve.
 //!
 //! Each of the seven "must never happen" points has its own test here, written through the real C interfaces
-//! (`c600-shell-editor` ABI 4 and `c600-shell-host` ABI 18) and the real runtime child process, over `FakeCore`:
+//! (`c600-shell-editor` ABI 4 and `c600-shell-host` ABI 19) and the real runtime child process, over `FakeCore`:
 //! 1. Stale drawing on state, menu, solve, mode switch, undo or reset (before and during a run).
 //! 2. Cross-puzzle check reuse (Jumble-off check on Jumble-on solve and vice versa, both at install and after crossing).
 //! 3. Jumbled run reaching a turn, word, preview, draft, macro or record (directly, via import, or via Full function).

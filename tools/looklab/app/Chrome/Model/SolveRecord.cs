@@ -19,6 +19,8 @@ public sealed record SolveRecord(long Solve, bool Jumble, string? Start, bool Pr
 {
     // When its last step was made: the day in the name of its file.
     public string? Last { get; init; }
+    // P11: how many steps the solver made in it.
+    public long? Commits { get; init; }
     public const string Row = "session.completion", Note = "solve.record.note", Export = "file.solve.record.export";
 
     public static SolveRequest<SolveRecord> Request(long solve) => new($"{{\"read\":\"solve.record\",\"solve\":{RecordText.Plain(solve)}}}", root =>
@@ -28,7 +30,7 @@ public sealed record SolveRecord(long Solve, bool Jumble, string? Start, bool Pr
         return new SolveRecord(r.GetProperty("solve").GetInt64(), r.GetProperty("puzzle").GetString() == "jumble-on", r.GetProperty("start").GetString(), r.GetProperty("practice").GetBoolean(),
             r.GetProperty("complete") is { ValueKind: not JsonValueKind.Null } whole ? whole.GetBoolean() : null, Steps(r.GetProperty("finished")), Steps(r.GetProperty("elsewhere"))!, Said(r),
             r.GetProperty("file").GetString()!, number("days"), number("turns"), All(r.GetProperty("macros"), one => (one.GetProperty("name").GetString()!, one.GetProperty("times").GetInt64())))
-            { Last = r.GetProperty("last").GetString() };
+            { Last = r.GetProperty("last").GetString(), Commits = r.TryGetProperty("commits", out JsonElement made) && made.ValueKind == JsonValueKind.Number ? made.GetInt64() : null };
     });
 
     private static T[]? All<T>(JsonElement list, Func<JsonElement, T> one) => list.ValueKind == JsonValueKind.Null ? null : list.EnumerateArray().Select(one).ToArray();
@@ -166,7 +168,7 @@ public sealed class RecordModel
             {
                 // A file changes no state of the solve: the host's word for one that was written is "no effect".
                 bool saved = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect;
-                host.Say(saved ? "Saved " + name : $"{name} was not saved: {RowWords.Plain(receipt.Message) ?? SessionFeed.OutcomeUnknown}", !saved);
+                host.Say(saved ? SavedLine(file, destination) : $"{name} was not saved: {RowWords.Plain(receipt.Message) ?? SessionFeed.OutcomeUnknown}", !saved);
             }
         }
         if (receipt.Moment is { } same && same == present) return;
@@ -268,7 +270,25 @@ public sealed class RecordModel
         if (host.IsThere(call)) host.Ask(file, destination);
         else if (call is { State: SentState.Running, Job: { } job }) writes.Add((job, file, destination, name));
         else if (SolveHistory.NotRun(call) is { } why) host.Say($"{name} was not saved: {RowWords.Plain(why)}", true);
-        else host.Say("Saved " + name, false);
+        else host.Say(SavedLine(file, destination), false);
+    }
+
+    private string SavedLine(RecordFile file, string destination)
+    {
+        string scope = file.Of.Entry is { } entry ? "stretch to step " + RecordText.Plain(entry) : "whole solve";
+        string words = file.Words ? "with your words" : "without your words";
+        var unknown = new List<string>();
+        if (Shown is { } r && r.Solve == file.Of.Solve)
+        {
+            if (r.Complete == null) unknown.Add("completion");
+            if (r.Start == null) unknown.Add("start");
+            if (r.Finished == null) unknown.Add("finished orbits");
+            if (r.Days == null) unknown.Add("days");
+            if (r.Turns == null) unknown.Add("turns");
+            if (r.Macros == null) unknown.Add("macros");
+        }
+        string missing = unknown.Count > 0 ? "; not known: " + string.Join(", ", unknown) : "";
+        return $"Saved {destination} ({scope}, {words}{missing})";
     }
 }
 

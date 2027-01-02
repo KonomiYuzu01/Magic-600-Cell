@@ -525,6 +525,95 @@ fn the_seam_facts_row_answers_for_the_named_cap() {
     assert_eq!(rows.answer("seam_facts", None), Err(ARGUMENT_FORM));
 }
 
+/// The declared answer of `seam_facts`: a list of one record of totals with the fields `names`, each a `ty`.
+fn seam_type(names: &[&str], ty: &Ty) -> QTy {
+    let exact = |ty| QTy { ty, display: false };
+    let totals = Ty::Record(names.iter().map(|name| ((*name).to_owned(), exact(ty.clone()))).collect());
+    exact(Ty::Record(vec![("totals".to_owned(), exact(Ty::List(Box::new(exact(totals)))))]))
+}
+
+/// The command table gives `seam_facts` one form, for a named cap and for `"all"`: the aligned count, the two mismatch
+/// counts and total N. A named cap's mismatches are its N_c, all of them on its grip; total N is the state's complete
+/// count (JI.8), not N_c; a blocked cap has no totals. A program that reads N_c, or total N as a list, which is empty
+/// for a cap, gets the answer that it always got.
+#[test]
+fn the_seam_facts_of_one_cap_fit_the_tables_form() {
+    const TABLE: [&str; 4] = ["aligned", "off_grip_mismatches", "on_grip_mismatches", "total_N"];
+    let table = json_table();
+    let row = table.get("reads").and_then(|reads| reads.get("rows")).and_then(JsonValue::as_array).expect("the reads");
+    let row = row.iter().find(|row| row.get("id").and_then(JsonValue::as_str) == Some("seam_facts")).expect("the row");
+    let stated = TABLE.map(|name| format!("{name}: Nat")).join(", ");
+    let stated = format!("record {{ totals: List<record {{ {stated} }}> }}");
+    assert_eq!(row.get("answer").and_then(JsonValue::as_str), Some(stated.as_str()), "the table's form");
+
+    let fixture = Fixture::load("I_a");
+    let walk = witnessed(&fixture, 3);
+    let summary = rim_summary(engine(), &mut walk.state().clone(), None, None).expect("no engine error");
+    let caps = summary.get("rows").and_then(JsonValue::as_array).expect("a row for each cap");
+    let int = |row: &JsonValue, name: &str| row.get(name).and_then(JsonValue::as_i64);
+    let misaligned = caps.iter().find(|row| int(row, "N_c").is_some_and(|n| n > 0)).expect("a misaligned cap");
+    let blocked = caps.iter().find(|row| row.get("blocked") == Some(&JsonValue::Bool(true))).expect("a blocked cap");
+    let whole = Batch { chunk: 1 << 12, budget: None, cancel_after: None };
+    let facts =
+        |scope| seam_facts(engine(), &mut walk.state().clone(), scope, &whole, Cells::None, None).expect("facts");
+    let of = |facts: &JsonValue, name: &str| facts.get("totals").and_then(|t| int(t, name)).expect("a count");
+    let cap = int(misaligned, "cap").expect("a cap ID");
+    let (own, all) = (facts(Scope::Cap(cap)), facts(Scope::All));
+    let (n_c, total) = (of(&own, "N_c"), of(&all, "total_N"));
+    assert!(0 < n_c && n_c < total, "the cap holds {n_c} of the {total} mismatches, so that the two are told apart");
+
+    let read = |cap: i64, ty: &QTy| {
+        let arg = format!(r#"{{"int":"{cap}"}}"#);
+        let request = Request::SnapshotWith { query: "seam_facts", arg: arg.as_bytes(), ty };
+        let mut rows = Rows::on(engine(), Base::Snapshot(&walk));
+        assert_eq!(rows.tariff(&request).map(|t| t.kernel_cost), Ok(2 * NP as u128), "the table's two passes");
+        let answer = rows.perform(&request);
+        assert_eq!(rows.asked(), ["seam_facts"], "one read");
+        answer.map(|answer| bytes(&answer))
+    };
+    let answer = |names: &[&str], counts: Option<&[i64]>| {
+        let record = |counts: &[i64]| {
+            RunValue::record(names.iter().zip(counts).map(|(name, &n)| (*name, RunValue::int(n))).collect())
+        };
+        Ok(bytes(&RunValue::record(vec![("totals", RunValue::list(counts.map(record).into_iter().collect()))])))
+    };
+    let counts = [of(&own, "aligned"), 0, n_c, total];
+    for ty in [Ty::Nat, Ty::Int] {
+        assert_eq!(read(cap, &seam_type(&TABLE, &ty)), answer(&TABLE, Some(&counts)), "cap {cap} in the table's form");
+    }
+    for (name, count) in TABLE.iter().zip(counts) {
+        assert_eq!(read(cap, &seam_type(&[name], &Ty::Nat)), answer(&[name], Some(&[count])), "{name} alone");
+    }
+    let shut = int(blocked, "cap").expect("a cap ID");
+    assert_eq!(read(shut, &seam_type(&TABLE, &Ty::Nat)), answer(&TABLE, None), "a blocked cap has no totals");
+
+    let before = ["N_c", "aligned"];
+    let kept = answer(&before, Some(&[n_c, counts[0]]));
+    assert_eq!(read(cap, &seam_type(&before, &Ty::Nat)), kept, "a program that reads N_c");
+    let list = Ty::List(Box::new(QTy { ty: Ty::Nat, display: false }));
+    let empty = RunValue::record(vec![("total_N", RunValue::list(Vec::new()))]);
+    let empty = RunValue::record(vec![("totals", RunValue::list(vec![empty]))]);
+    assert_eq!(
+        read(cap, &seam_type(&["total_N"], &list)),
+        Ok(bytes(&empty)),
+        "total N as a list stays empty for a cap"
+    );
+    assert_eq!(read(cap, &seam_type(&["N_d"], &Ty::Nat)), Err(TYPE_MISMATCH), "a field that no answer has");
+}
+
+/// The canonical bytes of a value.
+fn bytes(value: &RunValue) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode(value, &mut out).expect("a canonical value");
+    out
+}
+
+/// The command table, read from its file.
+fn json_table() -> JsonValue {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/progress/1.0/command-table.json");
+    c600_kernel::json::parse(&std::fs::read(path).expect("the command table")).expect("JSON")
+}
+
 /// The `repair_list` row at the head of the I_a session after two records, where caps 57 and 86 are the admissible
 /// misaligned caps (as `tests/lb3.rs` CT-LB3-05 reads them): at the named cap 57 the row serves the engine's completed
 /// list on the head's state, its status, input digest, message and parameters as the engine wrote them and each row as

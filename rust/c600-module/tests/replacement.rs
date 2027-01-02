@@ -292,8 +292,19 @@ fn imported_and_unknown_cannot_gain_preview_or_state_display() {
     }
 }
 
+/// Runs `test` on a small stack in a release build. The checker of a shipped module takes more than a test's own thread has in
+/// a build without optimization.
+fn on_a_small_stack(test: fn()) {
+    let stack = if cfg!(debug_assertions) { 16 << 20 } else { 1 << 20 };
+    std::thread::Builder::new().stack_size(stack).spawn(test).unwrap().join().unwrap();
+}
+
 #[test]
 fn every_offered_copy_checks_as_a_fork_root() {
+    on_a_small_stack(offered);
+}
+
+fn offered() {
     for (name, row) in catalogue() {
         if row.ruling.is_err() {
             continue;

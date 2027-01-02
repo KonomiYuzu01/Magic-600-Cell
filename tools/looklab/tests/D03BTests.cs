@@ -222,7 +222,7 @@ internal static partial class Program
         CommandRegistry lab = LabRegistry();
         Equal(Keymap.Parse(Read("data/design/keymap.json"), lab).KeysFor(HistoryWord.CopyRow, null), "", "a key is bound to the copy row");
         IconSet icons = IconSet.Parse(Read("data/design/icons.json"));
-        Check(icons.Icons["history.copy"] is { Glyph: "copy", Fallback: "C" } && icons.Icons["history.replay"] is { Glyph: "repeat-2", Fallback: "R" }, "the two tools' icons");
+        Check(icons.Icons["history.copy"].Label == "Copy" && icons.Icons["history.replay"].Label == "Replay", "the two tools' icons");
         Equal(CommandIcons.Parse(Read("data/design/command-icons.json")).Icons[HistoryWord.CopyRow], "history.copy");
     }
 

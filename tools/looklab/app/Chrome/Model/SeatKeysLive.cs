@@ -101,6 +101,9 @@ public sealed class LiveSeatHold
 
     // A seat key that was let go alone and has no row of its own.
     public static string Alone(SeatKeys seats, string key) => $"{key} is a seat key: hold it and press a second key, {Seconds(seats)}";
+    // Whether a seat key that comes up alone runs its row. Never one that locks a place or puts it into a block: who held the key for a
+    // turn and thought better of it asked for neither. With Jumble off the key is no seat's, and then it is the row's.
+    public static bool RunsAlone(string? row) => row != null && !row.StartsWith("protection.", StringComparison.Ordinal) && !row.StartsWith("block.", StringComparison.Ordinal);
     private static string Seconds(SeatKeys seats) => string.Join(" ", seats.Retained.Select(r => Legend(r.Key)));
     private static string Legend(string key) => KeyMapModel.Rows.SelectMany(row => row).FirstOrDefault(k => k.Key == key).Legend ?? key;
 
@@ -251,6 +254,10 @@ public static class SliceKeys
         if (split) return closed != null ? Say(closed) : new(SliceAct.Split);
         return stop != null ? Say(stop) : new(SliceAct.Hold);
     }
+
+    // ADR round, P1: whether Enter in a view is Local's and not the row of steps'. A turn that is on its way in Local, clear or refused, has
+    // it; and where the row has nothing to make (row) and no preview waits, Local says what its next turn needs.
+    public static bool HasEnter(CutSlice slice, SliceNow now, bool row) => now.Jumble && now.Here && (Busy(slice, now) || now.Local && !row && !now.Preview);
 
     private static string? Closed(SliceNow now) => now.Raw ? RawView : now.Hidden ? Hidden : now.Cap == null ? NoCap : null;
 

@@ -232,7 +232,7 @@ class DocumentTabs(unittest.TestCase):
         # D02-CU-05/06: each strip scrolls in its own part of the fitted centre column.
         row = frame.index('if (documentRow != null && !focus) { var part = new FitScroll(documentRow, "DocumentRowScroll", line);')
         self.assertLess(frame.index('new FitScroll(topStrip, "TopStripScroll", line)'), row)
-        self.assertLess(row, frame.index("Control pair = Model.OnlyPairShown ? PairControl() : Node(Model.Centre);"))
+        self.assertLess(row, frame.index("Control pair = Model.OnlyPairShown ? PairControl() : Model.Corner is { } corner ? Cornered(corner.Work, corner.Views, corner.Under) : Node(Model.Seen);"))
         self.assertIn("ChromeWidgets.Detach(documentRow);", frame[frame.index("public override void _ExitTree()"):])
 
 
@@ -247,8 +247,8 @@ class SessionCells(unittest.TestCase):
         self.assertIn("public CompletionLog? Completions", text(CHROME / "Ui" / "SessionPanels.cs"))
         for path in LIVE.rglob("*.cs"):
             code = text(path)
-            if path.name == "K2SightUi.cs":
-                continue  # It measures the shell's bar at the smallest window, so it puts the library's own clock there.
+            if path.name in ("K2SightUi.cs", "K2GraphiteLinesUi.cs"):
+                continue  # They look at the shell's bar, at the smallest window and in a style, so they put the library's own clock there.
             for word in ("TimerCell", "SessionCell", "CompletionLog", "cell.timer", "cell.session"):
                 self.assertNotIn(word, code, path.name)
 
@@ -258,7 +258,9 @@ class MotionUses(unittest.TestCase):
         ui = CHROME / "Ui"
         palette = text(ui / "CommandPalette.cs")
         self.assertIn("bool opening = !Visible;", palette)
-        self.assertIn("Motions?.Resolve(MotionUses.DockOpen, t.System, t.ReducedMotion, byKeyboard)", palette)
+        # The player of the plays has the one clock of the window (S7.9): an overlay asks it, and has no clock of its own.
+        self.assertIn('Glide("over." + Name, MotionUses.DockOpen, true, one => { Modulate = Modulate with', palette)
+        self.assertNotRegex(palette, r"CreateTween\(|Tween(Method|Property)\(")
         strip = text(ui / "SolvingSurface.cs")
         self.assertIn("Demo.LastChanged.Contains(cell.Slot)", strip)
         self.assertIn("seconds(MotionUses.StripChange)", strip)

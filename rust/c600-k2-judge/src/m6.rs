@@ -88,7 +88,8 @@ fn general(rows: &[Value], report: &Value, prepared: u64) -> Outcome {
     let behind = |v: Option<&Value>| v.and_then(Value::as_i64).is_some_and(|v| v >= 1 && v as u64 <= prepared);
     let went = |e: &Value| behind(e.get("target")) || behind(e.get("partial").and_then(|p| p.get("entry")));
     let Ok(mut own) = steps(report, prepared) else { return Unprovable };
-    if own.any(went) || rows.iter().any(|r| is(r, "refused") && n(r, "actions").is_ok_and(|v| v != 0)) { return Failed }
+    let astray = || report.get("entries").and_then(Value::as_array).is_some_and(|all| !unit::astray(all.iter(), prepared).is_empty());
+    if own.any(went) || astray() || rows.iter().any(|r| is(r, "refused") && n(r, "actions").is_ok_and(|v| v != 0)) { return Failed }
     let open = |r: &Value| is(r, "exit") && n(r, "code") != Ok(0) || is(r, "stop") && n(r, "lost") != Ok(0) || m1::unended(r);
     if rows.iter().any(open) { Unprovable } else { Passed }
 }
@@ -135,6 +136,13 @@ fn route<'a>(rows: &'a [Value], row: &Value) -> Check<&'a Value> {
     one(own("dispatch").filter(|r| r.get("id") == sent.get("id")))
 }
 
+/// The row of a step of the solve that `opened` opened. Another solve that was open in the same launch has an order of its own.
+fn action<'a>(rows: &'a [Value], opened: &Value, number: &Value) -> Check<&'a Value> {
+    let own = |kind: &'static str| rows.iter().filter(move |r| is(r, kind) && r.get("launch") == opened.get("launch"));
+    let begun = |a: &Value| own("begin").find(|b| ["work", "id"].iter().all(|k| b.get(k) == a.get(k)));
+    one(own("action").filter(|a| a.get("order") == Some(number) && begun(a).is_some_and(|b| b.get("opening") == opened.get("opening"))))
+}
+
 /// Whether the solver asked for a step that stands in a history. The window alone stores its own layout, and names no press for it.
 fn called(rows: &[Value], driver: &[Value], proof: &Proof, action: &Value, e: &Value) -> Check<bool> {
     if s(e, "history")? == "none" || m1::stored(e) { return Ok(true) }
@@ -146,8 +154,7 @@ fn called(rows: &[Value], driver: &[Value], proof: &Proof, action: &Value, e: &V
 fn all_called(rows: &[Value], driver: &[Value], report: &Value, proof: &Proof, prepared: u64, from: u64) -> Check<Outcome> {
     for e in steps(report, prepared)? {
         let opened = one(rows.iter().filter(|r| is(r, "opening") && r.get("epoch") == e.get("epoch")))?;
-        let mine = |r: &&Value| r.get("launch") == opened.get("launch") && r.get("order") == e.get("number");
-        let action = one(rows.iter().filter(|r| is(r, "action")).filter(mine))?;
+        let action = action(rows, opened, get(e, "number")?)?;
         if n(action, "at")? >= from && !called(rows, driver, proof, action, e)? { return Ok(Failed) }
     }
     Ok(Passed)
@@ -181,7 +188,7 @@ struct Log {
 
 impl Reader {
     fn new() -> Check<Self> {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let assets = model::root().map_err(|_| Unprovable)?.join("assets");
         let kernel = Kernel::load(&assets).map_err(|_| Unprovable)?;
         let full = Full::load(&assets, &kernel).map_err(|_| Unprovable)?;
         Ok(Self { kernel, full })
@@ -322,8 +329,8 @@ impl Takeover<'_> {
             if self.requested(tx, name, &sha)? { asked = Some(sha) }
         }
         if asked.ok_or(Unprovable)? != pair.valid { return Ok(Failed) }
-        let action = one(self.rows.iter().filter(|r| is(r, "action") && r.get("order") == import.get("number")
-            && self.launch_of(import) == n(r, "launch")))?;
+        let opened = one(self.rows.iter().filter(|r| is(r, "opening") && r.get("epoch") == import.get("epoch")))?;
+        let action = action(self.rows, opened, get(import, "number")?)?;
         let checked = completed(self.rows, CHECK)?.into_iter()
             .any(|(_, end)| end.get("launch") == action.get("launch") && n(end, "seq").ok() < n(action, "seq").ok());
         if !checked { return Err(Unprovable) }
@@ -490,8 +497,8 @@ pub fn m6(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture]
     total([a, b, c, d, e, said(unchanged(report, initial, kept.prepared))], &common)
 }
 
-/// The panes of the original may move, since the solver opens the editor there. That writes the layout history and nothing of the solve.
-/// What they type there starts the program's own clock, which moves nothing either.
+/// The panes of the original may move, since the solver opens the editor there. That writes the window's layout and
+/// nothing of the solve. What they type there starts the program's own clock, which moves nothing either.
 fn unchanged(report: &Value, initial: &Value, prepared: u64) -> Check<Outcome> {
     if n(report, "exit")? != 0 { return Err(Unprovable) }
     let last = list(report, "entries")?.last().ok_or(Unprovable)?;
@@ -773,7 +780,7 @@ pub fn kept(place: &Place) -> Result<Kept> {
     for (i, (name, folder, seal)) in place.solves.iter().enumerate() {
         if i != place.main && is_practice(folder)? {
             let copy = practised(name, folder, seal, &place.scratch.join(format!(".k2-practice-{}-{i}.index", std::process::id())))?;
-            unit::check_imported(&copy.report)?;
+            unit::check_imported(&copy.report, false)?;
             copies.push(copy);
         }
     }
@@ -833,15 +840,15 @@ fn practised(name: &str, folder: &Path, seal: &Value, scratch: &Path) -> Result<
 }
 
 fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Result<Practice> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let kernel = Kernel::load(&root.join("assets")).map_err(engine)?;
+    let root = model::root()?;
+    let kernel = Kernel::load(&root.join("assets")).map_err(model::unread)?;
     let mut reader = BufReader::new(File::open(folder.join("journal"))?);
     let first = input::frame(&mut reader)?.ok_or_else(|| bad("empty journal"))?;
     ensure(string(seal, "genesis")? == first.hash, "foreign genesis of a practice copy")?;
     let (start, genesis) = (first.value.clone(), first.hash.clone());
     let (mut notes, labels) = input::Input::open(folder, first, &kernel, nat(seal, "length")?)?;
     let mut index = Index::new(index, File::open(folder.join("journal"))?)?;
-    let mut fold = replay::Fold::new(&root, &kernel, &start, seal, labels)?;
+    let mut fold = replay::Fold::new(root, &kernel, &start, seal, labels)?;
     let mut versions = versions::Versions::default();
     let (mut entries, mut actions, mut prepared, mut preparing) = (vec![fold.boundary("genesis", 1)], 0, 0, true);
     loop {
@@ -866,9 +873,11 @@ fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Resul
                 let origin = noted.as_ref().map_or(Value::Null, |(origin, _)| origin.clone());
                 let row = fold.action(&notes, &mut index, tx, (offset, number), class, origin)?;
                 // What takes a prepared action back has no note either, since the program takes its origin from that action.
-                unit::check_targets(std::slice::from_ref(&row), prepared, prepared)?;
+                unit::check_taken_back(std::slice::from_ref(&row), prepared)?;
                 let (origin, import) = noted?;
                 let from = if preparing { Value::Null } else { versions.action(&notes, &mut index, tx, &origin)? };
+                // Here each row is one record of the journal, so a marked stretch is known from now on and has no row.
+                if !preparing { versions.stretches(&notes, &mut index, tx, &fold.lines, (&kernel, &fold.full, &start))?; }
                 versions.facts(&notes, &mut index, tx, &origin, import.as_deref(), extend(row, [("recording", from)]))?
             }
             "command_workspace" => {
@@ -882,11 +891,12 @@ fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Resul
     }
     let whole = actions == nat(seal, "length")? && entries.len() as u64 == nat(seal, "frames")? && string(seal, "last")? == fold.hash;
     ensure(whole, "a practice copy ends elsewhere than its seal")?;
-    unit::known(notes.ignored() == 0, "unmatched practice origin notes")?;
+    unit::check_targets(&entries, prepared)?;
     Ok(Practice {
         folder: name.to_owned(),
         genesis,
         profile: string(&start, "profile")?.to_owned(),
-        report: object([("actions", int(actions)), ("entries", Value::Array(entries)), ("exit", int(0))]),
+        // How many notes fit no action of the copy is judged with its imports, as in the report of `replay`.
+        report: object([("actions", int(actions)), ("entries", Value::Array(entries)), ("exit", int(0)), ("ignored_notes", int(notes.ignored()))]),
     })
 }
