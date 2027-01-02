@@ -63,7 +63,7 @@ public sealed class Surfaces
     {
         ShowRow, CloseRow, "file.document.save", "file.document.save_as", "session.history", SolveHistory.ShowRow, SolveHistory.ToggleRow, "learn.card.open",
         ResearchRows.Records, ResearchRows.Claims, ResearchRows.Runs, ResearchRows.Obligations, ResearchRows.RecordRead, ResearchRows.Open, ResearchRows.Copy, ResearchRows.Declare,
-        ResearchRows.Save, ResearchRows.ExportObligation,
+        ResearchRows.Save, ResearchRows.ExportObligation, ClaimRows.Make, ClaimRows.Edit,
     };
 
     private readonly Dictionary<string, ISurfaceBody> bodies = new(StringComparer.Ordinal);
@@ -211,7 +211,11 @@ public sealed class Surfaces
 
     public string? Run(string row, string? argument) => Why(row, argument) ?? (row == CloseRow ? Home(SurfaceEnd.Asked) : Show(Asked(row, argument)!));
 
+    // Starting a claim check or reproducing a run stays in the main window even when invoked through research.claim.edit.
+    private static bool ClaimChecks(string row, string? argument) =>
+        row == ClaimRows.Edit && argument?.Split(' ', StringSplitOptions.RemoveEmptyEntries) is [.., var act] && act is ClaimPages.CheckAct or ClaimPages.ReproduceAct;
+
     // Why a row does not run from a control or a key of this surface, or null: at home every one goes its usual way.
     public string? Refuses(string surface, string row, string? argument = null) =>
-        Of(surface) == SurfacePlace.Main || There.Contains(row) || row == ResearchRows.Name && ResearchRows.ParseName(argument) != null ? null : MainOnly;
+        Of(surface) == SurfacePlace.Main || (!ClaimChecks(row, argument) && There.Contains(row)) || row == ResearchRows.Name && ResearchRows.ParseName(argument) != null ? null : MainOnly;
 }
