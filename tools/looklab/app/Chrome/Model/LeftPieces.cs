@@ -170,7 +170,7 @@ public sealed class LeftPieces(int page = LeftPieces.PageSize)
     {
         if (!stands || practice || one.Kind != SolveKind.ColoursRestored || one.Of is not { } at || one.Id == moment) return false;
         if (present is not { } now || Opening(at) != Opening(now) || State(at) != State(now)) return false;
-        (moment, since, Shown) = (one.Id, one.Order, true);
+        (moment, since, Shown, stopped) = (one.Id, one.Order, true, false);
         if (facts is not { Ready: true }) facts = null;
         solve = facts?.Solve;
         version++;

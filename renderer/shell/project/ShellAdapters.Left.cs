@@ -79,8 +79,7 @@ internal sealed class LeftAdapter : IShellAdapter, ISolveReader
         // The receipts of the host's answer may have closed the window's solve.
         if (_seat is null) return;
         var views = 0L;
-        // A preview's outcome and a turn that is only laid on show the pieces elsewhere than the state has them.
-        var drawn = _model.Drawn(adopted) && _model.Pieces != null && D02.ShellPreview.Pair is not { Picks: PairPicks.Piece };
+        var drawn = _model.Drawn(adopted) && _model.Pieces != null && !Elsewhere(adopted);
         if (drawn && ShellAdapters.Strip.Places() is { } tables)
         {
             _spots ??= new LeftSpots(tables);
@@ -91,6 +90,11 @@ internal sealed class LeftAdapter : IShellAdapter, ISolveReader
         if (_model.Place(drawn, views, _panes.Count, _spot, pointed, (int?)D02.ShellPick.Selection?.Piece)) marks.Put(_model.Picture);
         if (_model.Line != _line) Say(seat);
     }
+
+    // Whether the views show pieces elsewhere than the state has them: a turn on its way to the state, a preview's outcome or a step that is
+    // only laid on, a turn under the hand or at the ring, and the slice's own preview. Whoever draws a turn in another way has to be named here.
+    private static bool Elsewhere(ulong adopted) => D02.ShellTurn.Runs || D02.ShellPreview.Pair is { Picks: PairPicks.Piece }
+        || ShellAdapters.Steps.Carried is not null || D02.ShellSlice.MovingAt(adopted) is not null;
 
     // While the numbers of a new state are read the line stays, empty, so that the views keep their size.
     private void Say(AdapterSeat seat)
