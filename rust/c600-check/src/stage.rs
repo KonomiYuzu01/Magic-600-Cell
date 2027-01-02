@@ -906,8 +906,9 @@ enum Limit {
 struct Counter<'p> {
     program: &'p Program,
     limits: &'p StageLimits,
-    /// The weighted count of each function's body, with no enclosing loop.
-    memo: BTreeMap<(usize, usize), u64>,
+    /// The weighted count of each function's body, by the number of loops that it was walked inside, at most
+    /// `limits.max_loop_depth`.
+    memo: BTreeMap<(usize, usize, u32), u64>,
     found: Vec<Found>,
     refused: BTreeSet<((usize, Option<usize>, Vec<u32>), Limit)>,
     depth: u32,
@@ -958,21 +959,19 @@ impl Counter<'_> {
     }
 
     fn function(&mut self, mi: usize, fi: usize) -> u64 {
-        // A function counted outside every loop is counted once; inside a loop its loops nest deeper, so it is walked
-        // again to check the depth.
-        if self.depth == 0 {
-            if let Some(&n) = self.memo.get(&(mi, fi)) {
-                return n;
-            }
+        // The count is the same everywhere, and what is refused depends only on how many loops enclose the call. So a
+        // function is walked once for each number of loops, and where the bound is reached already, where each of its
+        // own loops is refused, once for all. Every refusal stands once at its place, so a later walk would add none.
+        let key = (mi, fi, self.depth.min(self.limits.max_loop_depth));
+        if let Some(&n) = self.memo.get(&key) {
+            return n;
         }
         let saved = (self.cur, std::mem::take(&mut self.path));
         self.cur = (mi, fi);
         let program = self.program;
         let n = self.expr(&program.modules[mi].functions[fi].body);
         (self.cur, self.path) = saved;
-        if self.depth == 0 {
-            self.memo.insert((mi, fi), n);
-        }
+        self.memo.insert(key, n);
         n
     }
 

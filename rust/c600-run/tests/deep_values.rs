@@ -69,11 +69,9 @@ fn run(body: &str) -> Run {
 /// An equality of deep values behind a type variable, where the checker cannot see whether they have one.
 #[test]
 fn a_program_compares_a_deep_value() {
-    for body in [
-        "exact_eq(x, x)",
-        "exact_eq(list<T>(x, x), list<T>(x, x))",
-        "exact_eq(record { a = x }, record { a = x })",
-    ] {
+    for body in
+        ["exact_eq(x, x)", "exact_eq(list<T>(x, x), list<T>(x, x))", "exact_eq(record { a = x }, record { a = x })"]
+    {
         let run = run(body);
         assert_eq!(run.summary.outcome, Outcome::Completed, "{body}: {:?} {:?}", run.summary.code, run.summary.stop);
         assert!(matches!(run.value, Some(Value::Bool(true))), "{body}");

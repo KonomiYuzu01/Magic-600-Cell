@@ -442,3 +442,66 @@ fn admission_names_an_exported_entry_of_the_stage_kind() {
     let want = vec![violation("scale", "entry"), violation("scale", "entry"), violation("scale", "entry")];
     assert_eq!(admission_codes(&p, "lens", "scale", &limits()), want);
 }
+
+/// Helpers `h0` to `h<n>`, each of which calls the next one twice, the last of them with `last` as its body, under an entry
+/// that calls the first inside a loop.
+fn doubling(n: usize, last: Expr) -> Program {
+    let helper_of = |i: usize| {
+        let next = |v: Expr| call(&format!("h{}", i + 1), vec![v]);
+        let body = if i == n { last.clone() } else { next(next(var("v"))) };
+        helper(&format!("h{i}"), vec![param("v", f32())], f32(), body)
+    };
+    let mut module = vertex(repeat(nat(2), var("x"), "b", f32(), call("h0", vec![var("b")])));
+    module.functions.extend((0..=n).map(helper_of));
+    program(vec![module])
+}
+
+/// A short text of helpers that call each other inside a loop stands for more calls than anybody can count one by one. The
+/// check of it ends at once, with the count and the refusals that a count one by one would give.
+#[test]
+fn helpers_that_call_each_other_in_a_loop_are_counted_once() {
+    let (say, hear) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let wide = StageLimits { max_ops: u64::MAX, ..limits() };
+        let declared = |mut p: Program, ops: u64| {
+            if let ModuleKind::Stage(d) = &mut p.modules[0].kind {
+                d.ops = ops;
+            }
+            p
+        };
+        let add_one = || add(var("v"), var("v"));
+        // 2 turns of the loop, each with 2^n calls of the last helper.
+        for n in [3, 50, 62] {
+            let admission = admit_stage(&declared(doubling(n, add_one()), 1 << (n + 1)), "v", "main", &wide).unwrap();
+            assert_eq!(admission.stage.expect("admitted").counted_ops(), 1 << (n + 1), "{n}");
+        }
+        let most = admit_stage(&declared(doubling(200, add_one()), u64::MAX), "v", "main", &wide).unwrap();
+        assert_eq!(most.stage.expect("admitted").counted_ops(), u64::MAX, "a count ends at the largest number");
+        // A loop in the last helper lies inside two, once it is called under the entry's loop.
+        let looped = || repeat(nat(2), var("v"), "a", f32(), add(var("a"), var("v")));
+        let p = declared(doubling(200, looped()), u64::MAX);
+        assert_eq!(admission_codes(&p, "v", "main", &wide), vec![]);
+        let flat = StageLimits { max_loop_depth: 1, ..wide };
+        assert_eq!(admission_codes(&p, "v", "main", &flat), vec![violation("h200", "root")]);
+        say.send(()).unwrap();
+    });
+    hear.recv_timeout(std::time::Duration::from_secs(20)).expect("the check ends, and as it should");
+}
+
+/// A helper that is called at several depths is refused wherever one of them is too deep, whichever call comes first.
+#[test]
+fn a_helper_is_refused_at_the_depth_of_any_of_its_calls() {
+    let inner = || helper("inner", vec![param("v", f32())], f32(), repeat(nat(2), var("v"), "a", f32(), var("a")));
+    let called = |v: Expr| call("inner", vec![v]);
+    let inside = || repeat(nat(2), var("x"), "b", f32(), called(var("b")));
+    let twice = || repeat(nat(2), var("x"), "c", f32(), repeat(nat(2), var("c"), "d", f32(), called(var("d"))));
+    for body in [add(called(var("x")), twice()), add(twice(), inside()), add(inside(), add(called(var("x")), twice()))]
+    {
+        let mut module = vertex(body);
+        module.functions.push(inner());
+        let p = program(vec![module]);
+        assert_eq!(admission_codes(&p, "v", "main", &limits()), vec![violation("inner", "root")]);
+        let three = StageLimits { max_loop_depth: 3, ..limits() };
+        assert_eq!(admission_codes(&p, "v", "main", &three), vec![]);
+    }
+}
