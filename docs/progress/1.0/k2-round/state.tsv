@@ -62,3 +62,5 @@ SOUND.2	bfecbc664	counted by the script and by a window test
 SOUND.3	bfecbc664	tests with a clock and a chance of their own; played by nothing yet
 SOUND.4	bfecbc664	compared with the list of this package, number by number
 SOUND.5	bfecbc664	levels, pitch and tail are calculated and tested; not heard yet
+GRAPHITE.4	e02b273be	keys, wells, switch and progress in the real program and the lab; not yet: octagon, lock sign left of the words, two keys of el.number, slider stops, walking lamps
+GRAPHITE.5	e02b273be	bar, line of keys, band and ring; not yet: bar.solve (no control for it), timeline.past, exits at the far right, drawers in the line of keys

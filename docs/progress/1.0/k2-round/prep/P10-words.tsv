@@ -1,0 +1,44 @@
+text	where	longest form	what stands in the program for the same thing today
+Third view	Top bar / command palette / key map for 0 (P10.2)	Third view	command-labels.json:249 has view.open short "Look back" (command-table.json label "Open a view")
+Close	Third pane head button / Esc action (P10.2)	Close	command-labels.json:250 has view.close short "Close"; command-labels.json:284 has panel.unmount short "Close"
+now	Third pane head state chip, role state.committed (P10.3)	now · pinned	tools/looklab/app/Chrome/Model/ViewBinding.cs:36 writes "committed"
+step 1,204	Third pane head state chip, role compare.before (P10.3)	step 999,999 · pinned	ViewBinding.cs:39 writes "history 1204 of 1500"; PastView.cs:96 writes "After step 1204 of 1500"
+preview	Third pane head state chip, role state.preview (P10.3)	preview · pinned	ViewBinding.cs:37 writes "preview" or "preview #12"
+derived; reachability open	Third pane head state chip, role state.pending (P10.3, P10.15)	derived; reachability open · pinned	Nothing (ViewBinding.cs:8 only has Committed, Preview, Saved, History; searched Chrome/Model/*.cs)
+Four views is the most: close one first.	Third pane refusal line when 5th view requested (P10.4)	Four views is the most: close one first.	OwnStageView.cs:34 "All four panes are in use. Close one to see your own view."; PastView.cs:45 "All four panes are in use."; lib.rs:2880 "There is room for four panes."
+Drawer words-only notice (no opening in drawer)	Third pane body when seated in a drawer (P10.4)	No room for your own view. Show Global, or make the window larger.	OwnStageView.cs:35 NoRoomWords; PastView.cs:45 "Resize the window to show this view."; FrameSeats.cs:335 OpensThere
+Orbit	Third pane chooser entry (P10.5)	Orbit 35	Nothing in live third pane (Parts.cs:139 orbits pane is in Parts.Gone; searched renderer/shell/project/*.cs)
+Cap	Third pane chooser entry (P10.5)	Cap C600	Nothing in live third pane (searched Chrome/Model/*.cs and renderer/shell/project/*.cs)
+The rest is dimmed	Third pane head note before Part C (P10.5)	The rest is dimmed	Nothing (searched Chrome/Model/*.cs and renderer/shell/project/*.cs)
+Projection	Third pane chooser entry (P10.6)	Projection: projection chain	ViewPresets.cs:19,53 ("projection chain", "Ring sheet", "Hopf rings"); RawView.cs:26 ("antipode")
+Own stage	Third pane chooser entry (P10.7)	Own stage: <stage_name>	OwnStageView.cs:33 Title = "My view" (OwnStagePanel.cs; ShellAdapters.Own.cs:65)
+Clear	Third pane button / Delete action for active own stage (P10.7)	Clear	Nothing wired (HostLibrary.Own.cs:34 ClearOwnStage has zero callers; searched renderer/shell/project/**/*.cs)
+Show in third view	P7 handoff entry point for own stages (P10.7)	Show in third view	Nothing (searched data/design/command-labels.json and renderer/shell/project/**/*.cs)
+Safe-mode stage refusal (host sentence)	Third pane own-stage status in safe mode (P10.7)	The shader compiler is not beside this program, so <name> cannot run.	own_stage.rs:568,750,803 host sentences (no dedicated safe-mode check in own_stage.rs; searched renderer/bridge/host/src/own_stage.rs)
+NAME, line 12: this needs about 125 operations for each point; `ops` says 90. Write `ops 125`.	Own-stage refusal first line, detail on card (P10.9)	long_stage_name.6cs, line 9999: this needs about 9999 operations for each point; `ops` says 9999. Write `ops 9999`.	OwnStageView.cs:109 formats "{Name}, line {Line}: {Text}"; own_stage.rs:285 returns c600_display::stage::take_up text
+NAME, line 12: the loop runs 99 times; at most 8 are allowed.	Own-stage loop refusal first line, detail on card (P10.9)	long_stage_name.6cs, line 9999: the loop runs 9999 times; at most 8 are allowed.	OwnStageView.cs:109 formats "{Name}, line {Line}: {Text}"; own_stage_limits.json sets max_loop_iterations = 8
+Own drawing	Third pane chooser entry (P10.10)	Own drawing: <script name>	D02/ShellOwnView.cs mounted in dock "slot.1" ("Script panel 1", ShellParts.cs:23)
+pinned	Third pane head chip suffix & P / pin toggle (P10.11)	pinned	ViewBinding.cs:31 PinWord = "pinned"; command-labels.json:251 view.pin short "Pin"
+Back to now	Third pane button / Backspace action for view.committed (P10.11)	Back to now	FreeViews.cs:15 ReturnRow = "view.committed"; Instead.cs:140 "not in this build yet; use \"Close a view\""
+Earlier step	Third pane chooser entry (P10.12)	Earlier step: step 999,999	ShellAdapters.Past.cs:51 PastViewPanel (HistoryViews.Title); PastView.cs:96 "After step S of T"
+Log	Third pane chooser entry (P10.12)	Log: <filename.c600>	D02/ShellDocuments.cs:45,363 LogViewBox (sample mode only); Instead.cs:135 file.log.compare "open both logs with \"Open document\""
+Cap map (stand-in)	Third pane chooser stand-in until P8 lands (P10.15)	Cap map (not in this window yet)	command-labels.json:267 workspace.set@dock.jumble.cap_map short "Cap map"
+Derived state (stand-in)	Third pane chooser stand-in until P9 lands (P10.15)	Derived state (not in this window yet)	Nothing (searched Chrome/Model/*.cs and renderer/shell/project/*.cs)
+Fourth direction (stand-in)	Third pane chooser stand-in until P13 lands (P10.15)	Fourth direction (not in this window yet)	Host reading view.fourth exists in renderer/bridge/host/src/readings/fourth.rs:1; no Chrome UI (searched Chrome/Ui/*.cs)
+Stored reference (stand-in)	Third pane chooser stand-in (P10.15)	Stored reference (not in this window yet)	ViewBinding.cs:38 "saved"
+Neighbours	Third pane cell query entry for structure.adjacency (P10.16)	Neighbours of C600	Instead.cs:96 "not in this build yet; select a sticker: Local shows its cell"
+Corner	Third pane cell query entry for structure.vertex (P10.16)	Corner of V120	Instead.cs:97 "not in this build yet; select a sticker: Local shows its cell"
+Compare	Third pane cell query entry for structure.compare (P10.16)	Compare C1 and C600 (12 steps)	Instead.cs:95 "not in this build yet; keep a page of each piece with \"Follow piece\""; host handler at filters.rs:205
+Cell views	Third pane entry for view.cell_views (P10.16)	Cell views: C600	Instead.cs:98 "not in this build yet; select a sticker: Local shows its cell"
+read at step 1,204	Program panel (script_panel) state freshness head line (P10.19)	read at step 999,999	Nothing in ScriptControlsPanel.cs or EditorPanel.cs (OwnView.cs:601 has Stale string; searched Editor/*.cs)
+Again	Program panel (script_panel) rerun button (P10.19)	Again	OwnView.cs:604 "Run again" (program.again)
+it is the open preview / its preview is not open any more	Program panel preview line before and after Esc or commit (P10.19)	it is the open preview: commit it with Ctrl+Enter, in the code field with Ctrl+Shift+Enter	Editor/EditorModel.cs:246-247 OpenWord.Open, OpenWord.Committed, OpenWord.Over (used in EditorPanel.cs:1402)
+Locked-move warning	Program panel warning shown before preview (P10.20)	Would move locked pieces: <tool sentence>	Nothing in ScriptControlsPanel.cs (only preview-time engine check stands today; searched Editor/*.cs)
+x, y, z, w / x–y, x–z, x–w, y–z, y–w, z–w	Six rings and four axis labels in RoundView strip round Global & Local (P10.21, P10.23)	x–w	Nothing (FrameSeats.cs:625 RoundView slot exists; no ring control in Chrome/Ui/*.cs)
+Start	Ring button / Home reset on ring (P10.24)	Start	ViewReset.cs on border (ShellChrome.cs:1265); command-labels.json:277 view.reset short "Reset view"
+preset: <name>	Preset switcher moved off view border onto ring (P10.24)	preset: projection chain	PresetSwitcher.cs on border (ShellChrome.cs:1223); ViewPresets.cs:37 "preset: " + (offer.Present ?? "none")
++	Ring button to store current view (P10.26)	+ (accessibility/tooltip: Store view)	Nothing (searched Chrome/Ui/*.cs and OwnSettings.cs; RowFaces.cs forbids <3-char short names if registered in faces)
+<stored view name>	Mark on ring and entry in unified finder (P10.26)	<user-chosen name, shortened with tooltip>	Nothing (OwnSettings.cs:29 has no stored views; ShellAdapters.Find.cs:76 has no stored-view finder source)
+Wipe (view.compare.wipe)	Third pane split-compare label on W / edge drag (P10.28)	Wipe: now | step 999,999	FreeViews.cs:16 WipeReason refusal ("needs two states drawn in one pane"); command-labels.json:122 help
+/ filter sentence	Third pane head filter input in pair's sentence words (P10.30)	orbit 33 and not locked (Filter this view (/))	Pair filter only (SolveFilter.cs; PieceFilterUi.cs; no third-pane filter field in Chrome/Ui/*.cs)
+Small plate / other form of turning a view	Optional customisation helpers off at start (P10.34)	[OPEN: k2-picks.md line 21 absent from input/]	Nothing (searched all input/docs/ and input/tools/looklab/ for "small plate" and "other form of turning"; GRAPHITE.md:82 uses "small plate" only for macro shelf tile)
