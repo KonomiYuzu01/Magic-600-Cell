@@ -326,8 +326,9 @@ pub struct Turns {
     services: Services,
     pub(crate) programs: Programs,
     counts: Counts,
-    /// The previews of long words that a worker computes. It stands after `layer`: the layer's end stops the worker.
-    computing: Computing,
+    /// The previews of long words that a worker computes, and the checks beside them. It stands after `layer`: the layer's end
+    /// stops the worker. Boxed so `Turns` stays under its stack bound.
+    computing: Box<Computing>,
     /// Jumbled scrambles computed off the frame thread. Boxed so `Turns` stays under its stack bound; stands after `layer`.
     scrambling: Box<Scrambling>,
     /// The repair lists and the shared tables of the jumbled puzzle, on a worker of their own. Boxed for the same bound, and
@@ -1110,7 +1111,7 @@ impl Turns {
             services: services.unwrap_or_default(),
             programs,
             counts: Counts::default(),
-            computing: Computing::default(),
+            computing: Box::default(),
             scrambling: Box::default(),
             reads: Box::default(),
         })
@@ -2312,7 +2313,7 @@ impl Turns {
         let live = self.layer.take().map(|layer| head_digest(&layer));
         self.solve = Solve::default();
         // The layer's end has stopped their workers.
-        (self.computing, self.scrambling, self.reads) = (Computing::default(), Box::default(), Box::default());
+        (self.computing, self.scrambling, self.reads) = (Box::default(), Box::default(), Box::default());
         self.services = Services::default(); // its documents hold the journal open
         let reopened = self.reopened_digest();
         let strict = self.control == Control::Strict || (self.opened.is_some() && self.others == 0);
