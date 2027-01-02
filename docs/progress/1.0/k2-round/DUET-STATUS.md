@@ -10,7 +10,7 @@ Runs until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done
 - Ubuntu 24.04, 4 cores, 15 GB. Rust 1.100.1, Python 3.13.18, NumPy 2.5.3 (the pinned engine environment has CPython 3.14.7 and NumPy 2.3.5).
 - .NET SDK 10.0.116 with the 8.0.34 runtime, from Ubuntu's archive. SDK 8.0.134 installs, but its compiler crashes on `LookLab.Tests` (NullReferenceException in Roslyn), before any change of ours. SDK 10 accepts calls that .NET 8 lacks: the list in README.md is checked by eye.
 - Rust runs with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`; with the defaults the workspace's tests fill the disk.
-- Godot 4.7.2: not tried yet. No Windows, DirectX or real window.
+- Godot 4.7.2 (.NET, the release file from GitHub) starts with `--headless --version`; the project and a virtual screen were not tried. No Windows, DirectX or real window.
 
 ## Base on Linux
 
@@ -26,7 +26,7 @@ Of `claude/k2-round` at `ce742cff`, 2 January 2027 (UTC).
 
 **`docs/progress/1.0/k2-round/check.py`** and **`tools/wiki/lint.py`:** green.
 
-**Rust:** running.
+**Rust:** the workspace in `rust/` and the one in `renderer/bridge/` compile, tests included. Their tests are running.
 
 For the integrator: `tools/looklab/tests/Program.cs` adds the tests of S2, S3, GB1 and S4 three times (and S5 twice), so they run three times over. It looks like what a join left; not changed here.
 
