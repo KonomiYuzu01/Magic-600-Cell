@@ -1,0 +1,14 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "timeline", "point": "now", "move": "cursor.rollback", "ms": 200, "for": ["TurnedBack", "Redone"]},
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "strip.change", "ms": 200, "for": ["TurnedBack", "Redone"]},
+    {"at": 0, "part": "timeline", "point": "now", "move": "cursor.rollback", "ms": 200, "for": ["Jumped"]}
+  ],
+  "full": [
+    {"at": 0, "part": "timeline", "point": "now", "move": "cursor.rollback", "ms": 400, "for": ["TurnedBack", "Redone"]},
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "strip.change", "ms": 400, "for": ["TurnedBack", "Redone"]},
+    {"at": 0, "part": "timeline", "point": "now", "move": "cursor.rollback", "ms": 320, "for": ["Jumped"]}
+  ]
+}

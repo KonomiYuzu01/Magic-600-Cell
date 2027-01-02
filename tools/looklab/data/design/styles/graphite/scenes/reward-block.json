@@ -1,0 +1,13 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "reward.mark", "ms": 320, "for": []}
+  ],
+  "full": [
+    {"at": 0, "part": "window.over", "point": "centre", "move": "part.grow", "ms": 520, "for": []},
+    {"at": 520, "part": "window.over", "point": "centre", "move": "reward.mark", "ms": 540, "for": [], "repeat": {"count": 3, "step": 160}},
+    {"at": 1060, "part": "window.over", "point": "centre", "move": "light.pass", "ms": 680, "for": []},
+    {"at": 1740, "part": "window.over", "point": "centre", "move": "panel.close", "ms": 450, "for": []}
+  ]
+}

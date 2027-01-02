@@ -577,6 +577,8 @@ public sealed class ShellChrome
                 preview?.Refused(command, why);
                 return;
             }
+            // S7.6: the commit key answers the press, before the session has done anything.
+            if (command is ShellPreview.CommitRow or RowsA.CommitRow) frame.Pressed(Parts.Commit, "in");
             // K2 P0 (R5 of ADR-D03's acceptance): the console's echo says that a call ran, so it follows the row's handler,
             // and a call that its handler refused is not echoed. A script row's own commands are echoed first; a program's
             // run is echoed at its turn (LabScripts).

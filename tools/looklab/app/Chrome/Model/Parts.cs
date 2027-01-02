@@ -123,7 +123,7 @@ public static class Parts
 
     // Whether a style may look for this point of the part: "step.3" is one of "step.0..4", and "tile.200" one of "tile.0..n".
     public static bool HasPoint(string id, string point) => Of(id)?.Points.Any(known => Covers(known, point)) == true;
-    private static bool Covers(string known, string point)
+    internal static bool Covers(string known, string point)
     {
         int range = known.IndexOf(".0..", StringComparison.Ordinal);
         if (range < 0) return known == point;

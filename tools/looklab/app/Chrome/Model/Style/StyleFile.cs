@@ -54,7 +54,7 @@ public sealed class StyleFile
     public IReadOnlyDictionary<string, StyleMove> Moves { get; private init; } = new Dictionary<string, StyleMove>();
     public IReadOnlyDictionary<string, JsonElement> Materials { get; private init; } = new Dictionary<string, JsonElement>();
     public IReadOnlyDictionary<string, StyleForm> Forms { get; private init; } = new Dictionary<string, StyleForm>();
-    public IReadOnlyDictionary<SolveKind, string> Plays { get; private init; } = new Dictionary<SolveKind, string>();
+    public IReadOnlyDictionary<SolveKind, StylePlay> Plays { get; private init; } = new Dictionary<SolveKind, StylePlay>();
     public (IReadOnlyList<string> Below, IReadOnlyList<string> Above)? Layers { get; private init; }
     public string? Sounds { get; private init; }
     public IReadOnlyDictionary<string, IReadOnlyList<string>> Swaps { get; private init; } = new Dictionary<string, IReadOnlyList<string>>();
@@ -95,7 +95,7 @@ public sealed class StyleFile
                 if (version != 1) throw No($"it is of version {version}, and this program reads version 1");
                 if (Text(root, "id") is var own && own != id) throw No($"it calls itself {own}");
                 foreach (string key in root.Keys)
-                    if (!Always.Contains(key) && !Looks.Contains(key) && !(isPlain ? PlainOnly : Besides).Contains(key)) throw No(PlainOnly.Contains(key) ? $"only plain has {key}" : $"a style has no {key}");
+                    if (!Always.Contains(key) && !Looks.Contains(key) && !(isPlain ? PlainOnly : Besides).Contains(key) && key != "plays") throw No(PlainOnly.Contains(key) ? $"only plain has {key}" : $"a style has no {key}");
                 families = Families(root);
                 JsonElement? At(string key) => root.TryGetValue(key, out JsonElement value) ? value : null;
                 Dictionary<string, JsonElement> Block(string key) => At(key) is { } value ? Map(value, key) : isPlain && !Besides.Contains(key) ? throw No("it has no " + key) : new();
@@ -108,7 +108,7 @@ public sealed class StyleFile
                     Lines = At("lines") is { } lines ? Both(lines, "lines", value => value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : throw No("lines is true or false")) : null,
                     Type = Block("type").ToDictionary(one => Roles.TryGetValue(one.Key, out TextRole role) ? role : throw No("there is no type role " + one.Key), one => Font(one.Key, one.Value)),
                     Moves = Each(Block("moves"), Move), Materials = Each(Block("materials"), Material), Forms = Each(Block("forms"), Form),
-                    Plays = Block("plays").ToDictionary(one => Enum.GetNames<SolveKind>().Contains(one.Key) ? Enum.Parse<SolveKind>(one.Key) : throw No("there is no event " + one.Key), one => Scene(one.Key, one.Value)),
+                    Plays = Block("plays").ToDictionary(one => Enum.GetNames<SolveKind>().Contains(one.Key) ? Enum.Parse<SolveKind>(one.Key) : throw No("there is no event " + one.Key), one => Starts(Enum.Parse<SolveKind>(one.Key), one.Value, move => plain?.Moves.ContainsKey(move) ?? Block("moves").ContainsKey(move))),
                     Layers = At("layers") is { } layers ? Layers(layers) : null, Sounds = At("sounds") is { } sounds ? Plain(sounds, "sounds") : null,
                     Swaps = Each(Block("swaps"), (part, value) => { Known(words!.Kin.ContainsKey(part), "part", part); return Plains(value, "swaps." + part); }),
                     Puzzle = At("puzzle") is { } puzzle ? Stickers(puzzle) : null,
@@ -241,7 +241,13 @@ public sealed class StyleFile
             }, StringComparer.Ordinal) : new Dictionary<string, LeftOut>(), says.TryGetValue("grow", out JsonElement grow) ? Number(grow, "puzzle.grow", 1, 4) : 1);
         }
 
-        private string Scene(string name, JsonElement value) => Name(value, name) is var path && Regex.IsMatch(path, @"\Ascenes/[a-z0-9_-]+\.json\z") ? path : throw No($"the play of {name} is {path} and not scenes/<name>.json");
+        // A play by its path, or one move on a part.
+        private StylePlay Starts(SolveKind kind, JsonElement value, Func<string, bool> moves)
+        {
+            string name = "plays." + kind; if (value.ValueKind != JsonValueKind.Object) return new StylePlay(PlayFile.Starts(kind, Name(value, name)), null);
+            Dictionary<string, JsonElement> says = Map(value, name, "part", "point", "move"); var at = new PlayPlace(Text(says, "part"), Text(says, "point")); string move = Text(says, "move");
+            PlayFile.Know(at, name, words!.Kin.ContainsKey); Known(moves(move), "move", move); return new StylePlay(null, new PlayCue(0, at.Part, at.Point, move, 0));
+        }
 
         private (IReadOnlyList<string>, IReadOnlyList<string>) Layers(JsonElement value)
         {

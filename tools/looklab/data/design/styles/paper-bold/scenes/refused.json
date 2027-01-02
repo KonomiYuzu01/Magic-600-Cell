@@ -1,0 +1,12 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "commit", "point": "in", "move": "control.refuse", "ms": 240, "for": [], "repeat": {"count": 2, "step": 120}},
+    {"at": 0, "part": "el.notice", "point": "centre", "move": "dock.open", "ms": 80, "for": []}
+  ],
+  "full": [
+    {"at": 0, "part": "commit", "point": "in", "move": "control.refuse", "ms": 240, "for": [], "repeat": {"count": 2, "step": 120}},
+    {"at": 0, "part": "el.notice", "point": "centre", "move": "dock.open", "ms": 80, "for": []}
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "commit", "point": "in", "move": "control.press", "ms": 80, "for": []},
+    {"at": 80, "part": "commit", "point": "out", "move": "play.run", "ms": 160, "for": [], "to": {"part": "stops", "point": "out"}},
+    {"at": 120, "part": "rail", "point": "cell.n", "move": "orbit.complete", "ms": 180, "for": ["PiecePlaced", "BlockJoined"]},
+    {"at": 120, "part": "timeline", "point": "now", "move": "part.grow", "ms": 180, "for": []},
+    {"at": 120, "part": "steps.facts", "point": "centre", "move": "strip.change", "ms": 180, "for": []},
+    {"at": 180, "part": "commit", "point": "in", "move": "control.press", "ms": 120, "for": []}
+  ],
+  "full": [
+    {"at": 0, "part": "commit", "point": "in", "move": "control.press", "ms": 80, "for": []},
+    {"at": 80, "part": "commit", "point": "out", "move": "play.run", "ms": 480, "for": [], "to": {"part": "stops", "point": "out"}},
+    {"at": 400, "part": "rail", "point": "cell.n", "move": "orbit.complete", "ms": 180, "for": ["PiecePlaced", "BlockJoined"]},
+    {"at": 400, "part": "timeline", "point": "now", "move": "part.grow", "ms": 180, "for": []},
+    {"at": 400, "part": "steps.facts", "point": "centre", "move": "strip.change", "ms": 180, "for": []},
+    {"at": 500, "part": "window.over", "point": "centre", "move": "light.pass", "ms": 900, "for": []},
+    {"at": 560, "part": "commit", "point": "in", "move": "control.press", "ms": 120, "for": []}
+  ]
+}

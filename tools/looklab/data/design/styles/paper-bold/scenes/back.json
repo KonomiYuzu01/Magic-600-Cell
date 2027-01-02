@@ -1,0 +1,16 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "rail", "point": "cell.34", "move": "cursor.rollback", "ms": 160, "for": ["TurnedBack", "Redone"], "to": {"part": "commit", "point": "in"}},
+    {"at": 0, "part": "timeline", "point": "now", "move": "cursor.rollback", "ms": 160, "for": ["TurnedBack", "Redone"]},
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "strip.change", "ms": 160, "for": ["TurnedBack", "Redone"]},
+    {"at": 0, "part": "timeline", "point": "now", "move": "cursor.rollback", "ms": 160, "for": ["Jumped"]}
+  ],
+  "full": [
+    {"at": 0, "part": "rail", "point": "cell.34", "move": "cursor.rollback", "ms": 380, "for": ["TurnedBack", "Redone"], "to": {"part": "commit", "point": "in"}},
+    {"at": 0, "part": "timeline", "point": "now", "move": "cursor.rollback", "ms": 380, "for": ["TurnedBack", "Redone"]},
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "strip.change", "ms": 380, "for": ["TurnedBack", "Redone"]},
+    {"at": 0, "part": "timeline", "point": "now", "move": "cursor.rollback", "ms": 500, "for": ["Jumped"]}
+  ]
+}

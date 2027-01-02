@@ -1,0 +1,11 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "piece", "point": "centre", "move": "reward.mark", "ms": 180, "for": []}
+  ],
+  "full": [
+    {"at": 0, "part": "piece", "point": "centre", "move": "reward.mark", "ms": 600, "for": []},
+    {"at": 0, "part": "el.notice", "point": "centre", "move": "reward.mark", "ms": 600, "for": []}
+  ]
+}
