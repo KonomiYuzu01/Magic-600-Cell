@@ -16,9 +16,10 @@ public static partial class Laps
 {
     public const string Variable = "M600_LAPS";
     private const double Long = 12;
-    private sealed class One { public string Path = ""; public int Depth, Count; public long Ticks, Made, Bytes; }
-    private sealed class Open { public One Is = null!; public long From, Made, Bytes; public bool Step; }
-    private static readonly List<One> now = new(); private static readonly Dictionary<string, One> by = new(StringComparer.Ordinal); private static readonly Stack<Open> open = new();
+    // The tracer makes no memory of its own in a picture: a part is found by its name among those of the part around it.
+    private sealed class One { public readonly Dictionary<string, One> Parts = new(StringComparer.Ordinal); public string Path = ""; public int Depth, Count; public long Ticks, Made, Bytes; }
+    private struct Open { public One Is; public long From, Made, Bytes; public bool Step; }
+    private static readonly List<One> now = new(); private static readonly One whole = new(); private static readonly Stack<Open> open = new();
     private static string? file; private static long began, madeAt, pauseAt, bytes; private static int picture, swept1; private static readonly int[] swept = new int[3];
     public static bool On { get; private set; }
 
@@ -36,8 +37,9 @@ public static partial class Laps
 
     private static void Push(string name, bool step)
     {
-        string path = open.Count > 0 ? open.Peek().Is.Path + " / " + name : name;
-        if (!by.TryGetValue(path, out One? one)) { by[path] = one = new One { Path = path, Depth = open.Count }; now.Add(one); }
+        One around = open.Count > 0 ? open.Peek().Is : whole;
+        if (!around.Parts.TryGetValue(name, out One? one)) { around.Parts[name] = one = new One { Path = around == whole ? name : around.Path + " / " + name, Depth = open.Count }; }
+        if (one.Count == 0) now.Add(one);
         one.Count++; open.Push(new Open { Is = one, Step = step, Made = JitInfo.GetCompilationTime(true).Ticks, Bytes = GC.GetAllocatedBytesForCurrentThread(), From = Stopwatch.GetTimestamp() });
     }
     private static void Close(int depth)
@@ -87,6 +89,6 @@ public static partial class Laps
             swept1 = GC.CollectionCount(1); GCMemoryInfo of = GC.GetGCMemoryInfo(GCKind.Any);
             File.AppendAllText(file!, FormattableString.Invariant($"collected in picture {picture}: generation {of.Generation}, {string.Join("+", of.PauseDurations.ToArray().Select(one => one.TotalMilliseconds.ToString("0.0", CultureInfo.InvariantCulture)))} ms, kept {of.PromotedBytes / 1024}K of {of.HeapSizeBytes / 1024}K, pinned {of.PinnedObjectsCount}, to finish {of.FinalizationPendingCount}\n"));
         }
-        now.Clear(); by.Clear(); picture++; began = Stopwatch.GetTimestamp(); Step("input and wait");
+        foreach (One one in now) (one.Ticks, one.Made, one.Bytes, one.Count) = (0, 0, 0, 0); now.Clear(); picture++; began = Stopwatch.GetTimestamp(); Step("input and wait");
     }
 }
