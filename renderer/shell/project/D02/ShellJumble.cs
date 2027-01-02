@@ -169,12 +169,7 @@ public static class ShellJumble
         Exit.Drop();
         Reading.Forget();
         _seam = null;
-        if (_table != null)
-        {
-            _table.Steps = null;
-            _table.Forget();
-            _table = null;
-        }
+        _table?.Forget();
     }
 
     // The window shows another state from now on. What was known of the one before goes to no reader any more.
@@ -309,6 +304,11 @@ public static class ShellJumble
             // Local is never empty: the host draws the default cap while a state is bound (owner, 26 November 2026), and in a
             // live solve of the jumbled puzzle always.
             value?.SetStateBound(() => Bound != null || (Solving && Feed.State.Mode));
+            if (value == null)
+            {
+                _table?.Forget();
+                _table = null;
+            }
             if (value != null && Solving)
             {
                 value.NotKnown = () => Live.Why;
@@ -634,6 +634,15 @@ public static class ShellJumble
         if (ShellChrome.DesignFolder() is not { Length: > 0 } folder) return null;
         var path = Path.Combine(folder, "keymap.json");
         return File.Exists(path) ? SeatKeys.Read(File.ReadAllText(path)) : null;
+    }
+
+    /// <summary>P8.9-P8.15: builds the dial part (`dial`, seat `hand`) on the shared <see cref="JumbleTable"/>.</summary>
+    internal static IPartControl? Dial(ChromeFrame frame, Action<string, string?, UserEvent?> run)
+    {
+        if (_host is not { } host || _table is not { } table) return null;
+        if (table.Steps == null && ShellAdapters.Steps.Host is { } steps) table.Steps = steps;
+        return new TwistDialView(host, table, () => frame.Tokens, ShellSlice.Stretch, ShellSlice.CheckStretch,
+            why => frame.Say(why, true), row => run(row, null, UserEvent.Click("dial")), blocker => LookBlocker(frame, blocker));
     }
 
     /// <summary>P8.14: turns Local to a blocking cap or piece from the dial without naming a cap or laying a twist.</summary>
