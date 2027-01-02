@@ -24,11 +24,12 @@ internal static partial class Program
     // P3: so does the model of the solve's tree with those of goals, lines and stretches. They leave the table with the time line and the list.
     // P1: the draft line of the samples names the route of the keys and the clean-up, which a solver's row of steps has no use for.
     // P2: the part `commit` answers four rows of the preview. They leave the list of what is not here with the step that seats the part (P2.37).
+    // P4: the model of the solver's plan names its two rows before the map and the sheet stand for them (P4.21 takes them out of both lists).
     private static readonly string[] K2InsteadNamed =
     {
         "input.destination.set", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit", "keymap.defaults", "macro.metadata.set", "macro.replace", "macro.socket.set", "object.inspect.clear",
         "operation.cleanup.from_prepare", "palette.pin", "radial.edit", "recording.stretch.set", "research.claim.edit", "research.claim.make",
-        "session.branch.drop", "session.branch.name", "session.branch.open", "session.branch.select", "session.branch.take", "session.scramble", "solve.goal.begin", "solve.goal.end", "solve.goal.name", "structure.compare", "structure.filter.compose", "target.frame.set",
+        "session.branch.drop", "session.branch.name", "session.branch.open", "session.branch.select", "session.branch.take", "session.scramble", "solve.goal.begin", "solve.goal.end", "solve.goal.name", "solve.plan.set", "solve.plan.take", "structure.compare", "structure.filter.compose", "target.frame.set",
         "twist.apply", "view.cycle.mode", "view.cycle.page", "view.cycle.select", "view.effect.scope", "view.names", "view.residuals", "work.surface.close", "work.surface.show",
     };
 
