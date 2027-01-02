@@ -4,11 +4,11 @@ What the builder in the cloud has done of [DUET.md](DUET.md). It stands on `duet
 
 ## Go on from here
 
-State of 1 January 2027, 22:45 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
+State of 1 January 2027, 23:20 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
 
 1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`.
-2. Six pieces are joined in `duet/joined`: the first five, which the integrator has taken into `claude/k2-round` too, and `w3-marks`. `claude/k2-round` is merged in up to `d1477add` (1 January, 22:35 Pacific). Two pieces are built and wait for a repair before they can be joined ("In work" below). Merge it in again at the start of each day.
-3. **In work:** `p6-desk`, `p11-kept` and `w12-host` in repair, `p6-compare` being finished, `p2-held` being built; see "In work" below. **Before the next piece of the queue come two branches of repairs**, `duet/repair-boundary` and `duet/repair-saves` (DUET.md, "Repairs that come before the next piece"); nobody has begun them yet. Then `w4-copy` and on, in the order of DUET.md, then its second queue, the controls of the windows.
+2. Seven pieces are joined in `duet/joined`: the first five, which the integrator has taken into `claude/k2-round` too, `w3-marks` and `p6-desk`. `claude/k2-round` is merged in up to `d1477add` (1 January, 22:35 Pacific). `p11-kept` and `w12-host` are built and wait for a last repair or its reading ("In work" below). Merge it in again at the start of each day.
+3. **In work:** `p11-kept` and `w12-host` in repair, `p6-compare` being finished, `p2-held` being built; see "In work" below. **Before the next piece of the queue come two branches of repairs**, `duet/repair-boundary` and `duet/repair-saves` (DUET.md, "Repairs that come before the next piece"); nobody has begun them yet. Then `w4-copy` and on, in the order of DUET.md, then its second queue, the controls of the windows.
 4. Left from the joined pieces, each with its place below: what the window still needs, and what is marked open.
 
 Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
@@ -51,11 +51,19 @@ What the builders say of their branches; the joining task has pushed them as the
 
 | Piece | Branch | So far |
 | --- | --- | --- |
-| `p6-desk` | `duet/p6-desk`, `faaa50ed`, on `84dad278` | built, read three times, **not joined**. The third reading found that a press can act on the macro chosen before, when another part chooses one while the shelf is out of sight; back with its builder, with three smaller findings |
-| `p11-kept` | `duet/p11-kept`, `569500a1`, on `84dad278` | built, read three times, **not joined**. The third reading found two ways in which closing the page of the day still wrote over the stored line for tomorrow. Its builder has changed the structure (`569500a1`); that is not read yet. A trial join at `bd7a1c39`: only `K2InsteadTests.cs` conflicts |
+| `p11-kept` | `duet/p11-kept`, `7ff49dab`, on `84dad278` | built, **not joined**. The fourth reading (of `569500a1`) found the earlier ways to lose the stored line for tomorrow repaired, and one small thing left: a letter typed after a reset of the session and before the next reading holds the line of the solve before. Back with its builder |
 | `p6-compare` | `duet/p6-compare`, `8d6e6b33`, on `4ac96c31` | the engine and the host's computing are committed and read; the repairs were read once more: nothing blocks, two points for the list of stage 3. Its builder has not said that it is finished |
-| `w12-host` | `duet/w12-host`, `5a3ffcc0`, on `19361cf6` | the host halves of W12.7 and W12.25 and W12.1 to W12.3 without the window are committed and read; the reading of the repairs found a rare way in which an unsaved text is closed and the rescue is then refused; back with its builder. A trial join at `0925ccc6`: three counts and a list conflict, and its `layer/reference.rs` becomes `layer/block_reference.rs`, because `p6-compare` has a file of that name; seven test programs of the command layer and the session ran there, green but for the list of files in `kn5`, which has the new name since |
+| `w12-host` | `duet/w12-host`, `b160d0f8`, on `19361cf6` | the host halves of W12.7 and W12.25 and W12.1 to W12.3 without the window are committed and read; the reading of the repairs found a rare way in which an unsaved text is closed and the rescue is then refused; its builder has repaired it (`b160d0f8`), which is not read yet. A trial join at `0925ccc6`: three counts and a list conflict, and its `layer/reference.rs` becomes `layer/block_reference.rs`, because `p6-compare` has a file of that name; seven test programs of the command layer and the session ran there, green but for the list of files in `kn5`, which has the new name since |
 | `p2-held` | nothing pushed yet | begun at 21:36 Pacific |
+
+### `p6-desk`: joined (branch `duet/p6-desk`, bfa57cbf)
+
+- Done, as models without a window: P6.1, P6.2, the model halves of P6.11 to P6.13 and P6.19 to P6.21 (`Model/MacroDesk.cs` and four beside it). Nothing in the program makes them yet.
+- Ran on its branch, by its builder: the window tests with the 12 of the base red, and single changes of the code that the tests caught. Only P6.2 and the repairs were written test first; the rest was proved by breaking the code afterwards.
+- Ran at the join, over `874af8f5`: 2638 window tests, the same 12 red; `test_renderer_shell` its 2 errors; `test_language_scans`, `test_d03_a`, `test_shared_chrome`, `check.py`, `lint.py` and `renew.py` green; the shell compiles. No Rust came with it.
+- Read five times by fresh readers, each time the repairs after the first; the third found a press that acted on the macro chosen before, which is repaired. The last change (`79b7f1e0`, `bfa57cbf`) was read by the joining task: nothing blocks. The joining task rebuilt the last commit from its patch; it has another number than at its builder's, and the same change.
+- The window still needs: `IMacroDeskHost` in `ShellAdapters.Macros.cs`; the four views (shelf, sockets, the macro in hand, source); a step back on the shelf and the sockets; a block dragged onto a socket.
+- Open: when a choice made elsewhere while a macro is being saved loses its result, the saved macro still becomes the chosen one. P6.md says that `macro.word` gives the text; the code gives the count alone, so the source's text is read from `macro.placed`.
 
 ### `w3-marks`: joined (branch `duet/w3-marks`, 64a1308b)
 
