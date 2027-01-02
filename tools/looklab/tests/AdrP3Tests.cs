@@ -607,7 +607,7 @@ internal static partial class Program
     // Random acts: whatever the solver did, each step of the solve stands in the list once, with its state, on its own line, and each line at one place.
     private static void P3TheListHasEveryStepOnce()
     {
-        int listed = 0, elsewhere = 0, beside = 0;
+        int listed = 0, elsewhere = 0, beside = 0, nested = 0;
         for (int seed = 1; seed <= 24; seed++)
         {
             // The first seeds only make, undo and redo; later ones go to other steps, open lines and begin new solves too.
@@ -648,6 +648,17 @@ internal static partial class Program
                     if (!on) { beside++; Equal(under?.Line, host.Holder(entry), $"step {entry} stands under another line: {when}"); }
                 }
                 Sequence(rows.Where(row => row.Line != null).Select(row => row.Line!.Line).Order(), host.Beside(), "a line is missing or stands twice: " + when);
+                // A line that leaves the way stands between the step after which it does and the one that follows there; one that leaves another line stands below that one.
+                TreeLine LineOf(long line) => tree.Lines.First(one => one.Line == line);
+                // Of a line whose first steps are on the way, the step after which the way goes on upon another one.
+                long Left(TreeLine line) { long least = long.MaxValue; for (TreeLine one = LineOf(host.At.Line); one.Leaves is { } from; one = LineOf(from.Line)) { least = Math.Min(least, from.Step); if (from.Line == line.Line) return least; } return line.Leaves?.Step ?? 0; }
+                TreeLine? root = null; for (int i = 0; i < rows.Count; i++)
+                {
+                    if (rows[i].Line is not { } line) continue;
+                    long Step(IEnumerable<TreeRow> of, long none) => of.FirstOrDefault(row => row is { Kind: TreeRowKind.Step, Depth: 0 })?.Entry!.Entry ?? none;
+                    if (rows[i].Depth == 1) { root = line; long left = Left(line); Check(Step(rows.Skip(i), 0) <= left && left < Step(rows.Take(i).Reverse(), long.MaxValue), $"{line.Key} does not stand where it leaves the way: {when}"); }
+                    else { TreeLine? up = line; while (up != null && up.Line != root?.Line) up = tree.Lines.FirstOrDefault(one => one.Line == up.Leaves?.Line); Check(up != null, $"{line.Key} stands below another line than the one that it left: {when}"); nested++; }
+                }
                 // No step without a goal looks like one of the goal above it.
                 string? head = null; foreach (TreeRow row in rows) { if (row.Kind is TreeRowKind.Goal or TreeRowKind.NoGoal) head = row.Key; else if (row is { Kind: TreeRowKind.Step, Depth: 0 }) Equal(head?.StartsWith("none/", StringComparison.Ordinal) == false ? head : null, host.GoalOf(row.Entry!.Entry), $"step {row.Entry.Entry} and its goal: {when}"); }
                 Sequence(rows.Where(row => row.Goal != null).Select(row => row.Key), host.Page(0, 9999)["goals"]!.AsArray().Reverse().Select(goal => (string)goal!["goal"]!["record"]!), when); Equal((rows.Count(row => row.Kind == TreeRowKind.Start), tree.Total, tree.Note), (1, steps.Count(row => row.Depth == 0), null), when);
@@ -659,7 +670,7 @@ internal static partial class Program
                 }
             }
         }
-        Check(listed > 5000 && elsewhere > 500 && beside > 2000, $"{listed} steps, {elsewhere} of other solves, {beside} on other lines: too few to say anything");
+        Check(listed > 5000 && elsewhere > 500 && beside > 2000 && nested > 100, $"{nested} nested lines, {listed} steps, {elsewhere} of other solves, {beside} on other lines: too few to say anything");
     }
 
     // ----- 2: here and counts -----

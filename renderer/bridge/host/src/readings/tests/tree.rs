@@ -4,8 +4,6 @@
 
 use super::*;
 
-const WRITE: &str = "C600_WRITE_READINGS";
-
 fn tree(from: Value, limit: u64, at: Value) -> Value {
     json::object([("read", text("solve.tree")), ("from", from), ("limit", number(limit)), ("at", at)])
 }
@@ -281,7 +279,7 @@ fn the_tracked_tree_is_this_modules() {
     let solves = [lines().told("lines"), solves().told("solves"), long().told("long")].join(",\n");
     let made = format!("{{\"format\":\"magic600-solve-tree/1\",\"solves\":[\n{solves}\n]}}\n");
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/solve-tree.json");
-    if std::env::var_os(WRITE).is_some() {
+    if std::env::var_os("C600_WRITE_READINGS").is_some() {
         std::fs::write(&path, &made).unwrap();
     }
     let kept = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
