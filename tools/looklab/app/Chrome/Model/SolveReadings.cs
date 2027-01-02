@@ -144,7 +144,15 @@ public sealed record SolveMacro(string Record, long Version, string Name, string
     SolveMacroOrigin? Origin = null, string? Saved = null, SolveMacroTile? Tile = null, string Note = "", string? Effect = null, bool Pending = false, string Sockets = "[]");
 // How it was saved, from which phase or entries, whether a program had a part in it, how many ways of the program's table it has,
 // and whether a program that had a part in it read the state (Q9.5).
-public sealed record SolveMacroOrigin(string Kind, string? Phase, long? First, long? Last, bool Program, int Ways, string? Import = null, bool ReadState = false);
+public sealed record SolveMacroOrigin(string Kind, string? Phase, long? First, long? Last, bool Program, int Ways, string? Import = null, bool ReadState = false)
+{
+    // The macro that it is a changed copy of, whatever its kind says (macro.variant.create), or null.
+    public SolveVariant? Variant { get; init; }
+}
+// What a changed copy was made from, and how: turned (by Rotation), undone, or brought to a reference word. Other: in a way that this
+// window does not know.
+public enum VariantWay { Other, Inverse, Rotation, Reference }
+public sealed record SolveVariant(string Record, long Version, VariantWay Way, int Rotation = 0);
 public sealed record SolveMacroTile(int Lit, int Colour);
 // One turn of a macro's word: its letter, the cell that it turns, and how.
 public sealed record SolveTurn(int Letter, int Cell, string Turn);
@@ -339,7 +347,19 @@ public static class SolveRequests
         if (of.ValueKind == JsonValueKind.Null) return rowImport == null ? null : new("", null, null, null, false, ways, rowImport);
         JsonElement? entries = of.GetProperty("entries") is { ValueKind: JsonValueKind.Object } some ? some : null;
         return new(of.GetProperty("kind").GetString()!, Words(of, "phase"), entries?.GetProperty("first").GetInt64(), entries?.GetProperty("last").GetInt64(), of.GetProperty("label").ValueKind != JsonValueKind.Null, ways, rowImport ?? MacroFiles.ReadImport(of),
-            of.GetProperty("label") is { ValueKind: JsonValueKind.Object } label && label.TryGetProperty("read_state", out JsonElement read) && read.ValueKind == JsonValueKind.True);
+            of.GetProperty("label") is { ValueKind: JsonValueKind.Object } label && label.TryGetProperty("read_state", out JsonElement read) && read.ValueKind == JsonValueKind.True)
+            { Variant = of.TryGetProperty("variant", out JsonElement variant) && variant.ValueKind != JsonValueKind.Null ? Variant(variant) : null };
+    }
+
+    // A way that is none of the engine's is Other: the library is read, and nobody is told a way that is not the copy's.
+    private static SolveVariant Variant(JsonElement of)
+    {
+        JsonElement how = of.GetProperty("transform"); int turned = 0;
+        JsonProperty? only = how.ValueKind == JsonValueKind.Object && how.EnumerateObject().ToArray() is [var one] ? one : null;
+        VariantWay way = how.ValueKind == JsonValueKind.String && how.GetString() == "inverse" ? VariantWay.Inverse
+            : only is { Name: "rotation", Value.ValueKind: JsonValueKind.Number } turn && turn.Value.TryGetInt32(out turned) && turned is >= 0 and < StencilRequests.Rotations ? VariantWay.Rotation
+            : only is { Name: "reference", Value.ValueKind: JsonValueKind.Array } ? VariantWay.Reference : VariantWay.Other;
+        return new(of.GetProperty("record").GetString()!, of.GetProperty("version").GetInt64(), way, way == VariantWay.Rotation ? turned : 0);
     }
 
     private static SolvePhase Phase(JsonElement p)

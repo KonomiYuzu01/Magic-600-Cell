@@ -210,7 +210,9 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
     public event Action? Changed;
 
     public bool InHand => hand != null && due == null;
-    public string? Name => (hand ?? held?.Of)?.Macro.Name;
+    public string? Name => Macro?.Name;
+    // The macro in hand, or the one that was let go until its preview goes out.
+    public SolveMacro? Macro => (hand ?? held?.Of)?.Macro;
     // Where the hand is and the copy that is shown there. Null while the hand is nowhere, or while the engine has not answered.
     public int? Place => held?.Position ?? place;
     public StencilCopy? Shown { get; private set; }
@@ -227,9 +229,10 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
 
     // The state of the solve. Another solve, no solve and Jumble on take the macro out of the hand, and nothing goes out. The turns of
     // a copy that was let go depend on the version of the macro alone, so they are read on in the new state.
-    public void Take(CommandReceipt receipt)
+    public void Take(CommandReceipt receipt) => Take(receipt.Moment);
+    public void Take(SolveMoment? now)
     {
-        SolveMoment? now = receipt.Moment, before = present;
+        SolveMoment? before = present;
         if (now == before) return;
         present = now; known.Clear(); again = 0;
         bool other = now?.Opening != before?.Opening, said = (Missed ?? Why) != null;
@@ -260,7 +263,7 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
         string? why = present == null ? SolveMacroWords.NoSolve : present.Mode != SolveCrossing.JumbleOff ? JumbleOn : macro.Refusal?.Why ?? (macro.Word is { Length: > 0 } ? null : NoWord);
         HashSet<int>? moved = Shelf.Orbits(macro)?.Where(of => of >= 0).ToHashSet();
         if (moved?.Count == 0) why ??= NoPiece;
-        Missed = (held?.Of ?? (due != null ? hand : null))?.Macro.Name is { } before ? $"{before} was not previewed: a macro was taken in hand before its turns were read." : null;
+        Missed = Lost();
         Empty(why); pointer = null;
         if (why == null)
         {
@@ -269,6 +272,17 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
         }
         Safe.Raise(Changed);
         return why == null;
+    }
+
+    private string? Lost() => (held?.Of ?? (due != null ? hand : null))?.Macro.Name is { } before ? $"{before} was not previewed: a macro was taken in hand before its turns were read." : null;
+
+    // A copy that the solver saw elsewhere and let go there (SocketCopies): its turns are read as those of one in hand are, and then it goes out.
+    public bool LetGo(SolveMacro macro, int position, StencilCopy copy, UserEvent by)
+    {
+        if (present is not { Mode: SolveCrossing.JumbleOff }) return false;
+        Missed = Lost(); Hold(new(macro, null, null, false), position, copy, by);
+        Safe.Raise(Changed);
+        return true;
     }
 
     // Esc, the right button, and a window that loses the focus: nothing is in hand and nothing goes out. Whether there was something.
@@ -421,10 +435,11 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
     // of an older version of the macro has the code of the first and its own sentence.
     private SolveRefusal? Refused(SolveRefusal why, long now)
     {
-        if (why is not { Code: SolveRequests.Stale, Why: SolveRequests.Changed } && !StencilRequests.Passes(why.Code)) return why;
+        if (!Passing(why)) return why;
         again = now + Pace;
         return null;
     }
+    internal static bool Passing(SolveRefusal why) => why is { Code: SolveRequests.Stale, Why: SolveRequests.Changed } || StencilRequests.Passes(why.Code);
 
     private bool Takes(int position) => hand?.Orbits is not { } moved || places.Orbit(position) is { } orbit && moved.Contains(orbit);
 
@@ -533,6 +548,8 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
 
     private static readonly IReadOnlyDictionary<string, string> Roles = new Dictionary<string, string> { ["target"] = "the Target", ["buffer_a"] = "buffer A", ["buffer_b"] = "buffer B" };
 
+    internal static string Holding(StencilCopy copy) => copy.Holds.Count == 0 ? "holds no role" : "holds " + string.Join(" and ", copy.Holds.Select(role => Roles[role]));
+
     // What the window says of the hand: the place, which copy, the roles that it holds and its turns. No word weighs one.
     public string Line
     {
@@ -542,9 +559,8 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
             if (hand is not { } of || place is not { } here) return hand == null ? "" : $"{hand.Macro.Name} is in hand";
             string at = $"{of.Macro.Name} at {PlaceNames.Place(here)}: ";
             if (Shown is not { } copy) return at + (due != null ? NotKnown + ", and its preview waits for it" : aim != null ? NotKnown : "no copy");
-            string holds = copy.Holds.Count == 0 ? "holds no role" : "holds " + string.Join(" and ", copy.Holds.Select(role => Roles[role]));
             string pieces = copy.More ? $"moves more than the {SolveMacroWords.Number(copy.Moves.Count)} pieces that are drawn" : $"moves {SolveHistory.Counted(copy.Moves.Count, "piece")} of this orbit";
-            return at + string.Join(" · ", Of(here).Which(copy.Rotation), holds, SolveHistory.Counted(copy.Turns, "turn"), pieces);
+            return at + string.Join(" · ", Of(here).Which(copy.Rotation), Holding(copy), SolveHistory.Counted(copy.Turns, "turn"), pieces);
         }
     }
 }
