@@ -58,7 +58,13 @@ public sealed record TreePage(long From, IReadOnlyList<TreeLine> Lines, IReadOnl
         && !Lines.Select(one => one.Key).Concat(Goals.Select(one => one.Key)).Concat(Stretches.Select(one => one.Key)).Intersect(later.Lines.Select(one => one.Key).Concat(later.Goals.Select(one => one.Key)).Concat(later.Stretches.Select(one => one.Key))).Any()
         ? this with { Lines = Lines.Concat(later.Lines).ToArray(), Goals = Goals.Concat(later.Goals).ToArray(), Stretches = Stretches.Concat(later.Stretches).ToArray(), Next = later.Next } : null;
 
-    public TreeLine? Line(long? line) => line is { } n ? Lines.FirstOrDefault(one => one.Line == n) : null;
+    // The lines stand in the order of their numbers.
+    public TreeLine? Line(long? line)
+    {
+        if (line is not { } n) return null;
+        int low = 0, high = Lines.Count; while (low < high) { int middle = (low + high) / 2; if (Lines[middle].Line < n) low = middle + 1; else high = middle; }
+        return low < Lines.Count && Lines[low].Line == n ? Lines[low] : null;
+    }
     // Whether the whole tree holds together: each line leaves an older one that is there, and so are the two that are marked.
     internal bool Sound => Line(Current.Line) != null && Line(Stands) != null && Lines.Select(one => one.Line).ToHashSet() is var all && Lines.All(one => one.Leaves == null || one.Leaves.Line < one.Line && all.Contains(one.Leaves.Line));
 }
@@ -153,6 +159,8 @@ internal sealed class TreeReading
     public TreePage? Shown { get; private set; }
     public SolveRefusal? Untold { get; private set; }
     public bool Wants { get; private set; } = true;
+    // How many pages were of use.
+    public long Taken { get; private set; }
 
     public void Due() { (Wants, making, tries) = (true, null, 0); changes++; }
     public void Forget() { Due(); (Shown, Untold) = (null, null); }
@@ -166,8 +174,8 @@ internal sealed class TreeReading
         // What changed under the reading leaves its answer.
         if (changes != before) return false;
         TreePage? page = answer is SolveTold<TreePage> told ? making == null ? told.Value : making.With(told.Value) : null;
-        if (page is { Next: not null }) { making = page; return false; }
-        if (page?.Sound == true) { (Shown, Untold, making, Wants, tries) = (page, null, null, false, 0); return true; }
+        if (page is { Next: not null }) { making = page; Taken++; return false; }
+        if (page?.Sound == true) { Taken++; (Shown, Untold, making, Wants, tries) = (page, null, null, false, 0); return true; }
         SolveRefusal why = (answer as SolveUntold<TreePage>)?.Reason ?? new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable);
         making = null;
         if (why.Code == SolveRequests.Stale && ++tries < SolveList.Tries) return false;
@@ -176,34 +184,125 @@ internal sealed class TreeReading
     }
 }
 
-// Rows of the history as they stood at one time, the newest first, and what those above each place have together, of the ones that an undo or a redo reaches.
-internal sealed class StepRows
+// A list, the newest first, that grows at both ends and of which the newest ones can be taken off again.
+internal sealed class Ends<T>
 {
-    public static readonly StepRows None = new([]);
-    private readonly SolveEntry[] rows;
-    public long[] Steps { get; }
-    public long[] Turns { get; }
-    public long[] Crossings { get; }
-    public long[] Moves { get; }
+    // Both grow away from where they meet. Of the older part as many as gone were taken off.
+    private readonly List<T> newer = new(), older = new();
+    private int gone;
 
-    public StepRows(SolveEntry[] rows)
+    public int Count => newer.Count + older.Count - gone;
+    public T this[int at] => at < newer.Count ? newer[newer.Count - 1 - at] : older[at - newer.Count + gone];
+    public void PutNew(T one) => newer.Add(one);
+    public void PutOld(T one) => older.Add(one);
+    public void TakeNew() { if (newer.Count > 0) newer.RemoveAt(newer.Count - 1); else older[gone++] = default!; }
+    public void Clear() { newer.Clear(); older.Clear(); gone = 0; }
+}
+
+// What some rows have together, of the ones that an undo or a redo reaches.
+internal readonly record struct StepSum(long Steps, long Turns, long Crossings, long Moves)
+{
+    public static StepSum Of(SolveEntry row) => SolveSteps.Live(row) ? new(1, row.Letters, SolveSteps.Crosses(row) ? 1 : 0, SolveSteps.Moves(row) ? 1 : 0) : default;
+    public static StepSum operator +(StepSum one, StepSum other) => new(one.Steps + other.Steps, one.Turns + other.Turns, one.Crossings + other.Crossings, one.Moves + other.Moves);
+    public static StepSum operator -(StepSum one, StepSum other) => new(one.Steps - other.Steps, one.Turns - other.Turns, one.Crossings - other.Crossings, one.Moves - other.Moves);
+}
+
+// The steps of the shown way, or those of one line that are not on it, the newest first, and how many of them and of their turns count for a goal: a step
+// back inside a step leaves that one with the turns that stay.
+internal sealed class StepLine
+{
+    public static readonly StepLine None = new();
+    private readonly Ends<SolveEntry> steps = new();
+    // What those above each place have, and behind the last one what all have. Only a difference says something.
+    private readonly Ends<(long Steps, long Turns)> counts = new();
+
+    public StepLine() => counts.PutOld((0, 0));
+
+    // The step whose turns this one has: a step back inside one belongs with that one.
+    public static long Made(SolveEntry step) => step.Partial?.Entry ?? step.Entry;
+    private static (long Steps, long Turns) Stays(SolveEntry step, SolveEntry? newer) { long turns = newer?.Partial is { } inside && inside.Entry == Made(step) ? 0 : step.Partial?.Applied ?? step.Letters; return turns > 0 ? (1, turns) : (0, 0); }
+    private void Counts(SolveEntry step, SolveEntry? newer) { var ((count, turns), (steps_, turns_)) = (Stays(step, newer), counts[0]); counts.PutNew((steps_ - count, turns_ - turns)); }
+
+    public int Count => steps.Count;
+    public SolveEntry this[int place] => steps[place];
+
+    public void PutOld(SolveEntry step) { var ((count, turns), (steps_, turns_)) = (Stays(step, Count > 0 ? steps[Count - 1] : null), counts[Count]); steps.PutOld(step); counts.PutOld((steps_ + count, turns_ + turns)); }
+    public void PutNew(SolveEntry step)
     {
-        int n = (this.rows = rows).Length; (Steps, Turns, Crossings, Moves) = (new long[n + 1], new long[n + 1], new long[n + 1], new long[n + 1]);
-        for (int i = 0; i < n; i++)
-        {
-            SolveEntry row = rows[i]; bool live = SolveSteps.Live(row);
-            Steps[i + 1] = Steps[i] + (live ? 1 : 0); Turns[i + 1] = Turns[i] + (live ? row.Letters : 0); Crossings[i + 1] = Crossings[i] + (live && SolveSteps.Crosses(row) ? 1 : 0); Moves[i + 1] = Moves[i] + (live && SolveSteps.Moves(row) ? 1 : 0);
-        }
+        if (Count > 0) { counts.TakeNew(); Counts(steps[0], step); }
+        steps.PutNew(step); Counts(step, null);
+    }
+    public void TakeNew()
+    {
+        steps.TakeNew(); counts.TakeNew();
+        if (Count > 0) { counts.TakeNew(); Counts(steps[0], null); }
     }
 
-    public int Count => rows.Length;
+    // What the steps from one place up to another one have.
+    public (long Steps, long Turns) Counted(int low, int high) => low < high ? (counts[high].Steps - counts[low].Steps, counts[high].Turns - counts[low].Turns) : (0, 0);
+    // The first place with a step up to this number, or with one whose turns were made up to it.
+    public int From(long entry, bool made = false) { int low = 0, high = Count; while (low < high) { int middle = (low + high) / 2; if ((made ? Made(steps[middle]) : steps[middle].Entry) > entry) low = middle + 1; else high = middle; } return low; }
+    public int PlaceOf(long entry) => From(entry) is var at && at < Count && steps[at].Entry == entry ? at : -1;
+    // The steps of a goal.
+    public (int Low, int High) Reach(TreeGoal goal) => (From(goal.To ?? long.MaxValue, true), From(goal.From, true));
+}
+
+// The rows of the history, the newest first, and each sorted to the shown way or to its own line beside it. They change at their two ends alone, so older
+// rows, a commit and another way each cost what they bring and not what is there already.
+internal sealed class StepRows
+{
+    private readonly Ends<SolveEntry> rows = new();
+    // What those above each place have, and behind the last one what all have. Only a difference says something.
+    private readonly Ends<StepSum> sums = new();
+    private readonly Dictionary<long, StepLine> beside = new();
+    // The lines of the shown way, each up to the step after which the way left it, and what its solve begins with.
+    private IReadOnlyDictionary<long, long> passes = new Dictionary<long, long>();
+    private long start = -1;
+
+    public StepRows() => sums.PutOld(default);
+
+    // It counts what changed here. Changing is raised before that, while a list of these rows is still right.
+    public int Edition { get; private set; }
+    public Action? Changing { get; set; }
+
+    public int Count => rows.Count;
     public SolveEntry this[int at] => rows[at];
-    // These rows from a place on, under newer ones, or over older ones.
-    public StepRows Under(IEnumerable<SolveEntry> newer, int from) => new(newer.Concat(rows.Skip(from)).ToArray());
-    public StepRows Over(IEnumerable<SolveEntry> older) => new(rows.Concat(older).ToArray());
+    public StepLine Way { get; private set; } = new();
+    public IEnumerable<KeyValuePair<long, StepLine>> Lines => beside;
+    public StepLine Beside(long line) => beside.GetValueOrDefault(line, StepLine.None);
+    public StepSum Sum(int low, int high) => sums[high] - sums[low];
     // The place of the first row with this number or an older one.
-    public int From(long entry) { int low = 0, high = rows.Length; while (low < high) { int middle = (low + high) / 2; if (rows[middle].Entry > entry) low = middle + 1; else high = middle; } return low; }
-    public int IndexOf(long entry) => From(entry) is var at && at < rows.Length && rows[at].Entry == entry ? at : -1;
+    public int From(long entry) { int low = 0, high = Count; while (low < high) { int middle = (low + high) / 2; if (rows[middle].Entry > entry) low = middle + 1; else high = middle; } return low; }
+    public int IndexOf(long entry) => From(entry) is var at && at < Count && rows[at].Entry == entry ? at : -1;
+
+    // An act that only went somewhere, and what the solve begins with, are no steps of a line.
+    private StepLine? LineOf(SolveEntry row)
+    {
+        if (SolveSteps.Moves(row) || row.Entry == start) return null;
+        long line = row.Line!.Value; if (passes.TryGetValue(line, out long upto) && row.Entry <= upto) return Way;
+        return beside.TryGetValue(line, out StepLine? own) ? own : beside[line] = new();
+    }
+    private void Put(SolveEntry row) { sums.PutNew(sums[0] - StepSum.Of(row)); rows.PutNew(row); LineOf(row)?.PutNew(row); }
+    private void TakeNew() { LineOf(rows[0])?.TakeNew(); rows.TakeNew(); sums.TakeNew(); }
+    private void Changes() { Changing?.Invoke(); Edition++; }
+
+    public void Clear() { if (Count == 0) return; Changes(); rows.Clear(); sums.Clear(); sums.PutOld(default); beside.Clear(); Way = new(); }
+    public void Older(IEnumerable<SolveEntry> page) { Changes(); foreach (SolveEntry row in page) { sums.PutOld(sums[Count] + StepSum.Of(row)); rows.PutOld(row); LineOf(row)?.PutOld(row); } }
+    // These in the place of the newest ones, of which so many go.
+    public void Newer(IReadOnlyList<SolveEntry> page, int go) { Changes(); for (; go > 0; go--) TakeNew(); for (int i = page.Count - 1; i >= 0; i--) Put(page[i]); }
+
+    // Another way is shown, or the same one goes on upon another line: the rows above where the two part are sorted again.
+    public void Sort(IReadOnlyDictionary<long, long> way, long begins)
+    {
+        long parts = begins == start ? long.MaxValue : -1;
+        foreach (var (line, upto) in way) if (!passes.TryGetValue(line, out long had)) parts = Math.Min(parts, line - 1); else if (had != upto) parts = Math.Min(parts, Math.Min(had, upto));
+        foreach (long line in passes.Keys) if (!way.ContainsKey(line)) parts = Math.Min(parts, line - 1);
+        if (parts == long.MaxValue) return;
+        Changes(); var again = new SolveEntry[From(parts)];
+        for (int i = 0; i < again.Length; i++) { again[i] = rows[0]; TakeNew(); }
+        (passes, start) = (way, begins);
+        for (int i = again.Length - 1; i >= 0; i--) Put(again[i]);
+    }
 }
 
 // The steps of the move history, from the newest one down and without a hole: what is not read yet is always the older rest. An entry keeps its
@@ -217,12 +316,16 @@ internal sealed class SolveSteps
     private long? below = long.MaxValue;
     // Of the rows, those up to this number are as the host has them now.
     private long fresh = -1;
+    // The newest pages that were read and do not stand in the rows yet: the last one without its rows, and the rows of all.
     private SolveHistoryPage? making;
+    private readonly List<SolveEntry> made = new();
     private SolveMoment? doubted;
     private int tries, changes;
     private long last, older;
 
-    public StepRows Rows { get; private set; } = StepRows.None;
+    public StepRows Rows { get; } = new();
+    // How many pages were of use.
+    public long Taken { get; private set; }
     public long Head { get; private set; }
     public int Cursor { get; private set; }
     public int Length { get; private set; }
@@ -247,7 +350,7 @@ internal sealed class SolveSteps
     // A row with the state that it has while the solver is at this step.
     public static SolveEntry Now(SolveEntry row, long head) => Live(row) && (row.Entry <= head ? "applied" : "undone") is var state && state != row.State ? row with { State = state } : row;
 
-    public void Forget() { (Rows, below, fresh, last, Head, Cursor, Length, Stopped, doubted) = (StepRows.None, long.MaxValue, -1, 0, 0, 0, 0, null, null); Top(-1); }
+    public void Forget() { Rows.Clear(); (below, fresh, last, Head, Cursor, Length, Stopped, doubted) = (long.MaxValue, -1, 0, 0, 0, 0, null, null); Top(-1); }
     public void Fail(SolveRefusal why) { Forget(); (Due, Untold) = (false, why); }
     private void Top(long valid) { (Due, fresh, making, tries, Untold, Reading) = (true, Math.Min(Due ? fresh : long.MaxValue, valid), null, 0, null, null); changes++; }
     // The rows do not fit to what the host says: all are read again.
@@ -267,7 +370,7 @@ internal sealed class SolveSteps
         if (!follows || moved && Untold != null) Top(-1);
         else if ((cursor, length, head) == (cursorWas, lengthWas, headWas)) { if (rolled) Top(long.MaxValue); }
         // Back or forward among the steps that are known. Their number says so, and where all of them are in, their count too.
-        else if (length == lengthWas && (head == 0 ? cursor == 0 : head <= valid && Rows.IndexOf(head) is >= 0 and var at && Live(Rows[at])) && (Due || head < (below ?? 0) || Rows.Steps[Rows.From(head)] == length - cursor)) { if (rolled) Top(long.MaxValue); }
+        else if (length == lengthWas && (head == 0 ? cursor == 0 : head <= valid && Rows.IndexOf(head) is >= 0 and var at && Live(Rows[at])) && (Due || head < (below ?? 0) || Rows.Sum(0, Rows.From(head)).Steps == length - cursor)) { if (rolled) Top(long.MaxValue); }
         else if (cursor == cursorWas + 1 && length == cursor && (Count == 0 || head > Rows[0].Entry)) Top(headWas);
         else Top(-1);
     }
@@ -281,7 +384,7 @@ internal sealed class SolveSteps
         SolveAnswer<SolveHistoryPage> answer = reader.Read(SolveRequests.History(false, top && making == null && fresh >= 0 ? First : SolveRequests.PageLimit, after), present);
         // A key that ended under the reading has a receipt of its own.
         if (changes != before) return false;
-        SolveHistoryPage? page = answer is SolveTold<SolveHistoryPage> told ? top && making != null ? making.With(told.Value) : told.Value : null;
+        SolveHistoryPage? page = answer is SolveTold<SolveHistoryPage> told ? top && making != null ? (making with { Entries = [] }).With(told.Value) : told.Value : null;
         // A step without its line has no place in the tree.
         if (page?.Entries.Any(entry => entry.Line == null) == true) page = null;
         if (page == null)
@@ -290,24 +393,26 @@ internal sealed class SolveSteps
             making = null;
             if (why.Code == SolveRequests.Stale && ++tries < SolveList.Tries) { Reading = null; return false; }
             // Rows of an earlier state never stand for the present ones.
-            if (top) (Rows, below) = (StepRows.None, long.MaxValue);
+            if (top) { Rows.Clear(); below = long.MaxValue; }
             (Due, Untold) = (false, why);
             return true;
         }
-        Reading = page.Reading;
-        IEnumerable<SolveEntry> Kept() => page.Entries.Select(entry => entry with { Actions = None, Witness = null });
-        if (!top) (Rows, below) = (Rows.Over(Kept()), page.Next);
+        Reading = page.Reading; Taken++;
+        IEnumerable<SolveEntry> kept = page.Entries.Select(entry => entry with { Actions = None, Witness = null });
+        if (!top) { Rows.Older(kept); below = page.Next; }
         else
         {
+            if (making == null) made.Clear();
+            made.AddRange(kept);
             // They go on until they meet a row that stands as it was, or until the last page.
             if (Count > 0 && page.Next is { } end && end > fresh) { making = page; return false; }
             int stands = page.Next is { } next ? Rows.From(next - 1) : Count;
             if (stands == Count) below = page.Next;
-            Rows = Rows.Under(Kept(), stands);
+            Rows.Newer(made, stands); made.Clear();
             (Due, making, fresh, Stopped) = (false, null, long.MaxValue, page.Rollback is { } left && left.Landed < left.Of ? left : null);
         }
-        (tries, older) = (0, Math.Max(0, Length - Rows.Steps[^1]));
-        if (Rows.Steps[^1] > Length || below == null && (Rows.Steps[^1] != Length || Length - Rows.Steps[Rows.From(Head)] != Cursor))
+        long all = Rows.Sum(0, Count).Steps; (tries, older) = (0, Math.Max(0, Length - all));
+        if (all > Length || below == null && (all != Length || Length - Rows.Sum(0, Rows.From(Head)).Steps != Cursor))
         {
             if (doubted == present) { (Due, Untold) = (false, new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable)); return true; }
             doubted = present; Top(-1);
@@ -325,8 +430,8 @@ internal sealed class SolveSteps
         if (!Reach(entry) || Head < (below ?? 0)) return null;
         int to = entry == 0 ? Count : Rows.IndexOf(entry), here = Rows.From(Head);
         if (to < 0 || entry != 0 && !Live(Rows[to])) return null;
-        (int low, int high) = (Math.Min(to, here), Math.Max(to, here)); long Sum(long[] of) => of[high] - of[low]; long count = Sum(Rows.Steps);
-        return (new TreeWay(entry, to > here ? count : 0, to > here ? 0 : count, Sum(Rows.Turns), Sum(Rows.Crossings), [], true, null), Sum(Rows.Moves) == 0);
+        StepSum sum = Rows.Sum(Math.Min(to, here), Math.Max(to, here));
+        return (new TreeWay(entry, to > here ? sum.Steps : 0, to > here ? 0 : sum.Steps, sum.Turns, sum.Crossings, [], true, null), sum.Moves == 0);
     }
 }
 
@@ -348,196 +453,249 @@ public sealed record TreeField(string? Key, string Was, string Text);
 // The steps of a goal on the time line, by their places from 1 on. First is after Last where it has none here.
 public sealed record TreeReach(TreeGoal Goal, long First, long Last);
 
-// The way that is shown, with the goals on it, and what leaves it. It is made anew when a page comes or the solver goes somewhere, and not for a fold.
+// The way that is shown, with the goals on it, and what leaves it. It is made anew when a page comes or the solver goes somewhere, and not for a fold. It
+// goes over the lines and the goals and not over the steps, and it is of the rows as they are now: once those change, a new one is made.
 internal sealed class TreeWays
 {
-    internal sealed record Fork(TreeLine Line, int Depth, int At, long Root, List<int> Steps) { public string Key => Line.Key; }
+    // Steps: those of the line that are not on the way.
+    internal sealed record Fork(TreeLine Line, int Depth, int At, StepLine Steps) { public string Key => Line.Key; }
 
-    private readonly (StepRows, long, bool, TreePage?, long?, bool) from;
-    private readonly StepRows steps;
-    private readonly List<int> way = new();
+    private readonly (StepRows Rows, int Edition, long Head, bool Down, TreePage? Page, long? Shown, bool All) from;
     private readonly List<Fork> forks = new();
+    private readonly Dictionary<long, int> forkOf = new();
     private readonly (int Low, int High)[] reach;
     // The lines of the way, each up to the step after which the way left it.
     private readonly Dictionary<long, long> passes = new();
-    // By the place of a step among the rows: its place on the way, or -1.
-    private readonly int[] places;
 
-    public StepRows Rows => steps;
-    public long Head => from.Item2;
+    public StepRows Rows => from.Rows;
+    public long Head => from.Head;
     // Whether no step of the solve is missing.
     public bool Whole { get; }
     // Whether every row of the history is read, also those of earlier solves.
-    public bool Down => from.Item3;
+    public bool Down => from.Down;
     // What the solve begins with: the number of its first action, or 0 for the start of the session. It is the place 0 and no step.
     public long Start { get; }
     // How many steps are of the solves before this one and after it, which only an undo or a redo reaches.
     public int Earlier { get; }
     public int Later { get; }
-    public IReadOnlyList<int> Way => way;
+    // The steps of the way by their places on it, from the newest one on.
+    public StepLine Way { get; } = StepLine.None;
     public IReadOnlyList<Fork> Forks => forks;
     public TreeGoal[] Goals { get; }
-    // What the steps without a goal have, once it was counted.
-    public readonly Dictionary<int, string> Loose = new();
     // The last step that the way of the shown line has together with the way to where the solver is.
     public long Meets { get; }
-    // The step at which the solver stands. It is the one that they are at, or where they only opened a line, the one that they opened it after.
-    public long Stand { get; }
+    // The step at which the solver stands. It is the one that they are at, or where they only opened a line, the one that they opened it after. Null
+    // while the rows that say which of the two it is are not read.
+    public long? Stand { get; }
 
-    public static TreeWays Of(TreeWays? had, SolveSteps steps, TreePage? page, long? shown, bool all) => (steps.Rows, steps.Head, steps.Down, page, shown, all) is var from && had != null && had.from.Equals(from) ? had : new(from);
+    public static TreeWays Of(TreeWays? had, SolveSteps steps, TreePage? page, long? shown, bool all) => (steps.Rows, steps.Rows.Edition, steps.Head, steps.Down, page, shown, all) is var from && had != null && had.from.Equals(from) ? had : new(from);
 
-    private TreeWays((StepRows Rows, long Head, bool Whole, TreePage? Page, long? Shown, bool All) from)
+    private TreeWays((StepRows Rows, int Edition, long Head, bool Down, TreePage? Page, long? Shown, bool All) from)
     {
-        this.from = from; steps = from.Rows; Goals = from.Page?.Goals.ToArray() ?? []; Meets = from.Head; (places, reach) = (new int[steps.Count], new (int, int)[Goals.Length]);
+        this.from = from; Goals = from.Page?.Goals.ToArray() ?? []; Meets = from.Head; reach = new (int, int)[Goals.Length];
         if (from.Page is { } page && page.Line(from.Shown) is { } line)
         {
-            (Meets, Start, Earlier, Later) = Lines(page, line, from.All); Stand = StandOf(page);
-            Whole = from.Whole || steps.Count > 0 && steps[steps.Count - 1].Entry <= Start;
+            // The way of a line: its own steps, and those of the older lines up to where it left each.
+            long limit = long.MaxValue;
+            for (TreeLine? one = line; one != null; one = page.Line(one.Leaves?.Line)) { Start = one.Line; passes[one.Line] = limit; limit = Math.Min(limit, one.Leaves?.Step ?? 0); }
+            Rows.Sort(passes, Start); this.from.Edition = Rows.Edition; Way = Rows.Way;
+            foreach (var (number, own) in Rows.Lines) if (page.Line(number) == null) { if (number < page.Lines[0].Line) Earlier += own.Count; else Later += own.Count; }
+            Lines(page, line); Meets = MeetsOf(page); Stand = StandOf(page);
+            Whole = Down || Rows.Count > 0 && Rows[Rows.Count - 1].Entry <= Start;
         }
-        Array.Fill(places, -1); for (int at = 0; at < way.Count; at++) places[way[at]] = at;
-
         // The goal of a step is the one that was open when its turns were made; a step back inside one belongs with that one.
-        long[] made = new long[way.Count]; long least = long.MaxValue;
-        for (int i = 0; i < made.Length; i++) made[i] = least = Math.Min(least, steps[way[i]] is { Partial: { } inside } ? inside.Entry : steps[way[i]].Entry);
-        int First(long entry) { int low = 0, high = made.Length; while (low < high) { int middle = (low + high) / 2; if (made[middle] > entry) low = middle + 1; else high = middle; } return low; }
-        for (int goal = 0; goal < Goals.Length; goal++) reach[goal] = (First(Goals[goal].To ?? long.MaxValue), First(Goals[goal].From));
+        for (int goal = 0; goal < Goals.Length; goal++) reach[goal] = Way.Reach(Goals[goal]);
     }
 
-    // Whether the shown way has all that a goal has on a line.
-    public bool Has(TreeSpan span) => passes.TryGetValue(span.Line, out long upto) && span.Last <= upto;
-    public Fork? ForkOf(long step) => steps.IndexOf(step) is >= 0 and var at ? forks.FirstOrDefault(one => one.Steps.BinarySearch(at) >= 0) : null;
+    public Fork? ForkOf(long step) => Rows.IndexOf(step) is >= 0 and var at && At(Rows[at].Line!.Value) is >= 0 and var fork && forks[fork].Steps.PlaceOf(step) >= 0 ? forks[fork] : null;
+    // Which fork a line is, or -1.
+    public int At(long line) => forkOf.GetValueOrDefault(line, -1);
     public int GoalOf(long step) => PlaceOf(step) is { } at ? Array.FindIndex(reach, one => at >= one.Low && at < one.High) : -1;
     public (int Low, int High) Reach(int goal) => reach[goal];
 
     // The places on the way, from the newest step on.
-    public int? PlaceOf(long step) => steps.IndexOf(step) is >= 0 and var at && places[at] >= 0 ? places[at] : null;
-    public long StepAt(int place) => steps[way[place]].Entry;
+    public int? PlaceOf(long step) => Way.PlaceOf(step) is >= 0 and var at ? at : null;
+    public long StepAt(int place) => Way[place].Entry;
 
-    // The place on the way of the newest step up to this number.
-    private int Before(long entry) { int low = 0, high = way.Count; while (low < high) { int middle = (low + high) / 2; if (steps[way[middle]].Entry > entry) low = middle + 1; else high = middle; } return low; }
-    private void Sort() => forks.Sort((one, other) => (one.At, -one.Root, one.Line.Line).CompareTo((other.At, -other.Root, other.Line.Line)));
-
-    // The way of a line: its own steps, and those of the older lines up to where it left each. Every other line leaves this way at one place.
-    private (long Meets, long Start, int Earlier, int Later) Lines(TreePage page, TreeLine shown, bool all)
+    // What a goal has on the way, and on each line beside it. The engine counts by line. Where the way leaves a line inside the goal, it does not say
+    // what is on which side, and the rows do; null while those are not read down to the goal's first step.
+    public ((long Steps, long Turns) Here, IReadOnlyList<(long Line, long Steps, long Turns)> Beside)? CountOf(TreeGoal goal)
     {
-        Dictionary<long, long> chain = passes;
-        long limit = long.MaxValue, start = 0;
-        for (TreeLine? one = shown; one != null; one = page.Line(one.Leaves?.Line)) { start = one.Line; chain[one.Line] = limit; limit = Math.Min(limit, one.Leaves?.Step ?? 0); }
-        var leaves = new Dictionary<long, (long After, int Depth, long Root)>();
+        bool Parts(TreeSpan on) => passes.TryGetValue(on.Line, out long upto) && on.Last > upto;
+        bool parts = goal.On.Any(Parts); if (parts && !Whole && !(Rows.Count > 0 && Rows[Rows.Count - 1].Entry <= goal.From + 1)) return null;
+        (long Steps, long Turns) here = (0, 0); var beside = new List<(long, long, long)>();
+        foreach (TreeSpan on in goal.On)
+        {
+            if (!passes.ContainsKey(on.Line)) { beside.Add((on.Line, on.Steps, on.Turns)); continue; }
+            here = (here.Steps + on.Steps, here.Turns + on.Turns);
+            if (Parts(on) && Rows.Beside(on.Line) is var own && own.Reach(goal) is var (low, high) && own.Counted(low, high) is { Steps: > 0 } rest) beside.Add((on.Line, rest.Steps, rest.Turns));
+        }
+        if (parts) { (int low, int high) = Way.Reach(goal); here = Way.Counted(low, high); }
+        return (here, beside);
+    }
+
+    // Every other line leaves the way at one place, by itself or with the line that it leaves. Each stands below that one, or where that one has no
+    // row, below the next one that has.
+    private void Lines(TreePage page, TreeLine shown)
+    {
+        var roots = new List<(TreeLine Line, int At)>(); var on = new Dictionary<long, List<TreeLine>>();
         foreach (TreeLine one in page.Lines)
         {
-            if (chain.TryGetValue(one.Line, out long upto)) { leaves[one.Line] = (upto, 0, one.Line); continue; }
-            if (one.Leaves is not { } from) leaves[one.Line] = (0, 0, one.Line);
-            else if (chain.TryGetValue(from.Line, out long left) && from.Step <= left) leaves[one.Line] = (from.Step, 0, one.Line);
-            else { var parent = leaves[from.Line]; leaves[one.Line] = (parent.After, parent.Depth + 1, parent.Root); }
+            if (one == shown) continue;
+            if (passes.TryGetValue(one.Line, out long upto)) roots.Add((one, Way.From(upto)));
+            else if (one.Leaves is not { } from) roots.Add((one, Way.Count));
+            else if (passes.TryGetValue(from.Line, out long left) && from.Step <= left) roots.Add((one, Way.From(from.Step)));
+            else if (on.TryGetValue(from.Line, out var others)) others.Add(one);
+            else on[from.Line] = [one];
         }
-        var own = page.Lines.ToDictionary(one => one.Line, _ => new List<int>()); int earlier = 0, later = 0;
-        for (int i = steps.Count - 1; i >= 0; i--)
+        roots.Sort((one, other) => (one.At, -one.Line.Line).CompareTo((other.At, -other.Line.Line)));
+        var next = new Stack<(TreeLine Line, int Depth)>();
+        foreach (var (root, at) in roots)
         {
-            SolveEntry step = steps[i]; long on = step.Line!.Value;
-            if (SolveSteps.Moves(step) || step.Entry == start) continue;
-            if (!own.TryGetValue(on, out var list)) { if (on < page.Lines[0].Line) earlier++; else later++; }
-            else if (chain.TryGetValue(on, out long upto) && step.Entry <= upto) way.Add(i); else list.Add(i);
+            next.Push((root, 0));
+            while (next.TryPop(out var top))
+            {
+                var (one, depth) = top;
+                // A line of which the way has every step needs no row, unless it is one that the solver looks for: where they are, the one that counts, or a named one.
+                if ((from.All || !one.Dropped) && (one.Line == page.Stands || one.Line == page.Current.Line || one.Name != null || !(passes.TryGetValue(one.Line, out long upto) && one.Head <= upto)))
+                {
+                    forkOf[one.Line] = forks.Count; forks.Add(new Fork(one, depth++, at, Rows.Beside(one.Line)));
+                }
+                if (on.TryGetValue(one.Line, out var others)) for (int i = others.Count - 1; i >= 0; i--) next.Push((others[i], depth));
+            }
         }
-        way.Reverse();
-        // A line of which the way has every step needs no row, unless it is one that the solver looks for: where they are, the one that counts, or a named one.
-        foreach (TreeLine one in page.Lines.Where(one => one != shown && (all || !one.Dropped) && (one.Line == page.Stands || one.Line == page.Current.Line || one.Name != null || !(chain.TryGetValue(one.Line, out long upto) && one.Head <= upto))))
-        {
-            own[one.Line].Reverse(); var (after, depth, root) = leaves[one.Line];
-            forks.Add(new Fork(one, depth, Before(after), root, own[one.Line]));
-        }
-        Sort();
-        TreePlace here = page.Current;
-        return (Math.Min(here.Step, chain.TryGetValue(here.Line, out long last) ? last : leaves[here.Line].After), start, earlier, later);
+    }
+
+    private long MeetsOf(TreePage page)
+    {
+        long step = page.Current.Step, upto;
+        for (TreeLine? line = page.Line(page.Current.Line); line != null && !passes.TryGetValue(line.Line, out upto); line = page.Line(line.Leaves?.Line)) step = line.Leaves?.Step ?? 0;
+        return passes.TryGetValue(page.Current.Line, out upto) ? Math.Min(step, upto) : step;
     }
 
     // An act that only opened a line is no step: the solver stands where they did that. The line says after which step its way left the older one,
     // and where the first thing on it was a step back inside an older step, that is the one before that step.
-    private long StandOf(TreePage page)
+    private long? StandOf(TreePage page)
     {
         long step = page.Current.Step;
-        while (page.Line(step) is { Leaves: { } left } && steps.IndexOf(step) is >= 0 and var at && SolveSteps.Moves(steps[at]))
+        while (page.Line(step) is { Leaves: { } left })
         {
-            long line = step, inside = 0; int next = at - 1;
-            while (next >= 0 && (steps[next].Line != line || SolveSteps.Moves(steps[next]))) next--;
-            if (next >= 0 && steps[next].Partial is { Entry: var of } && of < line) inside = of;
-            step = inside == 0 ? left.Step : Enumerable.Range(at + 1, steps.Count - at - 1).Select(i => steps[i]).FirstOrDefault(one => one.Entry == inside || one.Partial?.Entry == inside)?.Entry ?? left.Step;
+            int at = Rows.IndexOf(step);
+            // Its row is still to come, or there is none.
+            if (at < 0) return Rows.Count > 0 && step < Rows[0].Entry && (Down || step > Rows[Rows.Count - 1].Entry) ? step : null;
+            if (!SolveSteps.Moves(Rows[at])) return step;
+            SolveEntry? first = Way.From(step) is > 0 and var above && Way[above - 1].Line == step ? Way[above - 1] : Rows.Beside(step) is { Count: > 0 } own ? own[own.Count - 1] : null;
+            if (first?.Partial is not { Entry: var inside } || inside >= step) { step = left.Step; continue; }
+            while (++at < Rows.Count && Rows[at].Entry >= inside && StepLine.Made(Rows[at]) != inside) { }
+            if (at == Rows.Count && !Down) return null;
+            step = at < Rows.Count && Rows[at].Entry >= inside ? Rows[at].Entry : left.Step;
         }
         return step;
     }
 }
 
-// Which row stands where. It is made anew when one of these is or a row is opened, and only looked up while it is drawn. An older list still knows its own rows.
+// Which row stands where. It is made anew when one of these is or a row is opened, and only looked up while it is drawn. Steps that follow each other are
+// one part, so it goes over the heads and the lines and not over the steps.
 internal sealed class TreeLayout
 {
-    // At: of a goal its place, and of steps without one the place of the goal before them, from 1 on, or 0 for the first ones.
-    private readonly record struct Spot(TreeRowKind Kind, int At, int Of);
-    private const int Nowhere = int.MinValue;
+    // First: its first row. At: of a goal its place, and of steps without one the place of the goal before them, from 1 on, or 0 for the first ones; of a
+    // line and of its steps the fork, and of steps of the way -1. From: the place of its first step.
+    private readonly record struct Part(int First, TreeRowKind Kind, int At, int From = 0);
 
-    private readonly List<Spot> spots = new();
+    private readonly List<Part> parts = new();
     private readonly Dictionary<string, int> named = new(StringComparer.Ordinal);
     private readonly int[] hidden;
-    // By the place of a step among the rows: its row in the list, ~ the row that it is folded into, or Nowhere.
-    private readonly int[] rows;
+    // From this place on the steps of the way begin at this row, or are all folded into it. And by a fork, its row or the one that it is folded into.
+    private readonly List<(int From, int Row, bool Folded)> runs = new();
+    private readonly (int Row, bool Open)[] lines;
 
     public TreeWays Ways { get; }
-    public int Count => spots.Count;
+    public int Count { get; private set; }
 
     // folded: whether the head with this key is closed; the goal is null for steps without one. opened: whether the steps of another line are listed.
     public TreeLayout(TreeWays ways, Func<string, TreeGoal?, bool> folded, Func<string, bool> opened)
     {
         int goals = ways.Goals.Length;
-        Ways = ways; (rows, hidden) = (new int[ways.Rows.Count], new int[2 * goals + 1]); Array.Fill(rows, Nowhere);
+        Ways = ways; (hidden, lines) = (new int[2 * goals + 1], new (int, bool)[ways.Forks.Count]);
         int next = 0, fork = 0;
+        int Add(TreeRowKind kind, int at, int rows = 1, int from = 0) { int first = Count; if (rows > 0) parts.Add(new(first, kind, at, from)); Count += rows; return first; }
         void Forks(int upto, int folds)
         {
             for (; fork < ways.Forks.Count && ways.Forks[fork].At <= upto; fork++)
             {
-                TreeWays.Fork one = ways.Forks[fork]; int row = named[one.Key] = folds >= 0 ? folds : spots.Count; bool open = folds < 0 && opened(one.Key);
-                if (folds < 0) spots.Add(new(TreeRowKind.Fork, fork, -1));
-                foreach (int step in one.Steps) { rows[step] = open ? spots.Count : ~row; if (open) spots.Add(new(TreeRowKind.Step, step, fork)); }
+                TreeWays.Fork one = ways.Forks[fork]; bool open = folds < 0 && opened(one.Key);
+                int row = named[one.Key] = folds >= 0 ? folds : Add(TreeRowKind.Fork, fork); lines[fork] = (row, open);
+                if (open) Add(TreeRowKind.Step, fork, one.Steps.Count);
             }
         }
-        void Shows(int upto) { for (; next < upto; next++) { Forks(next, -1); rows[ways.Way[next]] = spots.Count; spots.Add(new(TreeRowKind.Step, ways.Way[next], -1)); } }
-        void Head(Spot spot, TreeGoal? goal, int high)
+        void Shows(int upto)
         {
-            int head = spots.Count, had = fork; string key = KeyOf(spot); named[key] = head; spots.Add(spot);
+            while (next < upto)
+            {
+                Forks(next, -1); int end = fork < ways.Forks.Count ? Math.Min(upto, ways.Forks[fork].At) : upto;
+                runs.Add((next, Add(TreeRowKind.Step, -1, end - next, next), false)); next = end;
+            }
+        }
+        void Head(TreeRowKind kind, int at, TreeGoal? goal, int high)
+        {
+            int had = fork; string key = KeyOf(kind, at, 0); int head = named[key] = Add(kind, at);
             if (!folded(key, goal)) { Shows(high); return; }
-            if (high > next) Forks(high - 1, head);
-            hidden[HeadOf(spot)] = fork - had;
-            for (; next < high; next++) rows[ways.Way[next]] = ~head;
+            if (high <= next) return;
+            Forks(high - 1, head); hidden[HeadOf(kind, at)] = fork - had;
+            runs.Add((next, head, true)); next = high;
         }
         // Steps without a goal have a head of their own once the solve has goals, so that none looks like a part of the one above it.
-        void Loose(int at, int high) { if (goals == 0) Shows(high); else if (high > next) Head(new(TreeRowKind.NoGoal, at, -1), null, high); }
-        if (ways.Later > 0) spots.Add(new(TreeRowKind.Elsewhere, 1, -1));
-        for (int goal = goals - 1; goal >= 0; goal--) { (int low, int high) = ways.Reach(goal); Loose(goal + 1, low); Head(new(TreeRowKind.Goal, goal, -1), ways.Goals[goal], high); }
+        void Loose(int at, int high) { if (goals == 0) Shows(high); else if (high > next) Head(TreeRowKind.NoGoal, at, null, high); }
+        if (ways.Later > 0) Add(TreeRowKind.Elsewhere, 1);
+        for (int goal = goals - 1; goal >= 0; goal--) { (int low, int high) = ways.Reach(goal); Loose(goal + 1, low); Head(TreeRowKind.Goal, goal, ways.Goals[goal], high); }
         Loose(0, ways.Way.Count); Forks(int.MaxValue, -1);
-        if (ways.Whole) { named[SolveTree.StepKey(ways.Start)] = spots.Count; spots.Add(new(TreeRowKind.Start, 0, -1)); }
-        if (!ways.Down) spots.Add(new(TreeRowKind.Unread, 0, -1)); else if (ways.Earlier > 0) spots.Add(new(TreeRowKind.Elsewhere, 0, -1));
+        if (ways.Whole) named[SolveTree.StepKey(ways.Start)] = Add(TreeRowKind.Start, 0);
+        if (!ways.Down) Add(TreeRowKind.Unread, 0); else if (ways.Earlier > 0) Add(TreeRowKind.Elsewhere, 0);
     }
 
-    private int HeadOf(Spot spot) => spot.Kind == TreeRowKind.Goal ? spot.At : Ways.Goals.Length + spot.At;
+    private int HeadOf(TreeRowKind kind, int at) => kind == TreeRowKind.Goal ? at : Ways.Goals.Length + at;
+    private int PartOf(int row) { int low = 0, high = parts.Count; while (high - low > 1) { int middle = (low + high) / 2; if (parts[middle].First <= row) low = middle; else high = middle; } return low; }
 
     // The row of a key, or of what it is folded into; -1 where there is none.
     public int RowOf(string key)
     {
         if (named.TryGetValue(key, out int row)) return row;
         if (SolveTree.StepOf(key) is not { } step) return -1;
-        return Ways.Rows.IndexOf(step) is >= 0 and var at && rows[at] != Nowhere ? rows[at] < 0 ? ~rows[at] : rows[at] : -1;
+        if (Ways.PlaceOf(step) is { } place)
+        {
+            int low = 0, high = runs.Count; while (high - low > 1) { int middle = (low + high) / 2; if (runs[middle].From <= place) low = middle; else high = middle; }
+            return runs[low] is { Folded: false } run ? run.Row + place - run.From : runs[low].Row;
+        }
+        if (Ways.Rows.IndexOf(step) is not (>= 0 and var at) || Ways.At(Ways.Rows[at].Line!.Value) is not (>= 0 and var fork) || Ways.Forks[fork].Steps.PlaceOf(step) is not (>= 0 and var own)) return -1;
+        return lines[fork] is { Open: true } line ? line.Row + 1 + own : lines[fork].Row;
     }
 
     public bool Shows(string key) => RowOf(key) is >= 0 and var row && KeyOf(row) == key;
-    public string KeyOf(int row) => KeyOf(spots[row]);
-    private string KeyOf(Spot spot) => spot.Kind switch
+    public string KeyOf(int row) => parts[PartOf(row)] is var part ? KeyOf(part.Kind, part.At, part.From + row - part.First) : "";
+    private string KeyOf(TreeRowKind kind, int at, int step) => kind switch
     {
-        TreeRowKind.Goal => Ways.Goals[spot.At].Key, TreeRowKind.NoGoal => SolveTree.LooseKey(spot.At == 0 ? null : Ways.Goals[spot.At - 1]), TreeRowKind.Fork => Ways.Forks[spot.At].Key,
-        TreeRowKind.Step => SolveTree.StepKey(Ways.Rows[spot.At].Entry), TreeRowKind.Start => SolveTree.StepKey(Ways.Start), TreeRowKind.Elsewhere => spot.At == 0 ? "solves/before" : "solves/after", _ => "unread",
+        TreeRowKind.Goal => Ways.Goals[at].Key, TreeRowKind.NoGoal => SolveTree.LooseKey(at == 0 ? null : Ways.Goals[at - 1]), TreeRowKind.Fork => Ways.Forks[at].Key,
+        TreeRowKind.Step => SolveTree.StepKey(StepsOf(at)[step].Entry), TreeRowKind.Start => SolveTree.StepKey(Ways.Start), TreeRowKind.Elsewhere => at == 0 ? "solves/before" : "solves/after", _ => "unread",
     };
-    public (TreeRowKind Kind, SolveEntry? Entry, int Goal, TreeWays.Fork? Fork) At(int row) => spots[row] switch { { Kind: TreeRowKind.Goal, At: var goal } => (TreeRowKind.Goal, null, goal, null), { Kind: TreeRowKind.Fork, At: var fork } => (TreeRowKind.Fork, null, -1, Ways.Forks[fork]), { Kind: TreeRowKind.Step, At: var step, Of: var of } => (TreeRowKind.Step, SolveSteps.Now(Ways.Rows[step], Ways.Head), -1, of < 0 ? null : Ways.Forks[of]), var one => (one.Kind, null, one.At, null) };
+    private StepLine StepsOf(int at) => at < 0 ? Ways.Way : Ways.Forks[at].Steps;
+    public (TreeRowKind Kind, SolveEntry? Entry, int Goal, TreeWays.Fork? Fork) At(int row) => parts[PartOf(row)] switch
+    {
+        { Kind: TreeRowKind.Goal, At: var goal } => (TreeRowKind.Goal, null, goal, null), { Kind: TreeRowKind.Fork, At: var fork } => (TreeRowKind.Fork, null, -1, Ways.Forks[fork]),
+        { Kind: TreeRowKind.Step } steps => (TreeRowKind.Step, SolveSteps.Now(StepsOf(steps.At)[steps.From + row - steps.First], Ways.Head), -1, steps.At < 0 ? null : Ways.Forks[steps.At]), var one => (one.Kind, null, one.At, null),
+    };
     // How many lines are in a closed head.
-    public int Hidden(int row) => hidden[HeadOf(spots[row])];
+    public int Hidden(int row) => parts[PartOf(row)] is var part ? hidden[HeadOf(part.Kind, part.At)] : 0;
     // The steps of the way under a head without a goal.
     public (int Low, int High) Loose(int at) => (at == Ways.Goals.Length ? 0 : Ways.Reach(at).High, at == 0 ? Ways.Way.Count : Ways.Reach(at - 1).Low);
+
+    // The rows by which a list that is made after this one finds its place again: some from this one on and then the first ones of some parts, since the
+    // steps of a part go together. They are kept by their keys, as the rows of this list end with it.
+    public void Hold(int row, List<(string Key, int Row)> held)
+    {
+        const int some = 32; int part = PartOf(row);
+        for (int to = Math.Min(Count, row + some); row < to; row++) held.Add((KeyOf(row), row));
+        for (int to = Math.Min(parts.Count, part + some); part < to; part++) if (parts[part].First >= row) held.Add((KeyOf(parts[part].First), parts[part].First));
+    }
 }
 
 // The tree of the open solve: what is shown, the choice, and the acts. Each act goes to the host as the solver pressed it, for the solve that they saw.
@@ -547,7 +705,7 @@ public sealed class SolveTree
     public const string BeginRow = "solve.goal.begin", NameRow = "solve.goal.name", EndRow = "solve.goal.end";
     public const string OpenRow = "session.branch.open", SelectRow = "session.branch.select", LineNameRow = "session.branch.name", TakeRow = "session.branch.take", DropRow = "session.branch.drop";
     public const string StretchRow = "recording.stretch.set", RollRow = SolveHistory.RollRow;
-    // How many pages a press waits for at most.
+    // How many readings that brought nothing, or that the solve ran away from, a press waits for. Those that bring something end by themselves.
     private const int Most = 12;
 
     // steps: the act needs the steps too, and not the lines, goals and stretches alone.
@@ -561,7 +719,11 @@ public sealed class SolveTree
     private readonly HashSet<string> opened = new(StringComparer.Ordinal);
     private readonly Dictionary<long, SolveAnswer<TreeWay>> ways = new();
     private readonly Dictionary<long, string> said = new(), notes = new();
-    private TreeLayout layout;
+    // What is listed. It is due once something changed, and made when it is asked for, so what nobody sees costs nothing. held: till then the rows by
+    // which the list finds its place again, as they stood.
+    private TreeLayout layout = null!;
+    private bool due = true;
+    private readonly List<(string Key, int Row)> held = new();
     private SolveMoment? present;
     private string? reading, over;
     private long? looks, seeks;
@@ -569,7 +731,7 @@ public sealed class SolveTree
     private Asking? asked;
 
     // label: a row's display name, for the words of a step.
-    public SolveTree(IRailHost host, Func<string, string?>? label = null) { (this.host, this.label) = (host, label ?? (_ => null)); layout = Made(); }
+    public SolveTree(IRailHost host, Func<string, string?>? label = null) { (this.host, this.label) = (host, label ?? (_ => null)); steps.Rows.Changing = Hold; }
 
     public event Action? Changed;
 
@@ -600,7 +762,8 @@ public sealed class SolveTree
     // Two lines that are never mixed up: the one on which the solver is, and the one that counts. Null while the host does not say.
     public long? HereLine => plan.Shown?.Current.Line;
     public long? CountsLine => plan.Shown?.Stands;
-    public long Here => plan.Shown == null ? steps.Head : Ways.Stand;
+    // The step at which the solver stands. Null: it is not known yet, since they may only have opened a line, which the history alone tells.
+    public long? Here => plan.Shown == null ? null : Ways.Stand;
     // What the solve begins with, as a step that the solver can go to: a scramble or a reset, or 0 for the start of the session.
     public long Start => Ways.Start;
     // Whether the goals are known, for the part that commits (D01.66), which names the open one. Without that no goal is open and none is missing.
@@ -632,8 +795,8 @@ public sealed class SolveTree
 
     private void Forget()
     {
-        (Field, present, reading, asked, Held, looks, seeks, Chosen, Dragged, hidden, over, Top, follows) = (null, null, null, null, [], null, null, null, null, false, null, 0, true);
-        folds.Clear(); opened.Clear(); ways.Clear(); said.Clear(); notes.Clear(); plan.Forget(); steps.Forget();
+        (Field, present, reading, asked, Held, looks, seeks, Chosen, Dragged, hidden, over, top, follows) = (null, null, null, null, [], null, null, null, null, false, null, 0, true);
+        folds.Clear(); opened.Clear(); ways.Clear(); said.Clear(); notes.Clear(); plan.Forget(); steps.Forget(); held.Clear(); due = true;
     }
 
     // Once a frame, after it was drawn: at most one reading, and none while a turn moves or a key is on its way (waits) or the parts are out of
@@ -673,48 +836,60 @@ public sealed class SolveTree
     // ----- what is shown -----
 
     private TreeLayout Made() => new(TreeWays.Of(layout?.Ways, steps, plan.Shown, ShownLine, hidden), Folded, opened.Contains);
-    private TreeWays Ways => layout.Ways;
-
-    // The list is made anew. What the pointer is on stays under it, whatever came above it; away from the pointer the list stays at the newest
-    // step or, where the solver went down in it, at the row at its top.
-    private void Redraw()
+    private TreeLayout Laid
     {
-        TreeLayout old = layout; layout = Made();
-        int from = over != null ? old.RowOf(over) : follows ? -1 : Math.Min((int)Top, old.Count - 1);
-        for (int row = from; row >= 0 && row < old.Count; row++)
-            if (layout.RowOf(old.KeyOf(row)) is >= 0 and var now) { Top = Math.Max(0, Top + now - row); break; }
-        Safe.Raise(Changed);
+        get
+        {
+            if (!due) return layout;
+            layout = Made(); due = false;
+            foreach (var (key, row) in held) if (layout.RowOf(key) is >= 0 and var now) { top = Math.Max(0, top + now - row); break; }
+            held.Clear();
+            return layout;
+        }
+    }
+    private TreeWays Ways => Laid.Ways;
+
+    // The list is due. What the pointer is on stays under it, whatever came above it; away from the pointer the list stays at the newest step or,
+    // where the solver went down in it, at the row at its top.
+    private void Hold()
+    {
+        if (due) return;
+        due = true;
+        if ((over != null ? layout.RowOf(over) : follows ? -1 : Math.Min((int)top, layout.Count - 1)) is >= 0 and var from) layout.Hold(from, held);
     }
 
+    private void Redraw() { Hold(); Safe.Raise(Changed); }
+
     // The row at the top of the list, in rows. It may be beyond what fills the list while the pointer is on a row of it.
-    public double Top { get; private set; }
-    public void Scroll(double top) { Top = Math.Max(0, top); follows = Top == 0; }
+    public double Top { get { _ = Laid; return top; } }
+    private double top;
+    public void Scroll(double to) { _ = Laid; top = Math.Max(0, to); follows = top == 0; }
     // The row under the pointer, or null once it left the list.
     public void Over(string? key)
     {
         if (over == key) return;
-        over = key;
-        if (key == null && follows && Top != 0) { Top = 0; Safe.Raise(Changed); }
+        _ = Laid; over = key;
+        if (key == null && follows && top != 0) { top = 0; Safe.Raise(Changed); }
     }
 
-    public int Count => layout.Count;
-    public IReadOnlyList<TreeRow> Range(int first, int count) => Enumerable.Range(Math.Max(0, first), Math.Max(0, Math.Min(count, layout.Count - Math.Max(0, first)))).Select(Row).ToArray();
+    public int Count => Laid.Count;
+    public IReadOnlyList<TreeRow> Range(int first, int count) => Enumerable.Range(Math.Max(0, first), Math.Max(0, Math.Min(count, Laid.Count - Math.Max(0, first)))).Select(Row).ToArray();
     // The row of a key, or the closed one that it is in; -1 where there is none.
-    public int RowOf(string key) => layout.RowOf(key);
+    public int RowOf(string key) => Laid.RowOf(key);
 
     private TreeRow Row(int row)
     {
-        var (kind, entry, goal, fork) = layout.At(row); string key = layout.KeyOf(row); bool chosen = key == Chosen;
-        bool inside = !chosen && Chosen != null && kind is TreeRowKind.Goal or TreeRowKind.NoGoal or TreeRowKind.Fork && layout.RowOf(Chosen!) == row;
+        var (kind, entry, goal, fork) = Laid.At(row); string key = Laid.KeyOf(row); bool chosen = key == Chosen;
+        bool inside = !chosen && Chosen != null && kind is TreeRowKind.Goal or TreeRowKind.NoGoal or TreeRowKind.Fork && Laid.RowOf(Chosen!) == row;
         switch (kind)
         {
             case TreeRowKind.Goal:
-                TreeGoal of = Ways.Goals[goal]; return new(kind, key, 0, of.Name, CountsOf(of) + Away(row), [.. of.Open ? [TreeWords.Open] : Array.Empty<string>(), .. Within(row)], Within(row).Contains(TreeWords.Here), false, chosen, inside, Folded(of), Goal: of, Offer: Offers(of), Why: WhyNoUndo(of));
+                TreeGoal of = Ways.Goals[goal]; return new(kind, key, 0, of.Name, With(CountsOf(of), row), [.. of.Open ? [TreeWords.Open] : Array.Empty<string>(), .. Within(row)], Within(row).Contains(TreeWords.Here), false, chosen, inside, Folded(of), Goal: of, Offer: Offers(of), Why: WhyNoUndo(of));
             case TreeRowKind.NoGoal:
-                return new(kind, key, 0, TreeWords.NoGoalHead, LooseWords(goal) + Away(row), Within(row), Within(row).Contains(TreeWords.Here), false, chosen, inside, Folded(key, null));
+                return new(kind, key, 0, TreeWords.NoGoalHead, With(LooseWords(goal), row), Within(row), Within(row).Contains(TreeWords.Here), false, chosen, inside, Folded(key, null));
             case TreeRowKind.Fork:
                 TreeLine line = fork!.Line; bool missing = !Ways.Down && steps.Count > 0 && line.Line < steps.Rows[steps.Count - 1].Entry;
-                return new(kind, key, fork.Depth + 1, line.Called, TreeWords.Counted(line.Steps, line.Turns) + (missing && opened.Contains(key) ? " \u00b7 " + TreeWords.RestUnread : ""), Marks(line), false, true, chosen, inside, !opened.Contains(key), Line: line);
+                return new(kind, key, fork.Depth + 1, line.Called, TreeWords.Counted(line.Steps, line.Turns) + (missing && opened.Contains(key) ? " \u00b7 " + TreeWords.RestUnread : ""), Marks(line), Holds(line, row), true, chosen, inside, !opened.Contains(key), Line: line);
             case TreeRowKind.Step:
                 bool here = entry!.Entry == Here;
                 return new(kind, key, fork == null ? 0 : fork.Depth + 1, SolveHistoryWords.Name(entry, label), TreeWords.Number(entry.Entry), here ? [TreeWords.Here] : [], here, fork != null || entry.Entry > Ways.Meets, chosen, false, false, entry);
@@ -730,11 +905,13 @@ public sealed class SolveTree
     }
 
     private IReadOnlyList<string> Marks(TreeLine line) => new[] { line.Line == HereLine ? TreeWords.Here : null, line.Line == CountsLine ? TreeWords.Counts : null, line.Dropped ? TreeWords.Hidden : null }.OfType<string>().ToArray();
+    // Whether a closed row of a line has the place where the solver is.
+    private bool Holds(TreeLine line, int row) => line.Line == HereLine && !opened.Contains(line.Key) && (Here is not { } step || Laid.RowOf(StepKey(step)) is var at && (at == row || at < 0));
     // What a closed head has in it: where the solver is and the line that counts are always in sight.
     private IReadOnlyList<string> Within(int row)
     {
-        bool In(string? key) => key != null && layout.RowOf(key) == row;
-        return new[] { In(StepKey(Here)) || HereLine is { } here && In(LineKey(here)) ? TreeWords.Here : null, CountsLine is { } counts && In(LineKey(counts)) ? TreeWords.Counts : null }.OfType<string>().ToArray();
+        bool In(string? key) => key != null && Laid.RowOf(key) == row;
+        return new[] { Here is { } step && In(StepKey(step)) || HereLine is { } here && In(LineKey(here)) ? TreeWords.Here : null, CountsLine is { } counts && In(LineKey(counts)) ? TreeWords.Counts : null }.OfType<string>().ToArray();
     }
     // The words of the line that is shown, for the head of the list.
     public IReadOnlyList<string> ShownMarks => plan.Shown?.Line(ShownLine) is { } line ? Marks(line) : [];
@@ -743,27 +920,21 @@ public sealed class SolveTree
     public string CountsOf(TreeGoal goal)
     {
         if (goal.On.Count == 0) return goal.Open ? TreeWords.NoStepYet : TreeWords.NoStep;
-        TreeSpan[] here = goal.On.Where(Ways.Has).ToArray(), other = goal.On.Except(here).ToArray();
-        return string.Join(" \u00b7 ", (here.Length == 0 ? [] : new[] { TreeWords.Counted(here.Sum(span => span.Steps), here.Sum(span => span.Turns)) })
-            .Concat(other.Select(span => TreeWords.Counted(span.Steps, span.Turns) + " on " + (plan.Shown?.Line(span.Line)?.Called ?? TreeWords.Line(span.Line)))));
+        // While the rows that decide it are not read, a part is not said to be all.
+        if (Ways.CountOf(goal) is not var (here, other)) return "";
+        return string.Join(" \u00b7 ", (here.Steps == 0 ? [] : new[] { TreeWords.Counted(here.Steps, here.Turns) })
+            .Concat(other.Select(on => TreeWords.Counted(on.Steps, on.Turns) + " on " + (plan.Shown?.Line(on.Line)?.Called ?? TreeWords.Line(on.Line)))));
     }
 
-    // The lines that are out of sight in a closed head.
-    private string Away(int row) => layout.Hidden(row) is > 0 and var lines ? " \u00b7 " + SolveHistory.Counted(lines, "line") + " in it" : "";
+    // With the lines that are out of sight in a closed head.
+    private string With(string counts, int row) => Laid.Hidden(row) is not (> 0 and var lines) ? counts : (counts.Length == 0 ? "" : counts + " \u00b7 ") + SolveHistory.Counted(lines, "line") + " in it";
 
-    // What the steps without a goal have, as the engine counts a goal: a step back inside a step leaves that one with the turns that stay.
+    // What the steps without a goal have, as the engine counts a goal.
     private string LooseWords(int at)
     {
-        (int low, int high) = layout.Loose(at); long count = 0, turns = 0, inside = 0;
-        if (high == Ways.Way.Count && !Ways.Whole) return "";
-        if (Ways.Loose.TryGetValue(at, out string? known)) return known;
-        for (int i = low; i < high; i++)
-        {
-            SolveEntry step = Ways.Rows[Ways.Way[i]]; long stays = step.Partial is { } part ? part.Entry == inside ? 0 : part.Applied : step.Entry == inside ? 0 : step.Letters;
-            if (step.Partial != null) inside = step.Partial.Entry;
-            if (stays > 0) { count++; turns += stays; }
-        }
-        return Ways.Loose[at] = TreeWords.Counted(count, turns);
+        (int low, int high) = Laid.Loose(at); if (high == Ways.Way.Count && !Ways.Whole) return "";
+        var (count, turns) = Ways.Way.Counted(low, high);
+        return TreeWords.Counted(count, turns);
     }
 
     // What the row of a goal offers. Where the goal has no step on the shown way there is nowhere to go.
@@ -789,11 +960,11 @@ public sealed class SolveTree
     // close or open, and the key is not used.
     public bool Fold(bool close)
     {
-        if (Chosen is not { } key || layout.RowOf(key) is not (>= 0 and var row) || layout.KeyOf(row) != key) return false;
-        bool head = layout.At(row).Kind is TreeRowKind.Goal or TreeRowKind.NoGoal or TreeRowKind.Fork;
+        if (Chosen is not { } key || Laid.RowOf(key) is not (>= 0 and var row) || Laid.KeyOf(row) != key) return false;
+        bool head = Laid.At(row).Kind is TreeRowKind.Goal or TreeRowKind.NoGoal or TreeRowKind.Fork;
         if (head && Row(row).Folded != close) { Toggle(key); return true; }
-        if (!close || layout.At(row) is not { Kind: TreeRowKind.Step, Fork: var fork }) return false;
-        while (--row >= 0) if (layout.At(row) is var above && (fork == null ? above.Kind is TreeRowKind.Goal or TreeRowKind.NoGoal : above.Kind == TreeRowKind.Fork)) { Choose(layout.KeyOf(row)); return true; }
+        if (!close || Laid.At(row) is not { Kind: TreeRowKind.Step, Fork: var fork }) return false;
+        while (--row >= 0) if (Laid.At(row) is var above && (fork == null ? above.Kind is TreeRowKind.Goal or TreeRowKind.NoGoal : above.Kind == TreeRowKind.Fork)) { Choose(Laid.KeyOf(row)); return true; }
         return false;
     }
 
@@ -811,18 +982,19 @@ public sealed class SolveTree
     // Arrows in the list: the next row that is shown.
     public void Move(int rows)
     {
-        bool Said(int row) => layout.At(row).Kind is TreeRowKind.Unread or TreeRowKind.Elsewhere;
-        int first = 0, last = layout.Count - 1; while (first <= last && Said(first)) first++; while (last >= first && Said(last)) last--;
+        bool Said(int row) => Laid.At(row).Kind is TreeRowKind.Unread or TreeRowKind.Elsewhere;
+        int first = 0, last = Laid.Count - 1; while (first <= last && Said(first)) first++; while (last >= first && Said(last)) last--;
         if (last < first) return;
-        int now = Chosen == null ? -1 : layout.RowOf(Chosen), to = now < 0 ? layout.RowOf(StepKey(Here)) : Math.Clamp(now + rows, first, last);
-        if (to >= 0) Choose(layout.KeyOf(to));
+        int now = Chosen == null ? -1 : Laid.RowOf(Chosen), to = now >= 0 ? Math.Clamp(now + rows, first, last) : Here is { } here ? Laid.RowOf(StepKey(here)) : -1;
+        if (to >= 0) Choose(Laid.KeyOf(to));
     }
 
     // Arrows on the time line: the next step of the way, whatever is folded. Forward is later.
     public void Walk(int forward)
     {
         if (Ways.Way.Count == 0) return;
-        int now = StepOf(Chosen) is { } step && (step == Ways.Start ? Ways.Way.Count : Ways.PlaceOf(step)) is { } at ? at : Here == Ways.Start ? Ways.Way.Count : Ways.PlaceOf(Here) ?? 0, to = Math.Clamp(now - forward, 0, Ways.Whole ? Ways.Way.Count : Ways.Way.Count - 1);
+        int now = StepOf(Chosen) is { } step && (step == Ways.Start ? Ways.Way.Count : Ways.PlaceOf(step)) is { } at ? at : Here is not { } here ? -1 : here == Ways.Start ? Ways.Way.Count : Ways.PlaceOf(here) ?? 0, to = Math.Clamp(now - forward, 0, Ways.Whole ? Ways.Way.Count : Ways.Way.Count - 1);
+        if (now < 0) return;
         Choose(to == Ways.Way.Count ? Ways.Start : Ways.StepAt(to));
     }
 
@@ -904,19 +1076,25 @@ public sealed class SolveTree
     public PressQuestion? Question => asked?.Question;
 
     // The keys on their way come first, and then the tree as it stands: a press is for the solve that the solver saw. False: why was said.
-    private bool Settled(string row, bool rows = false)
+    // rows: it needs the steps too. here: it needs the step at which the solver stands.
+    private bool Settled(string row, bool rows = false, bool here = false)
     {
         string? opening = present?.Opening, why = host.Prepare();
-        bool Lacks() => plan.Wants || rows && steps is { Due: true, Untold: null };
+        bool Lost() => (rows || here) && plan.Shown != null && Here == null;
+        bool Lacks() => plan.Wants || rows && steps is { Due: true, Untold: null } || steps.Wants && Lost();
         if (why == null && present != null && present.Opening == opening)
         {
             bool other = false;
-            for (int tries = 0; tries < Most && Lacks() && present is { } at; tries++) other |= Reads(at);
+            for (int lost = 0; lost < Most && Lacks() && present is { } at;)
+            {
+                long taken = plan.Taken + steps.Taken; other |= Reads(at);
+                if (present != at || plan.Taken + steps.Taken == taken) lost++;
+            }
             if (Lacks()) why = SolveRail.Moved;
             if (other) Redraw();
         }
         why = present?.Opening != opening ? SessionRows.OtherSession : present == null ? SessionRows.NoSession : why
-            ?? (plan.Shown == null ? plan.Untold?.Why ?? SolveRail.NotRead : rows ? steps.Untold?.Why : null);
+            ?? (plan.Shown == null ? plan.Untold?.Why ?? SolveRail.NotRead : rows || Lost() ? steps.Untold?.Why : null);
         if (why == null) return true;
         host.Say(row, why);
         return false;
@@ -1093,7 +1271,7 @@ public sealed class SolveTree
     // Goes to a step and begins a line there, which the solver may name.
     public void OpenLine(long step, string? name = null)
     {
-        if (!Settled(OpenRow)) return;
+        if (!Settled(OpenRow, here: true)) return;
         string args = $"{{\"at\":{TreeWords.Number(step)}{(name?.Trim() is { Length: > 0 } called ? ",\"name\":" + JsonSerializer.Serialize(called) : "")}}}";
         if (step == Here) { Send(OpenRow, args); return; }
         if (Possible(OpenRow, step) is { } way) Ask(OpenRow, false, $"Open a line at step {TreeWords.Number(step)}? It goes {way.Words}.{way.Jumbles}{Unsure(way)}", "Open", TreeWords.Stay, () => Send(OpenRow, args));
