@@ -25,7 +25,7 @@ public enum HandKey { Left, Right, Up, Down, Next, Before, Enter, Esc, Rub }
 
 public sealed class MacroDesk
 {
-    public const string SelectRow = SolveMacros.SelectRow, PreviewRow = PreviewWords.BuildRow, RolesRead = "the roles are being read again; press again", SocketsRead = "the sockets are being read again; press again", ChoiceRead = "the macro that you chose is still being read; press again",
+    public const string SelectRow = SolveMacros.SelectRow, PreviewRow = PreviewWords.BuildRow, RolesRead = "the roles are being read again; press again", SocketsRead = "the sockets are being read again; press again", ChoiceRead = "the chosen macro is still being read; press again",
         MarkGone = "A marked macro is not on the shelf any more, and its mark went with it.",
         NoCopy = "Lay the macro on the puzzle first, or preview a turned copy of it.", BadReference = "Type a word such as word[+1, +8, -1], or mark one macro as the reference.";
     private const int CellLetters = 4;
@@ -49,8 +49,8 @@ public sealed class MacroDesk
     private long? held;
     // A list of sockets went out and its receipt is not in yet.
     private bool setting;
-    // A choice went out, and the sockets are still those of the macro before it.
-    private bool choosing;
+    // The macro of a choice that went out and is not read yet. Till then the sockets are those of the macro before it.
+    private string? choosing;
     // A press was refused for something that is not read, perhaps with the shelf out of sight: it is then read once.
     private bool needed;
     private (MacroCopy Copy, ulong? Preview, ulong? Job)? previewed;
@@ -113,7 +113,7 @@ public sealed class MacroDesk
 
     private void Forget()
     {
-        (Why, Told, Asked, Typed, Socket, previewed, held, setting, choosing, needed) = (null, null, null, "", null, null, null, false, false, false);
+        (Why, Told, Asked, Typed, Socket, previewed, held, setting, choosing, needed) = (null, null, null, "", null, null, null, false, null, false);
         roles.Forget(); Copies.Close(); Keeps.Forget(); Source.Forget();
     }
 
@@ -173,8 +173,11 @@ public sealed class MacroDesk
         string? opening = Present?.Opening;
         if (why == null)
         {
+            string? said = Why;
             SentCall sent = host.Send(PreviewRow, args, by);
             why = SolveHistory.NotRun(sent);
+            // What ended an older preview meanwhile is not said of this one. A refusal may be for a macro that changed out of sight.
+            if (why == null) Why = said; else needed = true;
             if (why == null && Present?.Opening == opening) previewed = (copy, sent.Receipt?.Preview, sent.Receipt == null ? sent.Job : null);
         }
         Carry(why);
@@ -189,7 +192,7 @@ public sealed class MacroDesk
         {
             var now = (Present?.Opening, Macros.List.Shown, Macros.List.Untold);
             if (built != now) { built = now; Shelf.Take(now.Opening, now.Shown, now.Untold); }
-            if (Macros.Chosen.Stands) { choosing = false; Chose(Macros.Chosen.Shown!); }
+            if (Macros.Chosen.Stands) { string? pressed = choosing; choosing = null; Chose(Macros.Chosen.Shown!, pressed); }
             if (Macros.DropMarks()) Say(MarkGone);
             Copies.Follow(Sockets.Edition);
             if (Copies.Ended() is { } ended) Say(ended);
@@ -205,10 +208,15 @@ public sealed class MacroDesk
         finally { syncing = false; }
     }
 
-    private void Chose(SolveChoice choice)
+    private void Chose(SolveChoice choice, string? pressed)
     {
         SolveMacro? now = choice.Macro;
-        if (now == null && choice.Gone != null)
+        if (now == null && choice.Gone is { } lost && pressed != null && pressed != Sockets.Macro?.Record)
+        {
+            // It changed or went before it was read. The macro of before is not the one that the solver pressed.
+            Sockets.Open(null); Say(lost.Why);
+        }
+        else if (now == null && choice.Gone != null)
         {
             // It changed or went since it was chosen: what is plugged in stays to be seen, and nothing can be done with it.
             SolveMacro? other = Macros.List.Stands ? Macros.List.Shown!.Macros.FirstOrDefault(macro => macro.Record == Sockets.Macro?.Record) : null;
@@ -227,7 +235,9 @@ public sealed class MacroDesk
     private string? Carry(string? why) { Why = why ?? Why; if (why != null) Told = null; Safe.Raise(Changed); return why; }
     private void Say(string why) => Carry(why);
     // A refusal that may be for something that is not read: with the shelf out of sight it is read once, so that the same press can go out.
-    private string? Lacks(string? why) { needed = true; return Carry(why); }
+    private string? Lacks(string? why) { needed = true; Macros.ReadAgain(); return Carry(why); }
+    // Why nothing can be done with the chosen macro yet, or null: what stands in the sockets is then not the solver's last choice.
+    private string? Unread => choosing != null || Sockets.Macro == null && !Macros.Chosen.Stands ? Macros.Chosen.Untold?.Why ?? ChoiceRead : null;
     private void Fresh() => (Why, Told) = (null, null);
 
     // What every press that sends something needs: a solve, Jumble off and no key before it.
@@ -256,7 +266,7 @@ public sealed class MacroDesk
         if (Macros.Chosen.Stands && Macros.IsChosen(macro)) return Carry(null);
         string? why = SolveHistory.NotRun(host.Send(SelectRow, $"{{\"macro\":{macro.Reference}}}", by));
         // The engine says which one is chosen, also after a refusal (Chose). Until then nothing is done with the macro of before.
-        if (why == null) { choosing = true; Macros.Chosen.Due(); }
+        if (why == null) { choosing = macro.Record; Macros.Chosen.Due(); }
         return Carry(why);
     }
 
@@ -272,9 +282,9 @@ public sealed class MacroDesk
         ShelfRow? row = Shelf.Rows.FirstOrDefault(one => one.Tiles.Any(tile => tile.Key == (key ?? Shelf.At?.Key)));
         if (row?.Tiles.First(tile => tile.Key == (key ?? Shelf.At?.Key)) is not { } tile) return Carry(SolveMacroWords.NoneChosen);
         bool taken = Stencil.Lift(tile.Macro, row.Orbit, by, drag); held = null;
-        Told = Stencil.Missed ?? (Copies.Waits ? $"{Copies.Macro!.Name} was not previewed: a macro was taken in hand before its copies were read." : null);
-        Copies.Close(); Follow();
-        return Carry(taken ? null : Stencil.Why);
+        string? missed = Stencil.Missed ?? (Copies.Waits ? $"{Copies.Macro!.Name} was not previewed: a macro was taken in hand before its copies were read." : null);
+        Told = missed; Copies.Close(); Follow();
+        return Carry(taken ? null : Both(missed, Stencil.Why));
     }
 
     // A key while a macro is in hand or copies are shown: whether it was theirs. echo: the key is held down and repeats.
@@ -396,6 +406,7 @@ public sealed class MacroDesk
         Fresh();
         if (Present == null) return Carry(SessionRows.NoSession);
         if (host.Prepare() is { } busy) return Carry(busy);
+        if (Unread is { } unread) return Lacks(unread);
         if (Sockets.Macro is not { } macro) return Carry(SolveMacroWords.NoneChosen);
         if (Sockets.Gone is { } gone) return Carry(gone);
         if (setting || !Macros.Chosen.Stands || Macros.Chosen.Shown?.Macro is not { } kept || (kept.Record, kept.Version, kept.Sockets) != (macro.Record, macro.Version, macro.Sockets)) return Lacks(SocketsRead);
@@ -415,9 +426,9 @@ public sealed class MacroDesk
     // "Preview" beside the sockets. With copies shown it lets the shown one go; otherwise the copies through the sockets' places are read.
     public string? Preview(UserEvent by)
     {
-        if (Copies.Shown != null && Stencil.Macro == null) { LetGo(by); return Why; }
+        if (Copies.Shown != null && Stencil.Macro == null && Unread == null) { LetGo(by); return Why; }
         if (Ready() is { } not) return Carry(not);
-        if (choosing) return Lacks(ChoiceRead);
+        if (Unread is { } unread) return Lacks(unread);
         if (SocketCopies.WhyNot(Sockets, out IReadOnlyList<int> places) is { } why) return Carry(why);
         SolveMacro macro = Sockets.Macro!; bool roled = Sockets.Rows.Any(row => row.Of.Kind != SocketKind.Value);
         // What the solver sees in the sockets is of the roles before the last change.
@@ -435,15 +446,15 @@ public sealed class MacroDesk
     private static string? Both(string? one, string? other) => one == null ? other : other == null ? one : one + " " + other;
     private string? Alone(UserEvent by, string? told)
     {
-        if (choosing) return Lacks(ChoiceRead);
+        if (Unread is { } unread) return Lacks(unread);
         if (Sockets.Gone is { } gone) return Carry(gone);
         if (Sockets.Macro is not { } macro) return Carry(SolveMacroWords.NoneChosen);
         if (macro.Refusal?.Why is { } refused) return Carry(refused);
         // Otherwise the older press would go out behind this one and stand in its place.
         string? before = Drop();
         Sent(null, $"{{\"draft\":{{\"macro\":{macro.Reference}}}}}", by, MacroCopy.Of(macro));
-        if (Why == null) Told = Both(before, told);
-        return Why;
+        if (Why == null) { Told = Both(before, told); return null; }
+        return Carry(Both(before, Why));
     }
 
     // ----- a kept copy -----
@@ -455,7 +466,7 @@ public sealed class MacroDesk
     public (KeepOffer? Offer, string? Why) Offer(KeepWay way, string? typed = null)
     {
         if (way == KeepWay.Copy) return Kept is { } copy ? (MacroKeeps.Copy(copy), null) : (null, NoCopy);
-        if (choosing) return (null, ChoiceRead);
+        if (Unread is { } unread) return (null, unread);
         if (Sockets.Gone is { } gone) return (null, gone);
         if (Sockets.Macro is not { } macro) return (null, SolveMacroWords.NoneChosen);
         if (macro.Refusal?.Why is { } refused) return (null, refused);
@@ -509,7 +520,7 @@ public sealed class MacroDesk
     // What "Combine" would put into the row, in words and with its turns.
     public (CombineOffer? Offer, string? Why) Combined(Composition how)
     {
-        if (choosing) return (null, ChoiceRead);
+        if (Unread is { } unread) return (null, unread);
         if (Sockets.Gone is { } gone) return (null, gone);
         if (Sockets.Macro is not { } first) return (null, SolveMacroWords.NoneChosen);
         (IReadOnlyList<SolveMacro> others, string? why) = how == Composition.Inverse ? ([], null) : Others(first);
