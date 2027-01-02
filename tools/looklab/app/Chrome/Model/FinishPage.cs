@@ -281,7 +281,7 @@ public sealed class SolveBackups(IBackupHost host)
     public const string BackUp = "Back up", RestoreWord = "Restore", BackupRow = "file.session.backup", RestoreRow = "file.session.restore", HoldsTexts = "m6h:backup.holds_texts";
     public const string NotYet = "not possible yet", LookFirst = "choose the folder of a backup first", Looking = "Looking at the backup\u2026", Apart = "The open solve stays as it is.";
     public const string Writing = "Writing the backup\u2026", Bringing = "Bringing the solve back\u2026", NotKnownWritten = "It is not known whether the backup was written. Look at the folder before you rely on it",
-        NotKnownBack = "It is not known whether the solve came back. The list of solves has it if it did";
+        NoneWritten = "No backup was written. The earlier one is there still", NotKnownBack = "It is not known whether the solve came back. The list of solves has it if it did";
     // Each has its own folder: the backup on its way, the look, what a look found, and the question about the texts of an earlier backup. None stands for another.
     private (ulong Job, string Folder, string? Opening)? saving; private ulong? coming; private (int Number, string Folder)? looks; private (string Folder, BackupLook Look)? found; private (string Folder, string? Opening)? texts;
     private int look;
@@ -303,7 +303,7 @@ public sealed class SolveBackups(IBackupHost host)
 
     public void Save(string to, UserEvent asked) { Switched(); if (Waits()) return; Clear(); Send(to, false, asked); }
     /// <summary>The answer about the texts, for the folder that the question is about and for no other.</summary>
-    public void AnswerTexts(bool go, UserEvent asked) { Switched(); if (texts is not { } of || Waits()) return; Clear(); if (go) Send(of.Folder, true, asked); else Say("No backup was written. The earlier one is there still"); }
+    public void AnswerTexts(bool go, UserEvent asked) { Switched(); if (texts is not { } of || Waits()) return; Clear(); if (go) Send(of.Folder, true, asked); else Say(NoneWritten); }
     private void Send(string folder, bool replace, UserEvent asked)
     {
         string? opening = host.Opening;
@@ -370,7 +370,7 @@ public sealed class SolveBackups(IBackupHost host)
     {
         string? now = host.Opening;
         if (saving is { } save && save.Opening != now) { saving = null; Say(NotKnownWritten); }
-        if (texts is { } of && of.Opening != now) { texts = null; Say(null); }
+        if (texts is { } of && of.Opening != now) { texts = null; Say(NoneWritten); }
     }
 
     /// <summary>Every receipt of the session, and the end of the job with its result where it has one. The way back ends once the solve has its place in the
@@ -391,6 +391,7 @@ public sealed class SolveBackups(IBackupHost host)
         else if (own && saving is { } save)
         {
             saving = null;
+            // Where another solve is open by now there is nothing to ask, and it is said that the earlier backup stays.
             if (receipt.Code == HoldsTexts) { texts = (save.Folder, save.Opening); Say(RowWords.Plain(receipt.Message) ?? "The backup there has texts that this solve has not any more. Write over it?"); Switched(); return; }
             // A backup that has its name but that the folder did not confirm is not one that is simply there.
             Say(!Done(receipt) ? unknown ? NotKnownWritten : "No backup was written: " + why : Unsure(result) is { } unsure ? "The backup is written, but " + unsure : "The backup is written" + Lacks(result));
