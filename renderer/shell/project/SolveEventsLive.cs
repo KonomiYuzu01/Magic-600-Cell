@@ -96,7 +96,7 @@ internal sealed class SolveEventsLive : ISolveReader
         }
         // The host is asked only after a change of what the window shows of a preview, for a limited number of steps, and never
         // while a key is on its way.
-        if (D03.RowsC.Compared?.Invoke() is { } model && !seat.Waits() && _now.AsksPreview(model.Pending?.Id, model.Pending?.Status, model.Done)
+        if (D02.ShellPreview.Record is { } model && !seat.Waits() && _now.AsksPreview(model.Pending?.Id, model.Pending?.Status, model.Done)
             && library.PreviewState(seat.Host) == HostLibrary.Ok && HostPreview.Read(library.Answer(seat.Host)) is { } preview)
         {
             _now.Preview(preview);

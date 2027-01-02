@@ -120,15 +120,13 @@ class SamplePreview(unittest.TestCase):
         # Track B handles no row: B9's reward switch is the table's reward.set (K2 SM-01; D03/RowsSettings.cs).
         self.assertIn("public bool Handles(string command, string? argument) => false;",
                       text(PROJECT / "D03" / "RowsB.cs"))
-        self.assertIn("script.ThemeTypeVariation = Model.Pending?.Frame ?? ScriptMarks.Frame(AuthorClass.Own);",
-                      text(PROJECT / "D02" / "ShellPreview.cs"))
 
     def test_b3_the_shell_preview_never_mounts_in_sample_mode(self):
         """The product's ShellPreview (the host's repair preview) mounts only without sample mode, where previews are
         the sample's (SampleMount's LabDemo) and RowsB.Dump reads them. ShellChrome attaches it behind one guard."""
         chrome = text(PROJECT / "ShellChrome.cs")
         guard = chrome.index("if (sample == null && parent is Shell owner)")
-        attach = chrome.index("owner.AttachPreview(frame, host, bar,")
+        attach = chrome.index("owner.AttachPreview(frame, host, keymap.KeysFor(")
         self.assertLess(guard, attach)
         self.assertNotIn("}", chrome[guard:attach].replace("{", "", 1))
         self.assertEqual(chrome.count("AttachPreview("), 1)
@@ -278,7 +276,7 @@ class OneReleaseSequence(unittest.TestCase):
         setup = text(CHROME / "Model" / "SetupSearch.cs")
         self.assertIn("public ReleaseRecord Releases => releases;", setup)
         self.assertIn("long release = releases.Next();", setup)
-        self.assertIn("bar.Model.Releases = jumble.Releases;", text(PROJECT / "D02" / "ShellPreview.cs"))
+        self.assertIn("Releases = jumble.Releases };", text(PROJECT / "D02" / "ShellPreview.cs"))
         self.assertEqual(text(LAB / "app" / "Live" / "LabSolve.cs").count("session.Preview.Releases = Setup.Releases;"), 1)
 
 
@@ -633,10 +631,7 @@ class B12(unittest.TestCase):
         self.assertNotIn("OneLine = ", "".join(text(path) for path in (LAB / "app").rglob("*.cs") if path.name != "DraftLine.cs"))
 
     def test_the_chip_reads_unchecked_where_no_check_ran(self):
-        # A5 of part 1 built it: the frame-mode bar shows the chip, and without a check source it reads unchecked.
-        chrome = text(PROJECT / "ShellChrome.cs")
-        self.assertIn("bar.ShowCheck = ShellJumble.Watched;", chrome)
-        self.assertNotIn("bar.Check = ", chrome)
+        # A5 of part 1 built it for the sample's bar. Without a check source it reads unchecked.
         self.assertIn("CheckChipWords.None", text(CHROME / "Ui" / "SessionPanels.cs"))
 
 

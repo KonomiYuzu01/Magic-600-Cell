@@ -29,6 +29,14 @@ public sealed class CommitCheck
     /// <summary>The question in the part, or null.</summary>
     public string? Question => Asked switch { CheckMode.Strict => "Check every turn on the way, not only the end?", CheckMode.Net => "Check only the end, not the turns on the way?", _ => null };
 
+    /// <summary>The preview that stands, by its number. What was said of another one is no word about this, also while nothing can be read.</summary>
+    public void Follow(ulong preview)
+    {
+        if (preview == of) return;
+        (CheckResult was, of, check, asked) = (Result, preview, null, 0);
+        if (was != Result) Safe.Raise(Changed);
+    }
+
     /// <summary>One step of the window. answer: m6h_preview_result of the preview that stands (0 for none), asked for once for each preview and moment,
     /// and again for some steps where it does not read yet.</summary>
     public void Step(ISolveReader reader, SolveMoment? now, ulong preview, Func<ulong, string?> answer)

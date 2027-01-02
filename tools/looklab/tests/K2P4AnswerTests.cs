@@ -151,14 +151,10 @@ internal static partial class Program
         Equal(run.Refusal, null, "the solver cannot commit the word of the program"); Equal(run.Model.Done, false, "a program's word commits by itself");
         run.Follow(K2P4Real("program, committed", "state")); Check(run.Model.Done, "the commit");
         // One way for every preview: by the number that the host's state gives, and by no receipt.
-        string source = Repo(K2P4PreviewSource), take = K2P4Method("private void Take(HostPreview now)");
-        Check(take.Contains("library.PreviewResult(host, id) == HostLibrary.Ok ? HostWord.Read(library.Answer(host), id) : null;", StringComparison.Ordinal), "the window waits for a receipt that a program's word does not have");
-        foreach (string way in new[] { @"\.JobResult\(", @"\.Received\b", @"\bCommandReceipt\b" }) Check(!Regex.IsMatch(source, way), "a second way to a preview's result: " + way);
-        // One that cannot be read all the same is said, looks like one and is dropped by Esc.
-        Check(source.Contains("internal bool Holds => Pending || Model.Working != null || unread != 0;", StringComparison.Ordinal), "Esc does not reach a preview that the window cannot show");
-        K2P4InOrder(source, "the cancel row", "case CancelRow when Model.Working is { } word:", "case CancelRow when Unshown: DropUnread(asked); break;", "case CancelRow: if (preview.Cancel() is");
-        K2P4InOrder(K2P4Method("private void DropUnread(UserEvent? asked)"), "the end of a preview that is not shown", "if (asked == null)", "return;", "if (!Clear())", "Refuse(CancelRow,", "unread = 0;", "frame.Say(");
-        Check(K2P4Method("private void Dress()").Contains("Unshown ? NotReadMark : PreviewWords.Of(Model)", StringComparison.Ordinal), "the views say that there is no preview"); K2P4InOrder(take, "the next preview", "if (unread != 0 && now.Id != unread)", "unread = 0;", "id == unread");
+        string source = Repo(K2P4PreviewSource); Check(source.Contains("string? ICommitHost.Result(ulong id) => library.PreviewResult(host, id) == HostLibrary.Ok ? library.Answer(host) : null;", StringComparison.Ordinal), "the window waits for a receipt that a program's word does not have");
+        Check(!source.Contains(".JobResult(", StringComparison.Ordinal), "a second way to a preview's result");
+        // One that cannot be read all the same is said, and the part has its words and its Esc (AdrP2).
+        Check(K2P4Method("private void Dress()").Contains("StateBand.Unread(pair.Unread, NotReadMark.Text, NotRead, NotReadMark.Colour), () => frame.RunRow(CancelRow)", StringComparison.Ordinal), "the views say that there is no preview");
     }
 
     // A repair's preview is read from the answer of the host's build (ShellPreview.Build), so each field that the window names there
@@ -250,11 +246,8 @@ internal static partial class Program
         // Every other refusal is the host's as it was, and what a frame showed is not refused for its place.
         Equal(HostPreview.Refusal(HostPreview.Read(K2P4Real("typed", "state")), K2P4Number("typed"), "away"), null); Equal(HostPreview.Refusal(HostPreview.Read(K2P4Real("stale", "state")), K2P4Number("stale"), "away"), HostPreview.OutOfDate);
         Equal((PreviewWords.Settles(PreviewModel.JustChanged), PreviewWords.Settles(null), PreviewWords.Settles(HostPreview.OutOfDate)), (true, false, false));
-        string source = Repo(K2P4PreviewSource), panels = Read("app/Chrome/Ui/SessionPanels.cs"), settle = panels.Split("public void FollowSettle()")[1].Split("\n    }\n")[0];
-        Check(source.Contains("HostPreview.Refusal(HostNow(), preview.Facts?.Id ?? 0, Away());", StringComparison.Ordinal), "the shell does not say where the preview stands");
-        K2P4InOrder(K2P4Method("private string? Away()"), "where the preview stands", "order.Result", "panel.IsVisibleInTree()", "panel.Fits", "comparison", "Model.Flipped", "Model.Scrub", ".Away");
+        string panels = Read("app/Chrome/Ui/SessionPanels.cs"), settle = panels.Split("public void FollowSettle()")[1].Split("\n    }\n")[0];
         K2P4InOrder(settle, "the bar", "if (refusal == HostPreview.KeysFirst && shownSettling != null) return;", "bool settling = PreviewWords.Settles(refusal);", "if (shownSettling == settling && shownWhy == refusal) return;", "chip.TooltipText = settling ?");
-        Check(!K2P4Method("internal IEnumerable<PaneSpec> Openings(int mainPanes)").Contains("IsEmpty", StringComparison.Ordinal), "a pane that is too small to draw says nothing");
     }
 
     // From the list of the read: the button is on, and its tooltip begins "Commit is off".
@@ -279,6 +272,5 @@ internal static partial class Program
         run = Behind(); run.Preview.Leave(); Equal((run.Model.Pending, run.Stage.Word.Letters.Count, run.Preview.Foreign), ((Preview?)null, 0, (HostWord?)null), "a closed pane");
         // Without staged letters there is nothing to come back.
         run = Behind(); run.Stage.Word.Clear(); run.Preview.Cancel(); Equal((run.Model.Pending, run.Preview.Facts), ((Preview?)null, (RepairPreviewFacts?)null));
-        string source = Repo(K2P4PreviewSource); Check(source.Contains("if (Pending && !frame.Model.IsOpen(Pane)) preview.Leave();", StringComparison.Ordinal), "a pane that the solver closes opens again by itself");
     }
 }

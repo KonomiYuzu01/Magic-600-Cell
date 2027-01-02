@@ -15,7 +15,7 @@ internal static partial class ShellAdapters
 /// <summary>The round of the ADR changes, P1: the one way to turn, and the row of steps. <see cref="StepsModel"/> has the rules. This class
 /// brings it the keys, the seven grips, the ring and the receipts, sends what it asks for by the one way to the session
 /// (<see cref="SessionGate"/>), and draws the shadow of a turn that no step stands before. The shadow of a longer row is the session's own
-/// preview, which <see cref="D02.ShellPreview"/> draws.</summary>
+/// preview, which <see cref="D02.ShellPreview"/> draws and says when it stands.</summary>
 internal sealed class StepsAdapter : IShellAdapter, IStepsSession
 {
     public const string EmptyRow = "operation.new", LastRow = StepsModel.LastRow, OtherWayRow = "twist.inverse.toggle";
@@ -53,6 +53,18 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
 
     /// <summary>The model, for the slider and Commit (P2).</summary>
     public StepsModel? Model => _model;
+    /// <summary>What the pair of views needs to know of the row.</summary>
+    public PairRow? PairRow => _model is { } model && _seat != null ? new(model.Shadow, model.State, model.Preview, model.Busy, model.Refusal) : null;
+    /// <summary>The steps are in sight.</summary>
+    public bool Seen => _view is { } view && GodotObject.IsInstanceValid(view) && view.IsVisibleInTree();
+
+    /// <summary>Yes to the row, or to its first turns, from the one press that commits what the views show.</summary>
+    public string? Make(UserEvent asked, int? first)
+    {
+        if (_model is not { } model) return SessionRows.NoSession;
+        Pressed(asked);
+        return model.Make(asked, first);
+    }
 
     /// <summary>Whether a turning key is the row's. A run that is measured or brings its own session keeps the keys' direct way.</summary>
     public bool Takes => _model != null && _seat != null && !WindowInput.Measured;
@@ -84,7 +96,8 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         string? label(string row) => registry.Commands.TryGetValue(row, out var command) ? command.Label : null;
         var model = _model = new StepsModel(this);
         var desk = _desk = new DeskChange(label);
-        return _view = new StepsRowView(model, () => frame.Tokens, () => (_seat is { } seat && (Jumbled ? model.CanBackHere : seat.Feed.Last?.Desk.Undo != null), Jumbled ? null : desk.Words), Above, ShellAdapters.Draft.Below(frame, label));
+        ShellAdapters.Draft.Make(label);
+        return _view = new StepsRowView(model, () => frame.Tokens, () => (_seat is { } seat && (Jumbled ? model.CanBackHere : seat.Feed.Last?.Desk.Undo != null), Jumbled ? null : desk.Words), Above);
     }
 
     public void Attach(AdapterSeat seat)
@@ -196,8 +209,8 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         StepsModel.KeepRow or PreviewWords.BuildRow => argument == null,
         StepsModel.EditRow => argument is null or SolveDraft.TakesBack,
         EmptyRow or LastRow or OtherWayRow => true,
-        // Another preview that stands is made by its own number. A loose step is what the solver did last, so it comes first.
-        PreviewWords.CommitRow => model.HasLoose || model.Preview != null || D03.RowsA.Presented is not { Holds: true },
+        // What stands in the views is committed there (ShellAdapters.Preview.cs). This is for a row that has no picture yet.
+        PreviewWords.CommitRow => true,
         _ => false,
     };
 
@@ -232,7 +245,7 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
             StepsModel.KeepRow => model.Keep(asked),
             PreviewWords.BuildRow => model.Look(asked),
             EmptyRow => model.Empty(asked),
-            PreviewWords.CommitRow => model.Make(asked),
+            PreviewWords.CommitRow => Make(asked, null),
             _ => model.Last(asked),
         };
         if (why != null) Say(command, why);
@@ -248,9 +261,12 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         if (_seat is not { } seat) return new SentCall(SentState.NotSent, Why: SessionRows.NoSession);
         if (seat.Registry.Commands.TryGetValue(row, out var command) && D02.ShellExplore.State.Gate(command) is { } paused) return new SentCall(SentState.NotSent, Why: paused);
         SentCall? sent = null;
-        void Go() => sent = seat.Send(row, args, asked);
+        PairStand? stood = row == PreviewWords.BuildRow ? D02.ShellPreview.Stand : null;
+        // The row's preview is committed by the one call that holds the host's digest against the one that it named.
+        void Go() => sent = D02.ShellPreview.Make(row, args, () => seat.Send(row, args, asked));
         if (asked != null && _presses.TryGetValue(asked, out var at)) seat.AsPress((long)at, Go); else Go();
         seat.Follow();
+        if (stood is { } made) D02.ShellPreview.Pair?.Requested(sent, made);
         // The shadow showed the turn on its way, so its commit moves nothing once more.
         if (row == JumbleTurnRow.Row)
         {
@@ -266,7 +282,8 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         return seat.Feed.Args(row) is { } args ? RowWords.Plain(SolveHistory.NotRun(Send(row, args, asked))) : StepsModel.NoBack;
     }
 
-    HostPreview? IStepsSession.Preview() => _seat is { Library: { } library } seat && library.PreviewState(seat.Host) == HostLibrary.Ok ? HostPreview.Read(library.Answer(seat.Host)) : null;
+    /// <summary>The row makes what counts as shown, and that is what both views have shown.</summary>
+    HostPreview? IStepsSession.Preview() => _seat is { Library: { } library } seat && library.PreviewState(seat.Host) == HostLibrary.Ok ? D02.ShellPreview.Judged(HostPreview.Read(library.Answer(seat.Host))) : null;
 
     string? IStepsSession.Result(ulong preview) => _seat is { Library: { } library } seat && library.PreviewResult(seat.Host, preview) == HostLibrary.Ok ? library.Answer(seat.Host) : null;
 

@@ -243,8 +243,9 @@ public sealed class PreviewPair
 
     /// <summary>The press was taken, and the beginning waits for its picture in both views.</summary>
     public bool Waits => waiting != null || making;
-    /// <summary>It waits for its picture, and only for some seconds (<see cref="StepsModel.Patience"/>). A commit that runs in the session ends with its receipt.</summary>
-    public bool LetsGo => waiting != null;
+    /// <summary>It waits for its picture, and only for some seconds (<see cref="StepsModel.Patience"/>). What is still worked out ends by itself or by Esc, and a
+    /// commit that runs in the session with its receipt.</summary>
+    public bool LetsGo => waiting != null && now.Host?.Working == null;
 
     /// <summary>What the part calls the preview now, with its colour.</summary>
     public (string Text, string Colour) Said => this switch
@@ -271,7 +272,8 @@ public sealed class PreviewPair
         get
         {
             // The row judges its loose step, and makes it with the steps before it: a closed layer can hold all of them back where the step stands.
-            if (Step) return now.Row!.State == ShadowState.Stands ? now.Row.Refusal : now.Row.State == ShadowState.Waits ? StepsModel.Early : now.Row.Refusal ?? HostPreview.NotShown;
+            // What the row says last can be of another press that waited behind it, so a step that stands is judged by its own word.
+            if (Step) return now.Row!.State == ShadowState.Stands ? Own ? Word!.Refusal : unread is { } reads && reads.Id == now.Row.Preview ? HostPreview.NotShown : null : now.Row.State == ShadowState.Waits ? StepsModel.Early : now.Row.Refusal ?? HostPreview.NotShown;
             if (now.Host is not { } host) return HostPreview.Unread;
             if (making) return WordCommit.Runs;
             if (committed) return HostPreview.Committed;
@@ -473,8 +475,8 @@ public sealed class PreviewPair
             else if (Refusal is not { } why) { if (!mine.Own) Make(mine.Asked); }
             else if (!(PreviewWords.Settles(why) || why is HostPreview.KeysFirst or OneViewOnly || seen.Host == null)) Let(why);
         }
-        // The row ends its own wait, and says why.
-        if (waiting is { Own: false } longer) { waiting = longer with { Left = longer.Left - 1 }; if (longer.Left <= 1) Let(TooLate); }
+        // The row ends its own wait, and says why. What the host still works out takes as long as it takes: only Esc ends that.
+        if (waiting is { Own: false } longer && seen.Host?.Working == null) { waiting = longer with { Left = longer.Left - 1 }; if (longer.Left <= 1) Let(TooLate); }
         object tells = (Sight, Slider, Button, Refusal, Said, Waits, Rest, string.Join('|', Hidden));
         if (!tells.Equals(told)) { told = tells; Safe.Raise(Changed); }
     }
@@ -496,10 +498,11 @@ public sealed class PreviewPair
     // Another preview stands in the host. It is the beginning that waits, or else the commit that waited for one is let go.
     private void Show(ulong id, HostWord? word)
     {
-        if (word == null)
+        // It looks like the beginning that this press asked for, and the receipt that names that one is still on its way.
+        int asked = (unread?.Asked ?? 0) + 1; bool early = word != null && waiting is { Id: null, Own: false } like && built == null && request is { Cut: not null } && word.Steps == like.First && id > like.Parent;
+        if (word == null || early && asked < Tries)
         {
             // It is in the place of the one before, which the views can show no more. A press that waits for it waits on.
-            int asked = (unread?.Asked ?? 0) + 1;
             if (asked == 1) Leave();
             unread = (id, asked);
             if (asked < Tries) return;

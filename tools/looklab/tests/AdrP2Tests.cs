@@ -12,7 +12,7 @@ using Magic600.Chrome;
 // Program.cs registers this list once.
 internal static partial class Program
 {
-    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) { tests.AddRange(AdrP2All()); tests.AddRange(AdrP2Models()); tests.AddRange(AdrP2Repairs()); tests.AddRange(AdrP2Slider()); tests.AddRange(AdrP2Commit()); }
+    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) { tests.AddRange(AdrP2All()); tests.AddRange(AdrP2Models()); tests.AddRange(AdrP2Repairs()); tests.AddRange(AdrP2Slider()); tests.AddRange(AdrP2Commit()); tests.AddRange(AdrP2Seats()); }
 
     private static IEnumerable<(string Name, Action Run)> AdrP2All() => new (string, Action)[]
     {
@@ -71,6 +71,8 @@ internal static partial class Program
         public int Letters { set => turning = value; }
         // A job's length in steps of the window; whether frames come; which views the window has flagged; what the next calls answer.
         public int Slow;
+        // How many steps after the number the receipt of a job comes.
+        public int Late; private readonly List<(int Steps, CommandReceipt Receipt)> post = new();
         // Takes: whether the host gives both views the preview that they are to draw (K2ViewSeatsTests). Where it does not, both keep the state.
         // Dark: for how many readings the host has no whole answer yet, and Asked how many there were. Says: what else its answer says. Keys: a key is on its way.
         public int Dark, Asked;
@@ -170,7 +172,7 @@ internal static partial class Program
                     bool there = Pending == whole && ended == null;
                     if (there) Put(word, from, mine);
                     CommandReceipt told = there ? Told("cut", ("preview", Pending), ("job", 3)) : Told("cut", ("outcome", "refused"), ("message", "the preview is not there any more"));
-                    if (Steps != null) Steps.Take(told); else Pair.Take(told);
+                    if (Late > 0) post.Add((Late, told)); else if (Steps != null) Steps.Take(told); else Pair.Take(told);
                 };
                 return new SentCall(SentState.Running, 3);
             }
@@ -216,6 +218,7 @@ internal static partial class Program
         {
             for (int i = 0; i < times; i++)
             {
+                for (int at = post.Count - 1; at >= 0; at--) { var (steps, receipt) = post[at]; if (steps > 1) post[at] = (steps - 1, receipt); else { post.RemoveAt(at); if (Steps != null) Steps.Take(receipt); else Pair.Take(receipt); } }
                 job?.Invoke();
                 Pair.Follow(new PairNow(At, State(), new PairReport(At.Revision, Adopted, drawn), confirmed, Views) { Row = Steps?.Row ?? Row, Keys = Keys }, Result);
                 Steps?.Model.Step(Adopted, false);

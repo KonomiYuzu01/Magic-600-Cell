@@ -301,7 +301,7 @@ public sealed class RowsC : IShellRows
             // C7: whether Global's and Local's rotation is linked.
             ["linked"] = ShellLocal.Linked,
             // ADR-D03.17 by a key: whether the preview view's stage is flipped (none where no row flips it).
-            ["flipped"] = Compared?.Invoke()?.Flipped,
+            ["flipped"] = Compared?.Invoke()?.Flipped ?? D02.ShellPreview.Pair?.Flipped,
             // C18: the centre's arrangement in one line (none without a frame).
             ["centre"] = Frame?.Invoke() is { } arranged && GodotObject.IsInstanceValid(arranged) ? PaneMoves.Describe(arranged.Model.Centre) : null,
             // C20: how the pair is arranged, side by side or stacked (none without a frame).

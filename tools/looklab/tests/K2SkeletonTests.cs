@@ -597,10 +597,9 @@ internal static partial class Program
         if (not.Holds) Check(asked.Holds, "a preview takes the last arrangement that fits"); else Equal(plain.Lay(asked, little, style).Of(Parts.Further), null, "a preview is squeezed in");
         // The shell: one way to an opening, which asks the frame first, and every answer but one is a refusal.
         static int Count(string text, string what) => text.Split(what).Length - 1;
-        string shell = "renderer/shell/project/", hosts = Repo(shell + "HostPanes.cs"), preview = Repo(shell + "D02/ShellPreview.cs"); Equal(Count(hosts, "_seats.Ask("), 1, "who asks for an opening");
-        foreach (string file in new[] { "D02/ShellPreview.cs", "ShellAdapters.Past.cs", "ShellAdapters.Own.cs" }) Equal((Count(Repo(shell + file), "_seats.Ask("), Count(Repo(shell + file), "AskFor(")), (0, 1), file + " asks for its opening past the frame");
-        Check(hosts.Contains("Frame.OpensThere(pane) == false ? SeatAnswer.Overlaps", StringComparison.Ordinal) && preview.Contains("extras) == SeatAnswer.Taken)", StringComparison.Ordinal), "a refused preview is taken for one that has its picture");
-        Check(preview.Contains("panel.Fits ? panel.DrawnOpenings()", StringComparison.Ordinal), "the ground stays open under a preview that was refused");
+        string shell = "renderer/shell/project/", hosts = Repo(shell + "HostPanes.cs"); Equal(Count(hosts, "_seats.Ask("), 1, "who asks for an opening");
+        foreach (string file in new[] { "ShellAdapters.Past.cs", "ShellAdapters.Own.cs" }) Equal((Count(Repo(shell + file), "_seats.Ask("), Count(Repo(shell + file), "AskFor(")), (0, 1), file + " asks for its opening past the frame");
+        Check(hosts.Contains("Frame.OpensThere(pane) == false ? SeatAnswer.Overlaps", StringComparison.Ordinal), "a view that was refused is taken for one that has its picture");
     }
 
     // One that has nothing to show takes no room and is no tab, and still comes when it is asked for.

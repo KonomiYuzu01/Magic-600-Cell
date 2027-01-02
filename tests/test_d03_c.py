@@ -1301,13 +1301,11 @@ class C11LocalPlans(unittest.TestCase):
         self.assertIn("if (Plans is { } plans && plans.RestoreReason(argument) == null && plans.Restore() == null)", c)
         self.assertIn('["local_plan"] = Plans?.Current.Name,', c)
 
-    def test_the_shell_gives_the_plan_its_framing_and_the_script_overlay(self):
+    def test_the_shell_gives_the_plan_its_framing(self):
         chrome = text(PROJECT / "ShellChrome.cs")
         on = chrome.index("if (ShellJumble.On && sample != null)")
         block = chrome[on:on + 3600]
         self.assertIn("plans.Framing = ShellLocal.Plan;", block)
-        self.assertIn("if (_preview is { } shown && shown.ScriptOverlay != plans.Current.Pending) Execute(ShellPreview.OverlayRow, null);", block)
-        self.assertIn("internal bool ScriptOverlay => preview.Overlay;", text(PROJECT / "D02" / "ShellPreview.cs"))
         # Outside the shell nothing gives a plan a framing rule.
         every = "".join(text(path) for path in (LAB / "app").rglob("*.cs"))
         self.assertNotIn(".Framing = ", every)
@@ -1570,7 +1568,7 @@ class TwoDefaultKeys(unittest.TestCase):
         self.assertIn("PreviewFlips.Row => PreviewFlips.Reason(Compared?.Invoke(), argument),", c)
         self.assertIn('if (PreviewFlips.Run(Compared?.Invoke(), argument, asked?.Kind == "key") is { } flipped) Frame?.Invoke()?.Say(flipped);', c)
         self.assertIn("HistoryView = null; Views = null; Presets = null; Compared = null;", c)
-        self.assertIn('["flipped"] = Compared?.Invoke()?.Flipped,', c)
+        self.assertIn('["flipped"] = Compared?.Invoke()?.Flipped ?? D02.ShellPreview.Pair?.Flipped,', c)
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn('var keyHold = new KeyHold { Name = "KeyHold" };', chrome)
         self.assertIn("frame.AddChild(keyHold);", chrome)
@@ -1582,10 +1580,9 @@ class TwoDefaultKeys(unittest.TestCase):
         # The stage is the sample's preview in sample mode and the session's otherwise, each set with D02 on.
         sample = chrome.index("RowsC.Compared = () => sample.Demo.Preview;")
         self.assertLess(chrome.index("sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();"), sample)
-        # A session with no core has no preview: the stage is set only where there is one, so no dump reads a stage
-        # of nothing.
-        self.assertIn("if (preview is { } flips) RowsC.Compared = () => flips.Stage;", chrome)
-        self.assertNotIn("ShellPreview flips = preview;", chrome)
+        # Outside sample mode the row is the preview's own (P2.31), and its key lets go by the slider's hand.
+        self.assertEqual(chrome.count("RowsC.Compared = "), 1)
+        self.assertIn("if (_preview is { } flips && row.Command == PreviewFlips.Row) keyHold.Hold(binding.Key, () => flips.Slider.LetGo(StopsHand.ByKey));", chrome)
         self.assertIn("internal PreviewModel Stage => Model;", text(PROJECT / "D02" / "ShellPreview.cs"))
         hold = text(LAB / "app" / "Chrome" / "Ui" / "KeyHold.cs")
         self.assertIn("if (binding.Command == PreviewFlips.Row && stage is { Flipped: true }) Hold(binding.Key, () => stage.Flip(false));", hold)
@@ -1852,12 +1849,9 @@ class C15Compare(unittest.TestCase):
             self.assertIn(needs, held)
         # The control is direct manipulation, as the scrub's click is: it runs no row, and no row is named for it.
         self.assertNotIn("Safe.Raise(Command", held[:held.index("head.AddChild(flip);")])
-        # Off until a host turns it on: the shell does, with D02 on; Look Lab's own preview view has none.
+        # Off until a host turns it on: the shell does in sample mode, with D02 on; Look Lab's own preview view has none.
         live = "".join(text(path) for path in (LAB / "app" / "Live").rglob("*.cs") if path.name not in ("D03UiC.cs", "K2DraftUi.cs"))
         self.assertNotIn("Flips", live)
-        preview = text(PROJECT / "D02" / "ShellPreview.cs")
-        self.assertIn("panel = new PreviewPanel(Model, () => frame.Tokens, drawn: true) { Flips = true };", preview)
-        self.assertIn("comparison = Model.Flipped ? PreviewModel.Other(plain) : plain;", preview)
         chrome = text(PROJECT / "ShellChrome.cs")
         on = chrome.index("if (ShellJumble.On && sample != null)\n        {\n            FeedbackModel jobs")
         self.assertIn("sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();", chrome[on:chrome.index("\n        }\n", on)])

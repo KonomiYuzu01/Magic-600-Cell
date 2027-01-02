@@ -171,8 +171,8 @@ internal static partial class Program
     // Which policy the host says is in force.
     private sealed class AdrP2Policy : ISolveReader
     {
-        public string Name = "net", Opening = "o1"; public string? Fails; public int State = 2, Protection;
-        public SolveMoment Moment => SolveMoment.Of(Opening, $"{{\"session\":\"solve\",\"epoch\":1,\"identity\":\"full\",\"mode\":\"jumble_off\",\"head\":\"e\",\"state\":{State},\"workspace\":0,\"protection\":{Protection},\"digest\":\"d\"}}")!;
+        public string Name = "net", Opening = "o1", Mode = "jumble_off"; public string? Fails; public int State = 2, Protection;
+        public SolveMoment Moment => SolveMoment.Of(Opening, $"{{\"session\":\"solve\",\"epoch\":1,\"identity\":\"full\",\"mode\":\"{Mode}\",\"head\":\"e\",\"state\":{State},\"workspace\":0,\"protection\":{Protection},\"digest\":\"d\"}}")!;
         public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
         {
             Equal(request.Json, SolveDraft.Policy.Json); if (Fails is { } why) return new SolveUntold<T>(new SolveRefusal("KN5:x", why));

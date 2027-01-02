@@ -45,11 +45,7 @@ internal static partial class Program
             "naming uses the old list to clear focus before replacing it");
 
         string preview = RefineShell("project/D02/ShellPreview.cs");
-        int sameId = preview.IndexOf("if (pending.Status != PreviewStatus.Ready)", StringComparison.Ordinal);
-        int retry = preview.IndexOf("if (moved == null) { SetOverlay(); Dress(); }", StringComparison.Ordinal);
-        int load = preview.IndexOf("library.PreviewMoved(host, facts.Id, mask)", StringComparison.Ordinal);
-        Check(sameId >= 0 && sameId < retry && retry < load
-            && preview.Contains("moved == null && Model.Pending is { Status: PreviewStatus.Ready }"),
+        Check(preview.Contains("moved == null && Model.Pending is { Status: PreviewStatus.Ready }", StringComparison.Ordinal) && preview.Contains("else if (pending.Status == PreviewStatus.Ready && moved != null) return;", StringComparison.Ordinal),
             "a ready preview can load the moving mask after its ID is already shown");
     }
 

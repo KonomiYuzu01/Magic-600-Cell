@@ -31,14 +31,14 @@ public sealed record OpenGoal(string Name, string? Test = null, GoalResult? Told
 public sealed class CommitHand
 {
     public const string CommitRow = PreviewWords.CommitRow, MenuRow = WordCommit.Row, CancelRow = SolveMix.CancelRow, PolicyRow = SolveDraft.PolicyRow, ScopeRow = "view.effect.scope",
-        ModeRow = "view.cycle.mode", SelectRow = "view.cycle.select", PageRow = "view.cycle.page";
+        OldRow = "operation.preview.commit", ModeRow = "view.cycle.mode", SelectRow = "view.cycle.select", PageRow = "view.cycle.page";
 
     private readonly ICommitHost host;
     // The preview that stands, by the opening it is of, and the one that the list was asked to open for.
     private (string Opening, ulong Id) of; private ulong listed;
     // What the solver did last with the list over previews of the row. Each step makes another one of those, and the list stays as it was left.
     private bool? chose;
-    private (bool There, OpenGoal? Open) goal; private bool looked, due;
+    private (bool There, OpenGoal? Open) goal; private bool looked, due; private int asks;
 
     public CommitHand(PreviewPair pair, ICommitHost host)
     {
@@ -57,10 +57,10 @@ public sealed class CommitHand
     public string Keys { get; set; } = "Enter";
 
     public CommitFace Face { get; private set; }
-    /// <summary>The last look at the preview that stands, while the list is open; null also where the host tells none.</summary>
+    /// <summary>The last look at the preview that stands, while the list is open; null also where the host tells none, and until it has told one.</summary>
     public CommitLook? Look { get; private set; }
     public bool Opens => List.Open && of.Id != 0;
-    public IReadOnlyList<PartLine> Rows => Opens ? CommitRows.Of(Look, Effects) : [];
+    public IReadOnlyList<PartLine> Rows => Opens ? CommitRows.Of(Look, Effects, !looked) : [];
     public IReadOnlyList<PartCell> GoalWords => goal.There ? CommitRows.Goal(goal.Open) : [];
     /// <summary>The pieces of the cycle that both views show, or null for all that the preview moves. A closed list shows none.</summary>
     public IReadOnlyList<int>? Marked => Opens ? Effects.Marked : null;
@@ -73,8 +73,9 @@ public sealed class CommitHand
         HostWord? word = Pair.Committed ? null : Pair.Word; (string Opening, ulong Id) stands = (Pair.Now.At.Opening, word?.Facts.Id ?? 0); bool another = stands != of;
         if (stands.Opening != of.Opening) { List.Follow(null, 0); (listed, chose) = (0, null); }
         of = stands;
-        // A reading ends the keys on their way, so it waits for them.
-        if (now == null || !Pair.Now.Keys) Check.Step(host, now, of.Id, host.Result);
+        // A reading ends the keys on their way, so it waits for them. What was said of the preview before is not said of this one meanwhile.
+        Check.Follow(of.Id); bool reads = !Pair.Now.Keys;
+        if (now == null || reads) Check.Step(host, now, of.Id, host.Result);
         if (Pair.Committed || word != null && !Pair.OfRow) chose = null;
         bool open = List.Open;
         // A beginning on its way to its commit takes the place of the whole: the list stays as it is under the hand.
@@ -84,8 +85,8 @@ public sealed class CommitHand
             if (of.Id != 0 && of.Id != listed && chose is { } left && List.Open != left) List.Toggle();
             listed = of.Id;
         }
-        Read(another, word);
-        if (Effects.Follows) Effects.Step(piece => host.Goes(of.Id, piece));
+        Read(another, word, reads);
+        if (Effects.Follows && reads) Effects.Step(piece => host.Goes(of.Id, piece));
         Shut();
         (bool, OpenGoal?) named = (Goal != null, Goal?.Invoke()); CommitFace face = CommitFace.Of(Pair, Keys);
         if (another || open != List.Open || named != goal || !face.Same(Face)) due = true;
@@ -95,11 +96,16 @@ public sealed class CommitHand
         Safe.Raise(Changed);
     }
 
-    // The look is asked for once for each preview, and again when it is of another piece or another state; never while nobody sees it.
-    private void Read(bool another, HostWord? word)
+    // The look is asked for once for each preview, and again when it is of another piece or another state; never while nobody sees it. One that does not
+    // read is asked for again for as long as a preview is.
+    private void Read(bool another, HostWord? word, bool reads)
     {
-        CommitLook? was = Look; if (another || !List.Open) (Look, looked) = (null, false);
-        if (Opens && host.LookOf is var at && (!looked || List.Old(at))) { List.Took(at); (Look, looked) = (host.Look(of.Id), true); due = true; }
+        CommitLook? was = Look; if (another || !List.Open) (Look, looked, asks) = (null, false, 0);
+        if (Opens && reads && host.LookOf is var at && (!looked || List.Old(at)))
+        {
+            if (List.Old(at)) asks = 0; List.Took(at);
+            Look = host.Look(of.Id); bool had = looked; looked = Look != null || ++asks >= PreviewPair.Tries; due |= looked || had;
+        }
         if (another || !ReferenceEquals(was, Look)) Effects.Take(of.Opening, of.Id, EffectRows.Of(word, Look));
     }
 
@@ -138,6 +144,9 @@ public sealed class CommitHand
 
     public static bool Handles(string row) => row is CommitRow or MenuRow or CancelRow or PolicyRow or ScopeRow or ModeRow or SelectRow or PageRow;
 
+    /// <summary>Whether a button of the part keeps this key while it has the keyboard. One that is off lets it go on to the window, where Enter is the commit's.</summary>
+    public static bool Presses(string key, bool on) => on && key is "Space" or "Enter" or "Kp Enter";
+
     /// <summary>Why the row does nothing now, or null.</summary>
     public string? Reason(string row, string? argument) => row switch
     {
@@ -175,11 +184,13 @@ public static class CommitRows
         (CycleShows.Current, "current", "Now", "What stands on each place now"), (CycleShows.Operation, "operation", "Moves", "Where each piece goes"), (CycleShows.After, "after", "After", "What stands on each place afterwards"),
     ];
 
-    public static IReadOnlyList<PartLine> Of(CommitLook? look, EffectRows effects)
+    public const string Reading = "The last look is being read";
+    /// <summary>reads: the host has not told the look yet, and is asked again.</summary>
+    public static IReadOnlyList<PartLine> Of(CommitLook? look, EffectRows effects, bool reads = false)
     {
         var rows = new List<PartLine>();
         void Note(string key, string? text, int step = 0) { if (text != null) rows.Add(new(key, [new(text, PartCell.Dim, TextRole.Hint)], step, Wraps: true)); }
-        if (look == null) Note("look", CommitLook.NotTold);
+        if (look == null) Note("look", reads ? Reading : CommitLook.NotTold);
         else
         {
             foreach (var ((role, piece, goes), i) in look.Pieces.Select((row, i) => (row, i))) rows.Add(new("piece/" + i, [new(role, PartCell.Dim, TextRole.Label), new(piece), new(goes, PartCell.Dim)], Wraps: true));

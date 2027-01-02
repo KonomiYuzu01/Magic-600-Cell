@@ -248,7 +248,7 @@ public static class ShellStyle
         var lines = stateStyle ? _lines : null;
         var cut = stateStyle ? _cut : null;
         var preview = ShellPreview.MovingAt(revision);
-        bool markedPreview = ShellPreview.Overlay != null;
+        bool markedPreview = ShellPreview.InViews;
         var global = stateStyle ? _global : default;
         var local = stateStyle ? _local : default;
         var filter = Picture(revision);
@@ -296,11 +296,6 @@ public static class ShellStyle
                 return code;
             }
             ShellError.Sent(slot, slotStyle);
-        }
-        if (ShellPreview.PreviewColour is { } previewInk)
-        {
-            code = library.SetViewStyle(host, 4, PreviewStyle(previewInk));
-            if (code != HostLibrary.Ok) return code;
         }
         if (stateStyle && counted == null) AppliedTint = (revision, tint, heights);
         SentOutline = outline;
@@ -463,23 +458,14 @@ public static class ShellStyle
             style.Palette[2] = (float)error.B;
             style.Palette[3] = ShellError.Alpha;
         }
-        if (ShellPreview.Overlay != null && ShellPreview.OverlayColour is { } preview)
-            SetPreviewInk(ref style, preview, .65f);
+        // What the preview in the views moves has the preview's own line.
+        if (ShellPreview.InViews && ShellPreview.PreviewColour is { } preview) SetPreviewInk(ref style, preview, 1);
         // styled.hlsl's D02 options occupy an unused colour entry. Blue 0.5 and signed zero alpha tag it as data.
         int options = 4 * (height ? JumbleTint.FirstClass : JumbleTint.FirstHeight);
         style.Palette[options] = cut is int cap ? (cap + 1) / 1024f : 0;
         style.Palette[options + 1] = slot == 1 ? 0 : 1;
         style.Palette[options + 2] = 0.5f;
         style.Palette[options + 3] = BitConverter.Int32BitsToSingle(int.MinValue);
-        return style;
-    }
-
-    private static HostLibrary.ViewStyle PreviewStyle(Rgb ink)
-    {
-        var style = HostLibrary.ViewStyle.Plain();
-        style.TintMode = HostLibrary.TintOutline;
-        style.OutlineWidth = OutlineWidth;
-        SetPreviewInk(ref style, ink, 1);
         return style;
     }
 

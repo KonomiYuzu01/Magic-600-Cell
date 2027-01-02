@@ -1,0 +1,153 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Magic600.Chrome;
+
+// Window package P2 (docs/progress/1.0/k2-round/P2.md): what a reader found in the slider and in the commit part before they came into the window
+// (piece F). The host and the row of steps are those of AdrP2Tests.cs, the part's host is AdrP2Part, and the check's AdrP2Policy.
+internal static partial class Program
+{
+    private static IEnumerable<(string Name, Action Run)> AdrP2Seats() => new (string, Action)[]
+    {
+        ("AdrP2FTheReceiptComesAfterTheNumber", AdrP2FTheReceiptComesAfterTheNumber),
+        ("AdrP2FALongBeginningIsWaitedFor", AdrP2FALongBeginningIsWaitedFor),
+        ("AdrP2FAStepThatComesUnderTheHand", AdrP2FAStepThatComesUnderTheHand),
+        ("AdrP2FAnotherPressIsNoWordAboutTheStep", AdrP2FAnotherPressIsNoWordAboutTheStep),
+        ("AdrP2FTheCheckIsOfTheNewNumberAtOnce", AdrP2FTheCheckIsOfTheNewNumberAtOnce),
+        ("AdrP2FTheLookWaitsForKeysAndAsksAgain", AdrP2FTheLookWaitsForKeysAndAsksAgain),
+        ("AdrP2FAButtonThatIsOffKeepsNoKey", AdrP2FAButtonThatIsOffKeepsNoKey),
+        ("AdrP2FTheQuestionEndsAtACrossing", AdrP2FTheQuestionEndsAtACrossing),
+        ("AdrP2FEveryRowThatCommitsAsksForThePress", AdrP2FEveryRowThatCommitsAsksForThePress),
+        ("AdrP2FARoomWithoutViewsKeepsTheRow", AdrP2FARoomWithoutViewsKeepsTheRow),
+        ("AdrP2FAnotherSolveIsToldNothing", AdrP2FAnotherSolveIsToldNothing),
+    };
+
+    private static void AdrP2FTheReceiptComesAfterTheNumber()
+    {
+        // The session can end the work between the window's reading of its receipts and its reading of the preview. The beginning is ours all the same.
+        foreach (int slow in new[] { 1, 3 }) foreach (int late in new[] { 0, 1, 2, 3 })
+        {
+            string where = $"slow {slow}, {late} late"; var host = new AdrP2Host { Slow = slow, Late = late }; var pair = host.Pair; host.Hold(12); host.Step(3); pair.Move("5", AdrP2Key("Left")); host.Step(2); Equal(pair.Commit(AdrP2Key("Enter")), null); host.Step(12);
+            Equal(host.Made.Count, 1, where + ": Commit 5/12 lets go: " + pair.Why); Sequence(host.Made.Single(), Enumerable.Range(100, 5), where);
+            // Another one of the same length, from elsewhere, is never taken for it, however long the receipt takes.
+            host = new AdrP2Host { Slow = slow + 2, Late = late }; pair = host.Pair; host.Hold(12); host.Step(3); pair.Move("5", AdrP2Key("Left")); host.Step(2); pair.Commit(AdrP2Key("Enter")); host.Step(); host.Other(5, 12); host.Step(StepsModel.Patience + 20);
+            Equal((host.Made.Count, pair.Waits), (0, false), where + ": another beginning is committed"); Check(pair.Why != null && pair.Slider is { Steps: 5 }, where + ": the other one does not stand");
+        }
+    }
+
+    private static void AdrP2FALongBeginningIsWaitedFor()
+    {
+        // 5,000 turns are worked out for longer than the picture of a short word is waited for. Nothing says meanwhile that it lets go.
+        foreach (bool own in new[] { false, true })
+        {
+            AdrP2Row? row = own ? new() : null; AdrP2Host host = row?.Host ?? new(); var pair = host.Pair; void Frames(int count) { if (row == null) host.Step(count); else row.Frames(count); }
+            if (row == null) host.Hold(12); else row.Fill(12);
+            Frames(3); host.Slow = 2 * StepsModel.Patience; pair.Move("5", AdrP2Key("Left")); Frames(2); Equal(pair.Commit(AdrP2Key("Enter")), null); Frames(StepsModel.Patience + 50); Equal((pair.Waits, pair.LetsGo, host.Made.Count), (true, false, 0), $"own {own}: given up while it is worked out: {pair.Why}");
+            Check(!AdrP2Face(host).Tip.Contains("lets go by itself", StringComparison.Ordinal), "it says that it ends by itself"); Frames(StepsModel.Patience); Equal(host.Made.Count, 1, $"own {own}: {pair.Why}"); Equal(host.Made.Single().Length, 5);
+        }
+        // Esc ends it at any time, and the whole stays.
+        var other = new AdrP2Host { Slow = int.MaxValue }; ulong whole = other.Hold(12); other.Step(3); other.Pair.Move("5", AdrP2Key("Left")); other.Step(2); other.Pair.Commit(AdrP2Key("Enter")); other.Step(900); Equal(other.Pair.Cancel(AdrP2Key("Esc")), null); other.Step(3); Equal((other.Pair.Waits, other.Working, other.Pending, other.Made.Count), (false, 0UL, whole, 0));
+    }
+
+    private static void AdrP2FAStepThatComesUnderTheHand()
+    {
+        // A turn is put into the row while the hand holds the slider between two stops. The slider goes, and nothing stays between two stops behind it.
+        foreach (bool drags in new[] { false, true })
+        {
+            var (host, hand, form) = AdrP2AtTheSlider(); var pair = host.Pair; PartSize size = AdrP2Shapes[0]; PartPoint end = form.Point("stop.12", size); hand.Press(form, size, end.X, end.Y, AdrP2Hand); AdrP2Drags(hand, form, size, 11.7); host.Step();
+            host.Row = new(new StepShadow(2, 4, 3, 5, 0, 1), ShadowState.Stands, 1, false, null); host.Step(2); Equal((pair.Slider, hand.Drags), ((PairSlider?)null, false));
+            if (drags) AdrP2Drags(hand, form, size, 11.6); hand.Release(); host.Row = null; host.Step(4);
+            Equal((pair.At, pair.Phase, pair.Refusal), (12, 0f, null), $"drags {drags}: Commit stays off"); Equal(pair.Commit(AdrP2Key("Enter")), null); host.Step(6); Equal(host.Made.Single().Length, 12);
+        }
+    }
+
+    private static void AdrP2FAnotherPressIsNoWordAboutTheStep()
+    {
+        // A press that waited behind the loose step was refused. That says nothing of the step, which the views show and Enter makes.
+        var row = new AdrP2Row(); var (host, pair) = (row.Host, row.Host.Pair); row.Fill(2); Equal(row.Model.Put(StepTurns.Of(3, 20), AdrP2Key("t")), null); row.Frames(6); host.Row = null; PairRow stands = row.Row;
+        foreach (string? said in new[] { null, "the twist is in the row already" })
+        {
+            var alone = new AdrP2Host { Row = stands with { Refusal = said } }; alone.Hold(3); alone.Row = stands with { Refusal = said, Preview = alone.Pending }; alone.Step(4);
+            Equal((alone.Pair.Refusal, AdrP2Face(alone).On), (null, true), "the button is off for another press: " + said); Equal(alone.Pair.Commit(AdrP2Key("Enter")), null); Equal(alone.Yes.Count, 1);
+            // What holds the word itself does.
+            alone = new AdrP2Host { Says = answer => AdrP2With(answer, "value", "verdict", "\"moves\"") }; alone.Hold(3); alone.Row = stands with { Refusal = said, Preview = alone.Pending }; alone.Step(4); Check(alone.Pair.Refusal is { } held && held != said, "a word that is held is offered");
+            // And nothing is offered before it has been read.
+            alone = new AdrP2Host { Dark = 2 }; alone.Hold(3); alone.Row = stands with { Refusal = said, Preview = alone.Pending }; alone.Step(); Equal(alone.Pair.Refusal, HostPreview.NotShown);
+        }
+    }
+
+    private static void AdrP2FTheCheckIsOfTheNewNumberAtOnce()
+    {
+        var part = new AdrP2Part(); var (host, hand) = (part.Host, part.Hand); host.Hold(12); part.Step(3); Equal(AdrP2Chip(hand.Check), "Net \u00b7 passed"); int told = part.Events;
+        // A key is on its way, so nothing is read: what stands now was not checked.
+        host.Keys = true; host.Hold(7); part.Step(); Equal(AdrP2Chip(hand.Check), "Net \u00b7 unchecked", "the chip says of the new one what was said of the one before"); Check(part.Events > told, "the part is not told");
+        part.Step(3); Equal(AdrP2Chip(hand.Check), "Net \u00b7 unchecked"); host.Keys = false; part.Step(2); Equal(AdrP2Chip(hand.Check), "Net \u00b7 passed");
+        host.Keys = true; host.Gone(); part.Step(); Equal(AdrP2Chip(hand.Check), "Net \u00b7 unchecked", "nothing stands, and it passed");
+    }
+
+    private static void AdrP2FTheLookWaitsForKeysAndAsksAgain()
+    {
+        // Every reading of a preview ends the keys that are on their way: the solver would lose the press.
+        var part = new AdrP2Part(new AdrP2Host { Keys = true }); var (host, hand) = (part.Host, part.Hand); host.Hold(12); part.Step(3); if (!hand.List.Open) hand.List.Toggle(); part.Step(4); Equal((part.Looks.Count, part.Followed), (0, 0), "a key is ended by the last look");
+        Check(part.Words.Contains(CommitRows.Reading, StringComparison.Ordinal), "the list claims that nothing is told: " + part.Words); host.Keys = false; part.Step(); Equal(part.Looks.Count, 1); part.Step(5); Equal(part.Looks.Count, 1, "it is asked for at every step"); Check(hand.Look != null && !part.Words.Contains(CommitRows.Reading, StringComparison.Ordinal), part.Words);
+        // While a cycle is followed the next piece waits for the keys as well.
+        int before = part.Followed; host.Keys = true; part.Step(4); Equal(part.Followed, before, "a piece is followed while a key is on its way"); host.Keys = false;
+        // One look that fails is no answer. It is asked for again, and not without an end.
+        part = new AdrP2Part { Told = false }; part.Host.Hold(12); part.Step(3); if (!part.Hand.List.Open) part.Hand.List.Toggle(); part.Step(); int asked = part.Looks.Count; Check(asked > 0 && part.Words.Contains(CommitRows.Reading, StringComparison.Ordinal), "one failed look is said to be all: " + part.Words); part.Told = true; part.Step(); Check(part.Hand.Look != null, "it is never asked for again");
+        part = new AdrP2Part { Told = false }; part.Host.Hold(12); part.Step(3); if (!part.Hand.List.Open) part.Hand.List.Toggle(); part.Step(2 * PreviewPair.Tries); Equal(part.Looks.Count, PreviewPair.Tries); Check(part.Words.Contains(CommitLook.NotTold, StringComparison.Ordinal), part.Words);
+        // Another piece is another question.
+        part.Chosen++; part.Told = true; part.Step(); Check(part.Hand.Look != null, "the look at another piece is not asked for");
+    }
+
+    private static void AdrP2FAButtonThatIsOffKeepsNoKey()
+    {
+        // Enter commits what stands. A button of the part that is off and has the keyboard would swallow it.
+        foreach (string key in new[] { "Enter", "Kp Enter", "Space" }) Equal((CommitHand.Presses(key, true), CommitHand.Presses(key, false)), (true, false), key);
+        foreach (string key in new[] { "Esc", "K", "Left", "Ctrl+Enter" }) Equal((CommitHand.Presses(key, true), CommitHand.Presses(key, false)), (false, false), key);
+    }
+
+    private static void AdrP2FTheQuestionEndsAtACrossing()
+    {
+        // The policy is of the puzzle and not of a turn, so a turn leaves the question. With Jumble on or off it is another policy's.
+        var host = new AdrP2Policy(); var check = new CommitCheck(); var sent = new List<string>(); string? Send(string args) { sent.Add(args); return null; }
+        check.Step(host, host.Moment, 0, _ => null); check.Press(null, Send); Check(check.Question != null, "nothing is asked"); host.State++; check.Step(host, host.Moment, 0, _ => null); Check(check.Question != null, "a turn takes the question away");
+        foreach (string mode in new[] { "jumble_on", "jumble_off" }) { host.Mode = mode; check.Step(host, host.Moment, 0, _ => null); Equal((check.Question, check.Press(SolveDraft.Agrees + "strict", Send), sent.Count), (null, CommitCheck.Moved, 0), mode + ": a yes from the other side of the crossing"); check.Press(null, Send); Check(check.Question != null, mode); }
+    }
+
+    private static void AdrP2FEveryRowThatCommitsAsksForThePress()
+    {
+        // The palette and the menus show no picture of what stands in the views, so they give no press for a row that commits it (Presses.Commits). One
+        // that the part takes for its commit and that this list does not know would be committed from there unseen.
+        bool any = false;
+        foreach (string row in LabRegistry().Order.Concat(new[] { CommitHand.CommitRow, CommitHand.MenuRow, CommitHand.OldRow }).Distinct())
+        {
+            var part = new AdrP2Part(); part.Host.Hold(3); part.Step(4); part.Hand.Run(row, null, AdrP2Key("Enter")); part.Step(2); bool makes = part.Host.Made.Count > 0;
+            Check(!makes || Presses.Commits(row), row + " commits, and a palette may press it"); any |= makes;
+            part = new AdrP2Part(); part.Host.Hold(3); part.Step(4); part.Hand.Run(row, null, null); part.Step(4); Equal(part.Host.Made.Count, 0, row + " commits without a press");
+        }
+        Check(any, "no row commits at all");
+        // The older row is the same press (ShellPreview.Execute).
+        Check(Presses.Commits(CommitHand.OldRow), "a palette may press the older row");
+    }
+
+    private static void AdrP2FARoomWithoutViewsKeepsTheRow()
+    {
+        // The notebook can have the whole window: no view is drawn for a while. The row, its preview and the place of the slider wait for the views to come back.
+        var row = new AdrP2Row(); var (host, pair) = (row.Host, row.Host.Pair); row.Fill(12); row.Frames(4); pair.Move("5", AdrP2Key("Left")); row.Frames(3); int[] word = row.Kept.ToArray(); PairView[] both = host.Views;
+        host.Views = Array.Empty<PairView>(); row.Frames(30); Equal((pair.Slider?.Steps, pair.At, host.Cleared, host.Dropped), (12, 5, 0, 0), "the preview goes with the views"); Sequence(row.Kept, word, "the row goes with the views");
+        Check(pair.Commit(AdrP2Key("Enter")) != null, "Enter is taken for what nobody sees"); row.Frames(6);
+        host.Views = both; row.Frames(20); Equal(host.Made.Count, 0, "a press of then commits now"); Equal((pair.At, pair.Refusal), (5, null)); Sequence(row.Kept, word, "the row comes back short"); Equal(pair.Commit(AdrP2Key("Enter")), null); row.Frames(8); Equal(host.Made.Single().Length, 5);
+    }
+
+    private static void AdrP2FAnotherSolveIsToldNothing()
+    {
+        // The preview goes with its solve (ShellPreview.Forget): the next one is asked for nothing, and the earlier picture leaves both views at once.
+        foreach (int at in new[] { 0, 5, 12 })
+        {
+            var host = new AdrP2Host(); var pair = host.Pair; host.Hold(12); host.Step(3); pair.Move(at.ToString(), AdrP2Key("Left")); host.Step(3); int sent = host.Sent.Count;
+            pair.Follow(new PairNow(new PairStand("", 0, 0), null, null, 0, Array.Empty<PairView>()), _ => null);
+            Equal((pair.Holds, pair.Slider, pair.Picture, pair.Wish, pair.Sight.Mark, host.Sent.Count, host.Cleared), (false, null, null, PairFlags.State, PairMark.None, sent, 0), "at " + at);
+            host.Reopened(); host.Step(3); Equal((pair.Holds, pair.Sight), (false, new PairSight(PairFlags.State, PairMark.None)), "the next solve shows the earlier one's preview"); Check(pair.Commit(AdrP2Key("Enter")) != null, "it is committed there"); host.Step(3); Equal(host.Made.Count, 0);
+        }
+    }
+}
