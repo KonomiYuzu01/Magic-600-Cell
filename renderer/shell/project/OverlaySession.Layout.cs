@@ -78,6 +78,7 @@ public sealed partial class OverlaySession
         _sent.Clear();
         _input = null;
         _by = 0;
+        _rests = 0;
         _stands = "";
         _warned = _held = _back = _loose = false;
         if (_home != null && _window is { } window)

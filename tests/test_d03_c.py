@@ -2712,15 +2712,15 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn("private LayoutChanges? changes;", frame)
         # Each route of a change notes it at the change: the model, the labels, and a density of the tokens.
         self.assertIn("FollowDocks(); dirty = true; NoteLayoutChange();", frame)
-        self.assertIn("if (labels != always) { labels = always; dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); }", frame)
+        self.assertIn("if (labels != always) { labels = always; newcomer = dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); }", frame)
         self.assertIn("if (tokens.Density != Tokens.Density) NoteLayoutChange();\n        Tokens = tokens;", frame)
         self.assertIn("private void NoteLayoutChange() { changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0); previews?.Look(); }", frame)
         # The change is seen before the bar that says it is made, and the marks are shown once the cells are.
         build = frame[frame.index("    private void Build()"):frame.index("    private void ShowActivity()")]
         self.assertLess(build.index("changes?.See(LayoutFacts());"), build.index("Control bar = TopBar(); column.AddChild(Of(Parts.Bar, bar)!);"))
         self.assertLess(build.index("Safe.Raise(Rebuilt);"), build.index("ShowLayoutMarks();"))
-        self.assertIn("if (LayoutLine is { } changed)\n", frame)
-        self.assertIn('layoutLine = ChromeWidgets.Text(changed, "DimLabel", true); layoutLine.Name = LayoutLineName;', frame)
+        self.assertIn('(LayoutLine ?? "") is var words && layoutLine.Text != words) { layoutLine.Text = words;', frame)   # the line alone is said anew, and not the bar
+        self.assertIn('layoutLine = ChromeWidgets.Text("", "DimLabel", true); (layoutLine.Name, layoutLine.Visible) = (LayoutLineName, false);', frame)
         self.assertIn("public string? LayoutLine => changes?.Text;", frame)
         # The pointer acts at a button and at a drag, until the frame's next process step; a key ends it.
         self.assertIn("if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left or MouseButton.Right or MouseButton.Middle } || input is InputEventMouseMotion { ButtonMask: not 0 }) changes.Pointer = true;", frame)

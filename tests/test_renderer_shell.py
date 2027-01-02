@@ -526,7 +526,7 @@ class ShellProject(unittest.TestCase):
         self.assertLess(turn.index("var handled = EventLog.Now();"), turn.index('Refused($"m6h_key_down {chord}: {answer.Code}'))
         self.assertEqual(turn.count("_log?.Press(qpc, handled, "), 2)
         process = shell[shell.index("public override void _Process"):shell.index("private void OnFramePreDraw")]
-        self.assertLess(process.index("library.Frame(_host, out var frame);"),
+        self.assertLess(process.index("library.Frame(_host, out frame)"),
                         process.index("var returned = EventLog.Now();"))
         self.assertLess(process.index("var returned = EventLog.Now();"), process.index("if (code == HostLibrary.Ok)"))
         self.assertIn("_log?.Frame(frame, submitted, returned);", process)
@@ -560,7 +560,7 @@ class ShellProject(unittest.TestCase):
         self.assertGreater(apply.index("AppliedTint = (revision, tint, heights);"), apply.rindex("return code;"))
         shell = text(PROJECT / "Shell.cs")
         self.assertEqual(shell.count("D02.ShellTint.Adopted("), 1)
-        self.assertLess(shell.index("library.Frame(_host, out var frame);"), shell.index("D02.ShellTint.Adopted("))
+        self.assertLess(shell.index("library.Frame(_host, out frame)"), shell.index("D02.ShellTint.Adopted("))
         self.assertIn("code == HostLibrary.Ok && frame.EngineRevision == _adoptedRevision", shell)
         self.assertLess(shell.index("D02.ShellTint.Adopted("), shell.index("_adoptedRevision = frame.EngineRevision;"))
 
@@ -591,7 +591,7 @@ class ShellProject(unittest.TestCase):
         shell += text(PROJECT / "Shell.Results.cs")
         self.assertEqual(shell.count("SwapChain(surface.SwapChain());"), 3, "after the attach, a resize and a recovery")
         process = shell[shell.index("public override void _Process"):shell.index("private void OnFramePreDraw")]
-        self.assertLess(process.index("_submittedThisFrame = null;"), process.index("library.Frame(_host, out var frame)"))
+        self.assertLess(process.index("_submittedThisFrame = null;"), process.index("library.Frame(_host, out frame)"))
         close = shell[shell.index("private void CloseCore()"):]
         self.assertLess(close.index("StopFrameRows();"), close.index("_log?.Dispose();"))
         stop = shell[shell.index("private void StopFrameRows()"):shell.index("private void CloseCore()")]
