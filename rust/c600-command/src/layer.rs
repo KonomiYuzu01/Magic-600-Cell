@@ -192,6 +192,7 @@ pub mod computing;
 mod documents;
 mod earlier;
 pub mod effort;
+pub mod endgame;
 mod filter_check;
 pub(crate) mod filter_eval;
 mod filter_preview;
@@ -659,6 +660,8 @@ enum JobKind {
     Scrambling(Box<scramble::Scrambling>),
     /// `operation.check`'s job, which waits or which a worker computes ([`check`]).
     Check(Box<Check>),
+    /// `endgame.check`'s job, which waits or which a worker computes ([`endgame`]).
+    Endgame(Box<endgame::Checking>),
     /// A document or log job (`file.document.compile`, `file.log.check`, `file.log.export`; LP4-14): its row and the
     /// invocation's arguments, which the host's document service runs, and what an export's admission took for it. A
     /// backup's arguments are its file and its basis ([`documents`]).
@@ -1144,6 +1147,7 @@ fn seated(id: &str) -> bool {
         || sockets::row(id)
         || compose::row(id)
         || variants::row(id)
+        || endgame::row(id)
         || matches!(id, BOX_ROW | LOG_SUMMARY_ROW)
 }
 
@@ -1440,6 +1444,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     filter_state: filters::FilterState,
     /// The newest completed `worksheet.compare` job and its comparison (draft). It is transient: a reopen keeps none.
     comparison: Option<(u64, Value)>,
+    /// The newest completed `endgame.check` job and its answer (draft). It is transient: a reopen keeps none.
+    endgame: Option<(u64, Value)>,
     /// The newest complete list of `jumble.repair.list`, by its job, and after it a newer job's answer without rows, of a
     /// blocked or a closed cap (draft). They are transient: a reopen keeps none.
     repairs: Vec<(u64, Value)>,
@@ -1584,6 +1590,7 @@ impl<S: Store> CommandLayer<S> {
             filters: BTreeMap::new(),
             filter_state: filters::FilterState::default(),
             comparison: None,
+            endgame: None,
             repairs: Vec::new(),
             staged_jumble: None,
             jumble_scramble_results: BTreeMap::new(),
@@ -1983,6 +1990,10 @@ impl<S: Store> CommandLayer<S> {
                 let sockets = |write: &RecordWrite| sockets::read(&write.name, write.value.as_ref()?);
                 if !things && stored.records.iter().any(|write| sockets(write).is_some()) {
                     return Err(unadmitted("a job's completion that writes a macro's sockets"));
+                }
+                let constructed = |write: &RecordWrite| endgame::read(&write.name, write.value.as_ref()?);
+                if stored.records.iter().any(|write| constructed(write).is_some()) {
+                    return Err(unadmitted("a job's completion that writes the values of a construction"));
                 }
                 if things {
                     self.replay_things(stored).map_err(|detail| unadmitted(&detail))?;
@@ -2792,10 +2803,12 @@ impl<S: Store> CommandLayer<S> {
                 JobKind::Repair { .. } | JobKind::Listing(_) => REPAIR_LIST_ROW,
                 JobKind::JumbleScramble { .. } | JobKind::Scrambling(_) => JUMBLE_SCRAMBLE_ROW,
                 JobKind::Check(_) => CHECK_ROW,
+                JobKind::Endgame(_) => endgame::CHECK,
                 JobKind::Document { row, .. } => row.as_str(),
             };
             let running = matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_) | JobKind::Scrambling(_))
-                || matches!(&job.kind, JobKind::Check(check) if check.job.is_none());
+                || matches!(&job.kind, JobKind::Check(check) if check.job.is_none())
+                || matches!(&job.kind, JobKind::Endgame(check) if check.runs());
             let progress = match &job.kind {
                 JobKind::Listing(list) => list.progress(),
                 JobKind::Scrambling(scrambling) => scrambling.progress(),
@@ -3177,6 +3190,7 @@ impl<S: Store> CommandLayer<S> {
         self.running.clear();
         self.fenced.clear();
         self.comparison = None;
+        self.endgame = None;
         self.repairs.clear();
         self.staged_jumble = None;
         self.jumble_scramble_results.clear();
@@ -3296,6 +3310,7 @@ impl<S: Store> CommandLayer<S> {
         if variants::row(&row.id) {
             self.variant(args)?;
         }
+        self.check_endgame(&row.id, args)?;
         if row.id == OBJECT_COPY_ROW {
             names::copy_arguments(named)?;
         }
@@ -3539,6 +3554,7 @@ impl<S: Store> CommandLayer<S> {
             id if sockets::row(id) => self.socket_gate(id),
             id if compose::row(id) => self.compose_gate(),
             id if variants::row(id) => self.variant_gate(),
+            id if endgame::row(id) => self.endgame_gate(),
             START | STOP | REPORT => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
@@ -3589,7 +3605,10 @@ impl<S: Store> CommandLayer<S> {
     /// against runs alone: the solver's next one takes its place, and their other jobs run beside it ([`computing`],
     /// [`listing`]). So does a [`check`].
     fn exclusive_free(&self) -> Result<(), Error> {
-        let elsewhere = |job: &Job| matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_) | JobKind::Check(_));
+        let elsewhere = |job: &Job| {
+            let kind = &job.kind;
+            matches!(kind, JobKind::Computing(_) | JobKind::Listing(_) | JobKind::Check(_) | JobKind::Endgame(_))
+        };
         let holds = |job: &Job| job.lane == Lane::Exclusive && !elsewhere(job);
         match self.jobs.iter().any(holds) {
             true => Err(Error::new(code::LANE_FULL, "the exclusive lane holds a job")),
@@ -3602,7 +3621,7 @@ impl<S: Store> CommandLayer<S> {
         let computed = self.jobs.iter().find_map(|job| match job.kind {
             JobKind::Computing(_) => Some("the exclusive lane holds a preview that is still computed"),
             JobKind::Listing(_) => Some("the exclusive lane holds a repair list that is still computed"),
-            JobKind::Check(_) => Some("the exclusive lane holds a check that is still computed"),
+            JobKind::Check(_) | JobKind::Endgame(_) => Some("the exclusive lane holds a check that is still computed"),
             _ => None,
         });
         match computed {
@@ -3945,6 +3964,11 @@ impl<S: Store> CommandLayer<S> {
             id if sockets::row(id) => self.write_sockets(caller, invocation, request),
             id if compose::row(id) => self.write_composition(caller, invocation, request),
             id if variants::row(id) => self.write_variant(caller, invocation, request),
+            id if endgame::row(id) => {
+                self.endgame_gate()?;
+                forms::check_forms(&row, args)?;
+                self.endgame_row(caller, invocation, request)
+            }
             START | STOP | REPORT => self.timer_action(Meta::of(caller, invocation, request)),
             SAVE_ROW => self.save_mark(caller, invocation, request, &row),
             RESTORE_ROW => self.return_to_mark(caller, invocation, request),
@@ -4361,6 +4385,10 @@ impl<S: Store> CommandLayer<S> {
             self.finish_check_job(job.run(&mut |_| {}));
             ran += 1;
         }
+        if let Some(job) = self.take_endgame_job() {
+            self.finish_endgame_job(job.run());
+            ran += 1;
+        }
         let mut keep = VecDeque::new();
         while let Some(job) = self.jobs.pop_front() {
             match job.kind {
@@ -4368,7 +4396,8 @@ impl<S: Store> CommandLayer<S> {
                 | JobKind::Computing(_)
                 | JobKind::Listing(_)
                 | JobKind::Scrambling(_)
-                | JobKind::Check(_) => keep.push_back(job),
+                | JobKind::Check(_)
+                | JobKind::Endgame(_) => keep.push_back(job),
                 JobKind::Preview { .. } | JobKind::Word(_) => {
                     self.build_preview(job);
                     ran += 1;
@@ -7772,7 +7801,7 @@ struct Owned {
 }
 
 /// The kinds of records that have rows of their own. No other row writes a record under their prefixes.
-const OWNERS: [Owned; 18] = [
+const OWNERS: [Owned; 19] = [
     Owned { prefix: START, rows: &[START], words: &[] },
     Owned { prefix: STOP, rows: &[STOP], words: &[] },
     Owned { prefix: SAVED_SET_PREFIX, rows: &[SET_SAVE_ROW], words: &[] },
@@ -7788,6 +7817,7 @@ const OWNERS: [Owned; 18] = [
     Owned { prefix: plan::PREFIX, rows: &plan::WRITERS, words: &["tomorrow", "orbits.*.note"] },
     Owned { prefix: next::RECORD, rows: &next::ROWS, words: &[] },
     Owned { prefix: sockets::PREFIX, rows: &sockets::ROWS, words: &[] },
+    Owned { prefix: endgame::PREFIX, rows: &endgame::WRITERS, words: &[] },
     Owned { prefix: crate::recording::STRETCH_PREFIX, rows: &stretches::ROWS, words: &["name"] },
     Owned { prefix: BOX_PREFIX, rows: &[BOX_ROW], words: &[] },
     Owned {
@@ -7999,6 +8029,9 @@ fn reserved_write(
     }
     if sockets::row(&stored.row) || sockets::read(name, value).is_some() {
         return layer.replay_sockets(stored, name, value);
+    }
+    if endgame::row(&stored.row) || endgame::read(name, value).is_some() {
+        return layer.replay_endgame(stored, name, value);
     }
     if variants::row(&stored.row) {
         return layer.replay_variant(stored, name, value);

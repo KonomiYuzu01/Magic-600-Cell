@@ -16,6 +16,7 @@ use c600_tools::workspace;
 
 use super::*;
 
+mod endgame;
 mod find;
 mod fourth;
 mod locks;

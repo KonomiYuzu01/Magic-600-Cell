@@ -1036,6 +1036,19 @@ impl Kernel {
         Some(self.model.slot_piece[slot as usize] as usize)
     }
 
+    /// The stickers of the third piece of `orbit`'s star at frame node `node`, in the order in which the star carries the
+    /// stickers of its two buffers to them ([`Kernel::buffer_frames`]): the star takes the first sticker of each frame to the
+    /// first of the next, and so on.
+    pub fn star_frame(&self, orbit: usize, node: usize) -> Option<&[i32]> {
+        Some(self.model.trees.get(orbit)?.frames.get(node)?)
+    }
+
+    /// The stickers of the two buffers of `orbit`, in the order that [`Kernel::star_frame`] speaks of.
+    pub fn buffer_frames(&self, orbit: usize) -> Option<[&[i32]; 2]> {
+        let [a, b, _] = &self.model.atlas.get(orbit)?.frames;
+        Some([a, b])
+    }
+
     /// Normalizes a recipe in 0.4's JSON form, a list of `{"kind": "word", "moves": [...]}` and
     /// `{"kind": "star", "orbit": o, "node": n, "sign": s}` steps, with 0.4's checks, order and texts.
     pub fn recipe(&self, value: &Value) -> Result<Recipe, Refusal> {

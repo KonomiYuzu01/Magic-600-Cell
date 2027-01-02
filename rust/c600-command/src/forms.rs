@@ -110,6 +110,8 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
         "LayerRef" => record_ref(value, crate::layer::locks::PREFIX).is_some(),
         "PlanRef" => record_ref(value, crate::layer::plan::PREFIX).is_some(),
         "ClaimRef" => record_ref(value, CLAIM_PREFIX).is_some(),
+        "FamilyId" => crate::layer::endgame::Family::named(value).is_some(),
+        "ExactFamilyParameters" => crate::layer::endgame::is_parameters(value),
         "SocketList" => crate::layer::sockets::list(value).is_some(),
         "LayerMembers" => crate::layer::kept::Holds::of(value).is_some(),
         "PositionId" => piece(value),
@@ -171,6 +173,9 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 ///   object or a list of at most 256 KiB (the round of the ADR changes; draft). The package that builds a row narrows its
 ///   open types here.
 /// - `SocketList` is a list of the sockets of a macro ([`crate::layer::sockets::list`]; draft).
+/// - `FamilyId` is one of the four constructions of the last buffer, and `ExactFamilyParameters` its values, `{"x": PositionId,
+///   "q": [..]}` and for `final-b` `y` and `r` too ([`crate::layer::endgame`]; draft). What they name is checked after the
+///   forms.
 /// - `LayerMembers` is `{"places": [..], "pieces": [..], "groups": [..], "orbits": [..]}`: at most 4,096 places and pieces
 ///   from 0 to 177,119, at most 4,096 names of records, and orbits from 0 to 34 ([`crate::layer::kept::Holds`]). What the
 ///   names are is checked after the forms.

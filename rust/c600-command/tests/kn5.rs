@@ -829,6 +829,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let listing = ["take_repair_job", "finish_repair_job"].map(|name| (name, false));
     // K2, gap package 15: the same for a check of the draft, which is a query and leaves every preview as it is.
     let check = ["take_check_job", "finish_check_job"].map(|name| (name, false));
+    // K2 P6.26: the same for a check of a construction of the last buffer, which is a query too.
+    let endgame = ["take_endgame_job", "finish_endgame_job"].map(|name| (name, false));
     // K2 P4: a test hook as `fault_replace_head` is, for a record that no journal gives; a product build has none.
     // A page of a macro's turns remembers a word that is not only the solver's own, as a page's action does.
     let library = [("macro_word", false), ("fault_replace_record", true)];
@@ -858,6 +860,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("documents.rs", &documents),
         ("earlier.rs", &earlier),
         ("effort.rs", &effort),
+        ("endgame.rs", &endgame),
         ("filter_check.rs", &[]),
         ("filter_eval.rs", &[]),
         ("filter_preview.rs", &filter_preview),

@@ -591,6 +591,8 @@ fn typed(
         ("scramble", value.clone())
     } else if let Some(value) = layer.checked(job) {
         ("check", value.clone())
+    } else if let Some(value) = layer.endgame_checked(job) {
+        ("endgame_check", value.clone())
     } else if let Some(value) = layer.document_result(&digest) {
         ("document", value.clone())
     } else {
@@ -2098,6 +2100,7 @@ impl Turns {
                 self.computing.turn(layer, &self.exact);
                 self.scrambling.turn(layer);
                 self.computing.turn_checks(layer);
+                self.computing.turn_endgames(layer);
                 self.reads.turn(layer, &self.exact);
             }
             layer.run_jobs();

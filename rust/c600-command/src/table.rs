@@ -555,6 +555,9 @@ const LAYER_ROWS: &[&str] = &[
     crate::layer::locks::ADD_HOME,
     crate::layer::locks::TAKE_OUT,
     crate::layer::sockets::SET,
+    crate::layer::endgame::CONFIGURE,
+    crate::layer::endgame::CHOICES,
+    crate::layer::endgame::CHECK,
     crate::documents::BOX_ROW,
     crate::documents::LOG_SUMMARY_ROW,
     // Where a turn goes, which the shell carries out itself: no entry says it.

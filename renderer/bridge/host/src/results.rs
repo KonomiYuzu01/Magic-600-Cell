@@ -187,7 +187,8 @@ pub const TAKEN: &str = "plan";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Typed {
     /// `program_value`, `preview`, `preview_refused`, `comparison`, `repair_list` or `document`; `view` for a view
-    /// job's; `check` for the check of a draft; [`TAKEN`] for a take-over of the plan.
+    /// job's; `check` for the check of a draft; `endgame_check` for that of a construction of the last
+    /// buffer ([`c600_command::layer::endgame`]); [`TAKEN`] for a take-over of the plan.
     pub kind: &'static str,
     /// The digest its completion names.
     pub digest: String,

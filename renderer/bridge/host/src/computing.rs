@@ -15,6 +15,8 @@
 //! - Without a thread the job is computed where it stands.
 //! - A check of the draft (K2, gap package 15) has a thread of its own, so that no preview waits behind one. Without a
 //!   thread it fails: the frame thread computes none.
+//! - A check of a construction of the last buffer (K2 P6.26) has one too, and the same holds. The longest has 98,380 turns
+//!   and took 58 ms in a release build on a cloud computer (`measured` in `c600-command/tests/endgame.rs`).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -22,8 +24,8 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use c600_command::{
-    BuiltCheck, BuiltJumbleScramble, BuiltPreview, CheckJob, CommandLayer, JumbleScrambleJob, PreviewJob, RunWord,
-    Store,
+    BuiltCheck, BuiltEndgame, BuiltJumbleScramble, BuiltPreview, CheckJob, CommandLayer, EndgameJob, JumbleScrambleJob,
+    PreviewJob, RunWord, Store,
 };
 use c600_jumble::Context as Exact;
 
@@ -53,6 +55,8 @@ pub enum PreviewStep {
     Done(u64),
     /// Before this letter of a check turns.
     Check(usize),
+    /// Before the check of a construction of the last buffer.
+    Endgame,
     /// On the thread of the session, which ends: the workers were told to stop, and it waits for them next.
     Ends,
 }
@@ -94,6 +98,16 @@ fn check((job, watch): (CheckJob, Option<Watch>)) -> BuiltCheck {
     let lost = job.lost("the check's computation panicked");
     let mut at = |letter| watch.iter().for_each(|watch| watch(PreviewStep::Check(letter)));
     catch_unwind(AssertUnwindSafe(|| job.run(&mut at))).unwrap_or(lost)
+}
+
+/// Computes the check `job` of a construction of the last buffer.
+fn endgame((job, watch): (EndgameJob, Option<Watch>)) -> BuiltEndgame {
+    let lost = job.lost("the check's computation panicked");
+    let run = || {
+        watch.iter().for_each(|watch| watch(PreviewStep::Endgame));
+        job.run()
+    };
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or(lost)
 }
 
 /// One thread that does jobs of kind `J` in their order and gives a `D` for each.
@@ -147,6 +161,9 @@ pub(crate) struct Computing {
     checks: Option<Worker<(CheckJob, Option<Watch>), BuiltCheck>>,
     /// The answer of the newest check, should its thread be lost.
     lost_check: Option<BuiltCheck>,
+    endgames: Option<Worker<(EndgameJob, Option<Watch>), BuiltEndgame>>,
+    /// The answer of the newest check of a construction, should its thread be lost.
+    lost_endgame: Option<BuiltEndgame>,
     /// The picture of the pending preview, by its number, until the view draws it.
     picture: Option<(u64, Picture)>,
     watch: Option<Watch>,
@@ -210,6 +227,27 @@ impl Computing {
         let given = self.checks.as_ref().is_some_and(|worker| worker.submit((job, self.watch.clone())).is_ok());
         if let Some(lost) = self.lost_check.take_if(|_| !given) {
             layer.finish_check_job(lost);
+        }
+    }
+
+    /// The same for the checks of the last buffer's constructions.
+    pub(crate) fn turn_endgames<S: Store>(&mut self, layer: &mut CommandLayer<S>) {
+        while let Some(worker) = &self.endgames {
+            match worker.done.try_recv() {
+                Ok(built) => drop(layer.finish_endgame_job(built)),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.endgames = None;
+                    drop(self.lost_endgame.take().map(|lost| layer.finish_endgame_job(lost)));
+                }
+            }
+        }
+        let Some(job) = layer.take_endgame_job() else { return };
+        self.endgames = self.endgames.take().or_else(|| Worker::start("c600-shell-endgame", endgame));
+        self.lost_endgame = Some(job.lost("the thread that computed the check ended"));
+        let given = self.endgames.as_ref().is_some_and(|worker| worker.submit((job, self.watch.clone())).is_ok());
+        if let Some(lost) = self.lost_endgame.take_if(|_| !given) {
+            layer.finish_endgame_job(lost);
         }
     }
 
