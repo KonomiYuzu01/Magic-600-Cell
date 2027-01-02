@@ -31,7 +31,7 @@ public sealed unsafe class EditorLibrary : IDisposable
     public const uint UnitsUtf16 = 1;
     public const uint UnitsScalar = 2;
 
-    /// <summary>The library's exports, in the order the Rust source declares them.</summary>
+    /// <summary>The library's exports, in the order the Rust source declares them: lib.rs, then notebook.rs.</summary>
     public static readonly IReadOnlyList<string> Exports = new[]
     {
         "m6e_abi_version",
@@ -48,6 +48,12 @@ public sealed unsafe class EditorLibrary : IDisposable
         "m6e_last_error",
         "m6e_examples",
         "m6e_destroy",
+        "m6e_notebook_open",
+        "m6e_notebook_edit",
+        "m6e_notebook_text",
+        "m6e_notebook_answer",
+        "m6e_notebook_last_error",
+        "m6e_notebook_close",
     };
 
     private IntPtr _library;
@@ -198,6 +204,35 @@ public sealed unsafe class EditorLibrary : IDisposable
 
     /// <summary>Frees a handle.</summary>
     public void Destroy(IntPtr editor) => ((delegate* unmanaged[Cdecl]<IntPtr, void>)_exports["m6e_destroy"])(editor);
+
+    /// <summary>Opens the notebook whose file has these bytes. There is a handle also where it answers <see cref="Refused"/>, since the file
+    /// does not read.</summary>
+    public int NotebookOpen(ReadOnlySpan<byte> file, out IntPtr notebook)
+    {
+        var opened = IntPtr.Zero;
+        int code;
+        fixed (byte* fb = file)
+        {
+            code = ((delegate* unmanaged[Cdecl]<byte*, nuint, IntPtr*, int>)_exports["m6e_notebook_open"])(fb, (nuint)file.Length, &opened);
+        }
+        notebook = opened;
+        return code;
+    }
+
+    /// <summary>Makes one edit, whole or not at all; <see cref="NotebookAnswer"/> gives what it changed.</summary>
+    public int NotebookEdit(IntPtr notebook, string edit) => WithText(notebook, "m6e_notebook_edit", edit);
+
+    /// <summary>The file as it is now, or empty for a notebook that did not read.</summary>
+    public string NotebookText(IntPtr notebook) => Text(notebook, "m6e_notebook_text");
+
+    /// <summary>The JSON answer of the last opening or edit that was made.</summary>
+    public string NotebookAnswer(IntPtr notebook) => Text(notebook, "m6e_notebook_answer");
+
+    /// <summary>Why the last call failed: {"cell", "line", "why"} after <see cref="Refused"/>, otherwise plain text.</summary>
+    public string NotebookError(IntPtr notebook) => Text(notebook, "m6e_notebook_last_error");
+
+    /// <summary>Frees a notebook's handle.</summary>
+    public void NotebookClose(IntPtr notebook) => ((delegate* unmanaged[Cdecl]<IntPtr, void>)_exports["m6e_notebook_close"])(notebook);
 
     private int WithText(IntPtr editor, string export, string text)
     {

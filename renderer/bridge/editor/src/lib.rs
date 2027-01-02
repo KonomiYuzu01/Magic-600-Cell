@@ -44,6 +44,7 @@ use c600_tools::tool::{checker, contract};
 pub mod customisation;
 pub mod examples;
 mod imports;
+pub mod notebook;
 
 use imports::Read;
 
