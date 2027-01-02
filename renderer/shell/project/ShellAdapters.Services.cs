@@ -86,6 +86,12 @@ internal interface IServicesAdapter : IShellAdapter
 
     /// <summary>Whether the window has the documents of the open session as they are now.</summary>
     bool Read { get; }
+
+    /// <summary>The services of the open window, for the parts that show its documents (P7), or null before the frame stands.</summary>
+    SessionServices? Now { get; }
+
+    /// <summary>The documents, the box or one of their texts changed.</summary>
+    event Action? Listed;
 }
 
 internal static partial class ShellAdapters
@@ -409,12 +415,17 @@ internal sealed class ServicesAdapter : IServicesAdapter
 
     public bool Read => _services is { Read: true };
 
-    private static void Show(SessionServices services, bool forward)
+    public SessionServices? Now => _services;
+
+    public event Action? Listed;
+
+    private void Show(SessionServices services, bool forward)
     {
         if (services.TakeChange())
         {
             D02.ShellDocuments.Refresh(forward);
             D02.ShellSession.Recorded();
+            Safe.Raise(Listed);
         }
     }
 

@@ -62,6 +62,8 @@ public sealed class FileBox(IBoxHost host)
 
     public event Action? Told;
     public string Search { get => search; set { if (search == value) return; search = value; asks = null; Told?.Invoke(); } }
+    /// <summary>The solve whose files these are.</summary>
+    public string? Of => host.Opening;
     /// <summary>The entry whose taking out waits for Enter.</summary>
     public string? Asks => asks;
 
@@ -202,6 +204,8 @@ public sealed class FileBox(IBoxHost host)
 
     /// <summary>A new file of the shelf that the row stands on: a script among the tools, a notebook elsewhere.</summary>
     public void New(string? key, UserEvent by) => host.Document(NewRow, ShelfAt(key) == Tools ? "script" : "notebook", by);
+
+    public void Note(UserEvent by) => host.Document(NewRow, DocumentSet.NoteWord, by);
 
     /// <summary>The file dialog with the name marked. A closed file is opened first, since a save is of an open document.</summary>
     public void SaveAs(string? key, UserEvent by)

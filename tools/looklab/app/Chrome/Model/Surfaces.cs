@@ -61,7 +61,7 @@ public sealed class Surfaces
     // one of the two histories.
     private static readonly HashSet<string> There = new(StringComparer.Ordinal)
     {
-        ShowRow, CloseRow, "file.document.save", "file.document.save_as", "session.history", SolveHistory.ShowRow, SolveHistory.ToggleRow, "learn.card.open",
+        ShowRow, CloseRow, "file.document.save", "file.document.save_as", "file.document.open", "file.document.new", FileBox.Row, "session.history", SolveHistory.ShowRow, SolveHistory.ToggleRow, "learn.card.open",
         ResearchRows.Records, ResearchRows.Claims, ResearchRows.Runs, ResearchRows.Obligations, ResearchRows.RecordRead, ResearchRows.Open, ResearchRows.Copy, ResearchRows.Declare,
         ResearchRows.Save, ResearchRows.ExportObligation,
     };
