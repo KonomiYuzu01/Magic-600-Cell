@@ -1804,6 +1804,8 @@ public sealed class EditorPanel : IShellModule
         {
             Cells?.Forget();
             _keyed = null;
+            // What the solver agreed to was asked for the solve that was left.
+            _agreed = null;
             _active.Clear();
             _runs.Clear();
             Tools.Forget();

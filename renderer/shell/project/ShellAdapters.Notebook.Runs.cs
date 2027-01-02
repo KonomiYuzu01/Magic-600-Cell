@@ -118,6 +118,8 @@ internal sealed partial class NotebookAdapter
     private void Turned(CommandReceipt receipt)
     {
         if (receipt.Moment is not { } at) return;
+        // A script that the finder started ends in the solve where it was started, or nowhere.
+        if (_solve?.Opening != at.Opening) _found = null;
         _solve = new SolveNow(at.Opening, $"{at.Mode} {at.State} {at.Workspace} {at.Protection} {at.Digest}", receipt.Moves.Cursor, at.Digest);
         _field?.Turned(_solve);
     }
