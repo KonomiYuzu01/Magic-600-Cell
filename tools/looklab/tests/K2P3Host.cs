@@ -364,7 +364,18 @@ internal static partial class Program
             return at;
         }
         private byte[] Bytes(string file) => Disk.Raw.TryGetValue(Place(file), out byte[]? bytes) ? bytes : throw K2P3Refusal.Form($"`{file.Split('/', 2)[1]}` does not read: not found");
-        private static string? Kind(string file) => file.EndsWith(".c600log", StringComparison.Ordinal) ? "log" : file.EndsWith(".6cs", StringComparison.Ordinal) ? "script" : null;
+        // P7: the box (shelves.rs). Strange: a kind of a later version. Seen: what the last look found there, by the file.
+        public readonly SortedDictionary<string, (string Shelf, bool Pinned)> Box = new(StringComparer.Ordinal); public readonly Dictionary<string, string> Strange = new(); public readonly Dictionary<string, bool> Seen = new(); public bool Looks; public int Looked;
+        public readonly Dictionary<string, object[]> Pictured = new();
+        private object Boxed(string file, (string Shelf, bool Pinned) at) => new { file, kind = Strange.GetValueOrDefault(file) ?? Kind(file), shelf = at.Shelf, pinned = at.Pinned, document = Docs.FirstOrDefault(one => one.Value.File == file).Key, there = Seen.TryGetValue(file, out bool there) ? (bool?)there : null, pictures = Pictured.GetValueOrDefault(file) };
+        public (bool, string, string) LookAtBox() => Give("box", "documents", () => { Looked++; Looks = true; return new { version = 1, looking = true }; });
+        private void SetBox(JsonElement args)
+        {
+            string named = args.GetProperty("document").GetString()!, file = Box.ContainsKey(named) ? named : (Docs.FirstOrDefault(one => one.Value.File == named).Value ?? Docs.GetValueOrDefault(named) ?? throw K2P3Refusal.Form($"`{named}` is neither open nor in the box")).File ?? throw K2P3Refusal.Form("Save it first. A document without a file has no place in the box.");
+            var now = Box.TryGetValue(file, out var had) ? had : (Shelf: "notes", Pinned: false); if (args.TryGetProperty("shelf", out JsonElement shelf)) { if (shelf.GetString() == "") { Box.Remove(file); return; } now.Shelf = shelf.GetString()!; }
+            if (args.TryGetProperty("pinned", out JsonElement pinned)) now.Pinned = pinned.GetBoolean(); Box[file] = now;
+        }
+        private static string? Kind(string file) => file.EndsWith(".c600log", StringComparison.Ordinal) ? "log" : file.EndsWith(".6cs", StringComparison.Ordinal) ? "script" : file.EndsWith(".6nb", StringComparison.Ordinal) ? "notebook" : null;
         // The document whose file lies there, the session's own log among them, and a write that would go over it.
         // Gives a document its file again: its text stays, and it is saved where the file has it or what the document read or saved last.
         private void Attach(K2P3Doc doc, string file)
@@ -389,7 +400,7 @@ internal static partial class Program
             bool own = id == "session"; K2P3Doc? doc = id != null && !own ? Docs.GetValueOrDefault(id) : null;
             var told = new Dictionary<string, object?>
             {
-                ["document"] = id, ["number"] = doc?.Number, ["kind"] = own ? "log" : doc?.Kind ?? (file == null ? null : Kind(file)), ["file"] = file ?? (own ? sessionFile ?? "session.c600log" : doc?.File),
+                ["document"] = id, ["number"] = doc?.Number, ["kind"] = own ? "log" : (id == null ? null : Strange.GetValueOrDefault(id)) ?? doc?.Kind ?? (file == null ? null : Kind(file)), ["file"] = file ?? (own ? sessionFile ?? "session.c600log" : doc?.File),
                 ["dirty"] = doc?.Dirty, ["sha256"] = doc?.Hash, ["edit"] = doc?.Edit, ["readable"] = doc?.Readable,
             };
             if (made is { } new_) told["made"] = new_;
@@ -399,7 +410,8 @@ internal static partial class Program
         private Dictionary<string, object?> Listed(string id)
         {
             Dictionary<string, object?> told = Told(id); K2P3Doc doc = Docs[id]; if (doc.Link != null) told["detached"] = Path.GetFileName(doc.Link);
-            if (doc.Note != null) told["place"] = new { state = doc.Note, path = doc.Link }; return told;
+            if (doc.Note != null) told["place"] = new { state = doc.Note, path = doc.Link };
+            if (doc.File != null && Box.TryGetValue(doc.File, out var place)) (told["shelf"], told["pinned"]) = (place.Shelf, place.Pinned); return told;
         }
         private object Refused(JsonElement args)
         {
@@ -476,6 +488,7 @@ internal static partial class Program
                     if (args.TryGetProperty("from", out JsonElement from) && from.GetInt64() >= steps) throw new K2P3Refusal("EV4:input.recording_state", "`from` must name a step of the recording (0 <= from < steps)");
                     if (row == "recording.play" && Unplayable.TryGetValue(Arg("recording"), out string? unplayable)) throw new K2P3Refusal("EV4:input.recording_state", unplayable);
                     break;
+                case "file.box.set": SetBox(args); break;
                 case "view.close": Further.Remove(Arg("view")); break;
                 case "app.exit": return Exits();
             }
@@ -586,7 +599,7 @@ internal static partial class Program
         public (bool, string, string) Documents() => Give("documents", "documents", () => new
         {
             version = 1, opening = Opening, session = session.Name, epoch = 1, moved = false, folders = Folders.Keys.Order(StringComparer.Ordinal), session_file = sessionFile ?? "session.c600log", active = active == "session" || active != null && Docs.ContainsKey(active) ? active : null,
-            documents = Docs.Keys.Select(Listed).ToArray(), drafts = new { back, kept = Array.Empty<string>(), unread = (object?)null }, keeping = stuck == null ? null : new { code = "KN4:resource_limit.disk_full", message = "KN4:resource_limit.disk_full: " + stuck },
+            documents = Docs.Keys.Select(Listed).ToArray(), box = Box.Select(one => (object)Boxed(one.Key, one.Value)).ToArray(), looking = Looks, drafts = new { back, kept = Array.Empty<string>(), unread = (object?)null }, keeping = stuck == null ? null : new { code = "KN4:resource_limit.disk_full", message = "KN4:resource_limit.disk_full: " + stuck },
             recordings = Absent.ContainsKey("recording") ? null : Recordings.Select(one => new { name = one.Key, steps = one.Value, playable = !Unplayable.ContainsKey(one.Key), why = Unplayable.TryGetValue(one.Key, out string? why) ? new { code = "EV4:input.recording_state", message = why } : null }).ToArray(),
         });
         (bool, string, string) IServiceHost.Document(string document) => Give("document " + document, "documents", () =>

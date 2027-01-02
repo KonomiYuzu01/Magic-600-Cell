@@ -89,11 +89,6 @@ internal sealed class SolveEventsLive : ISolveReader
         _now.Step(adopted, this, D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
         var jobs = seat.Feed.Jobs;
         _now.Jobs(jobs.Live, job => End(jobs, job));
-        // Where the next turn goes has no revision: a receipt that moved nothing may have changed it.
-        if (!seat.Waits() && _now.AsksRoute() && library.KeyFacts(seat.Host, out var facts) == HostLibrary.Ok)
-        {
-            _now.Route(facts.Route == 0 ? null : (facts.Route & HostLibrary.RouteDraft) != 0);
-        }
         if (ShellAdapters.Steps.Model is { } steps)
         {
             _now.Shadow(steps.Row, steps.State);

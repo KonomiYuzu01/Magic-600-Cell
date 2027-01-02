@@ -148,7 +148,7 @@ internal static partial class Program
         var macros = new SolveMacros(3); var host = new K2HistHost { Now = new[] { "library first", "library next", "selected", "phases committed" } }; SolvePhases drafted = K2ReadTold("phases", SolveRequests.Phases);
         macros.Take(K2HistReceipt("library first")); K2MacFrames(macros, host);
         Sequence(K2MacNames(macros), new[] { "cycle", "damaged", "old", "turns of the menu" }, "the library in the host's order"); Check(macros.List.Whole, "the library goes on");
-        Equal(SolveMacroWords.Detail(macros.Rows[0], drafted), "typed \u00b7 4 turns \u00b7 saved " + SolveHistoryWords.Time(macros.Rows[0].Saved, TimeZoneInfo.Local) + " \u00b7 version 2 \u00b7 in the draft: Core");
+        Equal(SolveMacroWords.Detail(macros.Rows[0], drafted), "typed \u00b7 4 turns \u00b7 saved " + SolveHistoryWords.Time(macros.Rows[0].Saved, TimeZoneInfo.Local) + " \u00b7 version 2 \u00b7 in the steps: the act");
         foreach (SolveMacro macro in macros.Rows)
         {
             string detail = SolveMacroWords.Detail(macro, null); Check(detail.Contains("version " + macro.Version, StringComparison.Ordinal), detail);
@@ -284,8 +284,8 @@ internal static partial class Program
     private static void K2MacANameThatExistsIsAskedFor()
     {
         K2MacHost host = K2MacHolds(("a", 1, 1), ("b", 1, 1), ("c", 1, 1), ("cycle", 7, 4)); host.Draft["Core"].Add((null, 0, new[] { 3, -7 }));
-        SolveMacros macros = K2MacNaming(host); Equal(macros.Asked!.Text, "Save Core, 2 turns, as a macro");
-        K2MacNotSent(macros.Press(LibraryModel.SaveRow, macros.Asked.Argument(" cycle ")), null, "a save over a macro"); Equal(macros.Asked!.Text, "This makes version 8 of cycle. Save Core, 2 turns?");
+        SolveMacros macros = K2MacNaming(host); Equal(macros.Asked!.Text, "Save the act, 2 turns, as a macro");
+        K2MacNotSent(macros.Press(LibraryModel.SaveRow, macros.Asked.Argument(" cycle ")), null, "a save over a macro"); Equal(macros.Asked!.Text, "This makes version 8 of cycle. Save the act, 2 turns?");
         // A press before a frame drew that question agrees to nothing.
         string agreed = macros.Asked.Argument("cycle"); Equal(agreed, "phase:Core:7:cycle"); K2MacNotSent(macros.Press(LibraryModel.SaveRow, agreed), null, "a double press"); K2MacFrames(macros, host, 1); host.Now += SolveMacros.Deliberate;
         MacroPress press = macros.Press(LibraryModel.SaveRow, agreed); K2MacArgs(press, "macro.save", """{"word":{"record":"solving/draft/core"},"name":"cycle","confirm":true}"""); Check(press.Confirms, "it is no confirmation");
@@ -384,7 +384,7 @@ internal static partial class Program
         macros.Activate(null); Equal(macros.Active, "Prepare", "the phases go round"); Equal((macros.Why(SolveMacros.PhaseRow, "Core"), macros.Why(SolveMacros.PhaseRow, "Macro")), (null, SolveMacros.NoPhase));
         macros.Take(host.Writes(() => host.Draft["Cleanup"].Add(("cycle", 1, null)))); K2MacNotSent(macros.Press(SolveMacros.EmptyRow, "empty:Cleanup"), SolveMacros.Again, "a draft that is read again"); K2MacFrames(macros, host);
         K2MacArgs(macros.Press(SolveMacros.EmptyRow, "empty:Cleanup"), "operation.phase.edit", """{"phase":"Cleanup","word":{"recipe":[]}}""");
-        Sequence(macros.Menu("macro:1:cycle").Select(entry => (entry.Command, entry.Argument, entry.Label)), new (string, string?, string?)[] { ("macro.select", "macro:1:cycle", "Choose"), ("macro.add", "macro:1:cycle", "Add to Prepare"), ("operation.preview", "macro:1:cycle", "Preview this macro alone") });
+        Sequence(macros.Menu("macro:1:cycle").Select(entry => (entry.Command, entry.Argument, entry.Label)), new (string, string?, string?)[] { ("macro.select", "macro:1:cycle", "Choose"), ("macro.add", "macro:1:cycle", "Add to the way there"), ("operation.preview", "macro:1:cycle", "Preview this macro alone") });
         // Only what works is in the menu.
         macros.Take(host.Writes(() => { host.Library["cycle"] = (2, 4, "full", "the macro is damaged"); host.Draft["Cleanup"].Clear(); })); K2MacFrames(macros, host); Sequence(macros.Menu("macro:2:cycle").Select(entry => entry.Command), new[] { "macro.select", "operation.preview" }); Equal(macros.Menu("macro:1:cycle").Count, 0);
         // With the dock out of sight nothing is read, and a row opens it.

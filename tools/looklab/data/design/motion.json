@@ -123,14 +123,6 @@
       "cue": "cue.lock"
     },
     {
-      "id": "route.switch",
-      "meaning": "The Draft or Direct mark changes sides and the grip marker changes pattern.",
-      "duration": "flash",
-      "curve": "standard",
-      "static": "The mark on its new side.",
-      "cue": "cue.route"
-    },
-    {
       "id": "slice.turn",
       "meaning": "The cut slice turns with its cap; silent.",
       "duration": "twist",

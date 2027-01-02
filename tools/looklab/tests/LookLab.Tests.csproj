@@ -13,6 +13,7 @@
     <Compile Include="../app/Chrome/Ui/Style/Plays/PlayTimes.cs" Link="PlayTimes.cs" />
     <Compile Include="../app/Chrome/Ui/BarLays.cs" Link="BarLays.cs" />
     <Compile Include="../app/Live/P3TreeHost.cs" Link="P3TreeHost.cs" />
+    <Compile Include="../app/Live/P7Reader.cs" Link="P7Reader.cs" />
     <Compile Include="../app/ShaderSource.cs" Link="ShaderSource.cs" />
     <Compile Include="../app/LL3/ModeModel.cs" Link="LL3ModeModel.cs" />
     <Compile Include="../app/LL3/CaptureEncoding.cs" Link="LL3CaptureEncoding.cs" />
@@ -33,8 +34,11 @@
     <Compile Include="../../../renderer/shell/project/ViewSeats.cs" Link="ViewSeats.cs" />
     <Compile Include="../../../renderer/shell/project/ServiceAnswers.cs" Link="ServiceAnswers.cs" />
     <Compile Include="../../../renderer/shell/project/ScriptField.cs" Link="ScriptField.cs" />
+    <Compile Include="../../../renderer/shell/project/NotebookField.cs" Link="NotebookField.cs" />
+    <Compile Include="../../../renderer/shell/project/NotebookPictures.cs" Link="NotebookPictures.cs" />
     <Compile Include="../../../renderer/shell/project/Editor/EditorModel.cs" Link="EditorModel.cs" />
     <Compile Include="../../../renderer/shell/project/Editor/ScriptInputs.cs" Link="ScriptInputs.cs" />
+    <Compile Include="../../../renderer/shell/project/Editor/CellRunner.cs" Link="CellRunner.cs" />
     <Compile Include="../../../renderer/shell/project/Editor/ScriptsKept.cs" Link="ScriptsKept.cs" />
     <Compile Include="../../../renderer/shell/project/SoundEvents.cs" Link="SoundEvents.cs" />
     <Compile Include="../../../renderer/shell/project/OwnSettings.cs" Link="OwnSettings.cs" />

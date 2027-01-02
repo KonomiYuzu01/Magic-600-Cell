@@ -158,7 +158,8 @@ public sealed class EditorPanel : IShellModule
     private readonly Label _refused;
     /// <summary>Whose the shown script is, when it is not the solver's own, and what the host said of its record of the solver's
     /// scripts: it says each line once, so it stays here.</summary>
-    private readonly Label _whose, _record;
+    private readonly Label _whose, _record, _library_;
+    private readonly HFlowContainer _takes = new() { Visible = false };
     // Q9.4: editor menu (wrapping switch), cursor reference popup, inline find/replace bar, and persisted wrap settings.
     private readonly MenuButton _menu;
     private readonly EditorWrapSettings _wrap;
@@ -215,9 +216,9 @@ public sealed class EditorPanel : IShellModule
         // lower part, whose share stays, so that none of them moves under the pointer.
         var column = new VBoxContainer();
         _body.AddChild(column);
-        var upper = new VBoxContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsStretchRatio = 2 };
+        var upper = _upper = new VBoxContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsStretchRatio = 2 };
         column.AddChild(upper);
-        var lower = new VBoxContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        var lower = _lower = new VBoxContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         column.AddChild(lower);
         _menu = new MenuButton { Name = "EditorMenu", Text = "Editor", FocusMode = Control.FocusModeEnum.All, TooltipText = "Reference, find, replace, and line wrapping" };
         var popup = _menu.GetPopup();
@@ -228,9 +229,10 @@ public sealed class EditorPanel : IShellModule
         popup.AddCheckItem("Wrap long lines", 3);
         popup.AddSeparator();
         popup.AddItem("Save to the shelf", 4);
-        popup.IdPressed += id => { if (id == 0) OpenLookup(); else if (id == 1) OpenFind(false); else if (id == 2) OpenFind(true); else if (id == 3) ToggleWrap(); else if (id == 4) SaveSelectionToLibrary(); };
+        popup.AddItem(OwnTools.StageWord, 5);
+        popup.IdPressed += id => { if (id == 0) OpenLookup(); else if (id == 1) OpenFind(false); else if (id == 2) OpenFind(true); else if (id == 3) ToggleWrap(); else if (id == 4) SaveSelectionToLibrary(); else if (id == 5) ShellAdapters.Modules.Stage(); };
         _find = new EditorFindBar();
-        upper.AddChild(new EditorHeader(_menu, _find));
+        upper.AddChild(_header = new EditorHeader(_menu, _find));
         upper.AddChild(_offers);
         upper.AddChild(_controls = new ScriptControlsPanel(ShellAdapters.Views.Inputs, _saved)
         {
@@ -257,6 +259,11 @@ public sealed class EditorPanel : IShellModule
             if (e is InputEventKey { Pressed: true, Keycode: Godot.Key.Enter or Godot.Key.KpEnter } && Offers && !_offered.EnterTakes(Now)) _code.CancelCodeCompletion();
         };
         _code.FocusEntered += () => Focus(true);
+        _code.CaretChanged += Places;
+        _code.GuiInput += e =>
+        {
+            if (InCell && (e.IsActionPressed("ui_undo") || e.IsActionPressed("ui_redo"))) ShellAdapters.Services.Now!.Notebooks.StepsBack = true;
+        };
         _code.FocusExited += () =>
         {
             if (!_left)
@@ -309,6 +316,8 @@ public sealed class EditorPanel : IShellModule
         _choice.AddChild(take);
         upper.AddChild(_choice);
         upper.AddChild(_whose = Words());
+        upper.AddChild(_library_ = Words());
+        upper.AddChild(_takes);
         upper.AddChild(_record = Words());
         upper.AddChild(_other = Words());
         // In the frame Problems has them.
@@ -317,7 +326,7 @@ public sealed class EditorPanel : IShellModule
         _diagnostics.Visible = !pane;
         _diagnostics.ItemSelected += index => GoTo((int)index);
         upper.AddChild(_diagnostics);
-        var own = new BarRow();
+        var own = _own = new BarRow();
         own.AddChild(Press("Check", Check, "Checks the text and makes it a candidate. It runs nothing."));
         own.AddChild(Press("Activate", Activate, "Checks the text and makes it the active version. It runs nothing."));
         own.Grows(_keep = Press("Keep", Keep, "Checks and saves the script and keeps its text beside your other copies. Nothing uses it yet."));
@@ -351,7 +360,7 @@ public sealed class EditorPanel : IShellModule
         _code.TextChanged += _lookup.TextChanged;
         column.AddChild(new EditorRunKey
         {
-            Typing = () => _focused, Run = RunAtCaret, Lookup = OpenLookup, Find = OpenFind, Nearer = key => EditorRunKey.Nearest(key, _code, Offers, _lookup, _find),
+            Typing = () => _focused, Run = RunAtCaret, Lookup = OpenLookup, Save = SaveToLibrary, Find = OpenFind, Nearer = key => EditorRunKey.Nearest(key, _code, Offers, _lookup, _find),
         });
         if (!pane)
         {
@@ -360,10 +369,11 @@ public sealed class EditorPanel : IShellModule
             Context.Root.AddChild(panel);
         }
         RefreshPalette();
-        ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));
+        ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Takes, _code.Text));
         ShellAdapters.Surfaces.Changed += Moved;
         ShellAdapters.Lifecycle.ModeChanged += Crossed;
         ShellAdapters.Overlay.Session.Changed += ModulesChanged;
+        ShellAdapters.Modules.Changed += Reshelve;
     }
 
     /// <summary>The window, the root control, the log and the host the shell gave this panel.</summary>
@@ -555,6 +565,143 @@ public sealed class EditorPanel : IShellModule
     // The field stands in another window: the host learns whose the main window's keys are now.
     private void Moved() => Focus(_focused);
 
+    // ----- P7: the editor in the page of a notebook -----
+
+    private readonly VBoxContainer _upper, _lower;
+    private readonly BarRow _own;
+    private readonly EditorHeader _header;
+
+    /// <summary>The library that reads the scripts and the notebooks.</summary>
+    internal EditorLibrary Library => _library;
+    /// <summary>The library ends with this panel.</summary>
+    internal Action? Ending { get; set; }
+    /// <summary>Whether the field has the cell in hand of a notebook. Then the page has the buttons and the words of a run.</summary>
+    internal bool InCell { get; private set; }
+    /// <summary>The run key in a cell.</summary>
+    internal Action? RunsCell { get; set; }
+    /// <summary>Where the solver was in the cell that is shown, or null for a script of its own, and what keeps it.</summary>
+    internal (Func<CellPlace?>? Shows, Action<string, CellPlace>? Keeps) Place { get; set; }
+
+    // ----- P7: the runs of the cells -----
+
+    private IntPtr _cellEditor;
+    private TextChecks? _cellChecks;
+
+    /// <summary>Who runs the cells of the notebooks. They go by the panel's library and host, as its own scripts do.</summary>
+    internal CellRunner? Cells { get; private set; }
+
+    /// <summary>The host's pictures, for the page of cells.</summary>
+    internal IPictureCalls Pictures() => new HostPictures(this);
+
+    private sealed class HostPictures(EditorPanel panel) : IPictureCalls
+    {
+        private readonly HostLibrary _host = panel.Context.Host;
+        public IntPtr Make(byte[] bytes) => _host.PictureNew(bytes, out var made) == HostLibrary.Ok ? made : IntPtr.Zero;
+        public byte[] Bytes(IntPtr picture) => _host.PictureBytes(picture, out var bytes) == HostLibrary.Ok ? bytes.ToArray() : [];
+        public void Free(IntPtr picture) => _host.PictureFree(picture);
+        public (ulong Ticket, string? Why) Read(string request) => (_host.PictureRead(panel.Context.HostHandle, request, out var ticket) == HostLibrary.Ok) ? (ticket, null) : (0, _host.LastError(panel.Context.HostHandle));
+        public (ulong Ticket, string? Why) Add(string request, IntPtr picture) => picture == IntPtr.Zero ? (0, "there is no room for it")
+            : _host.PictureAdd(panel.Context.HostHandle, request, picture, out var ticket) == HostLibrary.Ok ? (ticket, null) : (0, _host.LastError(panel.Context.HostHandle));
+        public (string? Answer, IntPtr Picture) Take() => _host.PictureTake(panel.Context.HostHandle, out var picture) == HostLibrary.Ok ? (_host.Answer(panel.Context.HostHandle), picture) : (null, picture);
+    }
+
+    /// <summary>Which text each import uses now.</summary>
+    internal string Stands => Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.Ask) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
+
+    /// <summary>Makes it, once. <paramref name="solve"/>: where the solve stands.</summary>
+    internal CellRunner Runner(Func<SolveNow?> solve, Action<ulong> stop) => Cells ??= new CellRunner(new Bench(this, solve, stop));
+
+    private sealed class Bench(EditorPanel panel, Func<SolveNow?> solve, Action<ulong> stop) : ICellBench
+    {
+        private HostLibrary Host => panel.Context.Host;
+        private IntPtr Handle => panel.Context.HostHandle;
+
+        public string? Held => ShellAdapters.Surfaces.Refuses(Surfaces.Editor, CheckEntry) ?? ShellAdapters.Services.Held() ?? ShellAdapters.Unsent.Why;
+        public SolveNow? Solve => solve();
+
+        public TextAsk? Ask(CellRun run)
+        {
+            // The field tells of its own text, also of a letter of this frame.
+            var shown = panel.InCell && panel._script?.EndsWith("\n" + run.Cell, StringComparison.Ordinal) == true;
+            if (shown)
+            {
+                panel.SyncNow();
+                if (panel._ask is { } known && known.Digest == run.Digest) return known with { Caret = null };
+            }
+            if (Host.ProgramText(Handle, run.Digest, Opened, string.Empty) != HostLibrary.Ok) return null;
+            using var told = JsonDocument.Parse(Host.Answer(Handle));
+            var (author, lineage, puzzle) = (told.RootElement.GetProperty("author").GetString()!, told.RootElement.GetProperty("lineage").GetRawText(), told.RootElement.GetProperty("identity").GetRawText());
+            var stands = ScriptImports.In(run.Text) && Host.OverlayCopies(Handle, ScriptImports.For(run.Text)) == HostLibrary.Ok ? Host.Answer(Handle) : string.Empty;
+            // The host goes by the text that the field shows, and that is another one.
+            if (panel._ask is { } field) Host.ProgramText(Handle, field.Digest, Opened, panel._script is { } script && !NotebookField.IsCell(script) ? JsonSerializer.Serialize(new[] { script }) : string.Empty);
+            return new TextAsk(run.Text, run.Digest, author, lineage, Modules: ScriptImports.With(puzzle, stands));
+        }
+
+        public void Check(TextAsk ask) => (panel._cellChecks ??= new TextChecks(one => panel.Made(ref panel._cellEditor, one))).Ask(ask);
+        public IEnumerable<TextFound> Found() => panel._cellChecks?.All() ?? [];
+
+        public string? Give(string program, string module, IReadOnlyList<string> entries, TextAsk of)
+        {
+            panel._registered.In(panel.Settle());
+            var given = Host.SetProgram(Handle, program, panel._runtime) == HostLibrary.Ok;
+            var why = given ? null : Host.LastError(Handle);
+            panel.Follow();
+            if (why != null) return ServiceAnswers.Plain(why);
+            ShellAdapters.Services.Activated();
+            // The version of a script's own module is another one by now.
+            panel._active.Remove(module);
+            // Its controls stand above the text that it was made of, and above no other (P7.33).
+            panel._runs.Activated(module, entries, null, of.Digest);
+            panel.Tools.Set(module, entries);
+            panel._controlled = default;
+            var no = panel.Register(module, entries);
+            ShellAdapters.Overlay.Session.Registered();
+            return no;
+        }
+
+        public SentCall Invoke(string row)
+        {
+            var asked = Open;
+            return panel.Settle() != asked ? new SentCall(SentState.NotSent, Why: SessionRows.OtherSession) : ShellAdapters.Services.Invoke(row);
+        }
+
+        public void Stop(ulong job) => stop(job);
+        public void Leave() => ShellAdapters.Views.Escape();
+
+        public string? Share(ulong job, ulong share)
+        {
+            if (Held is { } held) return held;
+            return Host.RunShare(Handle, job, share) is var code && code == HostLibrary.Ok ? null : code == HostLibrary.Unavailable ? "the session is busy" : ServiceAnswers.Plain(Host.LastError(Handle));
+        }
+
+        public string? At(string cell)
+        {
+            if (!panel.InCell || panel._script?.EndsWith("\n" + cell, StringComparison.Ordinal) != true || !panel._read) return null;
+            var caret = panel.Caret();
+            return panel._commands.Where(c => c.Start <= caret && caret <= c.End).Select(c => c.Name).FirstOrDefault();
+        }
+    }
+
+    private void Places()
+    {
+        if (InCell && !_shows && _script is { } cell && NotebookField.IsCell(cell)) Place.Keeps?.Invoke(cell, NotebookView.PlaceOf(_code));
+    }
+
+    /// <summary>The editor as the page takes it in.</summary>
+    internal LiveEditor Live() => new(_body, _code, Cell, () => Offers || _lookup.Visible || _code.HasImeText(), new ScriptInks(ScriptWords.Keywords, ScriptWords.Types, ScriptWords.References));
+
+    // In a cell the field is as high as its text, and what acts on a whole script stands at the page.
+    private void Cell(bool cell)
+    {
+        InCell = cell;
+        (_own.Visible, _scroll.Visible, _menu.Visible) = (!cell, !cell, !cell);
+        _header.Row.Visible = !cell;
+        _code.ScrollFitContentHeight = cell;
+        _code.CustomMinimumSize = new Vector2(0, cell ? 0 : 96);
+        _code.ScrollPastEndOfFile = false;
+        foreach (var part in new Control[] { _upper, _lower, _body }) part.SizeFlagsVertical = cell ? Control.SizeFlags.Fill : Control.SizeFlags.ExpandFill;
+    }
+
     /// <summary>The caret as a scalar offset of the whole text (the library's declared units).</summary>
     private ulong Caret()
     {
@@ -632,7 +779,7 @@ public sealed class EditorPanel : IShellModule
         string? author;
         string lineage, puzzle = _puzzle;
         // Two scripts can have one text, so the host is told which of them was opened.
-        var opened = route == Opened && _script != null ? JsonSerializer.Serialize(new[] { _script }) : string.Empty;
+        var opened = route == Opened && _script != null && !NotebookField.IsCell(_script) ? JsonSerializer.Serialize(new[] { _script }) : string.Empty;
         if (Context.Host.ProgramText(Context.HostHandle, digest, route, opened) == HostLibrary.Ok)
         {
             using var told = JsonDocument.Parse(Context.Host.Answer(Context.HostHandle));
@@ -652,7 +799,8 @@ public sealed class EditorPanel : IShellModule
             Tell(_whose, ScriptField.Whose(author, lineage));
             _keep.Visible = false;
         }
-        var stands = ScriptImports.In(text) && Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.Ask) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
+        var stands = ScriptImports.In(text) && Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.For(text)) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
+        Shelf(text, digest, stands);
         var ask = new TextAsk(text, digest, author, lineage, Modules: ScriptImports.With(puzzle, stands));
         if (ask.Same(_ask))
         {
@@ -714,19 +862,25 @@ public sealed class EditorPanel : IShellModule
     /// none. The handle is made with the first one.</summary>
     private TextFound ReadBack(TextAsk ask)
     {
-        if (_backEditor == IntPtr.Zero && _library.Create(EditorLibrary.UnitsScalar, out _backEditor) != EditorLibrary.Ok)
+        return Made(ref _backEditor, ask);
+    }
+
+    /// <summary>The same with the handle of who asks, for the cells of a notebook too. Completion: what the check said of the candidate.</summary>
+    private TextFound Made(ref IntPtr editor, TextAsk ask)
+    {
+        if (editor == IntPtr.Zero && _library.Create(EditorLibrary.UnitsScalar, out editor) != EditorLibrary.Ok)
         {
             throw new InvalidOperationException("m6e_create failed");
         }
-        var found = Read(_backEditor, ask);
+        var found = Read(editor, ask);
         if (found.Checked is not { } made)
         {
             return found;
         }
         using var candidate = JsonDocument.Parse(made);
-        var (code, program) = Switch(_backEditor, candidate.RootElement.GetProperty("module").GetString()!, candidate.RootElement.GetProperty("active").GetString(),
+        var (code, program) = Switch(editor, candidate.RootElement.GetProperty("module").GetString()!, candidate.RootElement.GetProperty("active").GetString(),
             candidate.RootElement.GetProperty("candidate").GetString()!, candidate.RootElement.GetProperty("reference").GetString()!);
-        return code == EditorLibrary.Ok ? found with { Checked = program } : found with { Checked = null, Refused = EditorWords.Refused(_library.LastError(_backEditor), ask.Author) };
+        return code == EditorLibrary.Ok ? found with { Checked = program, Completion = made } : found with { Checked = null, Refused = EditorWords.Refused(_library.LastError(editor), ask.Author) };
     }
 
     /// <summary>The library's explicit switch to a candidate: the program that the host gets.</summary>
@@ -906,8 +1060,51 @@ public sealed class EditorPanel : IShellModule
         EditorLookupPopup.InsertForm(_code, ScriptReference.IsGlslStage(_code.Text) ? entry.Name : entry.Template, replace);
     }
 
+    private string? _agreed;
+    /// <summary>A consent was taken back: the next press asks again.</summary>
+    internal void Withdrawn() => _agreed = null;
+
+    // ----- P7.34 to P7.36: the text and the solver's library -----
+
+    /// <summary>The text that the field shows, or null while no script is there.</summary>
+    internal string? InHand => _code.Editable ? _code.Text : null;
+
+    internal void SaveToLibrary()
+    {
+        if ((Held() ?? ShellAdapters.Overlay.Session.Off) is { } held) { Say($"not saved: {held}"); return; }
+        SyncNow();
+        ShellAdapters.Modules.Save(_code.Text);
+    }
+
+    private (string Line, string Takes) _shelved;
+    private void Shelf(string text, string digest, string stands)
+    {
+        var (line, takes) = (ShellAdapters.Modules.Line(text, digest), OwnLibrary.Takes(stands));
+        var now = (line, string.Join("\n", takes.Select(one => $"{one.Word} {one.Start} {one.End} {one.Text} {one.Why}")));
+        if (now == _shelved) return;
+        _shelved = now;
+        Tell(_library_, line.Length == 0 ? null : line);
+        foreach (var child in _takes.GetChildren()) { _takes.RemoveChild(child); child.QueueFree(); }
+        _takes.Visible = takes.Count > 0;
+        foreach (var one in takes) _takes.AddChild(Press(one.Word, () => Take(one, digest), one.Help));
+    }
+
+    // One edit, and so one step of the field's own way back.
+    private void Take(ModuleTake take, string digest)
+    {
+        if (ServiceAnswers.Hash(_code.Text) != digest || !_code.Editable) { Say("the text changed since; look at the line once more"); return; }
+        var (from, to) = (LookupInsert.LineCol(_code.Text, take.Start), LookupInsert.LineCol(_code.Text, take.End));
+        if (from.Line != to.Line) { Say("the import does not stand on one line, so change it by hand"); return; }
+        EditorLookupPopup.ReplaceWord(_code, from.Line, from.Column, to.Column, take.Text);
+        Say($"uses {OwnLibrary.Called(take.Module, take.To)} now; Ctrl+Z brings version {take.From} back" + (take.Why is { } why ? $". {why}" : ""));
+    }
+
+    private void Reshelve() { if (_ask != null) _dirty = true; }
+
+    // With a word selected it is the word, which becomes a macro; without one the whole script.
     private void SaveSelectionToLibrary()
     {
+        if (!_code.HasSelection()) { SaveToLibrary(); return; }
         var text = _code.HasSelection() ? _code.GetSelectedText() : string.Empty;
         if (ShellAdapters.Macros.NameWord(text) is { } why) Say(why);
     }
@@ -992,6 +1189,11 @@ public sealed class EditorPanel : IShellModule
     /// the session has active.</summary>
     private void RunAtCaret()
     {
+        if (InCell)
+        {
+            RunsCell?.Invoke();
+            return;
+        }
         if (Held() is { } held)
         {
             Say($"nothing ran: {held}");
@@ -1135,6 +1337,18 @@ public sealed class EditorPanel : IShellModule
         SyncNow();
         // The field has a text here, so the library is asked about one.
         var ask = _ask!;
+        // P7.40: another author's script has its sheet before its first run. The host lets none run without it either.
+        if (ask.Author == "imported" && _agreed != ask.Digest)
+        {
+            var digest = ask.Digest;
+            ShellAdapters.Modules.Consent(digest, () =>
+            {
+                if (_ask?.Digest != digest) { Say(EditorWords.ChangedUnchecked); return; }
+                _agreed = digest;
+                Activate();
+            });
+            return;
+        }
         // The library's handle is the worker's until it has no text left.
         var over = _press.Why(Here, ask);
         var step = _press.Step(Here, ask, _checked?.Of, _checks.Busy);
@@ -1174,6 +1388,7 @@ public sealed class EditorPanel : IShellModule
         Placed();
         _active[candidate.Module] = candidate.Document;
         _runs.Activated(candidate.Module, candidate.Entries, _script, candidate.Document);
+        Tools.Set(candidate.Module, candidate.Entries);
         ShellAdapters.Services.Activated();
         var no = Register(candidate.Module, candidate.Entries);
         // It is kept as it was checked and as the host took it, so that the next opening can tell whether it is the same.
@@ -1311,7 +1526,7 @@ public sealed class EditorPanel : IShellModule
         }
 
         public string Stands(string text) =>
-            ScriptImports.In(text) && Host.OverlayCopies(Handle, ScriptImports.Ask) == HostLibrary.Ok ? Host.Answer(Handle) : string.Empty;
+            ScriptImports.In(text) && Host.OverlayCopies(Handle, ScriptImports.For(text)) == HostLibrary.Ok ? Host.Answer(Handle) : string.Empty;
 
         public bool Active(string module) => panel._active.ContainsKey(module);
 
@@ -1324,8 +1539,29 @@ public sealed class EditorPanel : IShellModule
             }
             panel._active[kept.Module] = kept.Digest;
             panel._runs.Activated(kept.Module, kept.Entries, script, kept.Digest);
+            panel.Tools.Set(kept.Module, kept.Entries);
             return null;
         }
+    }
+
+    // ----- P7.45: a tool by its module's name -----
+
+    internal OwnTools Tools { get; } = new();
+    private ScriptControlsPanel? _toolInputs;
+
+    /// <summary>The head of the script panel, which shows the tool that the solver opened.</summary>
+    internal ToolHead ToolHead()
+    {
+        _toolInputs = new ScriptControlsPanel(ShellAdapters.Views.Inputs, _saved)
+        {
+            Held = Held, Says = Say, Picks = ShellAdapters.Views.Picks, Leaves = () => ShellAdapters.Views.Escape(), Changed = () => _controlled = null, KeyRuns = KeyInBox,
+        };
+        Tools.Changed += () => _controlled = null;
+        return new ToolHead(Tools, _toolInputs, row => row == _keyed ? Key : null, Invoke, module =>
+        {
+            if (ShellAdapters.Services.Set.Documents.FirstOrDefault(one => one.Kind == DocumentKind.Script && one.Held?.Text is { } text && OwnModules.NameOf(text) == module) is not { } script) { Say($"the script of {module} is not open"); return; }
+            ShellAdapters.Services.Select(script.Id);
+        });
     }
 
     /// <summary>The controls of the script that is shown, when something of them changed.</summary>
@@ -1338,7 +1574,8 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _controlled = now;
-        _controls.Show(views.Inputs.Commands, row => _active.Count > 0 && _runs.Here(row, _script, _document), views.Wants);
+        _toolInputs?.Show(views.Inputs.Commands, row => Tools.Chosen is { } module && row.StartsWith($"tool.{module}.", StringComparison.Ordinal), views.Wants);
+        _controls.Show(views.Inputs.Commands, row => (_active.Count > 0 || InCell) && _runs.Here(row, _script, _document), views.Wants);
     }
 
     /// <summary>Says of which inputs the open preview or the last result is, once the controls of its script show others. The line itself stays.</summary>
@@ -1425,6 +1662,15 @@ public sealed class EditorPanel : IShellModule
             }
         }
         var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _says);
+        // P7.45: what the run left stands at its tool, whoever started it.
+        if (run.ValueKind == JsonValueKind.Object && run.GetProperty("status").GetString() is not ("running" or "asks") && CellWords.Of(run, result) is var leaves)
+            Tools.Ended(run.GetProperty("row").GetString()!, leaves.Text ?? leaves.Why ?? string.Empty);
+        // A cell's run is told under its cell. What it asks of the program or of the filter goes the way of every script.
+        if (Cells?.See(run, result) == true && !(result.ValueKind == JsonValueKind.Object && run.GetProperty("status").GetString() == "completed"
+            && (result.GetProperty("customisation").ValueKind == JsonValueKind.Object || result.GetProperty("filter").ValueKind == JsonValueKind.Object)))
+        {
+            return;
+        }
         var ran = run.ValueKind == JsonValueKind.Object ? run.GetProperty("row").GetString()! : string.Empty;
         if (ran.Length > 0)
         {
@@ -1556,9 +1802,13 @@ public sealed class EditorPanel : IShellModule
     {
         if (_registered.In(Open))
         {
+            Cells?.Forget();
             _keyed = null;
+            // What the solver agreed to was asked for the solve that was left.
+            _agreed = null;
             _active.Clear();
             _runs.Clear();
+            Tools.Forget();
             _lines.Forget();
             ProblemFixes.Current.Forget();
             _lookup.Close(false);
@@ -1634,6 +1884,7 @@ public sealed class EditorPanel : IShellModule
         {
             return;
         }
+        Cells?.Step();
         Pump();
         ComeBack(frame.Sequence);
     }
@@ -1641,6 +1892,21 @@ public sealed class EditorPanel : IShellModule
     // K2 P3: the field shows a text of the session's scripts, or none and why. The way back in the field's own history ends
     // where another text or another script comes (ScriptView.Over), and that one is checked anew: what was found in another script
     // goes with it. The host hears at once that this text was not typed here: a change that the solver makes to it comes after.
+    private bool _shows;
+
+    private void Takes(ScriptView view)
+    {
+        _shows = true;
+        try
+        {
+            Show(view);
+        }
+        finally
+        {
+            _shows = false;
+        }
+    }
+
     private void Show(ScriptView view)
     {
         // What a run of another script says goes to that one's line, but not what is said here meanwhile.
@@ -1670,7 +1936,11 @@ public sealed class EditorPanel : IShellModule
         _code.FocusMode = _code.PlaceholderText.Length == 0 ? Control.FocusModeEnum.All : Control.FocusModeEnum.None;
         _offers.Visible = view.Unavailable == ScriptField.NoScript;
         _choice.Visible = view.Refused;
-        _script = ShellAdapters.Services.Shows?.Id ?? (view.Other ? null : _script);
+        _script = ShellAdapters.Services.Script ?? (view.Other ? null : _script);
+        if (view.Other && Place.Shows?.Invoke() is { } place)
+        {
+            NotebookView.Put(_code, place);
+        }
         ApplyWrap();
         if (view.Other)
         {
@@ -1750,14 +2020,19 @@ public sealed class EditorPanel : IShellModule
 
     public void Dispose()
     {
+        // The open notebooks are read by this library.
+        Ending?.Invoke();
+        Ending = null;
         // The text comes home while the session can still take it.
         ShellAdapters.Surfaces.Put(Surfaces.Editor, null);
         ShellAdapters.Surfaces.Changed -= Moved;
         ShellAdapters.Lifecycle.ModeChanged -= Crossed;
         ShellAdapters.Overlay.Session.Changed -= ModulesChanged;
+        ShellAdapters.Modules.Changed -= Reshelve;
         ShellAdapters.Services.Edits(null);
         _checks?.End();
         _back?.End();
+        _cellChecks?.End();
         if (_code is { } code)
         {
             // The frame may stand on without the core: the text stays in view and takes nothing.
@@ -1767,6 +2042,11 @@ public sealed class EditorPanel : IShellModule
         {
             _library.Destroy(_editor);
             _editor = IntPtr.Zero;
+        }
+        if (_cellEditor != IntPtr.Zero)
+        {
+            _library.Destroy(_cellEditor);
+            _cellEditor = IntPtr.Zero;
         }
         if (_backEditor != IntPtr.Zero)
         {

@@ -35,6 +35,8 @@ internal interface IServiceHost
     /// <summary>The host writes the unsaved documents by itself; <paramref name="now"/>: at once. Another number than before says that
     /// <see cref="Documents"/> has something new to tell of it. It waits for nothing.</summary>
     ulong KeepTexts(bool now) => 0;
+    /// <summary>Begins a look at the disk for the files in the box. What it finds is in <see cref="Documents"/> once that says it looks no more.</summary>
+    (bool Taken, string Answer, string Why) LookAtBox() => (false, "", "");
 }
 
 /// <summary>One thing that would be lost when the window closes, by its name. SaveAs: the document that can be saved before, by
@@ -146,7 +148,7 @@ internal sealed class SessionServices
     public const string NoPath = "give a path", NoName = "give the recording a name", NoTarget = "choose draft or source",
         NoStep = "a step is a whole number, counted from 0", BusyWords = Unsent.Busy,
         OtherNow = "nothing was done: the file was chosen for another solve or a closed document";
-    private const string LogEnd = ".c600log", ScriptEnd = ".6cs", MacroEnd = MacroFiles.Extension, CertificateEnd = ".json";
+    private const string LogEnd = ".c600log", ScriptEnd = ".6cs", NotebookEnd = ".6nb", BoxRow = FileBox.Row, MacroEnd = MacroFiles.Extension, CertificateEnd = ".json";
 
     /// <summary>The store and the compiler of the window's document set outside sample mode. The host reads, writes and
     /// compiles, so nothing is read here, and a write or a compile that came here would be a mistake.</summary>
@@ -219,6 +221,7 @@ internal sealed class SessionServices
     public SessionServices(DocumentSet set, SessionFeed feed, IServiceHost host, LogImport? question = null, Unsent? unsent = null)
     {
         (Set, _feed, _host, Question, Unsent) = (set, feed, host, question ?? new LogImport(), unsent ?? new Unsent());
+        Notebooks = new NotebookField(this);
         Field = new ScriptField(this);
         _seen = (long)feed.Latest;
         Enter(feed.Last?.Opening);
@@ -245,6 +248,35 @@ internal sealed class SessionServices
     /// <summary>W4.12: the folder of the open solve where it is a practice copy, or null.</summary>
     public Func<string?>? Copy { get; set; }
 
+    /// <summary>P7: the files of the box as the session last listed them. They are the open solve's alone.</summary>
+    public IReadOnlyList<BoxFile> Box { get; private set; } = Array.Empty<BoxFile>();
+    /// <summary>The opening of the session that the window is in, or null.</summary>
+    public string? Opening => _opening;
+    /// <summary>The notebook that the solver made as a note, until its page has the text that it begins with.</summary>
+    public HeldDocument? Note { get; set; }
+    // A look at the disk goes on beside the window: the list is read again every so many steps until it says that none does.
+    private const int LookSteps = 12;
+    private int _looks;
+    private bool _looking;
+    // The open documents that the window does not show, whose names it said.
+    private IReadOnlyList<string> _strange = Array.Empty<string>();
+
+    /// <summary>Asks for a look at the disk for the files of the box. What it finds comes with a later list.</summary>
+    public void LookAtBox()
+    {
+        if (_opening != null && !_absent.ContainsKey("documents") && _host.LookAtBox().Taken) (_looking, _looks) = (true, LookSteps);
+    }
+
+    /// <summary>Sends the row of the box for a press of the solver's. Why it was not done, or null.</summary>
+    public string? SetBox(string args, UserEvent by)
+    {
+        if (Absent(New) is { } no) return no;
+        using var given = JsonDocument.Parse(args);
+        return Send(BoxRow, given.RootElement, by, Expect.Opening(_opening!)).Why is var why && why == null ? RefreshAfter() : why;
+
+        string? RefreshAfter() { Settle(); return null; }
+    }
+
     /// <summary>The folders in which a practice copy has files of its own, by their names: those in its `files`, and none where that does not read.</summary>
     internal static string[] CopyFolders(string? copy)
     {
@@ -260,6 +292,26 @@ internal sealed class SessionServices
     /// <summary>The editor's code field.</summary>
     public ScriptField Field { get; }
 
+    /// <summary>P7: the open notebooks.</summary>
+    public NotebookField Notebooks { get; }
+
+    // What was typed goes to its documents: first from the field, which may have a cell of a notebook, then the notebooks themselves.
+    private void ReadTexts()
+    {
+        Field.Read();
+        Notebooks.Read();
+    }
+
+    // What the window shows is what the session has: the notebook first, whose cell the field may have.
+    private void BindTexts()
+    {
+        Field.Read();
+        Notebooks.Bind();
+        Field.Bind();
+    }
+
+    private string? Holds(Document document) => Field.Held(document) ?? Notebooks.Held(document);
+
     /// <summary>The solver's texts that wait for the session, the field's among them.</summary>
     public Unsent Unsent { get; }
 
@@ -268,7 +320,7 @@ internal sealed class SessionServices
     public void Give()
     {
         Gather?.Invoke();
-        Field.Read();
+        ReadTexts();
         Unsent.Go();
     }
 
@@ -296,7 +348,7 @@ internal sealed class SessionServices
         }
         if (!_host.Waits)
         {
-            Field.Read();
+            ReadTexts();
             Unsent.Go();
         }
         _host.KeepTexts(true);
@@ -375,13 +427,13 @@ internal sealed class SessionServices
             return Refuses(command, argument, null);
         }
         var (document, rest) = Target(command, argument);
-        return document == null ? $"no open document `{rest}`" : Field.Held(document) ?? Refuses(command, rest, document);
+        return document == null ? $"no open document `{rest}`" : Holds(document) ?? Refuses(command, rest, document);
     }
 
     /// <summary>The document whose unsaved text a close would drop, where the row says nothing of it, or null: the solver is asked
     /// then, and a program is refused.</summary>
     public HeldDocument? Closing(string command, string? argument) =>
-        command == Close && Absent(command) == null && Field.Held() == null && Target(command, argument) is ({ Dirty: true } document, null) && Field.Held(document) == null
+        command == Close && Absent(command) == null && Field.Held() == null && Target(command, argument) is ({ Dirty: true } document, null) && Holds(document) == null
             ? document.Held : null;
 
     /// <summary>The solver's yes to dropping this text (<see cref="Closing"/>). Where the document has another unsaved text by now,
@@ -431,12 +483,12 @@ internal sealed class SessionServices
         var (opening, held) = (_opening, of?.Held);
         var kind = command is MacroExport or MacroCheck or MacroImport ? new FileKind("Macro sets", MacroEnd)
             : command == Certificate ? new FileKind("Certificates of macros", CertificateEnd)
-            : of?.Kind == DocumentKind.Script ? new FileKind("Scripts", ScriptEnd) : new FileKind("Logs", LogEnd);
+            : of?.Kind == DocumentKind.Script ? new FileKind("Scripts", ScriptEnd) : of?.Kind == DocumentKind.Notebook ? new FileKind("Notebooks", NotebookEnd) : new FileKind("Logs", LogEnd);
         var name = command == MacroExport ? "macros" + MacroEnd : command == Certificate ? certified?.Name + " certificate" + CertificateEnd : of == null || of.Kind == DocumentKind.Session ? SessionId : of.Name;
         name = name.EndsWith(kind.Endings[0], StringComparison.OrdinalIgnoreCase) ? name : name + kind.Endings[0];
         FileQuestion question = command switch
         {
-            Open => new(FileAsk.Open, title, null, new FileKind("Logs and scripts", LogEnd, ScriptEnd)),
+            Open => new(FileAsk.Open, title, null, new FileKind("Logs, scripts and notebooks", LogEnd, ScriptEnd, NotebookEnd)),
             Import or MacroCheck or MacroImport => new(FileAsk.Open, title, null, kind),
             Export => new(FileAsk.Save, title, name, kind, new FileKind("Logs of version 0.4", ".c600.json")),
             _ => new(FileAsk.Save, title, name, kind),
@@ -581,7 +633,7 @@ internal sealed class SessionServices
     /// session has something else by now, the host does nothing.</summary>
     public void Replace(Replacing file, UserEvent asked)
     {
-        if ((Absent(file.Row) ?? (Find(file.Of.Id) is { } document ? Field.Held(document) : Field.Held())) is { } no)
+        if ((Absent(file.Row) ?? (Find(file.Of.Id) is { } document ? Holds(document) : Field.Held())) is { } no)
         {
             Tell(file.Row, no, true);
         }
@@ -605,7 +657,7 @@ internal sealed class SessionServices
             return $"no open document `{id}`";
         }
         Question.Shown(Set.Active);
-        Field.Bind();
+        BindTexts();
         _changed = true;
         // A file that did not open when it was looked at may do so now.
         _unread |= Set.Active.Held is { Place: HeldDocument.Changed, Disk: null };
@@ -780,13 +832,15 @@ internal sealed class SessionServices
             if (hadUnsaved && _failed != null) UnitEnd.Loses();
         }
         if (Field.Kept is { } kept) UnitEnd.Keeps(kept.Text);
+        foreach (var (_, text) in Notebooks.Kept) UnitEnd.Keeps(text);
         if (others.Any(l => l.Text)) UnitEnd.Unentered();
         return new Parting(Array.Empty<string>(), Array.Empty<Loss>(), null);
     }
 
     // What the session cannot keep: the field's refused text and the other parts' losses.
     private IEnumerable<Loss> Rest(IReadOnlyList<Loss> others) =>
-        (Field.Kept is { } text ? new[] { new Loss($"{text.Name}: the text that the session did not take", Copies: true, Of: text.Text) } : Array.Empty<Loss>()).Concat(others);
+        (Field.Kept is { } text ? new[] { new Loss($"{text.Name}: the text that the session did not take", Copies: true, Of: text.Text) } : Array.Empty<Loss>())
+        .Concat(Notebooks.Kept.Select(one => new Loss($"{one.Name}: the text that the session did not take", Copies: true, Of: one.Text))).Concat(others);
 
     // The files that wait for the solver's yes, such as one that they chose while the window was closing. The question of the close takes
     // the place of the one about a file.
@@ -807,7 +861,7 @@ internal sealed class SessionServices
         // What waited goes before anything is read anew.
         if (Unsent.Why != null && !_host.Waits)
         {
-            Field.Read();
+            ReadTexts();
             Unsent.Go();
         }
         if (_opening != null)
@@ -816,6 +870,7 @@ internal sealed class SessionServices
             {
                 (_news, _unread) = (news, true);
             }
+            if (_looking && --_looks <= 0) (_looks, _unread) = (LookSteps, true);
             Refresh(false);
             TakeResults();
             if (!_unread && !_begin && _logs.Count > 0 && _awaited.Count == 0 && _logs.Dequeue() is var log && Set.Documents.Any(document => document.Held == log && document.Lamp == CompileLamp.NotCompiled))
@@ -825,7 +880,7 @@ internal sealed class SessionServices
         }
         // Another document, or other bytes of the log: the question was about what is shown no more.
         Question.Shown(Set.Active);
-        Field.Bind();
+        BindTexts();
     }
 
     /// <summary>The host took a version of a module of the solver's own (m6h_set_program), which is the session's active one from
@@ -887,7 +942,7 @@ internal sealed class SessionServices
         {
             return;
         }
-        if (row.StartsWith("file.document.", StringComparison.Ordinal) && row != Compile || RecordingCall.Is(row))
+        if (row.StartsWith("file.document.", StringComparison.Ordinal) && row != Compile || RecordingCall.Is(row) || row == BoxRow)
         {
             _moved++;
             _unread = true;
@@ -910,6 +965,7 @@ internal sealed class SessionServices
         _begin = _first = _unread = _viewsUnread = _opening != null;
         (_gap, _failed, _pause, _waits, _wanted, _recordings, Recording) = (false, null, 0, 0, null, null, null);
         Back = Kept = Array.Empty<string>();
+        (Box, Note, _looking, _strange) = (Array.Empty<BoxFile>(), null, false, Array.Empty<string>());
         (_news, _keeping, _stuck, _brought) = (0, null, null, null);
         _absent.Clear();
         _off.Clear();
@@ -1063,7 +1119,14 @@ internal sealed class SessionServices
         _unread = false;
         Set.CopyFolders = CopyFolders(Copy?.Invoke());
         Set.Hold(held);
+        foreach (var document in Set.Documents) document.Pinned = told.Pinned.GetValueOrDefault(document.Id, document.Pinned);
         (_session, _recordings, Back, Kept) = (told.Session, told.Recordings, told.Back, told.Kept);
+        (Box, _looking) = (told.Box, told.Looking);
+        if (told.Unknown.Except(_strange).Any())
+        {
+            Tell(Open, "of a kind that this version does not know, and not shown: " + string.Join(", ", told.Unknown), true);
+        }
+        _strange = told.Unknown;
         if (_first && told.Active is { } active)
         {
             Set.Activate(active);
@@ -1142,8 +1205,13 @@ internal sealed class SessionServices
         switch (command)
         {
             case New:
-                var made = Send(command, new { kind = rest }, asked, expect);
-                return made.Why != null ? made : made.Told is { Made: true, Of: { File: null } of } && of.Kind == (rest == "log" ? DocumentKind.Log : DocumentKind.Script) ? Shows(made) : Unknown();
+                var made = Send(command, new { kind = rest == DocumentSet.NoteWord ? "notebook" : rest }, asked, expect);
+                if (made.Why != null || made.Told is not { Made: true, Of: { File: null } of } || of.Kind != DocumentSet.KindOf(rest))
+                {
+                    return made.Why != null ? made : Unknown();
+                }
+                Note = rest == DocumentSet.NoteWord ? of : null;
+                return Shows(made);
             case Open:
                 return OpenFile(rest!, asked, expect);
             case Save:

@@ -75,14 +75,6 @@
       "on": false
     },
     {
-      "id": "route.switched",
-      "meaning": "Draft and Direct change places.",
-      "motion": "route.switch",
-      "seen": "The mark on its new side.",
-      "cue": "cue.route",
-      "on": false
-    },
-    {
       "id": "next.activated",
       "meaning": "Next becomes the Target.",
       "motion": "next.activate",

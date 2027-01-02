@@ -263,6 +263,15 @@ public sealed class OwnView
         return true;
     }
 
+    // K2 P7.41: a drawing of another author whose consent the solver took back. The host leaves it until its row is pressed, and the window does not.
+    private ulong? hides;
+    public bool Withdraw()
+    {
+        if (Drawing is not { Author: "imported" } gone) return false;
+        hides = gone.Generation; Clear();
+        return true;
+    }
+
     // A host that does not answer: nothing of it is shown as the present.
     private bool Lose()
     {
@@ -290,7 +299,8 @@ public sealed class OwnView
         Inputs = document.RootElement.TryGetProperty("inputs", out JsonElement inputs) ? inputs.GetRawText() : null;
         Last = again.ValueKind == JsonValueKind.Null ? null : Text(again, "row");
         if (shown.ValueKind == JsonValueKind.Null) { Clear(); return; }
-        ulong generation = shown.GetProperty("generation").GetUInt64(); string row = Text(shown, "row")!;
+        ulong generation = shown.GetProperty("generation").GetUInt64(); if (generation == hides) { Clear(); return; }
+        string row = Text(shown, "row")!;
         if (Drawing?.Generation != generation)
         {
             (string? before, string? layout) = (Row, Drawing?.Layout);

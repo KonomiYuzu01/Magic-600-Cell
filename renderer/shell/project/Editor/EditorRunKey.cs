@@ -14,6 +14,7 @@ internal sealed partial class EditorRunKey : Node
     public Func<bool>? Typing { get; init; }
     public Action? Run { get; init; }
     public Action? Lookup { get; init; }
+    public Action? Save { get; init; }
     public Action<bool>? Find { get; init; }
     /// <summary>What a key does in the reference or the find bar before anyone else has it (<see cref="Nearest"/>), or null.</summary>
     public Func<InputEventKey, Action?>? Nearer { get; init; }
@@ -61,6 +62,8 @@ internal sealed partial class EditorRunKey : Node
             else if (key is { Keycode: Key.F, CtrlPressed: true }) fire = () => Find?.Invoke(false);
             else if (key is { Keycode: Key.H, CtrlPressed: true }) fire = () => Find?.Invoke(true);
         }
+        // P7.35: the text becomes its module's next version.
+        if (fire == null && Typing?.Invoke() == true && key is { Keycode: Key.S, CtrlPressed: true, ShiftPressed: true, AltPressed: false, MetaPressed: false }) fire = Save;
         if (fire == null)
         {
             return;

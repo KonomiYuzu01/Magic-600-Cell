@@ -50,7 +50,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use c600_check::{Grant, Policy, Row};
+use c600_check::{only_reads, Grant, Policy, Row};
 use c600_command::customisation::FilterAsk;
 use c600_command::layer::locks::Locks;
 use c600_command::layer::roles::{ChoiceRevision, Choices};
@@ -1055,7 +1055,7 @@ impl Programs {
             let unfilled = inputs::without(params, own).filter(|_| takes.is_none());
             let summary = report.summary(module, entry);
             let publishes = summary.is_some_and(|summary| summary.rows.contains(&Row::View));
-            let reads = summary.is_some_and(only_reads) && function.is_some_and(|f| !may_hold_word(&f.result.ty));
+            let reads = only_reads(&verified.program, &report, module, entry);
             let program = Installed {
                 module: module.to_owned(),
                 entry: entry.clone(),
@@ -1334,25 +1334,6 @@ pub(crate) fn entries(program: &c600_ir::Program, module: &str) -> Vec<String> {
         functions().filter(|f| f.exported && f.kind == FnKind::Helper).map(|f| f.name.clone()).collect()
     } else {
         runnable
-    }
-}
-
-/// Whether an entry with the effects of `summary` changes nothing and prepares nothing, whatever it publishes to the view.
-fn only_reads(summary: &c600_check::Summary) -> bool {
-    let more = |row: &Row| matches!(row, Row::Workspace(_) | Row::Preview(_) | Row::Unknown);
-    summary.vars.is_empty()
-        && summary.unresolved.is_empty()
-        && !summary.effects.contains(&Effect::PreparePreview)
-        && !summary.effects.contains(&Effect::ChangeWorkspace)
-        && !summary.rows.iter().any(more)
-}
-
-/// Whether a value of type `ty` may hold a word. A type that says nothing of its parts may.
-pub(crate) fn may_hold_word(ty: &Ty) -> bool {
-    match ty {
-        Ty::Word | Ty::MenuWord | Ty::CompressedWord | Ty::Var(_) | Ty::Fn(_) | Ty::Named { .. } => true,
-        Ty::Record(fields) => fields.iter().any(|(_, field)| may_hold_word(&field.ty)),
-        _ => ty.parts().into_iter().any(|part| may_hold_word(&part.ty)),
     }
 }
 

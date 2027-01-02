@@ -35,6 +35,7 @@ public partial class Entry : Node
                 if (mode == Live.W4CopyUi.Mode) { await Live.W4CopyUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.P3TreeUi.Mode) { await Live.P3TreeUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.P4PlanUi.Mode) { await Live.P4PlanUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.P7NotebookUi.Mode) { await Live.P7NotebookUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K0OverUi.Mode) { await Live.K0OverUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2BakerUi.Mode) { await Live.K2BakerUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2ControlsUi.Mode) { await Live.K2ControlsUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }

@@ -26,6 +26,9 @@ internal static class ScriptImports
     /// <summary>The question to m6h_overlay_copies whose answer m6e_set_modules takes.</summary>
     public const string Ask = """{"do":"stands"}""";
 
+    /// <summary>The same for one text: of the library only the versions that it uses, and the newer ones that it can take.</summary>
+    public static string For(string text) => JsonSerializer.Serialize(new { @do = "stands", text });
+
     /// <summary>Whether <paramref name="text"/> may import a module, so that the question is worth asking.</summary>
     public static bool In(string text) => text.Contains("import", StringComparison.Ordinal);
 
@@ -599,6 +602,17 @@ internal sealed class TextChecks
         }
     }
 
+    /// <summary>Everything that was found since the last question, for who asks about more than one text.</summary>
+    public IReadOnlyList<TextFound> All()
+    {
+        lock (_gate)
+        {
+            var found = _found.ToArray();
+            _found.Clear();
+            return found;
+        }
+    }
+
     /// <summary>No text is read from here on. The read that runs ends first: the library goes after it.</summary>
     public void End()
     {
@@ -633,7 +647,7 @@ internal static class EditorPlace
     public static string? PaneOf(Document document, bool live) => document.Kind switch
     {
         DocumentKind.Session => null,
-        DocumentKind.Script when live => Pane,
+        DocumentKind.Script or DocumentKind.Notebook when live => Pane,
         _ => "document:" + document.Id,
     };
 

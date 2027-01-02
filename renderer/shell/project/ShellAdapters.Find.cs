@@ -78,7 +78,7 @@ internal sealed class FindAdapter : IShellAdapter
         if (Palette(seat) is { } palette)
         {
             palette.Model.Forms = LiveArguments.Form;
-            palette.Model.Finder = (query, wanted) => FinderSources.Search(query, wanted, PlaceNames.Beginning, CapLabel, OpenScripts(), ReadMacros(), HelpOf(seat), seat.Frame.Ways());
+            palette.Model.Finder = (query, wanted) => FinderSources.Search(query, wanted, PlaceNames.Beginning, CapLabel, OpenScripts(), ReadMacros(), HelpOf(seat), seat.Frame.Ways(), ShellAdapters.Editor.Panel?.Tools.Names, true);
             palette.Model.Complete = (field, typed) => FinderSources.Names(field, typed, PlaceNames.Beginning);
             palette.Model.Prerequisite = (row, why) => LivePrerequisite(seat, row, why);
             // A file is typed by the rule of a typed line, and asked for in the window's one dialog; a unit has its own rule and none.

@@ -155,6 +155,12 @@
   "renderer/shell/project/ShellAdapters.Pages.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the page of a piece of the open solve, in a part of its own"}
   ],
+  "renderer/shell/project/ShellAdapters.Box.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null; _box = new FileBox(this);", "verdict": "live", "what": "the box of the files of the open solve, on its five shelves"}
+  ],
+  "renderer/shell/project/ShellAdapters.Notebook.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving || ShellAdapters.Editor.Panel is not { } panel) return null; _panel = panel;", "verdict": "live", "what": "the notebook of the open solve, around the one editor"}
+  ],
   "renderer/shell/project/ShellAdapters.Macros.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the shelf of the macros of the open solve and the script of the one that is shown, each in a part of its own"}
   ],

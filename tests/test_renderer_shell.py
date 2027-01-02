@@ -402,7 +402,10 @@ class ShellProject(unittest.TestCase):
         # The host checks the activated program again and runs it, so it gets it before its first row (SetProgram), and it is
         # told of each text and of how that came: typed, or opened with a script of the session (ProgramText). The library
         # checks for the author class that the host answers.
-        self.assertEqual(panel.count(".SetProgram("), 1)
+        # P7: a cell of a notebook hands its program over in the same way, in the session that Settle gives.
+        self.assertEqual(panel.count(".SetProgram("), 2)
+        give = panel[panel.index("public string? Give("):]
+        self.assertLess(give.index("panel._registered.In(panel.Settle());"), give.index("Host.SetProgram("))
         self.assertLess(activate.index("Switch(_editor, "), activate.index("Context.Host.SetProgram("))
         self.assertLess(activate.index("Context.Host.SetProgram("), activate.index("RegisterRow("))
         changed = panel[panel.index("private void Changed()"):panel.index("private void SyncNow()")]
@@ -2820,7 +2823,7 @@ class D02Documents(unittest.TestCase):
         self.assertIn("public string? Held() => _services?.Field.Held();", adapter)
         # The session has each change of the field in the same event.
         editor = text(PROJECT / "Editor" / "EditorPanel.cs")
-        self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));", editor)
+        self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Takes, _code.Text));", editor)
         self.assertIn("_code.TextChanged += ShellAdapters.Services.Typed;", editor)
         self.assertIn("public void Typed() => _services?.Field.Typed();", adapter)
 
@@ -3104,8 +3107,8 @@ class D02Repair(unittest.TestCase):
         # P2's four controls make theirs in the press of a button and in _GuiInput: the slider, the chip, Commit with Cancel,
         # and Look with Close beside what holds a turn back. P6's shelf makes them in the press of a tile, of a key on it
         # and of a button, PageRows in the press of each button of a page, the sockets in the keys of their fields, and the
-        # layer of the hand in the press, the wheel and the keys that it takes.
-        self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CheckLine.cs", "CommitPart.cs", "HeldLineUi.cs", "JumbleHost.cs",
+        # layer of the hand in the press, the wheel and the keys that it takes. P7's box makes them in the press of a file.
+        self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CheckLine.cs", "CommitPart.cs", "FileBoxPanel.cs", "HeldLineUi.cs", "JumbleHost.cs",
                                   "JumbleLists.cs", "MakePages.cs", "P6MacrosUi.cs", "PageRows.cs", "PieceFilterUi.cs", "ShelfPages.cs",
                                   "ShelfView.cs", "SocketsPage.cs", "StencilLayer.cs", "StepsRowView.cs"])
         taken = re.search(r"^LIVE_FILES = \((.*?)\)$", text(SHELL / "build_shell.py"), re.M).group(1)
@@ -5063,6 +5066,12 @@ class ControlRows(unittest.TestCase):
         "work.changes.restore": "it is one step of the layout history, made of the rows of what it puts back (K2 C1)",
         "work.layout.retry": "it asks again for a change of the layout that waits (K2 C1)",
         "work.modules.open": "the list of the program's modules is a surface of the window; what is pressed in it is no row, so no key, script or macro has it (K2 gap 26w)",
+        "work.modules.save": "it puts the script in hand into the solver's library by a write of the host, after the sheet (K2 P7)",
+        "work.modules.package": "it writes a package of the solver's own scripts to the file that they choose (K2 P7)",
+        "work.script.run": "it checks an open script and runs it as its own button does, which are rows of their own (K2 P7)",
+        "work.tool.show": "it shows one of the solver's own tools over the script; the host keeps nothing of it (K2 P7)",
+        "work.stage.show": "it shows the stage of the text in hand in a view of the window (K2 P7)",
+        "work.notebook.pause": "it is the window's own wish not to run cells again by itself, for as long as it is open (K2 P7)",
         "view.left_pieces": "it shows or hides the window's own marks on the pieces that are left; the host keeps nothing of it (K2 W3)",
         "research.folder.open": "opens or starts a research session folder; takes a typed path or opens the file dialog (K2 M9)",
         "research.files.add": "grants files for reading in the open research session; takes a typed path or opens the file dialog (K2 M9)",

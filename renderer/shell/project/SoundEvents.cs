@@ -20,7 +20,7 @@ internal sealed record SoundEvent(string Id, string Meaning, string? Motion, str
 internal sealed class SoundTable
 {
     public const string Solved = "solve.finished", Colours = "colours.restored", Orbit = "orbit.finished", Block = "block.joined", Placed = "piece.placed", Job = "job.done",
-        Turn = "turn.committed", Back = "turn.back", Jumped = "history.jumped", Route = "route.switched", Next = "next.activated", Locked = "lock.set", Released = "lock.released",
+        Turn = "turn.committed", Back = "turn.back", Jumped = "history.jumped", Next = "next.activated", Locked = "lock.set", Released = "lock.released",
         Strip = "strip.changed", Shown = "preview.shown", Gone = "preview.gone", Refused = "command.refused";
 
     public IReadOnlyList<SoundEvent> Events { get; private init; } = Array.Empty<SoundEvent>();

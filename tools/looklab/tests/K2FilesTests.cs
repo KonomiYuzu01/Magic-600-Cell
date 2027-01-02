@@ -64,7 +64,7 @@ internal static partial class Program
         var host = K2Left(); string log = host.File("m.c600log", "a good log");
         foreach (string row in new[] { K2Open, K2SaveAs, K2Export, K2Import }) Equal(host.Services.Reason(row, null), null, row + " is unavailable in the search");
         Equal(host.Picks(K2Open), null); Equal((host.Dialog!.Ask, host.Dialog.Title, host.Dialog.Name), (FileAsk.Open, K2P3Registry.Value.Commands[K2Open].Label, null), "what Open document asks");
-        Sequence(host.Dialog.Kinds.Single().Endings, new[] { ".c600log", ".6cs" }, "what Open document offers");
+        Sequence(host.Dialog.Kinds.Single().Endings, new[] { ".c600log", ".6cs", ".6nb" }, "what Open document offers");
         host.Picked(log); Equal((host.Set.Active.Name, host.Said.Contains("opened m.c600log")), ("m.c600log", true), "the file chosen is not shown"); host.Finish(1);
         host.Show("solves/a.6cs"); Equal(host.Picks(K2SaveAs), null); Equal((host.Dialog!.Ask, host.Dialog.Name, host.Dialog.Kinds.Single().Endings.Single()), (FileAsk.Save, "a.6cs", ".6cs"), "what Save as asks");
         host.Picked(K2P3Path("b.6cs")); Equal((host.Disk[K2P3Path("b.6cs")], host.Doc("solves/a.6cs").Path, host.Said[^1]), ("one", "solves/b.6cs", "saved b.6cs"), "Save as");
