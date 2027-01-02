@@ -21,7 +21,7 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{ProtectedSet, ProtectionMode, Snapshot};
 use c600_overlay::{Overlay as File, Record};
-use c600_session::command_store::{PendingOpen, Reading, SessionDisk};
+use c600_session::command_store::{PendingOpen, Reading, SessionDisk, Whole};
 use c600_session::fresh::{self, barrier, step, Built, Own};
 use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, HANDED, NOTES};
 
@@ -2367,7 +2367,8 @@ fn inspect(folder: &Path) -> Result<Value, Failure> {
         ("initial", text(&genesis.digest)),
         ("records", Value::Array(records)),
         ("damage", read.damaged().map_or(Value::Null, |e| text(&store_error(e.clone()).1))),
-        ("whole", read.whole().map_err(store_error)?.as_ref().map_or(Value::Null, told)),
+        // As in the list of the solves: where no step of the solver's own is whole there is nothing to ask about.
+        ("whole", read.whole().map_err(store_error)?.filter(Whole::worth).as_ref().map_or(Value::Null, told)),
     ]))
 }
 

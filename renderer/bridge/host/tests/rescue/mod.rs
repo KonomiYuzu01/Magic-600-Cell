@@ -247,6 +247,8 @@ pub fn a_rescue_needs_the_solvers_yes_to_the_steps_that_stay() {
     assert_eq!(run.send(resume_of(&solve.folder)), M6H_E_SESSION);
     let refused = run.error();
     assert!(refused.contains(&format!("step {kept}")) && refused.contains("2 steps"), "{refused}");
+    // By this code the window knows that a look at the solve is worth it (`Damage` in SessionLifecycle.cs).
+    assert!(refused.contains("KN5:unknown_outcome.read_only_recovery"), "{refused}");
     let look = run.request(json::object([("inspect", path(&solve.folder))]));
     assert_eq!(at(&look, "whole/steps"), &Value::Int(kept as i64));
     assert_eq!(at(&look, "whole/lost"), &Value::Int(2));
@@ -420,6 +422,11 @@ pub fn a_rescue_that_does_not_start_leaves_nothing_and_says_so() {
         solve.write(&journal);
         let reason = refused(asked());
         assert!(reason.contains(why), "{why}: {reason}");
+        // A look at it offers nothing either (W12.3): the window asks about a rescue wherever `whole` is there.
+        if why == "no step" {
+            let look = run.request(json::object([("inspect", path(&solve.folder))]));
+            assert_eq!(at(&look, "whole"), &Value::Null);
+        }
     }
 
     // A newer program's solve is not cut to what this one reads.

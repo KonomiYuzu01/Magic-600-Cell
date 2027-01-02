@@ -566,6 +566,7 @@ internal static partial class Program
         tests.AddRange(K2PracticeTests());
         // K2 gap package 18: the list of the user's solves.
         tests.AddRange(K2SolvesTests());
+        tests.AddRange(K2RescueTests());
         // K2 gap package 9a: one of four surfaces in a second window.
         tests.AddRange(K2SurfacesTests());
         tests.AddRange(K2LastTests());

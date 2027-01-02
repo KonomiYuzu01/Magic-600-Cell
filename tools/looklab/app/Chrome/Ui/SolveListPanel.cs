@@ -60,7 +60,7 @@ public sealed partial class SolveListPanel : ChromeOverlay
             // A box for each solve: the note that the solver keeps at it gets its place under the button (package 28).
             var row = new VBoxContainer(); (solve.Copy ? copies : solves).AddChild(row);
             Button button = Press(SolveFolders.Words(solve, here(), TimeZoneInfo.Local), () => { Close(); Safe.Raise(Chosen, solve.Name); });
-            (button.Disabled, button.Alignment, button.ClipText) = (!solve.Opens, HorizontalAlignment.Left, true);
+            (button.Disabled, button.Alignment, button.ClipText) = (!solve.Opens && !solve.Rescues, HorizontalAlignment.Left, true);
             row.AddChild(button);
             if (solve.Opens) first ??= button;
         }
