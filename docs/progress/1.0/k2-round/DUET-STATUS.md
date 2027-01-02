@@ -42,7 +42,7 @@ Met on the way, each repaired once when everything that the round builds in its 
 
 ## Go on from here
 
-State of 2 January 2027, 03:50 Pacific time. The queue is built in Claude Duet. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. **Nothing is in building now, and no branch waits for its join.** Building stopped here because the owner's usage is nearly spent; the next piece starts when the owner says so.
+State of 2 January 2027, 03:50 Pacific time. The queue is built in Claude Duet. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. **In building, one piece at a time, as the owner said on 2 January:** the rest of P6 on `duet/p6-window` (the hand at 1280, the button of P6.24, two words in `EditorPanel.cs`); then the window of P7, then that of P11. No branch waits for its join.
 
 1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`, first "The owner's rule of 2 January 2027": building goes first.
 2. Joined in `duet/joined`: the first five pieces, `w3-marks`, `p6-desk`, `p6-compare`, `p2-held`, `p11-kept`, `w12-host`, `p4-window`, `p6-window`, `p3-window`, `w4-copy`, and the repairs `repair-boundary`, `repair-models` and `repair-saves`. `claude/k2-round` is merged in up to `7f36762a` (2 January, 01:52 Pacific).
@@ -114,7 +114,7 @@ Joined means: read by somebody who did not write it, merged into `duet/joined`, 
 ### Repairs: `repair-saves` is joined (branch `duet/repair-saves`, c6eec8f9)
 
 - All its rows of DUET.md, each seen red first, with the row on `links.rs`: a kept text belongs to one file, and there is one way to change `places.json`. No new field in a file. One reader; the repairs of that reader's three findings were not read again.
-- Ran on the last commit, by its builder, all green: `c600-session` 675, the command layer 1,238, the editor 262, the other crates that use them 553, the judge 401. The host ran at `a19605e2`, before the last three repairs: 976 green and 9 red as on the base, `lifecycle` 171 green. In the joined tree `lifecycle` was begun and had not ended when this was written.
+- Ran on the last commit, by its builder, all green: `c600-session` 675, the command layer 1,238, the editor 262, the other crates that use them 553, the judge 401. The host ran at `a19605e2`, before the last three repairs: 976 green and 9 red as on the base, `lifecycle` 171 green. In the joined tree (`0e0088ba`) 104 tests of `lifecycle` ended, one at a time: 103 green and the 1 red of the base; then the machine stopped the program for its memory, and the rest did not run.
 
 ### Repairs: `repair-boundary` is joined (branch `duet/repair-boundary`, 552af4b7)
 
