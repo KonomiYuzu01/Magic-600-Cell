@@ -3,12 +3,13 @@ id: owner-decisions-2027-01-02-build-first
 type: decision
 status: verified
 visibility: public
-summary: Owner decisions of the night of 2 January 2027 - until the project is finished a round builds first and repairs only when its building is completely done, repairs are written and compiled before anything is tested, stage 3 goes area by area, and a pull request that is red only because a check script itself is wrong is merged first
+summary: Owner decisions of the night of 2 January 2027 - until the project is finished a round builds first and repairs a module only when its building is done, repairs are written and compiled before anything is tested, stage 3 goes module by module, and a pull request that is red only because a check script itself is wrong is merged first
 related: [owner-decisions-2027-01-01-workflow, owner-decisions-2026-12-31-72-hours]
 supersedes: []
 claims:
   - {id: build-first, evidence_kind: decision, checked_at: 2027-01-02}
   - {id: build-limits, evidence_kind: decision, checked_at: 2027-01-02}
+  - {id: build-modules, evidence_kind: decision, checked_at: 2027-01-02}
   - {id: build-merge, evidence_kind: decision, checked_at: 2027-01-02}
 ---
 
@@ -26,7 +27,16 @@ The reason: in the night before, hours went into small repairs, into looking for
 2. To make a new piece work in the program before it is joined is building, with one try after it compiles. What is wrong in parts that were joined earlier is repair and waits.
 3. Stage 3 goes area by area: all repairs of one area, compile, test once, then the next area. Hundreds of repairs tested together at the end would not show which one turned a test red.
 
-The price was named: faults pile up, so the plan keeps time for a block of repairs after the building, and the full run on main may be red meanwhile; it is noted, not chased. The rule stands in `AGENTS.md`, "Reads and repairs", item 6.
+The price was named: faults pile up, so the plan keeps time for a block of repairs after the building, and the full run on main may be red meanwhile; it is noted, not chased. The rule stands, with the change below, in `AGENTS.md`, "Reads and repairs", item 6.
+
+## Module by module (build-modules)
+
+Later the same night the owner asked whether repairing by module would not be the right way, since everything at the end would make stage 3 very dear, and agreed to this, which takes the place of "when the building of the round is completely done" above:
+
+1. When a module is built, its noted faults of the five kinds are repaired in one go, compiled, tested once, and the module is left alone. The saves close first, then the boundary of the scripts, then each window as it is done.
+2. Faults that ordinary use meets wait for stage 3, which takes them by module, one package each, with one cause repaired once.
+3. What ordinary use never meets comes last, on one page where the owner decides.
+4. The code of the repairs is written by the cheaper models or in the cloud and read once; the tests run on GitHub; the whole suite runs once at the end.
 
 ## A check script that is wrong itself (build-merge)
 
