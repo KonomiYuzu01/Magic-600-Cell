@@ -84,9 +84,10 @@ internal sealed partial class SocketField : HBoxContainer
     {
         (this.socket, this.desk, this.mark) = (socket, desk, mark); Name = "Socket_" + socket; SizeFlagsHorizontal = SizeFlags.ExpandFill;
         name.SizeFlagsHorizontal = SizeFlags.ExpandFill; name.SizeFlagsStretchRatio = .6f; name.ClipText = true; name.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis; AddChild(name);
-        Field = new PlainField { Name = "SocketField_" + socket, SelectAllOnFocus = true, SizeFlagsHorizontal = SizeFlags.ExpandFill }; AddChild(Field);
+        Field = new PlainField { Name = "SocketField_" + socket, SizeFlagsHorizontal = SizeFlags.ExpandFill }; AddChild(Field);
         Field.TextChanged += text => { if (follows) return; desk.Sockets.Type(socket, text); mark(); };
-        Field.FocusEntered += () => { came = true; if (desk.Socket != socket) desk.At(socket); };
+        // The frame can be made anew under the typing and gives the keyboard back: what is typed then stays.
+        Field.FocusEntered += () => { came = true; Callable.From(() => { if (!Typing) Field.SelectAll(); }).CallDeferred(); if (desk.Socket != socket) desk.At(socket); };
         Field.GuiInput += Keys;
         // A place or a piece that is let go here is plugged in. The field's own drop would only write its text.
         foreach (Control under in new Control[] { this, name, Field }) under.SetDragForwarding(new Callable(), Callable.From((Vector2 _, Variant data) => data.VariantType == Variant.Type.String && desk.Brings(data.AsString())), Callable.From((Vector2 _, Variant data) => { desk.Drop(socket, data.AsString()); mark(); }));

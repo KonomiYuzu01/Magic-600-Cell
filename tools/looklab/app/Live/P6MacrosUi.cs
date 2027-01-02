@@ -262,7 +262,7 @@ internal static partial class P6MacrosUi
     private static async Task Source(Bench b)
     {
         void Check(bool good, string what) => b.Check(good, $"{b.At}: {what}"); SourceView source = b.Window.Source;
-        b.Frame.ShowPart(Parts.Source); await b.Rest(); await b.Read(() => b.Desk.Source.Text != null); Check(source.Seen, "the source is not seen"); b.Whole(source, "the source"); await b.Shot("20-source");
+        if (b.Desk.Sockets.Macro == null) await Pick(b, "corner cycle"); b.Frame.ShowPart(Parts.Source); await b.Rest(); await b.Read(() => b.Desk.Source.Text != null); Check(source.Seen, "the source is not seen"); b.Whole(source, "the source"); await b.Shot("20-source");
         await b.Push("SourceWrite"); Check(b.Solve.Written.Count == 1, "no text went to Write"); b.Frame.ShowPart(Parts.Shelf); await b.Rest();
     }
 }
