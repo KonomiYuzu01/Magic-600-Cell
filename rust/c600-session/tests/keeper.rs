@@ -12,7 +12,7 @@ use c600_session::{
     disk::FsDisk,
     documents::{
         keeper::{Keeper, Keeping, Kept, Pace},
-        on_durable_step, on_sync_directory, DocumentStore, Folders, FsFiles, Places, SharedDocuments, Version,
+        on_durable_step, on_sync_directory, DocumentStore, Folders, FsFiles, Place, Places, SharedDocuments, Version,
     },
     JournalStore,
 };
@@ -53,6 +53,7 @@ impl Drop for Temp {
 struct Solve {
     docs: SharedDocuments,
     folders: Folders,
+    places: Places,
     dir: PathBuf,
     _layer: CommandLayer<JournalStore>,
 }
@@ -63,9 +64,10 @@ impl Solve {
         let store = JournalStore::create(Box::new(FsDisk::new(dir).unwrap())).unwrap();
         let none = ProtectedSet::none();
         let layer = CommandLayer::new(k.clone(), Table::h08(), Secret::fixed([7; 32]), store, "s1", k.solved(), none);
-        let (docs, folders) = documents(dir, layer.store());
+        let places = Places::default();
+        let (docs, folders) = documents(dir, layer.store(), &places);
         docs.restore().unwrap();
-        Solve { docs, folders, dir: dir.to_owned(), _layer: layer }
+        Solve { docs, folders, places, dir: dir.to_owned(), _layer: layer }
     }
 
     fn add(&self, body: &str) -> String {
@@ -97,13 +99,13 @@ impl Solve {
     }
 }
 
-fn documents(dir: &Path, store: &JournalStore) -> (SharedDocuments, Folders) {
+fn documents(dir: &Path, store: &JournalStore, places: &Places) -> (SharedDocuments, Folders) {
     let folders = Folders::new(dir).unwrap();
     let files = Box::new(folders.clone());
     let history = store.history_reader();
     let mut docs = DocumentStore::new(common::kernel(), Table::h08(), history, files, "session.c600log");
     docs.set_session_files(Box::new(FsFiles::inside(dir, "saves").unwrap()));
-    docs.set_places(Places::default());
+    docs.set_places(places.clone());
     docs.exit_by_journal();
     (SharedDocuments::new(docs), folders)
 }
@@ -162,7 +164,7 @@ fn texts(docs: &SharedDocuments) -> BTreeMap<String, String> {
 /// Opens the solve in `dir` as the next start does.
 fn opened(dir: &Path) -> (JournalStore, SharedDocuments) {
     let store = JournalStore::open(Box::new(FsDisk::new(dir).unwrap())).unwrap();
-    let (docs, _) = documents(dir, &store);
+    let (docs, _) = documents(dir, &store, &Places::default());
     docs.restore().unwrap_or_else(|e| panic!("{}: {e:?}", dir.display()));
     (store, docs)
 }
@@ -405,7 +407,11 @@ fn case_4_every_act_that_ends_an_unsaved_text_is_written_at_once() {
     let of_a_file: [(&str, Act, &[&str]); 7] = [
         ("save", save, &["newer"]),
         ("save as", save_as, &["newer"]),
-        ("save and close", |solve, own, id| (save(solve, own, id), solve.docs.with(|s| s.close(id, false)).unwrap()).0, &[]),
+        (
+            "save and close",
+            |solve, own, id| (save(solve, own, id), solve.docs.with(|s| s.close(id, false)).unwrap()).0,
+            &[],
+        ),
         ("take the file's text", |solve, own, id| choose(solve, own, id, Version::File), &["theirs"]),
         ("keep the text against the file's", |solve, own, id| choose(solve, own, id, Version::Text), &["kept*"]),
         ("go back to the saved text", |solve, _, id| solve.edit(id, "saved"), &["saved"]),
@@ -555,6 +561,179 @@ fn case_6_a_changed_file_that_cannot_be_written_down_is_tried_again_and_told() {
     until("the file's place", || fs::read(&places).is_ok_and(|now| now != before));
     until("the end of the trouble", || bell.trouble().is_none());
     assert!(String::from_utf8(fs::read(&places).unwrap()).unwrap().contains("new"));
+}
+
+/// Holds the file of places of `solve`, which then takes nothing and can still be read.
+fn hold_places(solve: &Solve) -> Place {
+    solve.places.acquire(&FsFiles::inside(&solve.dir, "saves").unwrap(), "places.json").unwrap().unwrap()
+}
+
+/// Two folders, and a file of one name in the first.
+fn two_folders(tmp: &Temp) -> [PathBuf; 2] {
+    let own = [tmp.at("old"), tmp.at("new")];
+    own.iter().for_each(|own| fs::create_dir_all(own).unwrap());
+    fs::write(own[0].join("mine.6cs"), "saved").unwrap();
+    own
+}
+
+/// The solve after a kill at this moment, or after its exit, whose document has no file: a save of it writes nowhere.
+fn opens_without_a_file(tmp: &Temp, solve: Solve, shows: &str, what: &str) {
+    copy_tree(&solve.dir, &tmp.at("left"));
+    drop(solve);
+    let (_store, docs) = opened(&tmp.at("left"));
+    assert_eq!(shown(&docs), [format!("{shows}* (unknown)")], "{what}");
+    let id = docs.with(|s| s.open_documents()[0].to_owned());
+    docs.with(|s| s.edit(&id, b"after the kill")).unwrap();
+    assert!(docs.clone().save(&id).is_err(), "{what}");
+    assert_eq!(fs::read_to_string(tmp.at("old").join("mine.6cs")).unwrap(), "saved", "{what}");
+}
+
+/// The file of places takes nothing and can be read: the document that went to another file of its name has that one beside
+/// it there. It opens without a file, by a writing of the keeper and by an exit, and not with the one before.
+#[test]
+fn case_4_a_document_whose_place_is_not_written_opens_without_a_file() {
+    for (what, text) in [("kept", "saved"), ("kept", "typed"), ("exit", "saved"), ("exit", "typed")] {
+        let tmp = Temp::new("astray");
+        let [old, new] = two_folders(&tmp);
+        let solve = Solve::new(&tmp.at("solve"));
+        let id = solve.open(&old, "mine.6cs");
+        let mut keeping = Keeping::of(&solve.docs);
+        solve.edit(&id, "first");
+        assert!(matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Written(_))));
+        let file = solve.dir.join("saves/places.json");
+        let before = fs::read(&file).unwrap();
+        let taken = hold_places(&solve);
+        let folder = solve.folders.grant(&new).unwrap();
+        solve.edit(&id, "saved");
+        solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+        solve.edit(&id, text);
+        match what {
+            "kept" => drop(keeping.keep(&solve.docs, &never)),
+            _ => drop(solve.docs.clone().exit().unwrap()),
+        }
+        assert_eq!(fs::read(&file).unwrap(), before, "{what}, {text}: the places were written");
+        drop(taken);
+        opens_without_a_file(&tmp, solve, text, &format!("{what}, {text}"));
+    }
+}
+
+/// A document without a file never gets the one of another document that was closed and had its name.
+#[test]
+fn case_4_a_document_gets_no_file_of_the_one_that_had_its_name() {
+    let tmp = Temp::new("namesake");
+    let [old, new] = two_folders(&tmp);
+    fs::write(new.join("mine.6cs"), "saved").unwrap();
+    let solve = Solve::new(&tmp.at("solve"));
+    let id = solve.open(&old, "mine.6cs");
+    let mut keeping = Keeping::of(&solve.docs);
+    solve.edit(&id, "first");
+    assert!(matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Written(_))));
+    let _taken = hold_places(&solve);
+    solve.docs.with(|s| s.close(&id, true)).unwrap();
+    solve.open(&new, "mine.6cs");
+    let _ = keeping.keep(&solve.docs, &never);
+    opens_without_a_file(&tmp, solve, "saved", "another document");
+}
+
+/// Once the places can be written again, they are, and the document has its file after a kill.
+#[test]
+fn case_4_a_place_that_is_written_later_gives_the_file_again() {
+    for text in ["saved", "typed"] {
+        let tmp = Temp::new("found");
+        let [old, new] = two_folders(&tmp);
+        let solve = Solve::new(&tmp.at("solve"));
+        let id = solve.open(&old, "mine.6cs");
+        let mut keeping = Keeping::of(&solve.docs);
+        solve.edit(&id, "first");
+        assert!(matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Written(_))));
+        let taken = hold_places(&solve);
+        let folder = solve.folders.grant(&new).unwrap();
+        solve.edit(&id, "saved");
+        solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+        solve.edit(&id, text);
+        let _ = keeping.keep(&solve.docs, &never);
+        let first = solve.files();
+        let _ = keeping.keep(&solve.docs, &never);
+        assert_eq!(solve.files(), first, "{text}: the same text was written again");
+        drop(taken);
+        keeping.keep(&solve.docs, &never).unwrap();
+        copy_tree(&solve.dir, &tmp.at("killed"));
+        drop(solve);
+        let (_store, docs) = opened(&tmp.at("killed"));
+        assert_eq!(shown(&docs), [if text == "saved" { "saved" } else { "typed*" }], "{text}");
+        let id = docs.with(|s| s.open_documents()[0].to_owned());
+        docs.with(|s| s.edit(&id, b"after the kill")).unwrap();
+        docs.clone().save(&id).unwrap();
+        let on_disk = [&old, &new].map(|own| fs::read_to_string(own.join("mine.6cs")).unwrap());
+        assert_eq!(on_disk, ["saved", "after the kill"], "{text}");
+    }
+}
+
+/// A "Save as" between the look at the files and the writing of their places: what was written is remembered and not what
+/// was looked at, so a document that goes back to the file of the look is written down there again.
+#[test]
+fn case_4_the_places_that_were_written_are_the_ones_that_are_remembered() {
+    for text in ["saved", "typed"] {
+        let tmp = Temp::new("between");
+        let [old, new] = two_folders(&tmp);
+        let third = tmp.at("third");
+        fs::create_dir_all(&third).unwrap();
+        let solve = Solve::new(&tmp.at("solve"));
+        let mut keeping = Keeping::of(&solve.docs);
+        let id = solve.open(&old, "mine.6cs");
+        assert!(matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Written(_))));
+        let to = |own: &Path| {
+            let folder = solve.folders.grant(own).unwrap();
+            solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+        };
+        to(&new);
+        solve.edit(&id, text);
+        let gone = Cell::new(0);
+        let between = || {
+            gone.set(gone.get() + 1);
+            if gone.get() == 1 {
+                to(&third);
+                solve.edit(&id, text);
+            }
+            false
+        };
+        keeping.keep(&solve.docs, &between).unwrap();
+        assert!(gone.get() > 0, "{text}: nothing came between");
+        to(&new);
+        solve.edit(&id, text);
+        keeping.keep(&solve.docs, &never).unwrap();
+        let kept = fs::read_to_string(solve.dir.join("saves/places.json")).unwrap();
+        let read = json::parse(kept.as_bytes()).unwrap();
+        let Some(Value::Object(paths)) = read.get("documents") else { panic!("{kept}") };
+        let beside = |path: &Value| Path::new(path.as_str().unwrap()).parent().unwrap().ends_with("new");
+        assert!(paths.len() == 1 && paths.values().all(beside), "{text}: {kept}");
+    }
+}
+
+/// While the places take nothing, the texts are written at their own pace, and not at every look.
+#[test]
+fn case_6_typing_while_the_places_take_nothing_is_written_at_its_own_pace() {
+    let tmp = Temp::new("pace");
+    let [old, new] = two_folders(&tmp);
+    let solve = Solve::new(&tmp.at("solve"));
+    let keeper = start(&solve.docs, 400 * MS, 800 * MS);
+    let id = solve.open(&old, "mine.6cs");
+    assert!(keeper.bell().wait(keeper.bell().ask(), LONG));
+    let taken = hold_places(&solve);
+    let folder = solve.folders.grant(&new).unwrap();
+    solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+    let (before, begun) = (keeper.writings(), Instant::now());
+    let mut typed = 0;
+    while begun.elapsed() < 1600 * MS {
+        typed += 1;
+        solve.edit(&id, &format!("typed {typed}"));
+        std::thread::sleep(15 * MS);
+    }
+    let writings = keeper.writings() - before;
+    assert!((1..=5).contains(&writings), "{writings} writings for {typed} changes");
+    until("the trouble", || keeper.bell().trouble().is_some());
+    drop(taken);
+    until("the end of the trouble", || keeper.bell().trouble().is_none());
 }
 
 // ----- 5: the order, and the solve -----

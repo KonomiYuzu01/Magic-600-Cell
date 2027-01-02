@@ -1891,8 +1891,9 @@ pub struct DocumentStore {
     macro_checks: VecDeque<(String, CheckedFile, Result<MacroImportPlan, Error>)>,
     /// The digests of the pictures that were kept since the session opened ([`pictures`]).
     pictures: BTreeSet<String>,
-    /// The names and the whole paths of the folders, as `saves/places.json` has them ([`links`]).
-    folders: BTreeMap<String, String>,
+    /// What `saves/places.json` says, as the last one that read or wrote it found it. `None` before that, and while nobody
+    /// knows ([`links`]).
+    placed: Option<links::Kept>,
     /// What the last look at the files in the box found ([`shelves`]).
     looks: Arc<shelves::Looks>,
     /// How often the open documents changed.
@@ -1935,7 +1936,7 @@ impl DocumentStore {
             checks: BTreeMap::new(),
             macro_checks: VecDeque::new(),
             pictures: BTreeSet::new(),
-            folders: BTreeMap::new(),
+            placed: None,
             looks: Arc::default(),
             inventory: 0,
         }

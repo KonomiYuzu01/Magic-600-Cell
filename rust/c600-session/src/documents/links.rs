@@ -9,6 +9,11 @@
 //! go to another file and keep its text and its name: then nothing is selected, and this file alone is written
 //! ([`keep_alone`]), since the older path would lead the next save to the older file.
 //!
+//! The other way round does harm: a newer text beside an older path would be saved into the older file. So where this file
+//! takes nothing, the text of each document that it has another path for is kept as one that no file has ([`astray`],
+//! [`parted`]), and the next opening gives it none. The store knows what stands there ([`DocumentStore::placed`]), as the
+//! last one that read or wrote it found it, whoever that was.
+//!
 //! The names of the folders stand there too, with those of the documents' files among them. The box of the solve names its
 //! files so (ADR-D01.79), the closed ones as well, and a name must mean the same file at the next sitting. So a new folder is
 //! added as soon as a document has a file in it ([`remember`]), before the record of the box is written. Nothing opens such
@@ -19,8 +24,10 @@
 //! The choice writes no file and nothing that the session keeps. It stands where every text's does, in the digest that the
 //! document last read or saved, and so it needs no field of its own: a stop before the next selection of the texts leaves
 //! both as they were, and one after it leaves the choice, for the file that was shown and for no later one.
+use super::backup::stale;
 use super::*;
 use crate::command_store::io as storage;
+use crate::persist::backup::Tab;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const PLACES: &str = "places.json";
@@ -41,8 +48,8 @@ const HELD: &str = "held";
 pub(super) const UNKNOWN: &str = "unknown";
 
 /// What the file of places says.
-#[derive(Default, PartialEq)]
-struct Kept {
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Kept {
     /// The whole path of each document's file, by the id that the document has among the saved texts.
     documents: BTreeMap<String, String>,
     /// The name of that file among the session's files.
@@ -52,43 +59,70 @@ struct Kept {
 }
 
 impl Kept {
-    /// What `root` holds; a part of it that does not read is empty.
-    fn read(root: &Root) -> Kept {
-        let bytes = || {
+    /// What `root` holds; a part of it that says nothing is empty. `None` when the file is there and does not read now.
+    fn read(root: &Root) -> Option<Kept> {
+        let bytes = || -> io::Result<Vec<u8>> {
             let mut bytes = Vec::new();
-            let file = place::open(&root.file(PLACES).ok()?, crate::fresh::one_name).ok()?;
-            file.take(MOST).read_to_end(&mut bytes).ok()?;
-            Some(bytes)
+            let file = place::open(&root.file(PLACES)?, crate::fresh::one_name)?;
+            file.take(MOST).read_to_end(&mut bytes)?;
+            Ok(bytes)
         };
-        let read = bytes().and_then(|bytes| json::parse(&bytes).ok()).unwrap_or(Value::Null);
+        let gone = |error: io::Error| error.kind() == io::ErrorKind::NotFound;
+        let read = match bytes() {
+            Ok(bytes) => json::parse(&bytes).unwrap_or(Value::Null),
+            // Nothing is there, or what is no file and never leads anywhere.
+            Err(_) if root.file(PLACES).and_then(std::fs::symlink_metadata).map_or_else(gone, |at| !at.is_file()) => {
+                Value::Null
+            }
+            Err(_) => return None,
+        };
         let texts = |name: &str| match read.get(name) {
             Some(Value::Object(all)) => {
                 all.iter().filter_map(|(name, path)| Some((name.clone(), path.as_str()?.to_owned()))).collect()
             }
             _ => BTreeMap::new(),
         };
-        Kept { documents: texts("documents"), names: texts("names"), folders: texts("folders") }
+        Some(Kept { documents: texts("documents"), names: texts("names"), folders: texts("folders") })
     }
 
-    /// Writes it whole in `root`, or nothing when that is there already.
-    fn write(&self, root: &Root, places: &Places) -> Result<(), Error> {
-        let path = root.file(PLACES).map_err(storage)?;
+    fn bytes(&self) -> Vec<u8> {
         let texts = |all: &BTreeMap<String, String>| {
             Value::Object(all.iter().map(|(name, path)| (name.clone(), text(path))).collect())
         };
         let (documents, names, folders) = (texts(&self.documents), texts(&self.names), texts(&self.folders));
         let kept = [("documents", documents), ("folders", folders), ("names", names), ("version", Value::Int(1))];
-        let kept = json::object(kept).canonical().into_bytes();
-        match std::fs::read(&path) {
-            Ok(old) if old == kept => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound && self.documents.is_empty() && self.folders.is_empty() => {
-                return Ok(());
-            }
-            _ => {}
-        }
-        let place = places.acquire(&FsFiles::of(root.clone()), PLACES)?.ok_or_else(backup::stale)?;
-        root.whole(&place, &kept, |new, path| std::fs::rename(new, path).and_then(|()| root.sync())).map_err(storage)
+        json::object(kept).canonical().into_bytes()
     }
+}
+
+/// Has the file of places in `root` say what `now` makes of what it says, and the store know it. Nobody else writes the file
+/// between the look at it, the one at the store and the writing.
+fn write(
+    held: &mut impl Held,
+    root: &Root,
+    now: impl Fn(&DocumentStore, Option<Kept>) -> Result<Kept, Error>,
+) -> Result<(), Error> {
+    let places = held.with(|s| Ok(s.places.clone()))?;
+    let place = match places.acquire(&FsFiles::of(root.clone()), PLACES).and_then(|place| place.ok_or_else(stale)) {
+        Ok(place) => place,
+        // Nothing is to be written where it says all of it already.
+        Err(error) => {
+            let said = |s: &mut DocumentStore| Ok(s.placed.is_some() && s.placed == now(s, s.placed.clone()).ok());
+            return if held.with(said)? { Ok(()) } else { Err(error) };
+        }
+    };
+    let old = Kept::read(root);
+    let kept = held.with(|s| now(s, old.clone()))?;
+    let written = match old.as_ref() == Some(&kept) {
+        true => Ok(()),
+        false => root
+            .whole(&place, &kept.bytes(), |new, path| std::fs::rename(new, path).and_then(|()| root.sync()))
+            .map_err(storage),
+    };
+    // After an error the older one stands, or nobody knows which of the two.
+    let stands = if written.is_ok() { Some(kept) } else { Kept::read(root).filter(|now| Some(now) == old.as_ref()) };
+    held.with(|s| Ok(s.placed = stands))?;
+    written
 }
 
 impl DocumentStore {
@@ -121,18 +155,51 @@ impl DocumentStore {
 
 /// Writes the places beside the texts that are about to be selected in `root`, the session's `saves`.
 pub(super) fn keep(held: &mut impl Held, root: &Root) -> Result<(), Error> {
-    let (places, kept) = held.with(|s| Ok((s.places.clone(), s.kept())))?;
-    kept.write(root, &places)?;
-    held.with(|s| {
-        s.folders = kept.folders;
-        Ok(())
-    })
+    write(held, root, |s, _| Ok(s.kept()))
 }
 
 /// The whole path of each document's file, by the ids of the saved texts, as [`keep`] writes them. The file system is not
 /// asked.
-pub(super) fn paths(s: &DocumentStore) -> BTreeMap<String, String> {
+fn paths(s: &DocumentStore) -> BTreeMap<String, String> {
     s.kept().documents
+}
+
+/// Whether the places of the open documents are written down.
+pub(super) fn stand(s: &DocumentStore) -> bool {
+    s.private.is_none() || s.placed.as_ref().is_some_and(|placed| placed.documents == paths(s))
+}
+
+/// Whether a document has another file than the one that is written down for it.
+pub(super) fn moved(s: &DocumentStore) -> bool {
+    let (now, placed) = (paths(s), s.placed.iter().flat_map(|placed| &placed.documents));
+    placed.into_iter().any(|(id, path)| now.get(id).is_some_and(|now| now != path))
+}
+
+/// Those of `tabs`, by their ids, that the next opening would give another file than their documents have, by the places as
+/// they stand. Where a document has no file, `come` says whether the text just came back beside these places, which are its
+/// own then.
+pub(super) fn astray(s: &DocumentStore, tabs: &[Tab], come: bool) -> BTreeSet<String> {
+    let now = paths(s);
+    let led = |tab: &&Tab| {
+        let own = now.get(&tab.id);
+        let beside = s.placed.as_ref().map(|placed| placed.documents.get(&tab.id));
+        let followed = tab.saved.is_some() && tab.name.is_some();
+        followed && !(come && own.is_none()) && beside.is_none_or(|path| path.is_some() && path != own)
+    };
+    tabs.iter().filter(led).map(|tab| tab.id.clone()).collect()
+}
+
+/// Makes the texts `ids` of `tabs` ones that no file has: [`follow`] gives a file only to a text that was saved. They keep
+/// the name.
+pub(super) fn part(tabs: &mut [Tab], ids: &BTreeSet<String>) {
+    for tab in tabs.iter_mut().filter(|tab| ids.contains(&tab.id)) {
+        (tab.saved, tab.dirty) = (None, true);
+    }
+}
+
+/// Whether `tab` is kept without the file that its document has ([`part`]).
+pub(super) fn parted(tab: &Tab, doc: &Doc) -> bool {
+    tab.name.is_some() && tab.saved.is_none() && doc.saved.is_some()
 }
 
 /// Writes the places where the texts that are selected are the open ones still, and only a file of theirs is another.
@@ -147,19 +214,16 @@ pub(super) fn keep_alone(held: &mut impl Held) -> Result<(), Error> {
 /// Keeps the name of the folder that `file` is in, when it is new. The places of the documents stay as they are, since they
 /// are of the texts that are selected now. A name that cannot be kept holds nothing back.
 pub(super) fn remember(held: &mut impl Held, file: &str) {
-    let _ = held.with(|s| Ok((s.private.clone(), s.places.clone(), s.named_folders(), s.folders.clone()))).and_then(
-        |(private, places, folders, kept)| {
-            let folder = file.split_once('/').map_or(file, |(folder, _)| folder);
-            let Some(private) = private.filter(|_| folders.get(folder) != kept.get(folder)) else { return Ok(()) };
-            let root = FsFiles::inside(&private, "saves").and_then(|saves| saves.root(true)).map_err(storage)?;
-            let Some(root) = root else { return Ok(()) };
-            Kept { folders: folders.clone(), ..Kept::read(&root) }.write(&root, &places)?;
-            held.with(|s| {
-                s.folders = folders;
-                Ok(())
-            })
-        },
-    );
+    let folder = file.split_once('/').map_or(file, |(folder, _)| folder);
+    let new = |s: &mut DocumentStore| {
+        let kept = s.placed.as_ref().and_then(|placed| placed.folders.get(folder));
+        Ok(s.private.clone().filter(|_| s.named_folders().get(folder) != kept))
+    };
+    let Ok(Some(private)) = held.with(new) else { return };
+    let Ok(Some(root)) = FsFiles::inside(&private, "saves").and_then(|saves| saves.root(true)) else { return };
+    let _ = write(held, &root, |s, old| {
+        old.map(|old| Kept { folders: s.named_folders(), ..old }).ok_or_else(|| busy("the places do not read"))
+    });
 }
 
 fn saves(folder: &Path) -> Option<Root> {
@@ -168,11 +232,14 @@ fn saves(folder: &Path) -> Option<Root> {
 
 /// Gives the folders of the earlier sittings their names again.
 pub(super) fn know(held: &mut impl Held, folder: &Path) {
-    let Some(root) = saves(folder) else { return };
-    let folders = Kept::read(&root).folders;
+    let placed = match FsFiles::inside(folder, "saves").and_then(|saves| saves.root(false)) {
+        Ok(Some(root)) => Kept::read(&root),
+        Ok(None) => Some(Kept::default()),
+        Err(_) => None,
+    };
     let _ = held.with(|s| {
-        s.files.know(&folders);
-        s.folders = folders;
+        placed.iter().for_each(|placed| s.files.know(&placed.folders));
+        s.placed = placed;
         Ok(())
     });
 }
@@ -181,7 +248,7 @@ pub(super) fn know(held: &mut impl Held, folder: &Path) {
 /// had says why, and keeps its place for the next time. When all is then as it is kept, nothing is left to write down.
 pub(super) fn follow(held: &mut impl Held, folder: &Path, stop: &AtomicBool) {
     let Some(root) = saves(folder) else { return };
-    let kept = Kept::read(&root);
+    let kept = Kept::read(&root).unwrap_or_default();
     let written = held.with(|s| {
         let written = (s.drafts.saved_inventory == s.inventory).then(|| s.active.clone());
         for (id, link) in &kept.documents {

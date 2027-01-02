@@ -594,7 +594,15 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     let (mut input, taken) = held.with(|s| {
         let saved = (s.documents.clone(), s.active.clone(), s.numbers, s.inventory, s.drafts.clone());
         chosen_tabs.join(s);
-        let input = Input::take(s);
+        let input = Input::take(s).map(|input| {
+            input.map(|mut input| {
+                // The places are those of the chosen texts. They are not written here, since the chosen ones get their files
+                // from them: a document that was opened meanwhile has another one's beside it.
+                let astray = links::astray(s, &input.snapshot.tabs, true);
+                links::part(&mut input.snapshot.tabs, &astray);
+                input
+            })
+        });
         (s.documents, s.active, s.numbers, s.inventory, s.drafts) = saved;
         Ok((input?.unwrap(), s.inventory))
     })?;
@@ -928,6 +936,8 @@ impl Drop for Pending {
 }
 type PubArg<'a> = ((Artifact, Option<Vec<Tab>>), (u64, Option<&'a Notice>), Option<&'a IdentityBlock>);
 type Val<'a> = &'a mut dyn FnMut() -> Res<()>;
+/// Selects the texts of an artifact. The places were written before, or none of its texts is beside another file's
+/// ([`links::astray`]).
 pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p: &mut Pending, stop: &Stop) -> Res<()> {
     let ((artifact, tabs), (inventory, notice), menu) = a;
     if let Some(m) = menu {
@@ -937,7 +947,6 @@ pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p:
     if old.current.is_none() {
         look(h, stop, false)?;
     }
-    let _ = links::keep(h, r);
     let (next_digest, next) = (artifact.digest.clone(), old.next(artifact)?);
     h.with(|s| {
         // A selection that may not have lasted is the last one or the one before it: a long session forgets the others.
@@ -986,7 +995,7 @@ pub(super) struct Prepared {
     inventory: u64,
     root: Root,
     artifact: Artifact,
-    tabs: Vec<Tab>,
+    texts: Tabs,
     pending: Pending,
 }
 impl Prepared {
@@ -995,9 +1004,18 @@ impl Prepared {
     }
     /// Asks `go` last when nothing but the rename is left to do.
     pub(super) fn commit_while(self, held: &mut impl Held, notice: Option<&Notice>, go: Go<'_>) -> Res<()> {
-        let Self { inventory, root, artifact, tabs, mut pending } = self;
+        let Self { inventory, root, mut artifact, mut texts, mut pending } = self;
         let stop = Stop::new(false);
-        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || go(), &mut pending, &stop)
+        if links::keep(held, &root).is_err() {
+            // No text waits for the places. One that has another file there than its own is written as one without a file.
+            let astray = held.with(|s| Ok(links::astray(s, &texts.tabs, false)))?;
+            if !astray.is_empty() {
+                links::part(&mut texts.tabs, &astray);
+                (artifact, pending) = written(&root, &texts, artifact.native, go)?;
+            }
+        }
+        let args = ((artifact, Some(texts.tabs)), (inventory, notice), None);
+        publish(held, &root, args, &mut || go(), &mut pending, &stop)
     }
 }
 impl Input {
@@ -1015,27 +1033,31 @@ impl Input {
         let Self { inventory, folder, snapshot, log } = self;
         let root = saves_root(&folder, true).map_err(storage)?.unwrap();
         place::sync_dir(&folder, true).map_err(storage)?;
-        let (file, path, mut out) = loop {
-            let file = format!("texts-{:016x}", RandomState::new().hash_one(()));
-            let path = root.file(&file).map_err(storage)?;
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(out) => break (file, path, out),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(storage(e)),
-            }
-        };
-        let mut pending = Pending::new(path.clone())?;
-        let digest = snapshot.write_framed(&mut While(&mut out, go))?;
-        (place::durable_step("texts_write", &path), go()?);
-        (out.sync_all().map_err(storage)?, place::durable_step("texts_sync", &path));
-        (drop(out), go()?);
-        (root.sync().map_err(storage)?, pending.seal()?, go()?);
-        if fingerprint(&path, &Stop::new(false))? != digest {
-            return Err(Error::new(DIGEST, "document generation readback"));
-        }
-        let artifact = Artifact { file, digest, manifest: None, native: native.map(sha256_hex).or(log) };
-        Ok(Prepared { inventory, root, artifact, tabs: snapshot.tabs, pending })
+        let (artifact, pending) = written(&root, &snapshot, native.map(sha256_hex).or(log), go)?;
+        Ok(Prepared { inventory, root, artifact, texts: snapshot, pending })
     }
+}
+/// A new file in `root` that holds `texts`, beside which the log `native` lies.
+fn written(root: &Root, texts: &Tabs, native: Option<String>, go: Go<'_>) -> Res<(Artifact, Pending)> {
+    let (file, path, mut out) = loop {
+        let file = format!("texts-{:016x}", RandomState::new().hash_one(()));
+        let path = root.file(&file).map_err(storage)?;
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(out) => break (file, path, out),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(storage(e)),
+        }
+    };
+    let mut pending = Pending::new(path.clone())?;
+    let digest = texts.write_framed(&mut While(&mut out, go))?;
+    (place::durable_step("texts_write", &path), go()?);
+    (out.sync_all().map_err(storage)?, place::durable_step("texts_sync", &path));
+    (drop(out), go()?);
+    (root.sync().map_err(storage)?, pending.seal()?, go()?);
+    if fingerprint(&path, &Stop::new(false))? != digest {
+        return Err(Error::new(DIGEST, "document generation readback"));
+    }
+    Ok((Artifact { file, digest, manifest: None, native }, pending))
 }
 
 #[cfg(test)]
