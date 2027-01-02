@@ -1369,6 +1369,7 @@ public sealed partial class ChromeFrame : Control
         }
         AddBand(window, centre, line);
         if (window.GetNodeOrNull("Drawers") is { } drawers) window.MoveChild(drawers, -1);
+        LaySheet(window, centre);
         if (Of(Parts.Keys, KeyCaps) is { } caps)
         {
             caps.SizeFlagsVertical = SizeFlags.Fill; column.AddChild(caps); (caps as KeyRowBar)?.Dress();

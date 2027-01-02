@@ -24,7 +24,7 @@ internal static partial class Program
         string adapters = Repo(K2P4Shell + "ShellAdapters.cs"), chrome = Repo(K2P4Shell + "ShellChrome.cs");
         // The three are asked for a control only once they are built, and before nothing of a place is made without one.
         K2P4InOrder(adapters, "the places", "public static void Place(ChromeFrame frame, CommandRegistry registry)", "of.Missing == null ? of.Part(frame, registry) : null;",
-            "if (part(Rail) is { } rail) frame.SetPairHead(rail);", "if (part(Strip) is not { } target) return;", "Steps.Above = target;", "new SolvingSteps(", "frame.WorkspaceSelected +=");
+            "if (part(Strip) is not { } target) return;", "Steps.Above = target;", "new SolvingSteps(", "frame.WorkspaceSelected +=");
         Check(adapters.Contains("Control? Part(ChromeFrame frame, CommandRegistry registry) => null;", StringComparison.Ordinal), "a part hands over a control without saying so");
         foreach (string part in new[] { "Rail", "Strip" })
         {

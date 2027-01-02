@@ -661,10 +661,17 @@ public sealed class Places
             // The tools under the button that opens them, as wide as their names.
             Seats.Tools => new PaneRect(Window.X, top, Math.Min((int)Math.Ceiling(Math.Max(wants.Width, ToolsWide) * Text), wide), high),
             Seats.Under or Seats.Third or Seats.Corner => new PaneRect(Window.X, low - height, wide, height),
-            Seats.Page or Seats.Views => new PaneRect(Window.X + (wide - width) / 2, top, width, high),
+            // Over the views, and below the line in which the band says what state holds.
+            Seats.Page or Seats.Views => Under(new PaneRect(Window.X + (wide - width) / 2, top, width, high)),
             Seats.Over => new PaneRect(Window.X, top, wide, height),
             _ => new PaneRect(Window.Right - width, top, width, high),
         };
+    }
+
+    private PaneRect Under(PaneRect at)
+    {
+        int band = All.Where(place => place.Seat.Id == Seats.Band && place.At.Overlaps(at)).Select(place => place.At.Bottom).DefaultIfEmpty(at.Y).Max();
+        return new PaneRect(at.X, band, at.Width, Math.Max(0, at.Bottom - band));
     }
 
     // The rules that only a layout shows. The core refuses a whole frame when two openings overlap, so this is asked before it is.

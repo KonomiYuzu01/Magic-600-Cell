@@ -99,7 +99,8 @@ internal static partial class ShellAdapters
 
     /// <summary>What the solver typed or records and the session does not have: a close loses it, and so does another solve.</summary>
     public static IReadOnlyList<Loss> Typed() =>
-        Draft.Unentered.Concat(Record.Unsaved).Concat(Filters.Unentered).Select(one => new Loss(one.Name, Of: one.Of)).Concat(Macros.Recording is { } recording ? new[] { new Loss(recording.Name, Of: recording.Of) } : Array.Empty<Loss>()).ToArray();
+        Draft.Unentered.Concat(Record.Unsaved).Concat(Filters.Unentered).Select(one => new Loss(one.Name, Of: one.Of)).Concat(Macros.Recording is { } recording ? new[] { new Loss(recording.Name, Of: recording.Of) } : Array.Empty<Loss>())
+            .Concat((Rail.Plan?.Unsaved ?? []).Select(one => new Loss(one.Name, Of: $"{one.Name}: {one.Words}"))).ToArray();
 }
 
 /// <summary>

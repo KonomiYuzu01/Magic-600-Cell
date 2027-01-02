@@ -491,6 +491,21 @@
       "meaning": "Orbit rail lock: the whole orbit.",
       "cue": "a closed, filled padlock"
     },
+    "lock.layer.open": {
+      "group": "state",
+      "meaning": "An open lock layer: it holds nothing back.",
+      "cue": "an open switch, its bolt at the left"
+    },
+    "lock.layer.closed": {
+      "group": "state",
+      "meaning": "A closed lock layer: no commit moves what it holds.",
+      "cue": "a closed, filled switch, its bolt at the right"
+    },
+    "lock.layer.touched": {
+      "group": "state",
+      "meaning": "A closed lock layer that the preview would touch.",
+      "cue": "an outline around the layer's row"
+    },
     "rail.status.open": {
       "group": "encoding",
       "meaning": "Orbit rail status: open.",
@@ -1395,7 +1410,8 @@
           "id": "locks",
           "words": "locks",
           "roles": [
-            "rail.lock."
+            "rail.lock.",
+            "lock.layer."
           ]
         },
         {

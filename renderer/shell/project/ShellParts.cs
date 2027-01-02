@@ -28,7 +28,7 @@ internal static class ShellParts
     public static readonly (string Id, string Title)[] Panes =
     {
         ("editor", "Editor"), ("preview", "Preview"), ("canvas", "Canvas"), ("scriptview", "Script view"), ("greybox", "Greybox"),
-        ("orbits", "Orbits"), ("record", "Record"),
+        ("map", "Orbit map"), ("record", "Record"),
     };
     // End of today's lists.
 
@@ -39,6 +39,8 @@ internal static class ShellParts
     internal sealed record Brings(string Part, Func<ShellChrome, IPartControl?> Make, string? Glyph = null);
     private static readonly Brings[] Brought =
     {
+        new(Parts.Rail, chrome => ShellAdapters.Rail.Rail(chrome.Frame, chrome.Registry), "glyph.orbit"), new(Parts.Map, chrome => ShellAdapters.Rail.Map, "layer.orbit"),
+        new(Parts.Handover, chrome => ShellAdapters.Rail.HandOver, "mark.committed"),
         new(Parts.Piece, chrome => ShellAdapters.Piece.Pages(chrome.Frame), "palette.pin"), new(Parts.Locks, chrome => ShellAdapters.Piece.Locks(chrome.Frame), "lock"),
         new(Parts.Steps, chrome => ShellAdapters.Steps.Part(chrome.Frame, chrome.Registry), "command.bar"),
         new(Parts.Shelf, chrome => ShellAdapters.Macros.Shelf(chrome.Frame, chrome.Registry), "panel.library"), new(Parts.Source, chrome => ShellAdapters.Macros.Source(chrome.Frame), "glyph.macro"),

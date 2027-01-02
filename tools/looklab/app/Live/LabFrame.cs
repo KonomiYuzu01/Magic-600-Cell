@@ -46,7 +46,7 @@ internal static class LabFrame
         ("canvas", "Canvas", "workspace.analyse", "Nothing drawn"),
         ("reference", "Reference", "workspace.reference", "Nothing pinned yet"),
         (LabScripts.RingView, "Script view", "mount.view", "No script view yet"),
-        ("orbits", "Orbits", "workspace.finish-", "No orbits yet"),
+        ("map", "Orbit map", "workspace.finish-", "No orbits yet"),
         ("record", "Record", "panel.history", "Not in this build yet"),
     };
     // The showing this build opens on. A kept arrangement from an earlier showing is not restored.
