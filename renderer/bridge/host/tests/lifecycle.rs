@@ -57,9 +57,12 @@ fn read(call: impl Fn(*mut u8, u32, &mut u32) -> i32) -> String {
 }
 struct Temp(PathBuf);
 impl Temp {
+    /// A folder of its own for each call: two tests that choose the same name run beside each other.
     fn new(name: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let form = if openings::beside() { "-beside" } else { "" };
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("p2-{name}-{}{form}", std::process::id()));
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("p2-{name}-{}-{n}{form}", std::process::id()));
         fs::create_dir(&root).unwrap();
         Self(root)
     }
