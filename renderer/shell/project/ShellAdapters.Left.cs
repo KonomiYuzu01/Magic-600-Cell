@@ -79,7 +79,8 @@ internal sealed class LeftAdapter : IShellAdapter, ISolveReader
         // The receipts of the host's answer may have closed the window's solve.
         if (_seat is null) return;
         var views = 0L;
-        var drawn = _model.Drawn(adopted) && _model.Pieces != null;
+        // A preview's outcome and a turn that is only laid on show the pieces elsewhere than the state has them.
+        var drawn = _model.Drawn(adopted) && _model.Pieces != null && D02.ShellPreview.Pair is not { Picks: PairPicks.Piece };
         if (drawn && ShellAdapters.Strip.Places() is { } tables)
         {
             _spots ??= new LeftSpots(tables);

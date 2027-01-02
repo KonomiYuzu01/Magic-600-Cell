@@ -275,6 +275,8 @@ internal static partial class Program
         // A write to the workspace moves nothing: the marks stand on.
         LeftPicture stands = left.Picture; left.Take(host.Writes()); left.Place(left.Drawn(host.Revision), 1, 2, host.Spot, null, null);
         Check(ReferenceEquals(stands, left.Picture) && left.Pieces != null, "the marks go at a write that moves nothing");
+        // What a preview leads to is no picture of the state either.
+        K2P4InOrder(Repo(K2LeftAdapter), "a preview in the views", "_model.Drawn(adopted) && _model.Pieces != null && D02.ShellPreview.Pair is not { Picks: PairPicks.Piece };", "_model.Place(drawn,");
         // Jumble on is another state.
         host.Mode = "jumble_on"; left.Take(host.Receipt()); Equal((left.Pieces, left.Picture), (null, LeftPicture.None), "the marks of the other puzzle stay");
     }
