@@ -57,7 +57,7 @@ In this order. "Model" means the classes without Godot and their tests; the cont
 
 ## The second queue: the controls of the windows
 
-Since 1 January 2027, 19:30 Pacific. The first five pieces came much faster than planned, so the windows themselves come to you too; the PC keeps everything of the looks. Begin with it as soon as a window's model half is in `duet/joined`: nobody waits for the end of the first queue. Cut as the package says ("Cut into pieces"), without the numbers that the first queue has done. Before you begin a window, look into [prep/](prep/): for some windows a page stands there that says what exists already, what the integrator decided, and where the traps are (P3, P4, P6 to P10 and P12 so far; more come).
+Since 1 January 2027, 19:30 Pacific. The first five pieces came much faster than planned, so the windows themselves come to you too; the PC keeps everything of the looks. Begin with it as soon as a window's model half is in `duet/joined`: nobody waits for the end of the first queue. Cut as the package says ("Cut into pieces"), without the numbers that the first queue has done. Before you begin a window, look into [prep/](prep/): for some windows a page stands there that says what exists already, what the integrator decided, and where the traps are (P3, P4, P6 to P10, P12 and P13 so far; P11 comes).
 
 | In this order | What | To know |
 | --- | --- | --- |
