@@ -7,7 +7,7 @@ What the builder in the cloud has done of [DUET.md](DUET.md). It stands on `duet
 State of 1 January 2027, 19:45 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
 
 1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`.
-2. The five pieces below are joined in `duet/joined`; nothing waits to be joined. The integrator has not taken them into `claude/k2-round` yet: look there before you start, and merge `claude/k2-round` into `duet/joined` at the start of each day.
+2. The five pieces below are joined in `duet/joined`; nothing waits to be joined. `claude/k2-round` is merged in up to `84dad278` (1 January, 20:00 Pacific); it did not hold the five pieces yet. Merge it in again at the start of each day.
 3. **In work, none finished:** `p6-desk`, `p6-compare`, `p11-kept` and `w12-host`. After them `w3-marks` and on, in the order of DUET.md, then its second queue, the controls of the windows.
 4. Left from the joined pieces, each with its place below: what the window still needs, and what is marked open.
 
@@ -17,7 +17,7 @@ Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
 
 - Pushing to `duet/*` works.
 - Ubuntu 24.04, 4 cores, 15 GB. Rust 1.100.1, Python 3.13.18, NumPy 2.5.3 (the pinned engine environment has CPython 3.14.7 and NumPy 2.3.5).
-- .NET SDK 10.0.116 with the 8.0.34 runtime, from Ubuntu's archive. SDK 8.0.134 installs, but its compiler crashes on `LookLab.Tests` (NullReferenceException in Roslyn), before any change of ours. SDK 10 accepts calls that .NET 8 lacks: the list in README.md is checked by eye.
+- .NET SDK 10.0.116 with the 8.0.34 runtime, from Ubuntu's archive. Set up the same way in Claude Duet on 1 January, and the tests are the same. SDK 8.0.134 installs, but its compiler crashes on `LookLab.Tests` (NullReferenceException in Roslyn), before any change of ours. SDK 10 accepts calls that .NET 8 lacks: the list in README.md is checked by eye.
 - Rust runs with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`; with the defaults the workspace's tests fill the disk.
 - Long in the debug build, over 25 minutes when much runs beside them: `jumble_scramble` and `replay_film` of `c600-command`, `lifecycle` of the host, `unit` of `c600-k2-judge`. `CARGO_PROFILE_TEST_OPT_LEVEL=2` helps with the first two. `lifecycle` took 11 GB with two test threads and was killed for it: give it `RUST_TEST_THREADS=1`.
 - As root, tests that make a file nobody may read or write fail. Without root's file rights: `setpriv --bounding-set -dac_override,-dac_read_search --inh-caps -dac_override,-dac_read_search <program>`.
@@ -88,6 +88,7 @@ Joined means: read by somebody who did not write it, merged into `duet/joined`, 
 On Linux, each join after the one before, on `claude/k2-round` up to `001744d3`:
 
 - The window tests: 2468 with `p7-notebook`, 2507 with `p3-tree`, 2507 with `small-engine`, 2530 with `p4-plan`, 2530 with `p6-last-buffer`; each time 12 failed, the same 12 as in the base. (The base had 2504 because some ran three times.)
+- After `claude/k2-round` at `84dad278` was merged in (`95d82c78`, no conflict): 2549 window tests in 144 s, the same 12 failed; `tests/test_style_sounds.py` 15 of 15; `test_language_scans`, `test_wiki_lint`, `check.py`, `tools/wiki/lint.py` and `renew.py` green; `test_renderer_shell` 194 run, the 2 errors named below. It brought no change in Rust.
 - `tests/test_renderer_shell.py`: 2 errors after each join, `D02Launch.test_a_d02_launch_shows_without_activation_and_records_no_private_path` and `K2P2Lifecycle.test_a_solver_s_start_brings_no_session`; the builders of `p7-notebook` saw both without the piece too.
 - `tests/test_language_scans.py`, after all five: 12 of 12.
 - `python tools/ci/renew.py`: up to date. `--answers`, which needs cargo, did not run yet.
