@@ -1,0 +1,1941 @@
+diff --git a/tools/looklab/app/Chrome/Model/SolveTree.cs b/tools/looklab/app/Chrome/Model/SolveTree.cs
+new file mode 100644
+index 000000000..90a8dd46b
+--- /dev/null
++++ b/tools/looklab/app/Chrome/Model/SolveTree.cs
+@@ -0,0 +1,1069 @@
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++using System.Linq;
++using System.Text.Json;
++using System.Text.Json.Nodes;
++
++namespace Magic600.Chrome;
++
++// The round of the ADR changes, P3 (ADR-D01.15, .16 and .72, revision 7): the open solve as one tree, which the time line below the views and the
++// full list both draw. The engine says which lines, goals and stretches there are, how far a step is and what an undo of a goal goes back to
++// (solve.tree, or solve.goals where the host has no tree yet); the steps are those of the move history (history.page). The program names no goal,
++// ends none and calls no line the one to take. This file draws nothing.
++
++// A version of a record, as an act names it.
++public sealed record TreeRef(string Record, long Version)
++{
++    public string Json => $"{{\"record\":{JsonSerializer.Serialize(Record)},\"version\":{Version.ToString(CultureInfo.InvariantCulture)}}}";
++    internal static TreeRef Of(JsonElement of) => new(of.GetProperty("record").GetString() is { Length: > 0 } record ? record : throw J.Error("record", "a record has no name"), of.GetProperty("version").GetInt64());
++}
++
++// A line and a step on its way.
++public sealed record TreePlace(long Line, long Step);
++
++// One line, by the number of the action that opened it. Leaves: the older line and the step after which it left that one, or null for the first
++// line of a solve. Steps and Turns are its own, from there to its Head.
++public sealed record TreeLine(long Line, TreePlace? Leaves, TreeRef? Branch, string? Name, long Head, long Steps, long Turns, bool Dropped)
++{
++    public string Key => SolveTree.LineKey(Line);
++    public string Called => Name ?? TreeWords.Line(Line);
++}
++
++// What a goal has on one line.
++public sealed record TreeSpan(long Line, long First, long Last, long Steps, long Turns);
++
++// A goal: the steps made after the action From, up to the action To or, while it is open, to the last. Undo: the action to go back to, so that all of
++// its steps here are undone and no other is. Later: the first step in the way of that. Why: why there is neither.
++public sealed record TreeGoal(TreeRef Goal, string Name, string? Done, long From, long? To, long? Undo, long? Later, string? Why, IReadOnlyList<TreeSpan> On)
++{
++    public string Key => Goal.Record;
++    public bool Open => To == null;
++    public bool Has(long made) => made > From && (To is not { } to || made <= to);
++}
++
++// A marked stretch of a line, both ends included. One without a name is told from another one by its record alone.
++public sealed record TreeStretch(TreeRef Stretch, string? Name, long Line, long First, long Last, long Turns)
++{
++    public string Key => Stretch.Record;
++    public string Called => Name ?? $"steps {TreeWords.Number(First)} to {TreeWords.Number(Last)}";
++}
++
++// Lines, goals and stretches in the order in which they begin. From is the Next that the page was asked for with. Current: where the solver is, and
++// Stands: the line that counts; both are null in an answer that has the goals alone.
++public sealed record TreePage(long From, IReadOnlyList<TreeLine> Lines, IReadOnlyList<TreeGoal> Goals, IReadOnlyList<TreeStretch> Stretches, TreePlace? Current, long? Stands, long? Next, string Reading)
++{
++    // This page with the one that was asked for after it, or null for any other page: nothing stands twice and nothing is left out.
++    public TreePage? With(TreePage later) => Next != null && later.From == Next && later.Reading == Reading && (later.Current, later.Stands) == (Current, Stands)
++        && !Lines.Select(one => one.Key).Concat(Goals.Select(one => one.Key)).Concat(Stretches.Select(one => one.Key)).Intersect(later.Lines.Select(one => one.Key).Concat(later.Goals.Select(one => one.Key)).Concat(later.Stretches.Select(one => one.Key))).Any()
++        ? this with { Lines = Lines.Concat(later.Lines).ToArray(), Goals = Goals.Concat(later.Goals).ToArray(), Stretches = Stretches.Concat(later.Stretches).ToArray(), Next = later.Next } : null;
++
++    public TreeLine? Line(long? line) => line is { } n ? Lines.FirstOrDefault(one => one.Line == n) : null;
++    // Whether the whole tree holds together: each line leaves an older one that is there, and so are the two that are marked.
++    internal bool Sound => Current == null || Line(Current.Line) != null && Line(Stands) != null && Lines.Select(one => one.Line).ToHashSet() is var all && Lines.All(one => one.Leaves == null || one.Leaves.Line < one.Line && all.Contains(one.Leaves.Line));
++}
++
++// How far a step is: the steps back and forward, and the turns of both. Held: the closed locks in the way, of which the engine may name the holder alone.
++public sealed record TreeWay(long Step, long Back, long Forward, long Turns, long Crossings, IReadOnlyList<LockTouch> Held, bool Possible, string? Why)
++{
++    public string Words => (Back > 0 && Forward > 0 ? $"back {SolveHistory.Counted(Back, "step")} and forward {TreeWords.Number(Forward)}" : Forward > 0 ? "forward " + SolveHistory.Counted(Forward, "step") : Back > 0 ? "back " + SolveHistory.Counted(Back, "step") : "there")
++        + ", " + SolveHistory.Counted(Turns, "turn");
++    public string Jumbles => Crossings == 0 ? "" : Crossings == 1 ? " Jumble changes on the way." : $" Jumble changes {TreeWords.Number(Crossings)} times on the way.";
++}
++
++// The forms of solve.tree and solve.goals, here and nowhere else. The engine has solve.goals; of solve.tree it has the answers in its tests and no reading yet.
++public static class TreeRequests
++{
++    public const int PageLimit = 500;
++
++    public static readonly SolveRequest<TreePage> Goals = new("""{"read":"solve.goals"}""", root => new TreePage(0, [], GoalsOf(root.GetProperty("value"), 0, null), [], null, null, null, root.GetProperty("reading").GetRawText()));
++
++    public static SolveRequest<TreePage> Page(TreePage? after = null, int limit = PageLimit)
++    {
++        long from = after == null ? 0 : after.Next ?? throw new ArgumentException("that page is the last one", nameof(after));
++        return new(after == null ? $"{{\"read\":\"solve.tree\",\"from\":null,\"limit\":{TreeWords.Number(limit)}}}" : $"{{\"read\":\"solve.tree\",\"from\":{TreeWords.Number(from)},\"limit\":{TreeWords.Number(limit)},\"at\":{after.Reading}}}", root =>
++        {
++            JsonElement value = root.GetProperty("value"), here = value.GetProperty("current"); long? next = Number(value, "next");
++            TreeLine[] lines = value.GetProperty("lines").EnumerateArray().Select(LineOf).ToArray(); Follows("lines", lines.Select(one => one.Line), from, next, true);
++            TreeGoal[] goals = GoalsOf(value, from, next);
++            TreeStretch[] stretches = value.GetProperty("stretches").EnumerateArray().Select(StretchOf).ToArray(); Follows("stretches", stretches.Select(one => one.First), from, next, false);
++            if (stretches.DistinctBy(one => one.Key).Count() != stretches.Length) throw J.Error("stretches", "a stretch stands twice");
++            if (next != null && lines.Length + goals.Length + stretches.Length == 0) throw J.Error("next", "a page without a row goes on");
++            return new TreePage(from, lines, goals, stretches, new TreePlace(here.GetProperty("line").GetInt64(), here.GetProperty("step").GetInt64()), value.GetProperty("stands").GetInt64(), next, root.GetProperty("reading").GetRawText());
++        });
++    }
++
++    public static SolveRequest<TreeWay> Way(long step) => new($"{{\"read\":\"solve.tree\",\"way\":{TreeWords.Number(step)}}}", root =>
++    {
++        JsonElement value = root.GetProperty("value"); long Count(string field) => value.GetProperty(field).GetInt64() is >= 0 and var n ? n : throw J.Error(field, "a count is under 0");
++        bool possible = value.GetProperty("possible").GetBoolean(); string? why = RowWords.Plain(Words(value, "why"));
++        if (possible != (why == null)) throw J.Error("why", "a way is possible, or there is a reason");
++        return new TreeWay(step, Count("back"), Count("forward"), Count("turns"), Count("crossings"), value.GetProperty("held").EnumerateArray().Select(Holder).ToArray(), possible, why);
++    });
++
++    private static LockTouch Holder(JsonElement of)
++    {
++        var (layer, orbit) = LockRequests.Holder(of);
++        return new LockTouch(layer, orbit, LockRequests.NameOf(of, orbit), of.TryGetProperty("step", out JsonElement step) && step.ValueKind == JsonValueKind.Number ? step.GetInt32() : null,
++            of.TryGetProperty("pieces", out JsonElement pieces) ? pieces.EnumerateArray().Select(piece => piece.GetInt32()).ToArray() : [], of.TryGetProperty("more", out JsonElement more) ? more.GetInt32() : 0);
++    }
++
++    private static TreeLine LineOf(JsonElement of)
++    {
++        JsonElement leaves = of.GetProperty("leaves"), branch = of.GetProperty("branch");
++        return new(of.GetProperty("line").GetInt64(), leaves.ValueKind == JsonValueKind.Null ? null : new TreePlace(leaves.GetProperty("line").GetInt64(), leaves.GetProperty("after").GetInt64()),
++            branch.ValueKind == JsonValueKind.Null ? null : TreeRef.Of(branch), Words(of, "name"), of.GetProperty("head").GetInt64(), of.GetProperty("steps").GetInt64(), of.GetProperty("turns").GetInt64(), of.GetProperty("dropped").GetBoolean());
++    }
++
++    private static TreeGoal[] GoalsOf(JsonElement value, long from, long? next)
++    {
++        TreeGoal[] goals = value.GetProperty("goals").EnumerateArray().Select(of =>
++        {
++            var goal = new TreeGoal(TreeRef.Of(of.GetProperty("goal")), of.GetProperty("name").GetString() is { Length: > 0 } name ? name : throw J.Error("name", "a goal has no name"), Words(of, "done"), of.GetProperty("from").GetInt64(), Number(of, "to"),
++                Number(of, "undo"), Number(of, "later"), RowWords.Plain(Words(of, "why")), of.GetProperty("on").EnumerateArray().Select(on => new TreeSpan(on.GetProperty("line").GetInt64(), on.GetProperty("first").GetInt64(), on.GetProperty("last").GetInt64(), on.GetProperty("steps").GetInt64(), on.GetProperty("turns").GetInt64())).ToArray());
++            if ((goal.Undo != null ? 1 : 0) + (goal.Later != null ? 1 : 0) + (goal.Why != null ? 1 : 0) != 1) throw J.Error("undo", "a goal has one of the three: an undo, a later step or a reason");
++            return goal.To < goal.From ? throw J.Error("to", "a goal ends before it begins") : goal;
++        }).ToArray();
++        Follows("goals", goals.Select(one => one.From), from, next, false);
++        return goals.DistinctBy(one => one.Key).Count() == goals.Length ? goals : throw J.Error("goals", "a goal stands twice");
++    }
++
++    private static TreeStretch StretchOf(JsonElement of) => new(TreeRef.Of(of.GetProperty("stretch")), Words(of, "name"), of.GetProperty("line").GetInt64(), of.GetProperty("first").GetInt64(), of.GetProperty("last").GetInt64(), of.GetProperty("turns").GetInt64());
++
++    // The rows of a page begin at its From or later, in their order, and before the next page.
++    private static void Follows(string field, IEnumerable<long> begins, long from, long? next, bool once)
++    {
++        long before = from; bool first = true;
++        foreach (long at in begins)
++        {
++            if (at < before || once && !first && at == before || at >= next) throw J.Error(field, "a row is not in its place");
++            (before, first) = (at, false);
++        }
++    }
++
++    private static string? Words(JsonElement of, string field) => of.GetProperty(field) is { ValueKind: not JsonValueKind.Null } text ? text.GetString() is { Length: > 0 } words ? words : null : null;
++    private static long? Number(JsonElement of, string field) => of.GetProperty(field) is { ValueKind: not JsonValueKind.Null } number ? number.GetInt64() : null;
++}
++
++// The tree as the host tells it. Pages are put together out of sight, so a part of the tree never looks like the whole; the older one stands till then.
++internal sealed class TreeReading
++{
++    private TreePage? making;
++    private int tries, changes;
++
++    public TreePage? Shown { get; private set; }
++    public SolveRefusal? Untold { get; private set; }
++    // The host has the goals and no tree: then there is no line to name, to take or to go to.
++    public bool Unbuilt { get; private set; }
++    public bool Wants { get; private set; } = true;
++
++    public void Due() { (Wants, making, tries) = (true, null, 0); changes++; }
++    public void Forget() { Due(); (Shown, Untold) = (null, null); }
++    public void Fail(SolveRefusal why) { Forget(); (Wants, Untold) = (false, why); }
++
++    // Asks for one page. Whether there is something else to show.
++    public bool Step(ISolveReader reader, SolveMoment present)
++    {
++        int before = changes;
++        SolveAnswer<TreePage> answer = reader.Read(Unbuilt ? TreeRequests.Goals : TreeRequests.Page(making), present);
++        // What changed under the reading leaves its answer.
++        if (changes != before) return false;
++        TreePage? page = answer is SolveTold<TreePage> told ? making == null ? told.Value : making.With(told.Value) : null;
++        if (page is { Next: not null }) { making = page; return false; }
++        if (page?.Sound == true) { (Shown, Untold, making, Wants, tries) = (page, null, null, false, 0); return true; }
++        SolveRefusal why = (answer as SolveUntold<TreePage>)?.Reason ?? new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable);
++        making = null;
++        if (why.Code == LockRequests.NotBuilt && !Unbuilt) { Unbuilt = true; return false; }
++        if (why.Code == SolveRequests.Stale && ++tries < SolveList.Tries) return false;
++        (Shown, Untold, Wants) = (null, why, false);
++        return true;
++    }
++}
++
++// Rows of the history as they stood at one time, the newest first, and what those above each place have together, of the ones that an undo or a redo reaches.
++internal sealed class StepRows
++{
++    public static readonly StepRows None = new([]);
++    private readonly SolveEntry[] rows;
++    public long[] Steps { get; }
++    public long[] Turns { get; }
++    public long[] Crossings { get; }
++    public long[] Moves { get; }
++
++    public StepRows(SolveEntry[] rows)
++    {
++        int n = (this.rows = rows).Length; (Steps, Turns, Crossings, Moves) = (new long[n + 1], new long[n + 1], new long[n + 1], new long[n + 1]);
++        for (int i = 0; i < n; i++)
++        {
++            SolveEntry row = rows[i]; bool live = SolveSteps.Live(row);
++            Steps[i + 1] = Steps[i] + (live ? 1 : 0); Turns[i + 1] = Turns[i] + (live ? row.Letters : 0); Crossings[i + 1] = Crossings[i] + (live && SolveSteps.Crosses(row) ? 1 : 0); Moves[i + 1] = Moves[i] + (live && SolveSteps.Moves(row) ? 1 : 0);
++        }
++    }
++
++    public int Count => rows.Length;
++    public SolveEntry this[int at] => rows[at];
++    // These rows from a place on, under newer ones, or over older ones.
++    public StepRows Under(IEnumerable<SolveEntry> newer, int from) => new(newer.Concat(rows.Skip(from)).ToArray());
++    public StepRows Over(IEnumerable<SolveEntry> older) => new(rows.Concat(older).ToArray());
++    // The place of the first row with this number or an older one.
++    public int From(long entry) { int low = 0, high = rows.Length; while (low < high) { int middle = (low + high) / 2; if (rows[middle].Entry > entry) low = middle + 1; else high = middle; } return low; }
++    public int IndexOf(long entry) => From(entry) is var at && at < rows.Length && rows[at].Entry == entry ? at : -1;
++}
++
++// The steps of the move history, from the newest one down and without a hole: what is not read yet is always the older rest. An entry keeps its
++// number for good. Of its state only the newest ones change: an undo or a redo moves the head, a commit ends what could be redone. So after a commit
++// one short page is read, and after an undo none. Whatever else changed the counts of the receipt is read again from the top.
++internal sealed class SolveSteps
++{
++    private const int First = 50;
++    private static readonly IReadOnlyDictionary<string, SolveAction> None = new Dictionary<string, SolveAction>();
++    // What is under this number is not read yet; null: nothing is.
++    private long? below = long.MaxValue;
++    // Of the rows, those up to this number are as the host has them now.
++    private long fresh = -1;
++    private SolveHistoryPage? making;
++    private SolveMoment? doubted;
++    private int tries, changes;
++    private long last, older;
++
++    public StepRows Rows { get; private set; } = StepRows.None;
++    public long Head { get; private set; }
++    public int Cursor { get; private set; }
++    public int Length { get; private set; }
++    // Whether the newest page has to be read.
++    public bool Due { get; private set; } = true;
++    public SolveRefusal? Untold { get; private set; }
++    // A jump that stopped on its way, as the newest page tells it.
++    public SolveRollback? Stopped { get; private set; }
++    public string? Reading { get; private set; }
++    public bool Wants => Untold == null && (Due || below != null);
++    public bool Whole => !Due && below == null;
++    public int Count => Rows.Count;
++    // How many of the older steps that an undo or a redo reaches are not read yet, and whether none is. A newer step that is on its way is none of these.
++    public long Unread => Count == 0 ? Length : older;
++    public bool Down => below == null;
++
++    public static bool Live(SolveEntry entry) => entry.State is "applied" or "undone";
++    public static bool Crosses(SolveEntry entry) => entry.Class is "jumble_on" or "jumble_off";
++    // An entry that went to another step: by a return to a mark or a change of the line. It is no step of a way.
++    public static bool Moves(SolveEntry entry) => entry.Class == "return" || entry.Row is SolveTree.SelectRow or SolveTree.OpenRow;
++
++    // A row with the state that it has while the solver is at this step.
++    public static SolveEntry Now(SolveEntry row, long head) => Live(row) && (row.Entry <= head ? "applied" : "undone") is var state && state != row.State ? row with { State = state } : row;
++
++    public void Forget() { (Rows, below, fresh, last, Head, Cursor, Length, Stopped, doubted) = (StepRows.None, long.MaxValue, -1, 0, 0, 0, 0, null, null); Top(-1); }
++    public void Fail(SolveRefusal why) { Forget(); (Due, Untold) = (false, why); }
++    private void Top(long valid) { (Due, fresh, making, tries, Untold, Reading) = (true, Math.Min(Due ? fresh : long.MaxValue, valid), null, 0, null, null); changes++; }
++    // The rows do not fit to what the host says: all are read again.
++    public void Doubt() => Top(-1);
++
++    // Each receipt. moved: the solve is at another moment now.
++    public void Take(CommandReceipt receipt, bool moved)
++    {
++        bool follows = receipt.Sequence == last + 1, rolled = receipt.Row == SolveHistory.RollRow; last = receipt.Sequence;
++        (int cursor, int length, long head) = (receipt.Moves.Cursor, receipt.Moves.Length, NextSteps.Target(receipt.Moves.Undo) ?? 0);
++        (int cursorWas, int lengthWas, long headWas) = (Cursor, Length, Head); (Cursor, Length, Head) = (cursor, length, head);
++        if (moved) { changes++; (Reading, making, tries) = (null, null, 0); }
++        long valid = Due ? fresh : long.MaxValue;
++        if (!follows) Top(-1);
++        else if ((cursor, length, head) == (cursorWas, lengthWas, headWas)) { if (rolled) Top(long.MaxValue); }
++        // Back or forward among the steps that are known. Their number says so, and where all of them are in, their count too.
++        else if (length == lengthWas && (head == 0 ? cursor == 0 : head <= valid && Rows.IndexOf(head) is >= 0 and var at && Live(Rows[at])) && (Due || head < (below ?? 0) || Rows.Steps[Rows.From(head)] == length - cursor)) { if (rolled) Top(long.MaxValue); }
++        else if (cursor == cursorWas + 1 && length == cursor && (Count == 0 || head > Rows[0].Entry)) Top(headWas);
++        else Top(-1);
++    }
++
++    // Reads one page: the newest ones until they meet what stands, and then the older rest. at: a reading of the present moment.
++    public bool Step(ISolveReader reader, SolveMoment present, string? at)
++    {
++        if (!Due && (at ?? Reading) == null) Top(long.MaxValue);
++        int before = changes; bool top = Due;
++        SolveHistoryPage? after = top ? making : SolveTree.PageAt((at ?? Reading)!, below);
++        SolveAnswer<SolveHistoryPage> answer = reader.Read(SolveRequests.History(false, top && making == null && fresh >= 0 ? First : SolveRequests.PageLimit, after), present);
++        // A key that ended under the reading has a receipt of its own.
++        if (changes != before) return false;
++        SolveHistoryPage? page = answer is SolveTold<SolveHistoryPage> told ? top && making != null ? making.With(told.Value) : told.Value : null;
++        if (page == null)
++        {
++            SolveRefusal why = (answer as SolveUntold<SolveHistoryPage>)?.Reason ?? new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable);
++            making = null;
++            if (why.Code == SolveRequests.Stale && ++tries < SolveList.Tries) { Reading = null; return false; }
++            // Rows of an earlier state never stand for the present ones.
++            if (top) (Rows, below) = (StepRows.None, long.MaxValue);
++            (Due, Untold) = (false, why);
++            return true;
++        }
++        Reading = page.Reading;
++        IEnumerable<SolveEntry> Kept() => page.Entries.Select(entry => entry with { Actions = None, Witness = null });
++        if (!top) (Rows, below) = (Rows.Over(Kept()), page.Next);
++        else
++        {
++            // They go on until they meet a row that stands as it was, or until the last page.
++            if (Count > 0 && page.Next is { } end && end > fresh) { making = page; return false; }
++            int stands = page.Next is { } next ? Rows.From(next - 1) : Count;
++            if (stands == Count) below = page.Next;
++            Rows = Rows.Under(Kept(), stands);
++            (Due, making, fresh, Stopped) = (false, null, long.MaxValue, page.Rollback is { } left && left.Landed < left.Of ? left : null);
++        }
++        (tries, older) = (0, Math.Max(0, Length - Rows.Steps[^1]));
++        if (Rows.Steps[^1] > Length || below == null && (Rows.Steps[^1] != Length || Length - Rows.Steps[Rows.From(Head)] != Cursor))
++        {
++            if (doubted == present) { (Due, Untold) = (false, new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable)); return true; }
++            doubted = present; Top(-1);
++        }
++        return true;
++    }
++
++    // What an undo or a redo of each step up to this one does, 0 being the start. Null: it is none that they reach, or the rows do not reach it.
++    // Plain: none of them went to another line.
++    public (TreeWay Way, bool Plain)? Between(long entry)
++    {
++        if (Due || entry < (below ?? 0) || Head < (below ?? 0)) return null;
++        int to = entry == 0 ? Count : Rows.IndexOf(entry), here = Rows.From(Head);
++        if (to < 0 || entry != 0 && !Live(Rows[to])) return null;
++        (int low, int high) = (Math.Min(to, here), Math.Max(to, here)); long Sum(long[] of) => of[high] - of[low]; long count = Sum(Rows.Steps);
++        return (new TreeWay(entry, to > here ? count : 0, to > here ? 0 : count, Sum(Rows.Turns), Sum(Rows.Crossings), [], true, null), Sum(Rows.Moves) == 0);
++    }
++}
++
++public enum TreeRowKind { Goal, Step, Fork, Unread, Start }
++
++// One row of the list. Key: goal/3, step/118, line/0, or left/118 for the steps that step 118 replaced. Depth 1 and more: on another line than the one
++// that is shown. Late: after the place where the solver is. Marks are words, so no colour alone tells a line. Inside: a closed row has the chosen step in it.
++public sealed record TreeRow(TreeRowKind Kind, string Key, int Depth, string Words, string Detail, IReadOnlyList<string> Marks, bool Here, bool Late, bool Chosen, bool Inside, bool Folded, SolveEntry? Entry = null, TreeGoal? Goal = null, TreeLine? Line = null);
++
++// What the solver finds by a part of a name or of a note, in the order of the list. All: false while there are steps that are not read yet.
++public sealed record TreeFound(IReadOnlyList<string> Keys, bool All);
++
++// The steps of a goal on the time line, by their places from 1 on. First is after Last where it has none here.
++public sealed record TreeReach(TreeGoal Goal, long First, long Last);
++
++// The way that is shown, with the goals on it, and what leaves it. It is made anew when a page comes or the solver goes somewhere, and not for a fold.
++internal sealed class TreeWays
++{
++    internal sealed record Fork(string Key, TreeLine? Line, long By, int Depth, int At, long Root, List<int> Steps);
++
++    private readonly (StepRows, long, bool, TreePage?, long?, bool) from;
++    private readonly StepRows steps;
++    private readonly List<int> way = new();
++    private readonly List<Fork> forks = new();
++    private readonly (int Low, int High)[] reach;
++    // By the place of a step among the rows: its place on the way, or -1.
++    private readonly int[] places;
++
++    public StepRows Rows => steps;
++    public long Head => from.Item2;
++    // Whether the start is in it, so that no older step is missing.
++    public bool Whole => from.Item3;
++    public IReadOnlyList<int> Way => way;
++    public IReadOnlyList<Fork> Forks => forks;
++    public TreeGoal[] Goals { get; }
++    // The last step that the way of the shown line has together with the way to where the solver is.
++    public long Meets { get; }
++    // How many steps are read whose line the host's rows leave open.
++    public int Untold { get; }
++
++    public static TreeWays Of(TreeWays? had, SolveSteps steps, TreePage? page, long? shown, bool all) => (steps.Rows, steps.Head, steps.Down, page, shown, all) is var from && had != null && had.from.Equals(from) ? had : new(from);
++
++    private TreeWays((StepRows Rows, long Head, bool Whole, TreePage? Page, long? Shown, bool All) from)
++    {
++        this.from = from; steps = from.Rows; Goals = from.Page?.Goals.ToArray() ?? []; Meets = from.Head; (places, reach) = (new int[steps.Count], new (int, int)[Goals.Length]);
++        if (from.Page?.Line(from.Shown) is { } line) (Meets, Untold) = Lines(from.Page, line, from.All); else Own();
++        Array.Fill(places, -1); for (int at = 0; at < way.Count; at++) places[way[at]] = at;
++
++        // The goal of a step is the one that was open when its turns were made; a step back inside one belongs with that one.
++        long[] made = new long[way.Count]; long least = long.MaxValue;
++        for (int i = 0; i < made.Length; i++) made[i] = least = Math.Min(least, steps[way[i]] is { Partial: { } inside } ? inside.Entry : steps[way[i]].Entry);
++        int First(long entry) { int low = 0, high = made.Length; while (low < high) { int middle = (low + high) / 2; if (made[middle] > entry) low = middle + 1; else high = middle; } return low; }
++        for (int goal = 0; goal < Goals.Length; goal++) reach[goal] = (First(Goals[goal].To ?? long.MaxValue), First(Goals[goal].From));
++    }
++
++    public Fork? ForkOf(long step) => steps.IndexOf(step) is >= 0 and var at ? forks.FirstOrDefault(one => one.Steps.BinarySearch(at) >= 0) : null;
++    public int GoalOf(long step) => PlaceOf(step) is { } at ? Array.FindIndex(reach, one => at >= one.Low && at < one.High) : -1;
++    public (int Low, int High) Reach(int goal) => reach[goal];
++
++    // The places on the way, from the newest step on.
++    public int? PlaceOf(long step) => steps.IndexOf(step) is >= 0 and var at && places[at] >= 0 ? places[at] : null;
++    public long StepAt(int place) => steps[way[place]].Entry;
++
++    // The way of the solver as an undo and a redo have it, and what was replaced on it, by the step that did so. A host without a tree says no more.
++    private void Own()
++    {
++        var left = new Dictionary<long, List<int>>();
++        for (int i = 0; i < steps.Count; i++) if (steps[i].EndedBy is { } by) { if (!left.TryGetValue(by, out var list)) left[by] = list = new(); list.Add(i); } else way.Add(i);
++        foreach (var (by, list) in left) forks.Add(new Fork("left/" + TreeWords.Number(by), null, by, 0, Before(steps[list[^1]].Entry - 1), by, list));
++        Sort();
++    }
++
++    // The place on the way of the newest step up to this number.
++    private int Before(long entry) { int low = 0, high = way.Count; while (low < high) { int middle = (low + high) / 2; if (steps[way[middle]].Entry > entry) low = middle + 1; else high = middle; } return low; }
++    private void Sort() => forks.Sort((one, other) => (one.At, -one.Root, one.By).CompareTo((other.At, -other.Root, other.By)));
++
++    // The way of a line: its own steps, and those of the older lines up to where it left each. Every other line leaves this way at one place.
++    private (long Meets, int Untold) Lines(TreePage page, TreeLine shown, bool all)
++    {
++        var chain = new Dictionary<long, long>();
++        long limit = long.MaxValue;
++        for (TreeLine? one = shown; one != null; one = page.Line(one.Leaves?.Line)) { chain[one.Line] = limit; limit = Math.Min(limit, one.Leaves?.Step ?? 0); }
++        var leaves = new Dictionary<long, (long After, int Depth, long Root)>();
++        foreach (TreeLine one in page.Lines)
++        {
++            if (chain.TryGetValue(one.Line, out long upto)) { leaves[one.Line] = (upto, 0, one.Line); continue; }
++            if (one.Leaves is not { } from) leaves[one.Line] = (0, 0, one.Line);
++            else if (chain.TryGetValue(from.Line, out long left) && from.Step <= left) leaves[one.Line] = (from.Step, 0, one.Line);
++            else { var parent = leaves[from.Line]; leaves[one.Line] = (parent.After, parent.Depth + 1, parent.Root); }
++        }
++        // The history's rows do not name their line. A step lies between the beginning and the head of its line, so where only one line has
++        // these around it, it is that one; otherwise nothing is said of the step.
++        var own = page.Lines.ToDictionary(one => one.Line, _ => new List<int>()); var around = new List<TreeLine>(); int next = 0, untold = 0; long ends = long.MaxValue;
++        for (int i = steps.Count - 1; i >= 0; i--)
++        {
++            SolveEntry step = steps[i]; if (SolveSteps.Moves(step)) continue;
++            while (next < page.Lines.Count && page.Lines[next].Line <= step.Entry) { around.Add(page.Lines[next]); ends = Math.Min(ends, page.Lines[next++].Head); }
++            if (ends < step.Entry) { around.RemoveAll(one => one.Head < step.Entry); ends = around.Count == 0 ? long.MaxValue : around.Min(one => one.Head); }
++            if (around.Count != 1) { if (TreeWords.Turns(step)) untold++; continue; }
++            if (chain.TryGetValue(around[0].Line, out long upto) && step.Entry <= upto) way.Add(i); else own[around[0].Line].Add(i);
++        }
++        way.Reverse();
++        foreach (TreeLine one in page.Lines.Where(one => one != shown && (all || !one.Dropped) && !(chain.TryGetValue(one.Line, out long upto) && one.Head <= upto)))
++        {
++            own[one.Line].Reverse(); var (after, depth, root) = leaves[one.Line];
++            forks.Add(new Fork(one.Key, one, one.Line, depth, Before(after), root, own[one.Line]));
++        }
++        Sort();
++        TreePlace here = page.Current!;
++        return (chain.TryGetValue(here.Line, out long passes) ? Math.Min(here.Step, passes) : Math.Min(here.Step, leaves[here.Line].After), untold);
++    }
++}
++
++// Which row stands where. It is made anew when one of these is or a row is opened, and only looked up while it is drawn. An older list still knows its own rows.
++internal sealed class TreeLayout
++{
++    private readonly record struct Spot(TreeRowKind Kind, int At, int Of);
++    private const int Nowhere = int.MinValue;
++
++    private readonly List<Spot> spots = new();
++    private readonly Dictionary<string, int> named = new(StringComparer.Ordinal);
++    private readonly int[] hidden;
++    // By the place of a step among the rows: its row in the list, ~ the row that it is folded into, or Nowhere.
++    private readonly int[] rows;
++
++    public TreeWays Ways { get; }
++    public int Count => spots.Count;
++
++    public TreeLayout(TreeWays ways, Func<TreeGoal, bool> folded, Func<string, bool> opened)
++    {
++        Ways = ways; (rows, hidden) = (new int[ways.Rows.Count], new int[ways.Goals.Length]); Array.Fill(rows, Nowhere);
++        int next = 0, fork = 0;
++        void Forks(int upto, int folds)
++        {
++            for (; fork < ways.Forks.Count && ways.Forks[fork].At <= upto; fork++)
++            {
++                TreeWays.Fork one = ways.Forks[fork]; int row = named[one.Key] = folds >= 0 ? folds : spots.Count; bool open = folds < 0 && opened(one.Key);
++                if (folds < 0) spots.Add(new(TreeRowKind.Fork, fork, -1));
++                foreach (int step in one.Steps) { rows[step] = open ? spots.Count : ~row; if (open) spots.Add(new(TreeRowKind.Step, step, fork)); }
++            }
++        }
++        void Shows(int upto) { for (; next < upto; next++) { Forks(next, -1); rows[ways.Way[next]] = spots.Count; spots.Add(new(TreeRowKind.Step, ways.Way[next], -1)); } }
++        foreach (int goal in Enumerable.Range(0, ways.Goals.Length).Reverse())
++        {
++            (int low, int high) = ways.Reach(goal);
++            Shows(low); int head = spots.Count; named[ways.Goals[goal].Key] = head; spots.Add(new(TreeRowKind.Goal, goal, -1));
++            if (!folded(ways.Goals[goal])) { Shows(high); continue; }
++            int had = fork; if (high > next) Forks(high - 1, head); hidden[goal] = fork - had;
++            for (; next < high; next++) rows[ways.Way[next]] = ~head;
++        }
++        Shows(ways.Way.Count); Forks(int.MaxValue, -1);
++        spots.Add(new(ways.Whole ? TreeRowKind.Start : TreeRowKind.Unread, 0, -1));
++    }
++
++    // The row of a key, or of what it is folded into; -1 where there is none.
++    public int RowOf(string key)
++    {
++        if (named.TryGetValue(key, out int row)) return row;
++        if (SolveTree.StepOf(key) is not { } step) return -1;
++        if (step == 0) return Ways.Whole ? spots.Count - 1 : -1;
++        return Ways.Rows.IndexOf(step) is >= 0 and var at && rows[at] != Nowhere ? rows[at] < 0 ? ~rows[at] : rows[at] : -1;
++    }
++
++    public bool Shows(string key) => RowOf(key) is >= 0 and var row && KeyOf(row) == key;
++    public string KeyOf(int row) => spots[row] switch { { Kind: TreeRowKind.Goal, At: var goal } => Ways.Goals[goal].Key, { Kind: TreeRowKind.Fork, At: var fork } => Ways.Forks[fork].Key, { Kind: TreeRowKind.Step, At: var step } => SolveTree.StepKey(Ways.Rows[step].Entry), { Kind: TreeRowKind.Start } => SolveTree.StepKey(0), _ => "unread" };
++    public (TreeRowKind Kind, SolveEntry? Entry, int Goal, TreeWays.Fork? Fork) At(int row) => spots[row] switch { { Kind: TreeRowKind.Goal, At: var goal } => (TreeRowKind.Goal, null, goal, null), { Kind: TreeRowKind.Fork, At: var fork } => (TreeRowKind.Fork, null, -1, Ways.Forks[fork]), { Kind: TreeRowKind.Step, At: var step, Of: var of } => (TreeRowKind.Step, SolveSteps.Now(Ways.Rows[step], Ways.Head), -1, of < 0 ? null : Ways.Forks[of]), var one => (one.Kind, null, -1, null) };
++    public int Hidden(int goal) => hidden[goal];
++}
++
++// The tree of the open solve: what is shown, the choice, and the acts. Each act goes to the host as the solver pressed it, for the solve that they saw.
++// What goes to another step is asked first, with its turns. The chosen step, the folds and the place in the list are kept by their numbers.
++public sealed class SolveTree
++{
++    public const string BeginRow = "solve.goal.begin", NameRow = "solve.goal.name", EndRow = "solve.goal.end";
++    public const string OpenRow = "session.branch.open", SelectRow = "session.branch.select", LineNameRow = "session.branch.name", TakeRow = "session.branch.take", DropRow = "session.branch.drop";
++    public const string StretchRow = "recording.stretch.set", RollRow = SolveHistory.RollRow;
++    // How many pages a press waits for at most.
++    private const int Most = 12;
++
++    [Flags] private enum Needs { Goals = 1, Steps = 2, Lines = 4 }
++    private sealed record Asking(PressQuestion Question, string Row, Needs Needs, Action Act, bool Drawn = false);
++
++    private readonly IRailHost host;
++    private readonly Func<string, string?> label;
++    private readonly TreeReading plan = new();
++    private readonly SolveSteps steps = new();
++    private readonly Dictionary<string, bool> folds = new(StringComparer.Ordinal);
++    private readonly HashSet<string> opened = new(StringComparer.Ordinal);
++    private readonly Dictionary<long, SolveAnswer<TreeWay>> ways = new();
++    private readonly Dictionary<long, string> said = new(), notes = new();
++    private TreeLayout layout;
++    private SolveMoment? present;
++    private string? reading, over;
++    private long? looks, seeks;
++    private bool hidden, follows = true;
++    private Asking? asked;
++
++    // label: a row's display name, for the words of a step.
++    public SolveTree(IRailHost host, Func<string, string?>? label = null) { (this.host, this.label) = (host, label ?? (_ => null)); layout = Made(); }
++
++    public event Action? Changed;
++
++    internal static string LineKey(long line) => "line/" + TreeWords.Number(line);
++    public static string StepKey(long step) => "step/" + TreeWords.Number(step);
++    public static long? StepOf(string? key) => key?.StartsWith("step/", StringComparison.Ordinal) == true && long.TryParse(key.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out long step) ? step : null;
++    private static long? LineOf(string? key) => key?.StartsWith("line/", StringComparison.Ordinal) == true && long.TryParse(key.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out long line) ? line : null;
++    internal static SolveHistoryPage PageAt(string reading, long? next = null) => new(false, null, [], next, 0, null, Nothing, Nothing, null, null, null, reading);
++    private static readonly SolveAction Nothing = new(null, null, false, null, new SolveRefusal("", SolveAction.NotNow));
++
++    // ----- what is there -----
++
++    // Both parts come with the first step.
++    public bool Filled => steps.Length > 0 || steps.Count > 0 || plan.Shown is { Goals.Count: > 0 };
++    // Whether the host has the lines. Without them the tree is the solver's own way with its goals.
++    public bool Lined => !plan.Unbuilt;
++    // Whether what is shown is of an earlier state, or a part of it is on its way.
++    public bool Stale => present != null && (plan.Wants && plan.Shown != null || steps.Due && steps.Count > 0);
++    public string? Note => present == null ? SessionRows.NoSession : steps.Untold is { } steps_ ? SolveHistoryWords.Failed(steps_) : plan.Untold is { } goals ? TreeWords.GoalsUnread + goals.Why : steps.Due && steps.Count == 0 ? SolveHistoryWords.Reading
++        : Stale ? SolveRail.EarlierState : Ways.Untold > 0 ? TreeWords.Untold(Ways.Untold) : null;
++    public string? Stopped => steps.Stopped is { } left ? SolveHistoryWords.Stopped(left) : null;
++
++    public IReadOnlyList<TreeLine> Lines => plan.Shown?.Lines ?? [];
++    public IReadOnlyList<TreeGoal> Goals => plan.Shown?.Goals ?? [];
++    public IReadOnlyList<TreeStretch> Stretches => plan.Shown?.Stretches ?? [];
++    public TreeGoal? Open => Goals.FirstOrDefault(goal => goal.Open);
++    // Two lines that are never mixed up: the one on which the solver is, and the one that counts. Null while the host does not say.
++    public long? HereLine => plan.Shown?.Current?.Line;
++    public long? CountsLine => plan.Shown?.Stands;
++    public long Here => plan.Shown?.Current?.Step ?? steps.Head;
++    // The line whose way is shown: the solver's own, or the one that they look at.
++    public long? ShownLine => plan.Shown?.Line(looks)?.Line ?? HereLine;
++    // How many lines are hidden, which the head of the list says.
++    public int HiddenLines => Lines.Count(line => line.Dropped);
++    public string HiddenWords => HiddenLines == 0 ? "" : TreeWords.Number(HiddenLines) + " " + TreeWords.Hidden;
++    public bool ShowsHidden => hidden;
++    // The closed locks that held the last way that was asked for. They light up.
++    public IReadOnlyList<LockTouch> Held { get; private set; } = [];
++
++    // ----- the solve -----
++
++    public void Take(CommandReceipt receipt)
++    {
++        SolveMoment? was = present, now = receipt.Moment;
++        if (now == null || now.Opening != was?.Opening) Forget();
++        present = now;
++        if (now == null) { var why = new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable); plan.Fail(why); steps.Fail(why); Redraw(); return; }
++        // What was asked, and how far a step is, was of the state before.
++        if (now != was) { (reading, asked, Held) = (null, null, []); ways.Clear(); plan.Due(); }
++        steps.Take(receipt, now != was);
++        if (now != was || steps.Due) Redraw();
++    }
++
++    public void Close() { Forget(); Redraw(); }
++
++    private void Forget()
++    {
++        (present, reading, asked, Held, looks, seeks, Chosen, Dragged, hidden, over, Top, follows) = (null, null, null, [], null, null, null, null, false, null, 0, true);
++        folds.Clear(); opened.Clear(); ways.Clear(); said.Clear(); notes.Clear(); plan.Forget(); steps.Forget();
++    }
++
++    // Once a frame, after it was drawn: at most one reading, and none while a turn moves or a key is on its way (waits) or the parts are out of
++    // sight (seen). The older steps come in page by page, and till then the last row says that they are missing.
++    public void Step(bool seen, bool waits)
++    {
++        if (!seen) return;
++        if (asked is { Drawn: false } question) asked = question with { Drawn = true };
++        if (waits || present is not { } at) return;
++        if (plan.Wants || steps.Wants) { if (Reads(at)) Redraw(); return; }
++        if (!Lined || (Dragged ?? StepOf(Chosen)) is not { } step || step == Here || ways.ContainsKey(step) || steps.Between(step) is { Plain: true }) return;
++        Way(step, at); Safe.Raise(Changed);
++    }
++
++    private bool Reads(SolveMoment at)
++    {
++        bool other;
++        if (plan.Wants) { other = plan.Step(host, at); if (present == at && plan is { Wants: false, Shown: { } page }) reading = page.Reading; }
++        else { other = steps.Step(host, at, reading); if (present == at) reading = steps.Reading ?? reading; }
++        if (other && seeks is { } step && present == at) Reveal(step);
++        return other;
++    }
++
++    // How far a step is, as the engine counts it; or why it does not say.
++    private SolveAnswer<TreeWay> Way(long step, SolveMoment at)
++    {
++        if (ways.TryGetValue(step, out var known)) return known;
++        SolveAnswer<TreeWay> told = host.Read(TreeRequests.Way(step), at);
++        return present == at ? ways[step] = told : told;
++    }
++
++    // ----- what is shown -----
++
++    private TreeLayout Made() => new(TreeWays.Of(layout?.Ways, steps, plan.Shown, ShownLine, hidden), Folded, opened.Contains);
++    private TreeWays Ways => layout.Ways;
++
++    // The list is made anew. What the pointer is on stays under it, whatever came above it; away from the pointer the list stays at the newest
++    // step or, where the solver went down in it, at the row at its top.
++    private void Redraw()
++    {
++        TreeLayout old = layout; layout = Made();
++        int from = over != null ? old.RowOf(over) : follows ? -1 : Math.Min((int)Top, old.Count - 1);
++        for (int row = from; row >= 0 && row < old.Count; row++)
++            if (layout.RowOf(old.KeyOf(row)) is >= 0 and var now) { Top = Math.Max(0, Top + now - row); break; }
++        Safe.Raise(Changed);
++    }
++
++    // The row at the top of the list, in rows. It may be beyond what fills the list while the pointer is on a row of it.
++    public double Top { get; private set; }
++    public void Scroll(double top) { Top = Math.Max(0, top); follows = Top == 0; }
++    // The row under the pointer, or null once it left the list.
++    public void Over(string? key)
++    {
++        if (over == key) return;
++        over = key;
++        if (key == null && follows && Top != 0) { Top = 0; Safe.Raise(Changed); }
++    }
++
++    public int Count => layout.Count;
++    public IReadOnlyList<TreeRow> Range(int first, int count) => Enumerable.Range(Math.Max(0, first), Math.Max(0, Math.Min(count, layout.Count - Math.Max(0, first)))).Select(Row).ToArray();
++    // The row of a key, or the closed one that it is in; -1 where there is none.
++    public int RowOf(string key) => layout.RowOf(key);
++
++    private TreeRow Row(int row)
++    {
++        var (kind, entry, goal, fork) = layout.At(row); string key = layout.KeyOf(row); bool chosen = key == Chosen;
++        bool inside = !chosen && Chosen != null && kind is TreeRowKind.Goal or TreeRowKind.Fork && layout.RowOf(Chosen!) == row;
++        switch (kind)
++        {
++            case TreeRowKind.Goal:
++                TreeGoal of = Ways.Goals[goal]; string away = layout.Hidden(goal) is > 0 and var lines ? " \u00b7 " + SolveHistory.Counted(lines, "line") + " in it" : "";
++                return new(kind, key, 0, of.Name, CountsOf(of) + (Folded(of) ? away : ""), of.Open ? [TreeWords.Open] : [], false, false, chosen, inside, Folded(of), Goal: of);
++            case TreeRowKind.Fork when fork!.Line is { } line:
++                return new(kind, key, fork.Depth + 1, line.Called, TreeWords.Counted(line.Steps, line.Turns) + (fork.Steps.Count < line.Steps && opened.Contains(key) ? " \u00b7 " + TreeWords.NotListed : ""), Marks(line), false, true, chosen, inside, !opened.Contains(key), Line: line);
++            case TreeRowKind.Fork:
++                return new(kind, key, 1, SolveHistory.Counted(fork!.Steps.Count, "step") + " before", "replaced by step " + TreeWords.Number(fork.By), [], false, true, chosen, inside, !opened.Contains(key));
++            case TreeRowKind.Step:
++                bool here = entry!.Entry == Here;
++                return new(kind, key, fork == null ? 0 : fork.Depth + 1, SolveHistoryWords.Name(entry, label), TreeWords.Number(entry.Entry), here ? [TreeWords.Here] : [], here, fork != null || entry.Entry > Ways.Meets, chosen, false, false, entry);
++            case TreeRowKind.Start:
++                return new(kind, key, 0, SolveHistoryWords.Start, "", Here == 0 ? [TreeWords.Here] : [], Here == 0, false, chosen, false, false);
++            default:
++                return new(kind, key, 0, steps.Unread > 0 ? TreeWords.Unread(steps.Unread) : TreeWords.RestUnread, "", [], false, false, false, false, false);
++        }
++    }
++
++    private IReadOnlyList<string> Marks(TreeLine line) => new[] { line.Line == HereLine ? TreeWords.Here : null, line.Line == CountsLine ? TreeWords.Counts : null, line.Dropped ? TreeWords.Hidden : null }.OfType<string>().ToArray();
++    // The words of the line that is shown, for the head of the list.
++    public IReadOnlyList<string> ShownMarks => plan.Shown?.Line(ShownLine) is { } line ? Marks(line) : [];
++
++    // What a goal has on the way that is shown, and then on each other line by its name, since a count is of its line.
++    public string CountsOf(TreeGoal goal)
++    {
++        if (goal.On.Count == 0) return goal.Open ? TreeWords.NoStepYet : TreeWords.NoStep;
++        // A step that is not read yet, a newer or an older one, says nothing against the line of the other end.
++        bool Placed(long step) => Ways.PlaceOf(step) != null || steps.Count > 0 && (steps.Due && step > steps.Rows[0].Entry || !steps.Down && step < steps.Rows[steps.Count - 1].Entry);
++        bool On(TreeSpan span) => span.Line == ShownLine || Placed(span.First) && Placed(span.Last) && (Ways.PlaceOf(span.First) ?? Ways.PlaceOf(span.Last)) != null;
++        TreeSpan[] here = goal.On.Where(On).ToArray(), other = goal.On.Except(here).ToArray();
++        if (here.Length == 0 && other.Length == 1 && !steps.Whole && other[0].Line == (ShownLine ?? other[0].Line)) (here, other) = (other, here);
++        return string.Join(" \u00b7 ", (here.Length == 0 ? [] : new[] { TreeWords.Counted(here.Sum(span => span.Steps), here.Sum(span => span.Turns)) })
++            .Concat(other.Select(span => TreeWords.Counted(span.Steps, span.Turns) + " on " + (plan.Shown?.Line(span.Line)?.Called ?? TreeWords.Line(span.Line)))));
++    }
++
++    // Why a goal is not undone as a whole, or null where it can be.
++    public static string? WhyNoUndo(TreeGoal goal) => goal.Undo != null ? null : goal.Later is { } later ? $"Step {TreeWords.Number(later)} follows it." : goal.Why;
++
++    // Finished goals are closed and an open one is open, until the solver says otherwise of one.
++    public bool Folded(TreeGoal goal) => folds.TryGetValue(goal.Key, out bool folded) ? folded : !goal.Open;
++
++    // Opens or closes a goal, or another line in the list.
++    public void Toggle(string key)
++    {
++        if (Goals.FirstOrDefault(goal => goal.Key == key) is { } one) folds[key] = !Folded(one);
++        else if (!opened.Remove(key)) opened.Add(key);
++        Redraw();
++    }
++
++    public void ShowHidden(bool show) { if (hidden == show) return; hidden = show; Redraw(); }
++    // Shows the way of another line, or the solver's own again (null). It goes nowhere.
++    public void Look(long? line) { looks = line == HereLine ? null : line; Redraw(); }
++
++    // ----- the choice -----
++
++    // The chosen row by its key, which the time line and the list share.
++    public string? Chosen { get; private set; }
++    public void Choose(string? key) { if (Chosen == key) return; (Chosen, Held) = (key, []); Safe.Raise(Changed); }
++    public void Choose(long step) => Choose(StepKey(step));
++
++    // Arrows in the list: the next row that is shown.
++    public void Move(int rows)
++    {
++        int now = Chosen == null ? -1 : layout.RowOf(Chosen), to = now < 0 ? layout.RowOf(StepKey(Here)) : Math.Clamp(now + rows, 0, layout.Count - 1);
++        if (to >= 0 && layout.At(to).Kind != TreeRowKind.Unread) Choose(layout.KeyOf(to));
++    }
++
++    // Arrows on the time line: the next step of the way, whatever is folded. Forward is later.
++    public void Walk(int forward)
++    {
++        if (Ways.Way.Count == 0) return;
++        int now = StepOf(Chosen) is { } step && (step == 0 ? Ways.Way.Count : Ways.PlaceOf(step)) is { } at ? at : Here == 0 ? Ways.Way.Count : Ways.PlaceOf(Here) ?? 0, to = Math.Clamp(now - forward, 0, steps.Whole ? Ways.Way.Count : Ways.Way.Count - 1);
++        Choose(to == Ways.Way.Count ? 0 : Ways.StepAt(to));
++    }
++
++    // Looks a step up by its number: what it is folded into opens, and it is chosen. Null, or why there is none; one that is not read yet is chosen when it comes.
++    public string? Reveal(long step)
++    {
++        (seeks, string key) = (null, StepKey(step));
++        bool none = step == 0 ? !steps.Down : steps.Rows.IndexOf(step) < 0;
++        if (none && (steps.Whole || steps.Untold != null)) return steps.Untold?.Why ?? TreeWords.NoStepOf;
++        if (none) { seeks = step; return TreeWords.Late; }
++        for (int folds_ = 0; folds_ < 2 && Made() is var now && !now.Shows(key) && now.RowOf(key) is >= 0 and var row; folds_++)
++            if (now.At(row) is { Kind: TreeRowKind.Goal, Goal: var goal }) folds[now.Ways.Goals[goal].Key] = false; else opened.Add(now.KeyOf(row));
++        if (!Made().Shows(key)) return HiddenLines > 0 && !hidden ? TreeWords.ShowFirst : TreeWords.NotInList;
++        (Chosen, Held) = (key, []); Redraw();
++        return null;
++    }
++
++    // The words that the solver wrote to single steps (solve.record).
++    public void Notes(SolveRecord? record)
++    {
++        notes.Clear();
++        foreach (RecordStep step in (record?.Finished ?? []).Concat(record?.Elsewhere ?? [])) if (step.Words is { Length: > 0 } words) notes[step.Entry] = words;
++    }
++
++    // What has this text in its name or its note: goals with their words for when they are done, lines, stretches and steps.
++    public TreeFound Find(string text)
++    {
++        if (text.Trim() is not { Length: > 0 } part) return new([], true);
++        bool Has(string? words) => words?.Contains(part, StringComparison.OrdinalIgnoreCase) == true;
++        var found = new List<(long At, string Key)>();
++        found.AddRange(Goals.Where(goal => Has(goal.Name) || Has(goal.Done)).Select(goal => (goal.To ?? long.MaxValue, goal.Key)));
++        found.AddRange(Lines.Where(line => Has(line.Called)).Select(line => (line.Line, line.Key)));
++        found.AddRange(Stretches.Where(stretch => Has(stretch.Called)).Select(stretch => (stretch.Last, stretch.Key)));
++        for (int i = 0; i < steps.Count; i++)
++        {
++            SolveEntry step = steps.Rows[i];
++            if (!said.TryGetValue(step.Entry, out string? words)) said[step.Entry] = words = string.Join("\n", TreeWords.Number(step.Entry), SolveHistoryWords.Name(step, label), SolveHistoryWords.Origin(step.Origin), step.Notice);
++            if (Has(words) || notes.TryGetValue(step.Entry, out string? note) && Has(note)) found.Add((step.Entry, StepKey(step.Entry)));
++        }
++        return new(found.OrderByDescending(one => one.At).Select(one => one.Key).ToArray(), steps.Whole && plan is { Wants: false, Shown: not null });
++    }
++
++    // ----- the time line -----
++
++    // How many steps the way has, with those that are not read yet, and which of them a step is, from 1 on; 0 is the start. The lane of the
++    // remaining pieces uses the same places.
++    public long Total => steps.Unread + Ways.Way.Count;
++    public long? PlaceOf(long step) => step == 0 ? 0 : Ways.PlaceOf(step) is { } place ? Total - place : null;
++    public long? StepAt(long place) => place == 0 ? 0 : place > steps.Unread && place <= Total ? Ways.StepAt((int)(Total - place)) : null;
++    // The steps before this place are not read yet.
++    public long Missing => steps.Unread;
++    public IReadOnlyList<TreeReach> Reaches => Ways.Goals.Select((goal, at) => new TreeReach(goal, Total - Ways.Reach(at).High + 1, Total - Ways.Reach(at).Low)).ToArray();
++
++    // The step that the solver drags their place to. Nothing else happens until they let go.
++    public long? Dragged { get; private set; }
++    public void Drag(long step) { if (Dragged == step) return; (Dragged, asked) = (step, null); Safe.Raise(Changed); }
++    // inside: it ended on the line. Outside of it, and with Esc (Leave), nothing is asked and nothing changes.
++    public void Drop(bool inside)
++    {
++        if (Dragged is not { } step) return;
++        Dragged = null;
++        if (inside && step != Here) Go(step);
++        Safe.Raise(Changed);
++    }
++    public void Leave() { if (Dragged == null && asked == null) return; (Dragged, asked) = (null, null); Safe.Raise(Changed); }
++
++    // How far a step is, as far as it is known without asking the host.
++    public TreeWay? Far(long step) => steps.Between(step) is { Plain: true, Way: var way } ? way : ways.TryGetValue(step, out var told) ? (told as SolveTold<TreeWay>)?.Value : null;
++    // What stands at the pointer while the solver drags: the step, its goal and the turns to it.
++    public string? Pointer => Dragged is not { } step ? null : string.Join(" \u00b7 ", new[] { step == 0 ? SolveHistoryWords.Start : "step " + TreeWords.Number(step), Ways.GoalOf(step) is >= 0 and var goal ? Ways.Goals[goal].Name : null,
++        step == Here ? TreeWords.Here : Far(step)?.Words ?? TreeWords.FarUnknown }.OfType<string>());
++
++    // ----- the acts -----
++
++    public PressQuestion? Question => asked?.Question;
++
++    // The keys on their way come first, and then the tree as it stands: a press is for the solve that the solver saw. False: why was said.
++    private bool Settled(string row, Needs needs)
++    {
++        string? opening = present?.Opening, why = host.Prepare();
++        bool Lacks() => plan.Wants || needs.HasFlag(Needs.Steps) && steps is { Due: true, Untold: null };
++        if (why == null && present != null && present.Opening == opening)
++        {
++            bool other = false;
++            for (int tries = 0; tries < Most && Lacks() && present is { } at; tries++) other |= Reads(at);
++            if (Lacks()) why = SolveRail.Moved;
++            if (other) Redraw();
++        }
++        why = present?.Opening != opening ? SessionRows.OtherSession : present == null ? SessionRows.NoSession : why
++            ?? (needs.HasFlag(Needs.Goals) && plan.Shown == null ? plan.Untold?.Why ?? SolveRail.NotRead : needs.HasFlag(Needs.Lines) && !Lined ? TreeWords.LinesOnly : needs.HasFlag(Needs.Lines) && plan.Shown == null ? plan.Untold?.Why ?? SolveRail.NotRead
++            : needs.HasFlag(Needs.Steps) ? steps.Untold?.Why : null);
++        if (why == null) return true;
++        host.Say(row, why);
++        return false;
++    }
++
++    private void Ask(string row, Needs needs, string words, string yes, string leave, Action act) { asked = new(new PressQuestion(words, [yes], leave), row, needs, act); Safe.Raise(Changed); }
++
++    // The solver's answer: 0 for yes, anything else leaves all as it is. A yes counts only for words that a frame has shown, and for the solve that
++    // they were of: one that changed meanwhile took the question away, and then nothing is sent.
++    public void Answer(int? which)
++    {
++        if (asked is not { } question) return;
++        if (which != 0) { asked = null; Safe.Raise(Changed); return; }
++        if (!question.Drawn) { host.Say(question.Row, SolveHistory.NotAsked); return; }
++        if (!Settled(question.Row, question.Needs)) { asked = null; Safe.Raise(Changed); return; }
++        if (!ReferenceEquals(asked?.Question, question.Question)) { host.Say(question.Row, SolveRail.Moved); return; }
++        asked = null; question.Act(); Safe.Raise(Changed);
++    }
++
++    private bool Send(string row, string args, bool confirms = false)
++    {
++        string? opening = present?.Opening; asked = null;
++        SentCall sent = host.Send(row, args, confirms); string? not = SolveHistory.NotRun(sent);
++        // A receipt says its own refusal.
++        if (not != null && sent.Receipt is null) host.Say(row, not);
++        if (present?.Opening != opening) return false;
++        Safe.Raise(Changed);
++        return not == null;
++    }
++
++    private bool No(string row, string why) { host.Say(row, why); return false; }
++
++    // To a step: back or forward over the solver's own steps, or a change to another line. The question has the turns of what will be done.
++    public void Go(long step)
++    {
++        if (!Settled(RollRow, Needs.Steps)) return;
++        if (step == Here) { No(RollRow, TreeWords.There); return; }
++        if (steps.Between(step) is { } own && (own.Plain || !Lined)) { Roll(step, own.Way, null); return; }
++        if (!Lined) { No(RollRow, steps.Rows.IndexOf(step) >= 0 ? TreeWords.OwnLine : steps.Whole ? TreeWords.NoStepOf : TreeWords.Late); return; }
++        if (Possible(SelectRow, step) is not { } way) return;
++        Ask(SelectRow, Needs.Lines, $"Go {way.Words}?{Where(step)}{way.Jumbles}", TreeWords.Go, TreeWords.Stay, () => Send(SelectRow, $"{{\"head\":{TreeWords.Number(step)},\"confirm\":true}}", true));
++    }
++
++    // Which line another step is on, where that is not the solver's own.
++    private string Where(long step) => (Ways.ForkOf(step)?.Line ?? (ShownLine != HereLine && step > Ways.Meets ? plan.Shown?.Line(ShownLine) : null)) is { } line ? $" It is on \u201c{line.Called}\u201d." : "";
++
++    // Goes on with a jump that stopped.
++    public void GoOn() { if (steps.Stopped?.Target is { } target) Go(target); }
++
++    // The way as the engine counts it, where the solver can go it. Otherwise why not was said, and the locks that hold it light up.
++    private TreeWay? Possible(string row, long step)
++    {
++        SolveMoment at = present!; SolveAnswer<TreeWay> told = Way(step, at);
++        if (present != at) { No(row, SolveRail.Moved); return null; }
++        if (told is not SolveTold<TreeWay> { Value: var way }) { No(row, ((SolveUntold<TreeWay>)told).Reason.Why); return null; }
++        if (way.Possible) return way;
++        Held = way.Held; No(row, way.Why!); Safe.Raise(Changed);
++        return null;
++    }
++
++    private void Roll(long step, TreeWay way, TreeGoal? goal)
++    {
++        if (Lined && Possible(RollRow, step) == null) return;
++        SolveMoment at = present!;
++        SolveAnswer<SolveAction> answer = host.Read(SolveRequests.Action(PageAt(reading ?? "null"), step, "rollback"), at);
++        if (present != at) { No(RollRow, SolveRail.Moved); return; }
++        if (answer is not SolveTold<SolveAction> { Value: var told }) { No(RollRow, ((SolveUntold<SolveAction>)answer).Reason.Why); return; }
++        if (told.Refusal is { } refusal) { No(RollRow, refusal.Why); return; }
++        if (told is not { Row: RollRow, Args: { } args, Steps: { } count }) { No(RollRow, SessionFeed.Unreadable); return; }
++        // The engine would do another number of steps than the words say.
++        if (count != way.Back + way.Forward) { steps.Doubt(); No(RollRow, SolveRail.Moved); return; }
++        string more = way.Jumbles + (told.Confirm ? TreeWords.LetsGo : "");
++        if (told.Confirm) { JsonObject with = JsonNode.Parse(args)!.AsObject(); with["confirm"] = true; args = with.ToJsonString(); }
++        if (goal == null) Ask(RollRow, Needs.Steps, $"Go {way.Words}?{more}", TreeWords.Go, TreeWords.Stay, () => Send(RollRow, args, told.Confirm));
++        else Ask(RollRow, Needs.Steps, $"Undo \u201c{goal.Name}\u201d? It goes {way.Words}.{more}", "Undo goal", "Keep it", () => Send(RollRow, args, told.Confirm));
++    }
++
++    // ----- goals -----
++
++    private TreeGoal? Goal(string row, string key) { if (Goals.FirstOrDefault(goal => goal.Key == key) is { } one) return one; No(row, TreeWords.NoGoal); return null; }
++
++    // What the solver is told where they write the name of a new goal: it ends the one that is open.
++    public string? BeginNote => Open is { } open ? $"This ends \u201c{open.Name}\u201d." : null;
++
++    public void Begin(string name, string? done = null)
++    {
++        if (!Settled(BeginRow, Needs.Goals)) return;
++        if (name.Trim() is not { Length: > 0 } called) { No(BeginRow, TreeWords.GoalNeedsName); return; }
++        Send(BeginRow, $"{{\"name\":{JsonSerializer.Serialize(called)}{(done?.Trim() is { Length: > 0 } words ? ",\"done\":" + JsonSerializer.Serialize(words) : "")}}}");
++    }
++
++    public void NameGoal(string key, string name)
++    {
++        if (!Settled(NameRow, Needs.Goals) || Goal(NameRow, key) is not { } goal) return;
++        if (name.Trim() is not { Length: > 0 } called) No(NameRow, TreeWords.GoalNeedsName);
++        else if (called == goal.Name) No(NameRow, TreeWords.SameName);
++        else Send(NameRow, $"{{\"goal\":{goal.Goal.Json},\"name\":{JsonSerializer.Serialize(called)}}}");
++    }
++
++    // Ends the goal that the solver saw open. One that they did not see is left.
++    public void End(string? key = null)
++    {
++        string? saw = key ?? Open?.Key;
++        if (!Settled(EndRow, Needs.Goals)) return;
++        if (saw == null) { No(EndRow, TreeWords.NoneOpen); return; }
++        if (Goal(EndRow, saw) is not { } goal) return;
++        if (!goal.Open) No(EndRow, TreeWords.Ended); else Send(EndRow, $"{{\"goal\":{goal.Goal.Json}}}");
++    }
++
++    // All steps of a goal at once, where the engine says to which action that goes back.
++    public void UndoGoal(string key)
++    {
++        if (!Settled(RollRow, Needs.Goals | Needs.Steps) || Goal(RollRow, key) is not { } goal) return;
++        if (goal.Undo is not { } to) No(RollRow, WhyNoUndo(goal)!);
++        else if (steps.Between(to) is not { } way) No(RollRow, TreeWords.Late);
++        else Roll(to, way.Way, goal);
++    }
++
++    // To the place before the first step of a goal, which undoes what follows it as well.
++    public void GoStart(string key)
++    {
++        if (!Settled(RollRow, Needs.Goals | Needs.Steps) || Goal(RollRow, key) is not { } goal) return;
++        int before = Ways.Reach(Ways.Goals.ToList().FindIndex(one => one.Key == goal.Key)).High;
++        if (before < Ways.Way.Count) Go(Ways.StepAt(before)); else if (steps.Whole) Go(0); else No(RollRow, TreeWords.Late);
++    }
++
++    // ----- lines -----
++
++    private TreeLine? LineAt(string row, long line) { if (plan.Shown?.Line(line) is { } one) return one; No(row, TreeWords.NoLine); return null; }
++
++    // Goes to a step and begins a line there, which the solver may name.
++    public void OpenLine(long step, string? name = null)
++    {
++        if (!Settled(OpenRow, Needs.Lines)) return;
++        string args = $"{{\"at\":{TreeWords.Number(step)}{(name?.Trim() is { Length: > 0 } called ? ",\"name\":" + JsonSerializer.Serialize(called) : "")}}}";
++        if (step == Here) { Send(OpenRow, args); return; }
++        if (Possible(OpenRow, step) is { } way) Ask(OpenRow, Needs.Lines, $"Open a line at step {TreeWords.Number(step)}? It goes {way.Words}.{way.Jumbles}", "Open", TreeWords.Stay, () => Send(OpenRow, args));
++    }
++
++    // An empty name takes the solver's name away again.
++    public void NameLine(long line, string name)
++    {
++        if (!Settled(LineNameRow, Needs.Lines) || LineAt(LineNameRow, line) is not { } one) return;
++        if (name.Trim() == (one.Name ?? "")) No(LineNameRow, one.Name == null ? TreeWords.Unnamed : TreeWords.SameLineName);
++        else Send(LineNameRow, $"{{\"line\":{TreeWords.Number(line)},\"name\":{JsonSerializer.Serialize(name.Trim())}}}");
++    }
++
++    public void TakeLine(long line)
++    {
++        if (!Settled(TakeRow, Needs.Lines) || LineAt(TakeRow, line) is not { } one) return;
++        if (line == CountsLine) No(TakeRow, TreeWords.CountsAlready); else if (one.Dropped) No(TakeRow, TreeWords.ShowFirst); else Send(TakeRow, $"{{\"line\":{TreeWords.Number(line)}}}");
++    }
++
++    // Why a line cannot be hidden, or null where it can be.
++    public string? WhyKept(long line) => line == HereLine ? TreeWords.YouAreHere : line == CountsLine ? TreeWords.ItCounts : null;
++
++    public void HideLine(long line, bool hide = true)
++    {
++        if (!Settled(DropRow, Needs.Lines) || LineAt(DropRow, line) is not { } one) return;
++        if (hide && WhyKept(line) is { } why) No(DropRow, why);
++        else if (one.Dropped == hide) No(DropRow, hide ? TreeWords.HiddenAlready : TreeWords.ShownAlready);
++        else Send(DropRow, $"{{\"line\":{TreeWords.Number(line)},\"on\":{(hide ? "true" : "false")}}}");
++    }
++
++    // ----- stretches -----
++
++    private TreeStretch? StretchAt(string row, string key) { if (Stretches.FirstOrDefault(stretch => stretch.Key == key) is { } one) return one; No(row, TreeWords.NoStretch); return null; }
++
++    // The row takes a mark as a whole: both ends also for a new name, and neither where the mark goes away. Without a name its text is empty.
++    private static string Marked(TreeRef? stretch, long line, string? name, (long First, long Last)? ends) =>
++        $"{{{(stretch == null ? "" : $"\"stretch\":{stretch.Json},")}\"line\":{TreeWords.Number(line)},\"name\":{JsonSerializer.Serialize(name ?? "")}{(ends is var (first, last) ? $",\"first\":{TreeWords.Number(first)},\"last\":{TreeWords.Number(last)}" : "")}}}";
++
++    // Marks the steps between two of the way that is shown, whichever of them the solver pressed first.
++    public void Mark(long one, long other, string? name = null)
++    {
++        if (!Settled(StretchRow, Needs.Lines | Needs.Steps)) return;
++        if (Ways.PlaceOf(one) == null || Ways.PlaceOf(other) == null) No(StretchRow, TreeWords.OneLine);
++        else Send(StretchRow, Marked(null, ShownLine!.Value, name?.Trim(), (Math.Min(one, other), Math.Max(one, other))));
++    }
++
++    public void NameStretch(string key, string name)
++    {
++        if (!Settled(StretchRow, Needs.Lines) || StretchAt(StretchRow, key) is not { } one) return;
++        if (name.Trim() == (one.Name ?? "")) No(StretchRow, one.Name == null ? TreeWords.Unnamed : TreeWords.SameStretchName);
++        else Send(StretchRow, Marked(one.Stretch, one.Line, name.Trim(), (one.First, one.Last)));
++    }
++
++    // Moves one end to another step of its line. An end never goes over the other one.
++    public void MoveEnd(string key, bool last, long step)
++    {
++        if (!Settled(StretchRow, Needs.Lines | Needs.Steps) || StretchAt(StretchRow, key) is not { } one) return;
++        (long First, long Last) ends = last ? (one.First, step) : (step, one.Last);
++        if (ends == (one.First, one.Last)) return;
++        if (one.Line != ShownLine || Ways.PlaceOf(step) == null) No(StretchRow, TreeWords.OneLine);
++        else if (ends.First > ends.Last) No(StretchRow, TreeWords.OverTheOther);
++        else Send(StretchRow, Marked(one.Stretch, one.Line, one.Name, ends));
++    }
++
++    public void RemoveStretch(string key)
++    {
++        if (!Settled(StretchRow, Needs.Lines) || StretchAt(StretchRow, key) is not { } one) return;
++        Ask(StretchRow, Needs.Lines, $"Take the mark \u201c{one.Called}\u201d away? Its steps stay.", "Take away", "Keep it", () => Send(StretchRow, Marked(one.Stretch, one.Line, one.Name, null)));
++    }
++
++    // A stretch as a macro: the row and its arguments, to which the library adds the name that the solver gives.
++    public SolvePress Shelf(string key)
++    {
++        const string save = LibraryModel.SaveRow;
++        if (!Settled(save, Needs.Lines) || StretchAt(save, key) is not { } one) return new SolvePress(0, Why: TreeWords.NoStretch);
++        SolveMoment at = present!; SolveAnswer<SolveAction> answer = host.Read(SolveRequests.Action(PageAt(reading ?? "null"), one.Last, "save", from: one.First == one.Last ? null : one.First), at);
++        string? why = present != at ? SolveRail.Moved : answer is SolveUntold<SolveAction> untold ? untold.Reason.Why : ((SolveTold<SolveAction>)answer).Value.Refusal?.Why;
++        if (why != null) { No(save, why); return new SolvePress(one.Last, Why: why); }
++        SolveAction told = ((SolveTold<SolveAction>)answer).Value;
++        return new SolvePress(one.Last, told.Row, told.Args, Letters: told.Letters);
++    }
++
++    // As .6cs, and as a preview. These rows take a name, so a stretch needs one that no other has.
++    public void CopyStretch(string key) { if (Alone(RecordingCall.Convert, key) is { } name) Send(RecordingCall.Convert, $"{{\"recording\":{JsonSerializer.Serialize(name)},\"target\":\"source\"}}"); }
++    public void PlayStretch(string key) { if (Alone(RecordingCall.Play, key) is { } name) Send(RecordingCall.Play, $"{{\"recording\":{JsonSerializer.Serialize(name)}}}"); }
++
++    private string? Alone(string row, string key)
++    {
++        if (!Settled(row, Needs.Lines) || StretchAt(row, key) is not { } one) return null;
++        if (one.Name != null && Stretches.Count(stretch => stretch.Name == one.Name) == 1) return one.Name;
++        No(row, one.Name == null ? TreeWords.StretchNeedsName : TreeWords.TwoOfTheName);
++        return null;
++    }
++}
++
++public static class TreeWords
++{
++    public const string Here = "here", Counts = "counts", Open = "open", Hidden = "hidden", Go = "Go", Stay = "Stay", Late = "the steps down to there are still being read", RestUnread = "older steps are not read yet";
++    public const string NotInList = "this step is not in the list", NoStep = "no steps", NoStepYet = "no steps yet", NotListed = "not every step is listed", FarUnknown = "how far is not known yet", GoalsUnread = "The goals cannot be read: ";
++    // The engine's own sentences, said before it is asked.
++    public const string There = "You are there already.", NoStepOf = "There is no such step.", NoLine = "There is no such line.", ShowFirst = "This line is hidden. Show it again first.", YouAreHere = "You are on this line.", ItCounts = "This is the line that counts.";
++    public const string NoGoal = "There is no such goal in this session.", NoneOpen = "No goal is open.", Ended = "This goal has ended already.", SameName = "This goal has this name already.";
++    public const string GoalNeedsName = "a goal needs a name", CountsAlready = "this line counts already", HiddenAlready = "this line is hidden already", ShownAlready = "this line is shown already", SameLineName = "this line has this name already", Unnamed = "it has no name",
++        LinesOnly = "only your own line can be shown in this build", OwnLine = "this step is on an older line, and this build goes back on your own line only", NoStretch = "that stretch has gone", SameStretchName = "this stretch has this name already",
++        OneLine = "both ends are steps of the line that is shown", OverTheOther = "one end cannot go over the other one", StretchNeedsName = "give the stretch a name first", TwoOfTheName = "two stretches have this name; give one of them another name first", LetsGo = " It opens what is locked.";
++
++    internal static string Number(long n) => n.ToString(CultureInfo.InvariantCulture);
++    public static string Line(long line) => "line " + Number(line);
++    public static string Counted(long steps, long turns) => SolveHistory.Counted(steps, "step") + ", " + SolveHistory.Counted(turns, "turn");
++    public static string Unread(long n) => SolveHistory.Counted(n, "older step") + (n == 1 ? " is" : " are") + " not read yet";
++    public static string Untold(int n) => SolveHistory.Counted(n, "step") + (n == 1 ? " is" : " are") + " not listed: on which line is not known";
++    // Whether a row of the history is a step that turned something.
++    internal static bool Turns(SolveEntry step) => step.Letters > 0 || SolveSteps.Crosses(step);
++
++    // What an import, or the check of a log before it, leaves in the file: the engine's own sentence, or null where nothing stays.
++    public static string? LeftOut(string? answer) => string.IsNullOrEmpty(answer) ? null : CommandReceipt.Tried(() =>
++    {
++        using JsonDocument document = J.Parse(answer); JsonElement root = document.RootElement;
++        return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("left_out", out JsonElement left) && left.ValueKind == JsonValueKind.Object && root.TryGetProperty("message", out JsonElement said) && said.ValueKind == JsonValueKind.String ? said.GetString() : null;
++    });
++}
+diff --git a/tools/looklab/tests/AdrP3Tests.cs b/tools/looklab/tests/AdrP3Tests.cs
+new file mode 100644
+index 000000000..ad83befe0
+--- /dev/null
++++ b/tools/looklab/tests/AdrP3Tests.cs
+@@ -0,0 +1,860 @@
++using System;
++using System.Collections.Generic;
++using System.Diagnostics;
++using System.Globalization;
++using System.Linq;
++using System.Text.Json;
++using System.Text.Json.Nodes;
++using System.Text.RegularExpressions;
++using Magic600.Chrome;
++
++// P3 of the round of the ADR changes: the solve as a tree of steps, goals, lines and stretches (M/SolveTree.cs). What must never happen is in
++// docs/progress/1.0/adr-round/P3.md. The host is P3Host below: the engine's tree (rust/c600-command/src/tree.rs) with the undo and the redo beside it,
++// which P3TheHostTellsWhatTheEngineTells holds against what the engine's own tests record. A test whose name ends in FormOfTheBrief is on a form
++// that the host of this build does not answer yet.
++internal static partial class Program
++{
++    static partial void AdrP3Tests(List<(string Name, Action Run)> tests) => tests.AddRange(new Action[]
++    {
++        P3TheHostTellsWhatTheEngineTells, P3GoalsAreReadStrictly, P3ThePagesAreReadStrictlyFormOfTheBrief, P3PagesAndACommitBetweenThemFormOfTheBrief, P3TheListHasEveryStepOnce, P3EveryLineHasItsPlaceFormOfTheBrief,
++        P3HereAndCountsFormOfTheBrief, P3GoHereOnTheOwnWay, P3GoHereToAnotherLineFormOfTheBrief, P3ACommitTakesTheQuestionAway, P3AnUndoDoesWhatItsWordsSay, P3UndoGoal, P3UndoGoalOnTwoLinesFormOfTheBrief, P3AJumpThatStopsSaysWhere,
++        P3TheSolverAloneNamesAndEndsAGoal, P3LinesAreNamedTakenAndHiddenFormOfTheBrief, P3WithoutATreeNoLineIsOffered, P3StretchesFormOfTheBrief, P3DraggingOnlyLooks, P3AnImportSaysWhatStaysInTheFile,
++        P3APartNeverLooksLikeTheWhole, P3ACommitCostsOneShortPage, P3StepsThatLeaveTheHistoryAreReadAgain, P3AnAnswerOfAnEarlierStateIsNothing, P3TheListStaysUnderThePointer, P3FoldsAndTheLookUp, P3Finding, P3TheTimeLineHasOnePlaceForEachStep, P3Speed,
++    }.Select(test => (test.Method.Name, test)));
++
++    private const string P3Changed = "KN5:stale.revision_changed";
++
++    // ----- the host -----
++
++    private enum P3Act { Given, Turns, Kept, Crossing, Go, Open }
++
++    private sealed class P3Host : IRailHost
++    {
++        private sealed class Step { public P3Act Act; public long Turns, Of, After, Line, Steps, Sum; public TreePlace? Out; public TreePlace From = null!, To = null!; public bool Moved, Aside; }
++        public sealed class Entry { public string Class = "", Row = "operation.execute"; public long Letters, Of, Kept, Turns; public long? By; public string? Origin = "typed", Notice; }
++        public sealed class Goal { public long Number, Version = 1, From; public long? To; public string Name = ""; public string? Done; public JsonObject Ref => P3Ref("goal/" + Number, Version); }
++        public sealed class Stretch { public long Number, Version = 1, Line, First, Last; public string? Name; public JsonObject Ref => P3Ref("stretch/" + Number, Version); }
++
++        // The tree of one solve, as tree.rs keeps it. The start is the step 0.
++        private readonly SortedDictionary<long, Step> all = new() { [0] = new Step { From = new(0, 0), To = new(0, 0), Moved = true } };
++        private readonly SortedDictionary<long, long> heads = new() { [0] = 0 };
++        private readonly Dictionary<long, List<long>> parts = new();
++        public readonly Dictionary<long, (long Version, string? Name)> Names = new();
++        private readonly HashSet<long> dropped = new();
++        public TreePlace At = new(0, 0);
++        public long Stands, Order;
++        public readonly List<long> Undo = new(), Redo = new();
++        public readonly SortedDictionary<long, Entry> Entries = new();
++        public readonly List<Goal> Goals = new();
++        public readonly List<Stretch> Stretches = new();
++
++        // Whether the host has the tree, or the goals alone. Stops: a rollback ends after so many steps. Locks: what holds a way.
++        public bool Built, Confirms;
++        public int? Stops;
++        public JsonArray Locks = new();
++        public string Opening = "o1";
++        public int Workspace, State, Reads;
++        public string? Refuses, Busy;
++        public Action? OnPrepare, Meanwhile;
++        public readonly List<string> Sent = new(), Said = new(), Asked = new();
++        public SolveTree? Tree;
++        private (long Landed, long Of, long Target)? rolled;
++        private long sequence;
++
++        private JsonObject Revision => new() { ["session"] = "solve", ["epoch"] = 1, ["identity"] = "full", ["mode"] = "jumble_off", ["head"] = "e" + At.Step, ["state"] = State, ["workspace"] = Workspace, ["protection"] = 0, ["digest"] = "d" + State };
++        private JsonObject Reading => new() { ["session"] = "solve", ["epoch"] = 1, ["order"] = Order, ["generation"] = State + Workspace };
++        public SolveMoment Moment => SolveMoment.Of(Opening, Revision.ToJsonString())!;
++
++        // ----- what the solver does in the puzzle -----
++
++        public void Make(long order, P3Act act, long turns = 0, long of = 0)
++        {
++            TreePlace from = At; bool goes = act == P3Act.Go, opens = act == P3Act.Open;
++            long after = goes || opens ? Resolved(of) : act == P3Act.Kept ? all[of].After : from.Step;
++            long line = goes || !opens && heads[from.Line] == from.Step ? from.Line : order;
++            if (line == order) { heads[order] = order; if (!opens && Stands == from.Line) Stands = order; }
++            else if (!goes) { heads[line] = order; if (act == P3Act.Kept) all[from.Step].Aside = true; }
++            Step before = all[after]; var owner = new TreePlace(before.Line, after); long own = act == P3Act.Turns || act == P3Act.Kept && all[of].Act == P3Act.Turns ? turns : 0;
++            At = goes ? Going(after).Place ?? owner : new(line, order);
++            all[order] = new Step { Act = act, Turns = turns, Of = of, After = after, Line = line, Out = before.Line == line ? before.Out : owner, From = from, To = At, Moved = goes || opens, Aside = goes, Steps = before.Steps + (own > 0 ? 1 : 0), Sum = before.Sum + own };
++            if (act == P3Act.Kept) (parts.TryGetValue(of, out var list) ? list : parts[of] = new()).Add(order);
++            dropped.Remove(At.Line); Order = Math.Max(Order, order);
++            foreach (long gone in Redo) Entries[gone].By = order;
++            Redo.Clear(); Undo.Add(order);
++        }
++
++        public long Commit(long turns = 1, string kind = "word", string? origin = "typed", string? notice = null)
++        {
++            long order = Order + 1; bool crossing = kind is "jumble_on" or "jumble_off";
++            Entries[order] = new Entry { Class = kind, Letters = crossing ? 0 : turns, Turns = turns, Origin = crossing ? "workspace" : origin, Notice = notice };
++            Make(order, crossing ? P3Act.Crossing : origin == "scramble" ? P3Act.Given : P3Act.Turns, crossing ? 0 : turns); State++;
++            return order;
++        }
++
++        // Steps back inside the newest entry, to its first turns.
++        public long Partial(long keep)
++        {
++            long top = Undo[^1], of = Entries[top].Class == "partial_undo" ? Entries[top].Of : top, applied = Entries[top].Class == "partial_undo" ? Entries[top].Kept : Entries[top].Letters, order = Order + 1;
++            Entries[order] = new Entry { Class = "partial_undo", Row = "session.undo.partial", Letters = applied - keep, Of = of, Kept = keep, Turns = keep };
++            Make(order, P3Act.Kept, keep, of); State++;
++            return order;
++        }
++
++        public void Back(int steps = 1) { for (; steps > 0; steps--) { long order = Undo[^1]; Undo.RemoveAt(Undo.Count - 1); Redo.Add(order); Step step = all[order]; Order++; State++; At = step.Moved ? step.From : At with { Step = step.From.Step }; dropped.Remove(At.Line); } }
++        public void Forward(int steps = 1) { for (; steps > 0; steps--) { long order = Redo[^1]; Redo.RemoveAt(Redo.Count - 1); Undo.Add(order); Step step = all[order]; Order++; State++; At = step.Moved ? step.To : At with { Step = step.To.Step }; dropped.Remove(At.Line); } }
++
++        private long Goes(P3Act act, long to, string row, string kind)
++        {
++            long order = Order + 1; Entries[order] = new Entry { Class = kind, Row = row, Letters = Way(to).Turns, Origin = null };
++            Make(order, act, Entries[order].Letters, to); State++;
++            return order;
++        }
++        public long Return(long to) => Goes(P3Act.Go, to, SolveHistory.ReturnRow, "return");
++        public long Opens(long at) => Goes(P3Act.Open, at, SolveTree.OpenRow, "return");
++
++        public Goal Begin(string name) { if (Goals.Find(one => one.To == null) is { } open) (open.To, open.Version) = (Order, open.Version + 1); Goals.Add(new Goal { Number = Goals.Count + 1, Name = name, From = Order }); Order++; Workspace++; return Goals[^1]; }
++        public void End() { Goal open = Goals.Find(one => one.To == null)!; (open.To, open.Version) = (Order, open.Version + 1); Order++; Workspace++; }
++
++        // ----- what tree.rs says -----
++
++        private long Resolved(long step) => all.TryGetValue(step, out Step? found) && found.Act == P3Act.Go ? found.After : step;
++        private bool Leads(long end, long step)
++        {
++            if (step == end) return true;
++            end = Resolved(end); Step held = all[step];
++            while (all[end].Line != held.Line) { if (all[end].Out is not { } left) return false; end = left.Step; }
++            return step == end || step < end && !held.Aside;
++        }
++        public (TreePlace? Place, string? Why) Going(long to)
++        {
++            long step = Resolved(to); if (!all.TryGetValue(step, out Step? held)) return (null, "There is no such step.");
++            bool Passes(long line) => Leads(heads[line], step);
++            long? line = Passes(At.Line) ? At.Line : Passes(Stands) ? Stands : !dropped.Contains(held.Line) ? held.Line : heads.Keys.Where(one => !dropped.Contains(one) && Passes(one)).Select(one => (long?)one).FirstOrDefault();
++            return line is { } on ? (new(on, step), null) : (null, "This line is hidden. Show it again first.");
++        }
++        public (long Back, long Forward, long Turns, long Crossings) Way(long to)
++        {
++            long from = At.Step, back = 0, forward = 0, turns = 0, crossings = 0; to = Resolved(to);
++            while (from != to)
++            {
++                bool first = from > to; Step step = all[first ? from : to]; if (first) from = step.After; else to = step.After;
++                if (step.Act == P3Act.Crossing) crossings++; else if (step.Act is not (P3Act.Go or P3Act.Open) && step.Turns > 0) { if (first) back++; else forward++; turns += step.Turns; }
++            }
++            return (back, forward, turns, crossings);
++        }
++        public long? Holder(long order) => all.TryGetValue(order, out Step? step) ? step.Line : null;
++        public IReadOnlyDictionary<long, long> Heads => heads;
++        // The steps of a line's way, the newest first.
++        public IReadOnlyList<long> WayOf(long line) { var way = new List<long>(); for (long at = heads[line]; at != 0; at = all[at].After) way.Add(at); return way; }
++
++        private long Made(long order) => all[order].Act == P3Act.Kept ? all[order].Of : order;
++        private bool OfAGoal(long order) => all[Made(order)].Act is P3Act.Turns or P3Act.Crossing;
++        private static bool Has(Goal goal, long made) => made > goal.From && (goal.To is not { } to || made <= to);
++
++        private JsonObject[] GoalList()
++        {
++            Goal[] goals = Goals.OrderBy(goal => goal.From).ToArray(); var on = goals.Select(_ => new SortedDictionary<long, (long First, long Last, long Steps, long Turns)>()).ToArray();
++            int Of(long made) { int low = 0, high = goals.Length; while (low < high) { int middle = (low + high) / 2; if (goals[middle].From < made) low = middle + 1; else high = middle; } return low > 0 && Has(goals[low - 1], made) ? low - 1 : -1; }
++            foreach (var (at, step) in all) if (step is { Aside: false, Turns: > 0, Act: P3Act.Turns or P3Act.Kept } && OfAGoal(at) && Of(Made(at)) is >= 0 and var goal)
++                on[goal][step.Line] = on[goal].TryGetValue(step.Line, out var had) ? (had.First, at, had.Steps + 1, had.Turns + step.Turns) : (at, at, 1, step.Turns);
++            var way = new List<long>(); for (long at = At.Step; ; at = all[at].After) { way.Add(at); if (at == 0) break; }
++            way.Reverse();
++            var first = new int[goals.Length]; var last = new int[goals.Length]; Array.Fill(first, -1);
++            for (int i = 0; i < way.Count; i++) if (OfAGoal(way[i]) && Of(Made(way[i])) is >= 0 and var goal) { if (first[goal] < 0) first[goal] = i; last[goal] = i; }
++            return goals.Select((goal, at) => GoalRow(goal, on[at], way, first[at], last[at])).ToArray();
++        }
++
++        private JsonObject GoalRow(Goal goal, SortedDictionary<long, (long First, long Last, long Steps, long Turns)> on, List<long> way, int first, int last)
++        {
++            (long? undo, long? later, string? why) = (null, null, null);
++            if (first < 0) why = "No step of this goal is on the way to here.";
++            else
++            {
++                bool Other(long act) => all.TryGetValue(act, out Step? step) && step.Act is not (P3Act.Go or P3Act.Open) && !(OfAGoal(act) && Has(goal, Made(act)));
++                int begins = Undo.BinarySearch(Made(way[first])); IEnumerable<long> After(List<long> list, int from) { for (int i = from; i < list.Count; i++) yield return list[i]; }
++                long[] others = After(way, last + 1).Where(Other).Concat(begins < 0 ? [] : After(Undo, begins).Where(Other)).Take(1).ToArray();
++                if (others.Length > 0) later = others[0]; else if (begins < 0) why = "You went to these steps, so an undo does not reach them. Go to the goal's start."; else undo = begins == 0 ? 0 : Undo[begins - 1];
++            }
++            return new JsonObject { ["goal"] = goal.Ref, ["name"] = goal.Name, ["done"] = goal.Done, ["from"] = goal.From, ["to"] = goal.To, ["undo"] = undo, ["later"] = later, ["why"] = why,
++                ["on"] = new JsonArray(on.Select(one => (JsonNode)new JsonObject { ["line"] = one.Key, ["first"] = one.Value.First, ["last"] = one.Value.Last, ["steps"] = one.Value.Steps, ["turns"] = one.Value.Turns }).ToArray()) };
++        }
++
++        public JsonObject GoalRows() => new() { ["goals"] = new JsonArray(GoalList()) };
++
++        private JsonObject LineRow(long line)
++        {
++            Step head = all[heads[line]]; Step? left = head.Out is { } at ? all[at.Step] : null; var named = Names.TryGetValue(line, out var said) ? said : default;
++            return new JsonObject { ["line"] = line, ["leaves"] = head.Out is { } leaves ? new JsonObject { ["line"] = leaves.Line, ["after"] = leaves.Step } : null, ["branch"] = named.Version > 0 ? P3Ref("branch/" + line, named.Version) : null,
++                ["name"] = named.Name, ["head"] = heads[line], ["steps"] = head.Steps - (left?.Steps ?? 0), ["turns"] = head.Sum - (left?.Sum ?? 0), ["dropped"] = dropped.Contains(line) };
++        }
++
++        private JsonObject StretchRow(Stretch one)
++        {
++            long first = parts.TryGetValue(Made(one.First), out var kept) ? kept.Prepend(Made(one.First)).Last(step => Leads(one.Last, step)) : one.First;
++            return new JsonObject { ["stretch"] = one.Ref, ["name"] = one.Name, ["line"] = one.Line, ["first"] = one.First, ["last"] = one.Last, ["turns"] = all[one.Last].Sum - all[all[first].After].Sum };
++        }
++
++        public JsonObject Page(long from, int limit)
++        {
++            var rows = heads.Keys.Select(line => (At: line, List: 0, Row: LineRow(line))).Concat(GoalList().Select(goal => (At: (long)goal["from"]!, List: 1, Row: goal))).Concat(Stretches.Select(one => (At: one.First, List: 2, Row: StretchRow(one))))
++                .Where(row => row.At >= from).OrderBy(row => row.At).ThenBy(row => row.List).ToArray();
++            int end = 0; foreach (var group in rows.GroupBy(row => row.At)) { if (end > 0 && end + group.Count() > limit) break; end += group.Count(); }
++            JsonArray List(int list) => new(rows.Take(end).Where(row => row.List == list).Select(row => (JsonNode)row.Row).ToArray());
++            return new JsonObject { ["lines"] = List(0), ["goals"] = List(1), ["stretches"] = List(2), ["current"] = new JsonObject { ["line"] = At.Line, ["step"] = At.Step }, ["stands"] = Stands, ["next"] = end < rows.Length ? rows[end].At : null };
++        }
++
++        public JsonObject? WayRow(long to)
++        {
++            if (!all.ContainsKey(to)) return null;
++            var (back, forward, turns, crossings) = Way(to); var (place, why) = Going(to);
++            why ??= place == At ? "You are there already." : turns > 3_000_000 ? $"This step is {turns} turns away. One way has at most 3000000." : Locks.Count > 0 ? "A closed lock holds what the way there would move." : null;
++            return new JsonObject { ["back"] = back, ["forward"] = forward, ["turns"] = turns, ["crossings"] = crossings, ["held"] = Locks.DeepClone(), ["possible"] = why == null, ["why"] = why };
++        }
++
++        // ----- what the host says -----
++
++        private static JsonObject None(string code) => new() { ["unavailable"] = code };
++        private JsonObject Hint(long target) => new() { ["hint"] = new JsonObject { ["order"] = Order, ["target"] = target } };
++        private long Steps(long target) => target == 0 ? Undo.Count : Undo.BinarySearch(target) is >= 0 and var at ? Undo.Count - 1 - at : Redo.IndexOf(target) is >= 0 and var of ? Redo.Count - of : 0;
++        private JsonObject Roll(long target) => Steps(target) is > 0 and var steps ? new JsonObject { ["row"] = "session.rollback", ["args"] = Hint(target), ["confirm"] = Confirms, ["steps"] = steps } : None("KN5:stale.undo_superseded");
++
++        private JsonObject Listed(long order, Entry entry) => new()
++        {
++            ["entry"] = order, ["event"] = "e" + order, ["class"] = entry.Class, ["row"] = entry.Row, ["caller"] = "shell", ["utc"] = null, ["aids"] = "not recorded", ["letters"] = entry.Letters, ["ended_by"] = entry.By,
++            ["origin"] = entry.Origin == null ? null : new JsonObject { ["kind"] = entry.Origin }, ["state"] = entry.By != null ? "replaced" : Undo.Count > 0 && order <= Undo[^1] ? "applied" : "undone", ["witness"] = new JsonObject { ["literal"] = null, ["pre"] = "a", ["post"] = "b" },
++            ["partial"] = entry.Of == 0 ? null : new JsonObject { ["entry"] = entry.Of, ["applied"] = entry.Kept }, ["actions"] = new JsonObject { ["rollback"] = Roll(order), ["branch"] = None("KN5:input.row_not_built") }, ["notice"] = entry.Notice ?? "",
++        };
++
++        private JsonObject History(JsonNode asked)
++        {
++            long before = (long?)asked["before"] ?? long.MaxValue; int limit = (int)asked["limit"]!;
++            var page = Entries.Where(one => one.Key < before).Reverse().Take(limit).ToArray(); long head = Undo.LastOrDefault();
++            return new JsonObject
++            {
++                ["version"] = 1, ["history"] = "moves", ["reading"] = Reading, ["revision"] = Revision, ["entries"] = new JsonArray(page.Select(one => (JsonNode)Listed(one.Key, one.Value)).ToArray()), ["cursor"] = Undo.Count, ["length"] = Undo.Count + Redo.Count, ["unrecorded"] = null,
++                ["next"] = page.Length > 0 && Entries.Keys.First() < page[^1].Key ? page[^1].Key : null, ["head"] = new JsonObject { ["entry"] = head, ["inside"] = null, ["undo"] = None("KN5:stale.undo_superseded"), ["redo"] = None("KN5:stale.undo_superseded"), ["start"] = Roll(0) },
++                ["rollback"] = rolled is var (landed, of, target) ? new JsonObject { ["class"] = "rollback", ["direction"] = "undo", ["gesture"] = "shell/1/1", ["landed"] = landed, ["of"] = of, ["order"] = Order, ["target"] = target, ["resume"] = landed < of ? Roll(target) : null } : null,
++            };
++        }
++
++        public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
++        {
++            Reads++; JsonNode asked = JsonNode.Parse(request.Json)!; string read = (string)asked["read"]!; Asked.Add(request.Json);
++            (string? code, string? message, JsonNode? value) = (null, null, null); bool later = asked["at"] is { } at && !JsonNode.DeepEquals(at, Reading);
++            if (later) (code, message) = (P3Changed, "the solve changed since that page");
++            else switch (read)
++            {
++                case "history.page": value = History(asked); break;
++                case "history.action" when (string)asked["action"]! == "save": value = new JsonObject { ["row"] = "macro.save", ["args"] = new JsonObject { ["word"] = new JsonObject { ["history"] = new JsonObject { ["first"] = ((JsonNode?)asked["from"] ?? asked["entry"]!).DeepClone(), ["last"] = asked["entry"]!.DeepClone() } } }, ["letters"] = 36 }; break;
++                case "history.action": Equal((string)asked["action"]!, "rollback"); value = Roll((long)asked["entry"]!); break;
++                case "solve.goals": Equal(asked.AsObject().Count, 1, "the goals take no argument"); value = GoalRows(); break;
++                case "solve.tree" when !Built: (code, message) = (LockRequests.NotBuilt, "`solve.tree` is not in this build yet"); break;
++                case "solve.tree" when asked["way"] is { } way: value = WayRow((long)way); if (value == null) (code, message) = ("KN2:stale.revision_gone", "There is no such step."); break;
++                case "solve.tree": value = Page((long?)asked["from"] ?? 0, (int)asked["limit"]!); break;
++                default: throw new InvalidOperationException("the host has no reading " + read);
++            }
++            string answer = new JsonObject { ["version"] = 1, ["read"] = read, ["request"] = asked.DeepClone(), ["opening"] = Opening, ["revision"] = Revision, ["reading"] = Reading, ["refused"] = code == null ? null : new JsonObject { ["code"] = code, ["message"] = message }, ["value"] = value }.ToJsonString();
++            Action? now = Meanwhile; Meanwhile = null; now?.Invoke();
++            return request.Read(answer, present);
++        }
++
++        public CommandReceipt Tell(CommandOutcome outcome = CommandOutcome.Committed, string? row = null, string? message = null)
++        {
++            string? Next(List<long> stack) => stack.Count == 0 ? null : $"{{\"order\":{Order},\"target\":{stack[^1]}}}";
++            CommandReceipt receipt = new K2MacHost().Receipt(outcome, message) with { Sequence = ++sequence, Moment = Moment, Opening = Opening, Row = row, Moves = new HistoryPlace(null, null, Undo.Count, Undo.Count + Redo.Count, Next(Undo), Next(Redo)) };
++            Tree?.Take(receipt);
++            return receipt;
++        }
++
++        // What another input of the window does, with the receipt that the tree gets.
++        public void Does(Action act) { act(); rolled = null; Tell(); }
++        public void Frames(int frames = 12, bool seen = true) { for (int i = 0; i < frames; i++) Tree!.Step(seen, false); }
++        // So many frames that everything is read.
++        public void Settle() { for (int i = 0; i < 2000; i++) { int reads = Reads; Tree!.Step(true, false); if (Reads == reads) return; } throw new InvalidOperationException("it never ends to read"); }
++
++        public string? Prepare() { Action? now = OnPrepare; OnPrepare = null; now?.Invoke(); return Busy; }
++        public void Say(string row, string why) { P3Plain(why); Said.Add(row + ": " + why); }
++
++        // ----- the rows -----
++
++        private (string? Code, string? Why) Run(string row, JsonObject given)
++        {
++            (string?, string?) No(string why) => ("KN2:input.named_object_invalid", why);
++            bool confirmed = (bool?)given["confirm"] == true;
++            switch (row)
++            {
++                case "session.rollback":
++                    if ((long)given["hint"]!["order"]! != Order) return ("KN5:stale.undo_superseded", "the history has changed");
++                    if (Confirms && !confirmed) return No("letting something go needs confirmation");
++                    long target = (long)given["hint"]!["target"]!, steps = Steps(target), goes = Math.Min(steps, Stops ?? steps); bool back = target == 0 || Undo.Contains(target);
++                    if (back) Back((int)goes); else Forward((int)goes);
++                    rolled = (goes, steps, target);
++                    return goes < steps ? No($"the jump stopped after {goes} of {steps} steps") : default;
++                case SolveTree.BeginRow: case SolveTree.NameRow: case SolveTree.EndRow: return Goaled(row, given);
++                case SolveTree.OpenRow or SolveTree.SelectRow or SolveTree.LineNameRow or SolveTree.TakeRow or SolveTree.DropRow or SolveTree.StretchRow when !Built: return (LockRequests.NotBuilt, $"`{row}` is not in this build yet");
++                case SolveTree.SelectRow: if (!confirmed) return No("a change of the line needs confirmation"); Goes(P3Act.Go, (long)given["head"]!, row, "return"); return default;
++                case SolveTree.OpenRow: if (given.ContainsKey("confirm")) return ("KN5:input.argument_form", "`confirm` is no argument of the row"); long opened = Goes(P3Act.Open, (long)given["at"]!, row, "return"); if (given["name"] is { } own) Names[opened] = (1, (string)own!); return default;
++                case SolveTree.LineNameRow: { long line = (long)given["line"]!; string name = (string)given["name"]!; Names[line] = (Names.GetValueOrDefault(line).Version + 1, name.Length == 0 ? null : name); Order++; Workspace++; return default; }
++                case SolveTree.TakeRow: { long line = (long)given["line"]!; if (dropped.Contains(line)) return No("This line is hidden. Show it again first."); Stands = line; Order++; Workspace++; return default; }
++                case SolveTree.DropRow:
++                    { long line = (long)given["line"]!; bool on = (bool)given["on"]!; if (on && line == At.Line) return No("You are on this line."); if (on && line == Stands) return No("This is the line that counts."); if (on) dropped.Add(line); else dropped.Remove(line); Names[line] = (Names.GetValueOrDefault(line).Version + 1, Names.GetValueOrDefault(line).Name); Order++; Workspace++; return default; }
++                case SolveTree.StretchRow:
++                    Check(given["line"] != null && given["name"] != null, "the row takes a line and a name"); bool ends = given.ContainsKey("first");
++                    if (ends != given.ContainsKey("last")) return ("KN5:input.argument_form", "a stretch has both ends or neither");
++                    Stretch? held = given["stretch"] is { } named ? Stretches.Find(one => JsonNode.DeepEquals(one.Ref, named)) : null;
++                    if (given.ContainsKey("stretch") && held == null) return No("that stretch has changed since");
++                    if (!ends) { Stretches.Remove(held!); Order++; Workspace++; return default; }
++                    if ((long)given["first"]! > (long)given["last"]!) return No("a stretch ends before it begins");
++                    if (held == null) Stretches.Add(held = new Stretch { Number = Stretches.Count + 1, Version = 0 });
++                    (held.Version, held.Line, held.First, held.Last, held.Name) = (held.Version + 1, (long)given["line"]!, (long)given["first"]!, (long)given["last"]!, (string)given["name"]! is { Length: > 0 } text ? text : null);
++                    Order++; Workspace++; return default;
++                case RecordingCall.Convert or RecordingCall.Play: return default;
++                default: throw new InvalidOperationException("no such row: " + row);
++            }
++        }
++
++        private (string? Code, string? Why) Goaled(string row, JsonObject given)
++        {
++            if (given.ContainsKey("confirm")) return ("KN5:input.argument_form", "`confirm` is no argument of the row");
++            string? name = (string?)given["name"], why = name != null && (name.Length is 0 or > 80 || name.Trim() != name || name.Any(char.IsControl)) ? "A name has 1 to 80 characters on one line, with no space around it." : null;
++            if (why != null) return ("KN5:input.argument_form", why);
++            if (row == SolveTree.BeginRow) { Begin(name!).Done = (string?)given["done"]; return default; }
++            if (Goals.Find(one => one.Ref["record"]!.ToString() == given["goal"]!["record"]!.ToString()) is not { } goal) return ("KN2:stale.revision_gone", "There is no such goal in this session.");
++            if (!JsonNode.DeepEquals(goal.Ref, given["goal"])) return ("KN2:stale.revision_gone", "This goal has changed since.");
++            if (row == SolveTree.EndRow) { if (goal.To != null) return (null, "This goal has ended already."); goal.To = Order; }
++            else { if (goal.Name == name) return (null, "This goal has this name already."); goal.Name = name!; }
++            goal.Version++; Order++; Workspace++;
++            return default;
++        }
++
++        public SentCall Send(string row, string args, bool confirms)
++        {
++            Sent.Add(row + " " + args); JsonObject given = JsonNode.Parse(args)!.AsObject();
++            Check(confirms == ((bool?)given["confirm"] == true), "a confirmation goes without the solver's second press: " + row); Check(given.All(one => one.Value != null), "an argument that is left out goes as null: " + args);
++            if (row != SolveHistory.RollRow) rolled = null;
++            string? refused = Refuses ?? Run(row, given).Why; Refuses = null;
++            return new SentCall(SentState.Ended) { Receipt = Tell(refused == null ? CommandOutcome.Committed : CommandOutcome.Refused, row, refused) };
++        }
++    }
++
++    private static JsonObject P3Ref(string record, long version) => new() { ["record"] = record, ["version"] = version };
++    // The screen's words: none of the engine's, and none that weighs a line or a step.
++    private static void P3Plain(string? words) => Check(words == null || !Regex.IsMatch(words, @"\b(draft|direct|phase|protect\w*|prepare|core|cleanup|better|best|good|recommend\w*|suggest\w*|next|safe|should|branch|KN\d)\b|[`{]", RegexOptions.IgnoreCase), "a word that the window does not use: " + words);
++
++    private static P3Host P3Open(Action<P3Host>? solve = null, bool built = false)
++    {
++        var host = new P3Host { Built = built }; solve?.Invoke(host); host.Tree = new SolveTree(host, row => row == "macro.save" ? "Save macro" : null); host.Tell(); host.Settle();
++        return host;
++    }
++    private static IReadOnlyList<TreeRow> P3Rows(SolveTree tree) { var rows = tree.Range(0, tree.Count); foreach (TreeRow row in rows) { P3Plain(row.Words); P3Plain(row.Detail); } return rows; }
++    private static TreeRow P3Row(SolveTree tree, string key) { int row = tree.RowOf(key); Check(row >= 0, "no row " + key); TreeRow found = tree.Range(row, 1)[0]; Equal(found.Key, key, "the row is folded away"); return found; }
++    private static void P3Yes(P3Host host, string words) { PressQuestion? question = host.Tree!.Question; Equal(question?.Words, words); P3Plain(words); host.Frames(1); host.Tree.Answer(0); }
++    private static string P3Said(P3Host host) { string said = host.Said.LastOrDefault() ?? "nothing"; host.Said.Clear(); return said[(said.IndexOf(": ", StringComparison.Ordinal) + 2)..]; }
++    private static string P3Sent(P3Host host) { string sent = string.Join(" | ", host.Sent); host.Sent.Clear(); return sent; }
++    private static void P3Nothing(P3Host host, string why) => Equal((host.Sent.Count, host.Tree!.Question), (0, (PressQuestion?)null), why);
++
++    // The solve of the brief, as rust/c600-command/tests/branches.rs makes it: 21 numbers back from 117, and a line that a turn opened at 118.
++    private static void P3Brief(P3Host host)
++    {
++        void Turns(long order, long turns) { host.Entries[order] = new P3Host.Entry { Class = "word", Letters = turns, Turns = turns }; host.Make(order, P3Act.Turns, turns); }
++        for (int order = 1; order <= 90; order++) Turns(order, 1);
++        foreach (int order in Enumerable.Range(91, 6).Concat(Enumerable.Range(104, 14))) Turns(order, order == 104 ? 6 : order == 91 ? 4 : 5);
++        host.Back(14); host.Order = 117; int n = 0;
++        foreach (int order in Enumerable.Range(118, 8).Concat(Enumerable.Range(132, 22)).Append(164)) { Turns(order, n < 8 ? 5 : n < 20 ? 7 : 8); n++; }
++        host.Stands = 0; host.Names[118] = (1, "other corner");
++        host.Goals.Add(new P3Host.Goal { Number = 3, Version = 2, Name = "first ring", From = 90, To = 131 });
++        host.Stretches.Add(new P3Host.Stretch { Number = 2, Name = "cycle a", Line = 0, First = 104, Last = 110 });
++    }
++
++    private static void P3Same(JsonNode? actual, string expected, string what) => Check(JsonNode.DeepEquals(JsonNode.Parse(actual?.ToJsonString() ?? "null"), JsonNode.Parse(expected)), $"{what}: {actual?.ToJsonString()} is not {expected}");
++
++    // What the tests of the engine record, word for word: branches.rs, and of the host readings/tests.rs.
++    private static void P3TheHostTellsWhatTheEngineTells()
++    {
++        var host = new P3Host(); P3Same(host.Page(0, 500), """{"lines":[{"line":0,"leaves":null,"branch":null,"name":null,"head":0,"steps":0,"turns":0,"dropped":false}],"goals":[],"stretches":[],"current":{"line":0,"step":0},"stands":0,"next":null}""", "a new solve");
++        P3Brief(host); JsonObject page = host.Page(0, 500);
++        P3Same(page["lines"]![1], """{"line":118,"leaves":{"line":0,"after":96},"branch":{"record":"branch/118","version":1},"name":"other corner","head":164,"steps":31,"turns":212,"dropped":false}""", "the line of the brief");
++        P3Same(page["goals"]![0], """{"goal":{"record":"goal/3","version":2},"name":"first ring","done":null,"from":90,"to":131,"undo":null,"later":132,"why":null,"on":[{"line":0,"first":91,"last":117,"steps":20,"turns":100},{"line":118,"first":118,"last":125,"steps":8,"turns":40}]}""", "the goal of the brief");
++        P3Same(page["stretches"]![0], """{"stretch":{"record":"stretch/2","version":1},"name":"cycle a","line":0,"first":104,"last":110,"turns":36}""", "the stretch of the brief");
++        P3Same(page["current"], """{"line":118,"step":164}""", "where the solver is"); Equal((long)page["stands"]!, 0L);
++        P3Same(host.WayRow(117), """{"back":31,"forward":14,"turns":283,"crossings":0,"held":[],"possible":true,"why":null}""", "the way of the brief");
++
++        // a_goal_is_undone_as_a_whole_only_while_no_step_follows_it
++        host = new P3Host(); host.Make(1, P3Act.Turns, 1); host.Make(2, P3Act.Turns, 1); host.Goals.Add(new P3Host.Goal { Number = 1, Name = "ring", From = 2, To = 5 });
++        foreach (int order in Enumerable.Range(1, 20)) host.Entries[order] = new P3Host.Entry();
++        (long?, long?) Row(int goal = 0) { JsonNode row = host.GoalRows()["goals"]![goal]!; Check((row["undo"] != null ? 1 : 0) + (row["later"] != null ? 1 : 0) + (row["why"] != null ? 1 : 0) == 1, "one answer"); return ((long?)row["undo"], (long?)row["later"]); }
++        Equal(Row(), (null, null)); host.Make(3, P3Act.Turns, 2); host.Make(4, P3Act.Crossing); host.Make(5, P3Act.Turns, 1); Equal(Row(), (2, null)); host.Back(); Equal(Row(), (2, null)); host.Forward(); host.Make(8, P3Act.Turns, 1); Equal(Row(), (null, 8));
++        host.Back(); Equal(Row(), (2, null)); host.Make(10, P3Act.Open, of: 5); Equal(Row(), (2, null)); host.Back(); host.Make(12, P3Act.Go, of: 3); Equal(Row(), (2, null)); host.Make(13, P3Act.Turns, 4); Equal(Row(), (null, 13));
++        host.Goals.Add(new P3Host.Goal { Number = 2, Name = "after", From = 12 }); Equal(Row(1), (12, null)); host.Make(14, P3Act.Go, of: 5); Equal(Row(), (null, 13));
++
++        // a_partial_undo_takes_the_place_of_its_step_and_opens_no_line: a line of 3 turns and 12, of which 4 stay.
++        host = new P3Host(); host.Commit(3); host.Commit(12); host.Goals.Add(new P3Host.Goal { Number = 1, Name = "word", From = 1, To = 2 }); host.Goals.Add(new P3Host.Goal { Number = 2, Name = "after", From = 2 }); host.Order = 3; Equal(host.Partial(4), 4L);
++        P3Same(host.GoalRows()["goals"]![0]!["on"], """[{"line":0,"first":4,"last":4,"steps":1,"turns":4}]""", "the turns that stay"); Equal(Row(), (1, null)); P3Same(host.GoalRows()["goals"]![1]!["on"], "[]", "the goal after it");
++        page = host.Page(0, 500); Equal(((long)page["lines"]![0]!["head"]!, (long)page["lines"]![0]!["steps"]!, (long)page["lines"]![0]!["turns"]!), (4, 2, 7)); Equal(host.Way(2), (1L, 1L, 16L, 0L));
++
++        // going_somewhere_keeps_the_line_that_leads_there
++        host = new P3Host(); for (int i = 0; i < 9; i++) host.Commit(); host.Back(5); host.Order = 14; host.Commit(); Equal((host.At, host.Stands), (new TreePlace(15, 15), 15L)); host.Opens(2); host.Commit(); Equal((host.At, host.Stands), (new TreePlace(16, 17), 15L));
++        Equal((host.Going(1).Place?.Line, host.Going(4).Place?.Line, host.Going(9).Place?.Line), (16, 15, 0)); host.Return(1); host.Commit(); P3Same(host.Page(0, 500)["lines"]![3]!["leaves"], """{"line":0,"after":1}""", "a turn from the way of a trial"); host.Back(2); Equal(host.At, new TreePlace(16, 17));
++
++        // the_goals_give_what_their_rows_take, of the host's tests
++        host = new P3Host(); host.Commit(); host.Begin("ring").Done = "when it is closed"; host.Commit(2); JsonNode first = host.GoalRows()["goals"]![0]!; Equal(((long)first["from"]!, (long?)first["to"], (long?)first["undo"]), (1, null, 1));
++    }
++
++    private static SolveAnswer<T> P3Given<T>(SolveRequest<T> request, string value) where T : class
++    {
++        string revision = """{"session":"solve","epoch":1,"identity":"full","mode":"jumble_off","head":"e1","state":1,"workspace":0,"protection":0,"digest":"d"}""";
++        return request.Read($"{{\"version\":1,\"read\":\"x\",\"request\":{request.Json},\"opening\":\"o1\",\"revision\":{revision},\"reading\":{{\"order\":1}},\"refused\":null,\"value\":{value}}}", SolveMoment.Of("o1", revision)!);
++    }
++    private static bool P3Reads<T>(SolveRequest<T> request, string value) where T : class => P3Given(request, value) is SolveTold<T>;
++
++    private static void P3GoalsAreReadStrictly()
++    {
++        const string ring = """{"goal":{"record":"goal/3","version":2},"name":"first ring","done":null,"from":90,"to":131,"undo":null,"later":132,"why":null,"on":[{"line":0,"first":91,"last":117,"steps":20,"turns":100},{"line":118,"first":118,"last":125,"steps":8,"turns":40}]}""";
++        static string All(params string[] goals) => $"{{\"goals\":[{string.Join(",", goals)}]}}"; bool Reads(params string[] goals) => P3Reads(TreeRequests.Goals, All(goals));
++        TreeGoal goal = ((SolveTold<TreePage>)P3Given(TreeRequests.Goals, All(ring))).Value.Goals[0];
++        Equal((goal.Key, goal.Name, goal.Done, goal.From, goal.To, goal.Undo, goal.Later, goal.Open), ("goal/3", "first ring", null, 90, 131, null, 132, false)); Sequence(goal.On, [new TreeSpan(0, 91, 117, 20, 100), new TreeSpan(118, 118, 125, 8, 40)]);
++        Equal((goal.Has(90), goal.Has(91), goal.Has(131), goal.Has(132)), (false, true, true, false)); Equal(SolveTree.WhyNoUndo(goal), "Step 132 follows it.");
++        Check(Reads(), "no goal is no fault"); Check(Reads(ring, ring.Replace("goal/3", "goal/4").Replace("\"from\":90", "\"from\":131").Replace("\"to\":131", "\"to\":null")), "two goals");
++        Check(!Reads(ring.Replace("\"later\":132", "\"later\":null")), "a goal without one of the three"); Check(!Reads(ring.Replace("\"undo\":null", "\"undo\":90")), "a goal with two of the three"); Check(!Reads(ring, ring), "a goal that stands twice");
++        Check(!Reads(ring, ring.Replace("goal/3", "goal/4").Replace("\"from\":90", "\"from\":80")), "goals out of their order"); Check(!Reads(ring.Replace("\"first ring\"", "\"\"")), "a goal without a name"); Check(!Reads(ring.Replace("\"to\":131", "\"to\":80")), "a goal that ends before it begins"); Check(!Reads(ring.Replace(",\"why\":null", "")), "a field that is missing");
++    }
++
++    private static void P3ThePagesAreReadStrictlyFormOfTheBrief()
++    {
++        var host = new P3Host { Built = true }; P3Brief(host); string page = host.Page(0, 500).ToJsonString(); SolveRequest<TreePage> first = TreeRequests.Page();
++        Equal(first.Json, """{"read":"solve.tree","from":null,"limit":500}"""); TreePage told = ((SolveTold<TreePage>)P3Given(first, page)).Value;
++        Equal(told.Lines[1], new TreeLine(118, new TreePlace(0, 96), new TreeRef("branch/118", 1), "other corner", 164, 31, 212, false)); Equal((told.Current, told.Stands, told.Next), (new TreePlace(118, 164), 0, null)); Equal(told.Stretches[0], new TreeStretch(new TreeRef("stretch/2", 1), "cycle a", 0, 104, 110, 36));
++        foreach (var (was, now, what) in new[] { ("\"line\":118,\"leaves\"", "\"line\":0,\"leaves\"", "a line twice"), ("\"next\":null", "\"next\":110", "a row that is of the page after it"), ("\"stands\":0,", "", "no line that counts"), ("\"current\":{\"line\":118,", "\"current\":{", "no line where the solver is") })
++            Check(page.Contains(was, StringComparison.Ordinal) && !P3Reads(first, page.Replace(was, now)), "it reads: " + what);
++        SolveRequest<TreePage> after = TreeRequests.Page(told with { Next = 200 }); Equal(after.Json, """{"read":"solve.tree","from":200,"limit":500,"at":{"order":1}}"""); Check(!P3Reads(after, page), "the first page is no answer to a later one");
++        TreePage more = told with { From = 200, Lines = [told.Lines[1] with { Line = 200 }], Goals = [], Stretches = [] }; TreePage before = told with { Next = 200 }; Equal(before.With(more)?.Lines.Count, 3);
++        Equal(before.With(more with { Reading = "{}" }), null, "pages of two moments"); Equal(before.With(more with { From = 201 }), null, "another page"); Equal(before.With(more with { Stands = 118 }), null, "the line that counts changed"); Equal(before.With(more with { Goals = told.Goals }), null, "a goal twice");
++
++        string way = host.WayRow(117)!.ToJsonString(); TreeWay far = ((SolveTold<TreeWay>)P3Given(TreeRequests.Way(117), way)).Value; Equal((far.Back, far.Forward, far.Turns, far.Crossings, far.Possible), (31, 14, 283, 0, true)); Equal(far.Words, "back 31 steps and forward 14, 283 turns");
++        Check(!P3Reads(TreeRequests.Way(117), way.Replace("\"possible\":true", "\"possible\":false")), "a way that is not possible has a reason");
++        // The engine's test gives a holder alone; the answer of a preview has the pieces too.
++        host.Locks = JsonNode.Parse("""[{"layer":null,"orbit":3},{"layer":{"record":"lock/2","version":1},"name":"Cross","pieces":[4,5],"more":2}]""")!.AsArray();
++        far = ((SolveTold<TreeWay>)P3Given(TreeRequests.Way(117), host.WayRow(117)!.ToJsonString())).Value; Sequence(far.Held.Select(one => one.Name), [OrbitAtlas.Name(3), "Cross"]); Equal(far.Why, "A closed lock holds what the way there would move.");
++    }
++
++    // ----- 1: pages -----
++
++    private static void P3PagesAndACommitBetweenThemFormOfTheBrief()
++    {
++        var random = new Random(3); var host = new P3Host { Built = true };
++        // 40 lines: each leaves some older step by a turn after steps back, or is one that the solver opened.
++        while (host.Entries.Count < 5000)
++        {
++            if (host.Heads.Count < 40 && host.Entries.Count >= 120 * host.Heads.Count) { if (random.Next(3) == 0) host.Opens(host.Entries.Keys.ElementAt(random.Next(host.Entries.Count))); else host.Back(1 + random.Next(Math.Min(60, host.Undo.Count - 1))); }
++            if (host.Goals.Count < 520 && host.Entries.Count % 9 == 0) host.Begin("goal " + (host.Goals.Count + 1)); host.Commit(1 + random.Next(6));
++        }
++        foreach (long line in host.Heads.Keys) host.Stretches.Add(new P3Host.Stretch { Number = host.Stretches.Count + 1, Line = line, First = host.Heads[line], Last = host.Heads[line] });
++        Equal(host.Heads.Count, 40); host.Tree = new SolveTree(host); host.Tell(); SolveTree tree = host.Tree;
++        int Pages() => host.Asked.Count(one => one.StartsWith("{\"read\":\"solve.tree\",\"from\"", StringComparison.Ordinal));
++        host.Frames(1); Equal(Pages(), 1); Equal((tree.Lines.Count, tree.Goals.Count, tree.Count), (0, 0, 1), "a part of the tree looks like the whole");
++        // A commit between the first page and the second, and another one under the second.
++        host.Does(() => host.Commit(2)); host.Meanwhile = () => host.Does(() => host.Commit(3)); host.Settle(); Check(Pages() >= 3, "the pages are not begun again");
++        Sequence(tree.Lines.Select(line => line.Line), host.Heads.Keys); Sequence(tree.Goals.Select(goal => goal.Name), host.Goals.Select(goal => goal.Name)); Sequence(tree.Stretches.Select(one => one.Key), host.Stretches.OrderBy(one => one.First).Select(one => "stretch/" + one.Number));
++        // The choice, the folds and the place are kept by the number of the step over another commit between two pages.
++        long step = host.Undo[host.Undo.Count / 2]; Equal(tree.Reveal(step), null); tree.Scroll(tree.RowOf(SolveTree.StepKey(step))); string folded = string.Join(",", tree.Goals.Where(tree.Folded).Select(goal => goal.Key));
++        host.Does(() => host.Commit(1)); host.Frames(1); host.Does(() => host.Commit(1)); host.Settle();
++        Equal(tree.Chosen, SolveTree.StepKey(step)); Equal(tree.Range((int)tree.Top, 1)[0].Key, SolveTree.StepKey(step), "the list moved"); Equal(string.Join(",", tree.Goals.Where(tree.Folded).Select(goal => goal.Key)), folded);
++    }
++
++    private static void P3Unfold(SolveTree tree) { for (int i = 0; i < 4; i++) foreach (TreeRow row in tree.Range(0, tree.Count).Where(row => row.Folded).ToArray()) tree.Toggle(row.Key); }
++
++    // Random acts: whatever the solver did, each step stands in the list once, with its state, and nothing is said to be missing.
++    private static void P3TheListHasEveryStepOnce()
++    {
++        for (int seed = 1; seed <= 12; seed++)
++        {
++            var random = new Random(seed); P3Host host = P3Open(); SolveTree tree = host.Tree!;
++            for (int act = 0; act < 150; act++)
++            {
++                host.Does(() =>
++                {
++                    switch (random.Next(12))
++                    {
++                        case 0 or 1 when host.Undo.Count > 0: host.Back(1 + random.Next(Math.Min(8, host.Undo.Count))); break;
++                        case 2 when host.Redo.Count > 0: host.Forward(1 + random.Next(host.Redo.Count)); break;
++                        case 3 when host.Undo.Count > 0 && host.Entries[host.Undo[^1]] is { Letters: > 1, Class: "word" }: host.Partial(random.Next((int)host.Entries[host.Undo[^1]].Letters)); break;
++                        case 4: host.Begin("goal " + act); break;
++                        case 5 when host.Goals.Any(goal => goal.To == null): host.End(); break;
++                        case 6: host.Commit(1, random.Next(2) == 0 ? "jumble_on" : "jumble_off"); break;
++                        default: host.Commit(1 + random.Next(9)); break;
++                    }
++                });
++                // Sometimes the next act comes before all is read.
++                if (random.Next(3) > 0) host.Frames(1 + random.Next(3));
++                if (act % 10 != 9) continue;
++                host.Settle(); P3Unfold(tree); var rows = P3Rows(tree); string at = $"seed {seed}, act {act}";
++                Sequence(rows.Where(row => row.Entry != null).Select(row => row.Entry!.Entry).Order(), host.Entries.Keys, "a step is missing or stands twice: " + at);
++                foreach (TreeRow row in rows.Where(row => row.Entry != null)) { long entry = row.Entry!.Entry; bool replaced = host.Entries[entry].By != null; Equal((row.Entry.State, row.Depth, row.Here), (replaced ? "replaced" : host.Undo.Contains(entry) ? "applied" : "undone", replaced ? 1 : 0, entry == host.Undo.LastOrDefault()), at + ", step " + entry); }
++                Sequence(rows.Where(row => row.Goal != null).Select(row => row.Key), host.Goals.AsEnumerable().Reverse().Select(goal => "goal/" + goal.Number), at); Equal((rows[^1].Kind, tree.Total, tree.Note), (TreeRowKind.Start, host.Undo.Count + host.Redo.Count, null), at);
++                // How far each step is, as the host's own undo would go.
++                foreach (long entry in host.Undo.Concat(host.Redo).Append(0).Where(entry => entry != host.Undo.LastOrDefault()))
++                {
++                    long[] back = host.Undo.Where(one => one > entry && !host.Redo.Contains(entry)).ToArray(), forward = host.Redo.Contains(entry) ? host.Redo.Where(one => one <= entry).ToArray() : []; TreeWay way = tree.Far(entry)!;
++                    Equal((way.Back, way.Forward, way.Turns), (back.LongLength, forward.LongLength, back.Concat(forward).Sum(one => host.Entries[one].Letters)), at + ", to step " + entry);
++                }
++            }
++        }
++    }
++
++    // With the tree: each line stands at one place, and each step under the line that holds it, or it is said that the host leaves its line open.
++    private static void P3EveryLineHasItsPlaceFormOfTheBrief()
++    {
++        int listed = 0;
++        for (int seed = 1; seed <= 12; seed++)
++        {
++            var random = new Random(seed); P3Host host = P3Open(built: true); SolveTree tree = host.Tree!;
++            for (int act = 0; act < 120; act++)
++            {
++                host.Does(() =>
++                {
++                    switch (random.Next(14))
++                    {
++                        case 0 or 1 when host.Undo.Count > 0: host.Back(1 + random.Next(Math.Min(8, host.Undo.Count))); break;
++                        case 2 when host.Redo.Count > 0: host.Forward(1); break;
++                        case 3 when host.Entries.Count > 4 && seed > 4: host.Return(host.Entries.Keys.ElementAt(random.Next(host.Entries.Count))); break;
++                        case 4 when host.Entries.Count > 4 && seed > 8: host.Opens(host.Entries.Keys.ElementAt(random.Next(host.Entries.Count))); break;
++                        default: host.Commit(1 + random.Next(9)); break;
++                    }
++                });
++                if (act % 12 != 11) continue;
++                host.Settle(); P3Unfold(tree); string at = $"seed {seed}, act {act}"; long here = host.At.Line; var way = host.WayOf(here).ToHashSet(); var rows = P3Rows(tree); TreeLine? under = null;
++                Equal((tree.HereLine, tree.CountsLine, tree.Here), (here, host.Stands, host.At.Step), at); Sequence(rows.Where(row => row.Line != null).Select(row => row.Line!.Line).Order(), host.Heads.Where(line => line.Key != here && !way.Contains(line.Value)).Select(line => line.Key), "a line is missing or stands twice: " + at);
++                foreach (TreeRow row in rows)
++                {
++                    if (row.Line != null) under = row.Line;
++                    if (row.Entry is not { } entry) continue;
++                    listed++; if (row.Depth == 0) Check(way.Contains(entry.Entry), $"step {entry.Entry} is not on the way: {at}"); else Equal(under!.Line, host.Holder(entry.Entry)!.Value, $"step {entry.Entry}: {at}");
++                }
++                int steps = rows.Count(row => row.Entry != null), all = host.Entries.Values.Count(entry => entry.Class != "return"); Equal(tree.Note, steps == all ? null : TreeWords.Untold(all - steps), at); if (seed <= 4) Equal(steps, all, "every step has one line: " + at);
++            }
++        }
++        Check(listed > 2000, "nothing is listed");
++    }
++
++    // ----- 2: here and counts -----
++
++    private static void P3HereAndCountsFormOfTheBrief()
++    {
++        P3Host host = P3Open(P3Brief, true); SolveTree tree = host.Tree!;
++        Equal((tree.HereLine, tree.CountsLine, tree.ShownLine), (118, 0, 118)); Sequence(tree.ShownMarks, ["here"]);
++        // In the closed goal the other line is counted, and its row is in the open one.
++        TreeGoal ring = tree.Goals[0]; Equal(P3Row(tree, "goal/3").Detail, "8 steps, 40 turns \u00b7 20 steps, 100 turns on line 0 \u00b7 1 line in it"); Equal(tree.RowOf("line/0"), tree.RowOf("goal/3")); tree.Toggle("goal/3"); TreeRow other = P3Row(tree, "line/0"); Sequence(other.Marks, ["counts"]); Equal((other.Words, other.Detail), ("line 0", "110 steps, 190 turns"));
++        // Neither of the two can be hidden, each with its own reason; also where the press comes before the row was drawn anew.
++        tree.HideLine(118); Equal(P3Said(host), "You are on this line."); tree.HideLine(0); Equal(P3Said(host), "This is the line that counts."); P3Nothing(host, "a line that stays is hidden"); Equal((tree.WhyKept(118), tree.WhyKept(0)), ("You are on this line.", "This is the line that counts."));
++        // What a goal has is of the line that is shown, and of the other one by its name.
++        Equal(tree.CountsOf(ring), "8 steps, 40 turns \u00b7 20 steps, 100 turns on line 0");
++        tree.Look(0); Equal((tree.ShownLine, tree.HereLine), (0, 118)); Sequence(tree.ShownMarks, ["counts"]); Equal(tree.CountsOf(ring), "20 steps, 100 turns \u00b7 8 steps, 40 turns on other corner"); Sequence(P3Row(tree, "goal/3").Detail.Split(" \u00b7 ")[..1], ["20 steps, 100 turns"]);
++        Sequence(P3Row(tree, "line/118").Marks, ["here"]); Equal(P3Row(tree, "step/117").Late, true, "a step of the other line is none that the solver is past"); Equal(P3Row(tree, "step/96").Late, false); P3Nothing(host, "to look at a line goes nowhere");
++        tree.Look(null); Equal(tree.ShownLine, 118);
++        // Taken: now one line is both. The older one can go.
++        tree.TakeLine(118); Equal(P3Sent(host), """session.branch.take {"line":118}"""); host.Settle(); Equal((tree.HereLine, tree.CountsLine), (118, 118)); Sequence(tree.ShownMarks, ["here", "counts"]); tree.HideLine(0); Equal(P3Sent(host), """session.branch.drop {"line":0,"on":true}""");
++    }
++
++    // ----- 3: go here -----
++
++    private static void P3GoHereOnTheOwnWay()
++    {
++        P3Host host = P3Open(solve => { for (int i = 1; i <= 20; i++) solve.Commit(i % 4 + 1); }); SolveTree tree = host.Tree!;
++        tree.Go(8); PressQuestion question = tree.Question!; Equal(question.Words, "Go back 12 steps, 30 turns?"); Sequence(question.Answers, ["Go"]); Equal(question.Leave, "Stay"); Equal(host.Sent.Count, 0, "it goes without the question");
++        // The same press twice: the second one came before the words were on the screen.
++        tree.Answer(0); Equal((host.Sent.Count, P3Said(host)), (0, SolveHistory.NotAsked), "a yes to words that nobody saw"); tree.Answer(null); Equal((tree.Question, host.Sent.Count), ((PressQuestion?)null, 0)); tree.Answer(0); Equal(host.Sent.Count, 0, "an answer without a question");
++        tree.Go(8); P3Yes(host, "Go back 12 steps, 30 turns?"); Equal(P3Sent(host), """session.rollback {"hint":{"order":20,"target":8}}"""); Equal((tree.Here, host.Undo.Count), (8, 8)); host.Settle();
++        tree.Go(11); P3Yes(host, "Go forward 3 steps, 9 turns?"); Equal(tree.Here, 11L); tree.Go(0); P3Yes(host, "Go back 11 steps, 29 turns?"); Equal((tree.Here, P3Row(tree, "step/0").Here), (0, true), "the start goes from the list while the host is asked"); P3Sent(host);
++        tree.Go(0); Equal(P3Said(host), "You are there already."); tree.Go(99); Equal(P3Said(host), "There is no such step."); P3Nothing(host, "a step that is not there");
++        // Over a change of Jumble, which the words say; and with a lock that the way opens.
++        host = P3Open(solve => { solve.Commit(3); solve.Commit(1, "jumble_on"); solve.Commit(2, "jumble_word"); solve.Commit(1, "jumble_off"); solve.Commit(4); }); tree = host.Tree!;
++        tree.Go(3); P3Yes(host, "Go back 2 steps, 4 turns? Jumble changes on the way."); host.Settle(); host.Confirms = true; host.Does(() => host.Workspace++); host.Settle(); host.Sent.Clear();
++        tree.Go(1); P3Yes(host, "Go back 2 steps, 2 turns? Jumble changes on the way. It opens what is locked."); Equal(P3Sent(host), """session.rollback {"hint":{"order":7,"target":1},"confirm":true}"""); host.Settle(); tree.Go(5); Equal(tree.Question!.Words, "Go forward 4 steps, 6 turns? Jumble changes 2 times on the way. It opens what is locked.");
++        // The host's own reason why not, and a step that was replaced.
++        host = P3Open(solve => { for (int i = 0; i < 6; i++) solve.Commit(); solve.Back(3); solve.Commit(); }); tree = host.Tree!; tree.Go(5); Equal(P3Said(host), TreeWords.OwnLine); host.Busy = "another step is on its way"; tree.Go(1); Equal(P3Said(host), "another step is on its way"); P3Nothing(host, "a busy solve is asked");
++    }
++
++    private static void P3GoHereToAnotherLineFormOfTheBrief()
++    {
++        P3Host host = P3Open(P3Brief, true); SolveTree tree = host.Tree!;
++        tree.Go(117); P3Yes(host, "Go back 31 steps and forward 14, 283 turns? It is on \u201cline 0\u201d."); Equal(P3Sent(host), """session.branch.select {"head":117,"confirm":true}"""); host.Settle(); Equal((tree.HereLine, tree.Here), (0, 117)); Equal((host.At.Line, host.Entries.Count), (0, 142));
++        // On the same line, but behind the going: an undo would take the going back. So it goes as the engine counts the way.
++        tree.Go(100); Equal(P3Said(host), "There is no such step."); tree.Go(104); P3Yes(host, "Go back 13 steps, 65 turns?"); Equal(P3Sent(host), """session.branch.select {"head":104,"confirm":true}"""); host.Settle(); Equal(tree.Here, 104L);
++        // Held by a lock: no question, the engine's reason, and the lock lights up until something else is chosen.
++        host.Locks = JsonNode.Parse("""[{"layer":{"record":"lock/2","version":1},"name":"Cross"}]""")!.AsArray(); host.Does(() => host.Workspace++); host.Settle(); tree.Go(164); Equal(P3Said(host), "A closed lock holds what the way there would move."); Sequence(tree.Held.Select(one => one.Key), ["lock/2"]); P3Nothing(host, "a way that a lock holds"); tree.Choose(5); Equal(tree.Held.Count, 0);
++        // A rollback on the solver's own way is held the same way.
++        P3Host own = P3Open(solve => { for (int i = 0; i < 9; i++) solve.Commit(); }, true); own.Locks = JsonNode.Parse("""[{"layer":null,"orbit":3}]""")!.AsArray(); own.Tree!.Go(2); Equal(P3Said(own), "A closed lock holds what the way there would move."); P3Nothing(own, "a rollback that a lock holds"); Sequence(own.Tree.Held.Select(one => one.Name), [OrbitAtlas.Name(3)]);
++        // Longer than one way of the engine.
++        host = P3Open(solve => { solve.Commit(3_000_000); solve.Commit(2); solve.Opens(0); solve.Commit(1); }, true); host.Tree!.Go(2); Equal(P3Said(host), "This step is 3000003 turns away. One way has at most 3000000."); P3Nothing(host, "a way that is too long");
++        // Over a change of Jumble.
++        host = P3Open(solve => { solve.Commit(3); solve.Commit(1, "jumble_on"); solve.Commit(2, "jumble_word"); solve.Opens(1); solve.Commit(5); }, true); host.Tree!.Go(3); Equal(host.Tree.Question!.Words, "Go back 1 step and forward 1, 7 turns? It is on \u201cline 0\u201d. Jumble changes on the way.");
++    }
++
++    private static void P3ACommitTakesTheQuestionAway()
++    {
++        foreach (bool built in new[] { false, true })
++        {
++            P3Host host = P3Open(solve => { for (int i = 0; i < 9; i++) solve.Commit(2); }, built); SolveTree tree = host.Tree!; host.Begin("ring"); host.Does(() => host.Commit()); host.Settle();
++            foreach (Action ask in built ? new Action[] { () => tree.Go(4), () => tree.UndoGoal("goal/1"), () => tree.OpenLine(3) } : [() => tree.Go(4), () => tree.UndoGoal("goal/1")])
++            {
++                ask(); host.Frames(1); Check(tree.Question != null, "no question"); host.Does(() => host.Commit()); Equal(tree.Question, null, "the question outlives the step"); tree.Answer(0); host.Settle();
++                // The commit was on its way when the solver said yes.
++                ask(); host.Frames(1); host.OnPrepare = () => host.Does(() => host.Commit()); tree.Answer(0); Equal((host.Sent.Count, P3Said(host)), (0, SolveRail.Moved), "a yes for a solve that the solver did not see"); host.Settle();
++                // It came under the reading that the question is made from.
++                host.Meanwhile = () => host.Does(() => host.Commit()); ask(); P3Nothing(host, "a question of an earlier state"); host.Settle(); host.Said.Clear();
++            }
++            tree.Go(4); host.Frames(1); host.OnPrepare = () => { host.Opening = "o2"; host.Tell(); }; tree.Answer(0); Equal((host.Sent.Count, P3Said(host)), (0, SessionRows.OtherSession), "a yes for another solve");
++        }
++    }
++
++    // Never: an undo does another step than its words say.
++    private static void P3AnUndoDoesWhatItsWordsSay()
++    {
++        for (int seed = 1; seed <= 40; seed++)
++        {
++            var random = new Random(seed); bool built = seed % 2 == 0;
++            P3Host host = P3Open(solve =>
++            {
++                for (int i = 0; i < 40; i++)
++                    if (random.Next(6) == 0 && solve.Undo.Count > 3) solve.Back(1 + random.Next(3)); else if (random.Next(7) == 0 && solve.Undo.Count > 0 && solve.Entries[solve.Undo[^1]].Letters > 1) solve.Partial(1);
++                    else if (random.Next(9) == 0 && solve.Undo.Count > 3) solve.Return(solve.Entries.Keys.ElementAt(random.Next(solve.Entries.Count))); else solve.Commit(1 + random.Next(7), random.Next(8) == 0 ? "jumble_on" : "word");
++            }, built);
++            SolveTree tree = host.Tree!; long target = host.Undo.Concat(host.Redo).Append(0).Where(one => one != host.Undo[^1] && one != host.At.Step).OrderBy(_ => random.Next()).First();
++            var undo = host.Undo.ToArray(); var redo = host.Redo.ToArray(); var far = host.Way(target); tree.Go(target);
++            if (tree.Question is not { } question) { Check(host.Said.Count == 1, "nothing is asked and nothing is said"); continue; }
++            long[] turned = target == 0 ? undo : undo.Contains(target) ? undo.Where(one => one > target).ToArray() : redo.Where(one => one <= target).ToArray(); host.Frames(1); tree.Answer(0); string sent = P3Sent(host);
++            // What the words count is what was done: the steps of a rollback, or the way of the engine.
++            Match said = Regex.Match(question.Words, @"^Go (?:back (\d+) steps?)?(?: and forward (\d+))?(?:forward (\d+) steps?)?, (\d+) turns?\?"); if (!said.Success) { Check(question.Words.StartsWith("Go there, 0 turns?", StringComparison.Ordinal), question.Words); continue; }
++            long Number(int group) => said.Groups[group].Success ? long.Parse(said.Groups[group].Value, CultureInfo.InvariantCulture) : 0; (long Steps, long Turns) words = (Number(1) + Number(2) + Number(3), Number(4));
++            if (sent.StartsWith("session.rollback", StringComparison.Ordinal)) { Equal(words, (turned.Length, turned.Sum(one => host.Entries[one].Letters)), $"seed {seed}: {question.Words}"); Equal(host.Undo.LastOrDefault(), target); } else { Check(sent.StartsWith("session.branch.select", StringComparison.Ordinal) && built, sent); Equal(words, (far.Back + far.Forward, far.Turns), $"seed {seed}: {question.Words}"); }
++        }
++        // The engine would do another number of steps than the rows say: nothing is asked, and the rows are read again.
++        P3Host other = P3Open(solve => { for (int i = 0; i < 9; i++) solve.Commit(); }); other.Undo.RemoveAt(5); other.Tree!.Go(2); Equal(P3Said(other), SolveRail.Moved); P3Nothing(other, "a question with a number that is not the engine's");
++    }
++
++    // ----- 4: undo a goal -----
++
++    private static void P3UndoGoal()
++    {
++        P3Host host = P3Open(solve => { solve.Commit(3); solve.Commit(2); solve.Begin("ring"); solve.Commit(4); solve.Commit(1); solve.Commit(5); solve.End(); }); SolveTree tree = host.Tree!; TreeGoal ring = tree.Goals[0];
++        Equal((ring.Undo, SolveTree.WhyNoUndo(ring)), (2L, null)); tree.UndoGoal("goal/1"); Equal(tree.Question?.Answers[0], "Undo goal"); P3Yes(host, "Undo \u201cring\u201d? It goes back 3 steps, 10 turns."); Equal(P3Sent(host), """session.rollback {"hint":{"order":7,"target":2}}"""); host.Settle(); Equal((tree.Here, tree.Goals[0].Open), (2L, false), "the undo of a goal leaves the goal as the solver ended it");
++        tree.UndoGoal("goal/1"); Equal(P3Said(host), "No step of this goal is on the way to here."); P3Nothing(host, "a goal without a step here");
++        // Later steps: the row says which one follows, and the goal's start is offered with all that goes.
++        host = P3Open(solve => { solve.Commit(3); solve.Begin("ring"); solve.Commit(4); solve.Commit(1); solve.Begin("cross"); solve.Commit(5); solve.Commit(6); }); tree = host.Tree!; Equal(SolveTree.WhyNoUndo(tree.Goals[0]), "Step 6 follows it."); tree.UndoGoal("goal/1"); Equal(P3Said(host), "Step 6 follows it."); P3Nothing(host, "a later step would go with it");
++        tree.GoStart("goal/1"); Equal(tree.Question!.Words, "Go back 4 steps, 16 turns?"); tree.GoStart("goal/2"); P3Yes(host, "Go back 2 steps, 11 turns?"); Equal(tree.Here, 4L); host.Settle(); tree.UndoGoal("goal/1"); P3Yes(host, "Undo \u201cring\u201d? It goes back 2 steps, 5 turns."); Equal(tree.Here, 1L); host.Settle(); tree.GoStart("goal/1"); Equal(P3Said(host), "You are there already.");
++        // With steps back inside a step: the undo goes over both, and its words count both.
++        host = P3Open(solve => { solve.Commit(3); solve.Begin("ring"); solve.Commit(2); solve.Commit(12); solve.Partial(4); }); tree = host.Tree!; Equal(tree.CountsOf(tree.Goals[0]), "2 steps, 6 turns"); tree.UndoGoal("goal/1"); P3Yes(host, "Undo \u201cring\u201d? It goes back 3 steps, 22 turns."); Equal((tree.Here, host.Undo.Count), (1L, 1)); host.Settle();
++        // From the first step of the solve, to its start.
++        host = P3Open(solve => { solve.Begin("ring"); solve.Commit(2); }); host.Tree!.UndoGoal("goal/1"); P3Yes(host, "Undo \u201cring\u201d? It goes back 1 step, 2 turns."); Equal((host.Tree.Here, host.Undo.Count), (0L, 0));
++        // A step that is no part of the goal stands below it, and a commit that came meanwhile is never undone with it.
++        host = P3Open(solve => { solve.Commit(3); solve.Begin("ring"); solve.Commit(2); }); tree = host.Tree!; host.OnPrepare = () => host.Does(() => { host.End(); host.Commit(7); }); tree.UndoGoal("goal/1"); Equal(P3Said(host), "Step 5 follows it."); P3Nothing(host, "the commit before the press");
++    }
++
++    private static void P3UndoGoalOnTwoLinesFormOfTheBrief()
++    {
++        // The goal has steps on line 0, and the solver made others for it on a new one: only those of the way to here are undone.
++        P3Host host = P3Open(solve => { solve.Commit(3); solve.Begin("ring"); solve.Commit(4); solve.Commit(1); solve.Commit(6); solve.Back(2); solve.Commit(8); }, true); SolveTree tree = host.Tree!; Equal(host.Heads.Count, 2);
++        Equal(tree.CountsOf(tree.Goals[0]), "1 step, 8 turns \u00b7 3 steps, 11 turns on line 0"); tree.UndoGoal("goal/1"); P3Yes(host, "Undo \u201cring\u201d? It goes back 2 steps, 12 turns."); host.Settle(); Equal((tree.Here, tree.HereLine), (1, 8)); Equal(tree.Goals[0].On.Count, 2, "a line of the goal is gone");
++        // The solver went to its steps, so an undo does not reach them: the engine says so.
++        host = P3Open(solve => { solve.Commit(); solve.Begin("ring"); solve.Commit(); solve.Commit(); solve.End(); solve.Back(2); solve.Return(4); }, true); host.Tree!.UndoGoal("goal/1"); Equal(P3Said(host), "You went to these steps, so an undo does not reach them. Go to the goal's start."); P3Nothing(host, "steps that an undo does not reach");
++    }
++
++    // Never: it stops half way without saying where.
++    private static void P3AJumpThatStopsSaysWhere()
++    {
++        P3Host host = P3Open(solve => { for (int i = 0; i < 12; i++) solve.Commit(); }); SolveTree tree = host.Tree!; host.Stops = 4; tree.Go(2); P3Yes(host, "Go back 10 steps, 10 turns?"); host.Settle(); Equal((tree.Here, tree.Stopped), (8L, "The jump stopped after 4 of 10 steps")); Equal(P3Row(tree, "step/8").Here, true);
++        host.Stops = null; tree.GoOn(); P3Yes(host, "Go back 6 steps, 6 turns?"); host.Settle(); Equal((tree.Here, tree.Stopped), (2L, null)); host.Stops = 0; tree.Go(1); P3Yes(host, "Go back 1 step, 1 turn?"); host.Settle(); Equal(tree.Stopped, "The jump stopped after 0 of 1 step"); host.Does(() => host.Commit()); host.Settle(); Equal(tree.Stopped, null, "the next step ends it");
++    }
++
++    // ----- the acts on goals, lines and stretches -----
++
++    private static void P3TheSolverAloneNamesAndEndsAGoal()
++    {
++        P3Host host = P3Open(solve => solve.Commit()); SolveTree tree = host.Tree!; tree.Begin(" "); Equal(P3Said(host), TreeWords.GoalNeedsName); tree.End(); Equal(P3Said(host), "No goal is open."); P3Nothing(host, "a goal without the solver's name"); Equal(tree.BeginNote, null);
++        tree.Begin(" ring ", " "); Equal(P3Sent(host), """solve.goal.begin {"name":"ring"}"""); host.Settle(); Equal((tree.Open?.Name, tree.BeginNote), ("ring", "This ends \u201cring\u201d.")); Equal(P3Row(tree, "goal/1").Detail, "no steps yet"); Sequence(P3Row(tree, "goal/1").Marks, ["open"]);
++        tree.Begin("cross", "when it is closed\nand blue"); Equal(P3Sent(host), """solve.goal.begin {"name":"cross","done":"when it is closed\nand blue"}"""); host.Settle(); Equal((tree.Goals[0].Open, tree.Open?.Done), (false, "when it is closed\nand blue"));
++        tree.NameGoal("goal/2", "cross"); Equal(P3Said(host), "This goal has this name already."); tree.NameGoal("goal/2", "\t"); Equal(P3Said(host), TreeWords.GoalNeedsName); tree.NameGoal("goal/9", "x"); Equal(P3Said(host), "There is no such goal in this session."); tree.End("goal/1"); Equal(P3Said(host), "This goal has ended already."); P3Nothing(host, "a press that is refused here");
++        tree.NameGoal("goal/2", "blue cross"); Equal(P3Sent(host), """solve.goal.name {"goal":{"record":"goal/2","version":1},"name":"blue cross"}"""); host.Settle();
++        // The name of the version that stands now: the solver named it in another place, and the press waits for that.
++        host.OnPrepare = () => host.Does(() => { host.Goals[1].Version++; host.Workspace++; }); tree.End(); Equal(P3Sent(host), """solve.goal.end {"goal":{"record":"goal/2","version":3}}"""); host.Settle(); Equal((tree.Open, host.Goals.Count), (null, 2));
++        // The goal that the solver saw open has ended, and another one is open: that one is left.
++        tree.Begin("third"); host.Settle(); P3Sent(host); host.OnPrepare = () => host.Does(() => host.Begin("fourth")); tree.End(); Equal(P3Said(host), "This goal has ended already."); P3Nothing(host, "a goal that the solver did not see is ended"); host.Settle(); Equal(tree.Open?.Name, "fourth");
++        // The engine refuses a name that is too long, in its own words, and the goal stays.
++        tree.NameGoal("goal/4", new string('x', 81)); Equal(host.Sent.Count, 1); host.Settle(); Equal(tree.Open?.Name, "fourth"); P3Sent(host);
++        // Whatever goes on, no act is sent by itself.
++        for (int i = 0; i < 30; i++) { host.Does(() => { if (i % 7 == 3) host.Back(2); else host.Commit(); }); host.Frames(3); } P3Nothing(host, "the program did something by itself");
++    }
++
++    private static void P3LinesAreNamedTakenAndHiddenFormOfTheBrief()
++    {
++        P3Host host = P3Open(P3Brief, true); SolveTree tree = host.Tree!;
++        tree.NameLine(118, "other corner"); Equal(P3Said(host), TreeWords.SameLineName); tree.NameLine(0, " "); Equal(P3Said(host), TreeWords.Unnamed); tree.NameLine(7, "x"); Equal(P3Said(host), "There is no such line."); tree.TakeLine(0); Equal(P3Said(host), TreeWords.CountsAlready); tree.HideLine(0, false); Equal(P3Said(host), TreeWords.ShownAlready); P3Nothing(host, "a press that is refused here");
++        tree.Toggle("goal/3");
++        // A line without a record is named by its number like any other, and an empty name takes one away.
++        tree.NameLine(0, " first "); Equal(P3Sent(host), """session.branch.name {"line":0,"name":"first"}"""); host.Settle(); Equal(P3Row(tree, "line/0").Words, "first"); tree.NameLine(0, ""); Equal(P3Sent(host), """session.branch.name {"line":0,"name":""}"""); host.Settle(); Equal(P3Row(tree, "line/0").Words, "line 0");
++        // A new line elsewhere is asked with its turns; where the solver stands nothing turns.
++        tree.OpenLine(96, " trial "); P3Yes(host, "Open a line at step 96? It goes back 31 steps, 212 turns."); Equal(P3Sent(host), """session.branch.open {"at":96,"name":"trial"}"""); host.Settle(); long trial = tree.HereLine!.Value; Equal((trial, tree.CountsLine, tree.ShownMarks.Count), (167, 0, 1)); tree.OpenLine(tree.Here); Equal(P3Sent(host), """session.branch.open {"at":167}"""); host.Settle();
++        // A hidden line is never gone without a word, and everything about it is there again.
++        int lines = P3Rows(tree).Count(row => row.Line != null); Equal(tree.HiddenWords, ""); tree.HideLine(118); Equal(P3Sent(host), """session.branch.drop {"line":118,"on":true}"""); host.Settle(); Equal((tree.HiddenWords, tree.RowOf("line/118")), ("1 hidden", -1)); Equal(tree.Reveal(164), TreeWords.ShowFirst);
++        tree.TakeLine(118); Equal(P3Said(host), "This line is hidden. Show it again first."); tree.HideLine(118); Equal(P3Said(host), TreeWords.HiddenAlready); tree.ShowHidden(true); Sequence(P3Row(tree, "line/118").Marks, ["hidden"]); Equal(P3Rows(tree).Count(row => row.Line != null), lines); tree.HideLine(118, false); Equal(P3Sent(host), """session.branch.drop {"line":118,"on":false}"""); host.Settle(); Equal((tree.HiddenWords, P3Row(tree, "line/118").Marks.Count), ("", 0));
++        // No colour alone: each of the two lines has its word, and another line never stands at the depth of the shown one.
++        foreach (TreeRow row in P3Rows(tree)) { Check(row.Line == null || row.Depth > 0, "a line looks like the shown way: " + row.Key); Check(row.Here == row.Marks.Contains("here"), "here has no word: " + row.Key); } Check(P3Row(tree, "line/0").Marks.Contains("counts"), "the line that counts has no word");
++    }
++
++    private static void P3WithoutATreeNoLineIsOffered()
++    {
++        P3Host host = P3Open(solve => { for (int i = 0; i < 6; i++) solve.Commit(); solve.Back(2); solve.Commit(); solve.Goals.Add(new P3Host.Goal { Number = 1, Name = "ring", From = 2, To = 5 }); }); SolveTree tree = host.Tree!;
++        Equal((tree.Lined, tree.HereLine, tree.CountsLine, tree.Lines.Count, tree.HiddenWords), (false, null, null, 0, "")); int trees = host.Asked.Count(one => one.Contains("solve.tree", StringComparison.Ordinal)); Equal(trees, 1, "the host is asked again for what it has not");
++        foreach (Action act in new Action[] { () => tree.OpenLine(2), () => tree.NameLine(0, "x"), () => tree.TakeLine(0), () => tree.HideLine(0), () => tree.Mark(2, 3), () => tree.RemoveStretch("stretch/1"), () => tree.NameStretch("stretch/1", "x") }) { act(); Equal(P3Said(host), TreeWords.LinesOnly); P3Nothing(host, "a row that the host has not"); }
++        // While the newest step is on its way the count of a goal stays with the line that it is on.
++        host.Does(() => host.Begin("cross")); host.Does(() => host.Commit(5)); host.Does(() => host.Commit(5)); host.Settle(); host.Does(() => host.Commit(5)); host.Frames(1); Equal((tree.Stale, tree.CountsOf(tree.Goals[1])), (true, "3 steps, 15 turns")); host.Settle(); Equal(tree.CountsOf(tree.Goals[1]), "3 steps, 15 turns");
++        // What was replaced is still there, with the step that did it, and does not look like the way.
++        tree.Toggle("goal/1"); TreeRow left = P3Row(tree, "left/9"); Equal((left.Words, left.Detail, left.Folded, left.Depth), ("2 steps before", "replaced by step 9", true, 1)); tree.Toggle("left/9"); Equal((P3Row(tree, "step/6").Depth, P3Row(tree, "step/5").Entry!.State), (1, "replaced"));
++    }
++
++    private static void P3StretchesFormOfTheBrief()
++    {
++        // Two without a name on two pages: each has its own record, and an act on one never names the other.
++        P3Host host = P3Open(solve => { for (int i = 0; i < 1200; i++) { if (i % 2 == 0) solve.Begin("goal " + i); solve.Commit(2); } solve.Stretches.Add(new P3Host.Stretch { Number = 1, Line = 0, First = solve.Undo[10], Last = solve.Undo[14] }); solve.Stretches.Add(new P3Host.Stretch { Number = 2, Line = 0, First = solve.Undo[1190], Last = solve.Undo[1194] }); }, true); SolveTree tree = host.Tree!;
++        Check(host.Asked.Count(one => one.Contains("solve.tree", StringComparison.Ordinal)) == 2, "both stand on one page"); var (one, two) = (tree.Stretches[0], tree.Stretches[1]); Equal((one.Name, two.Name, one.Turns), (null, null, 10)); Check(one.Called != two.Called, "two without a name have one word");
++        tree.NameStretch(two.Key, " cycle "); Equal(P3Sent(host), $"recording.stretch.set {{\"stretch\":{{\"record\":\"stretch/2\",\"version\":1}},\"line\":0,\"name\":\"cycle\",\"first\":{two.First},\"last\":{two.Last}}}", "a new name sends both ends"); host.Settle(); Equal((tree.Stretches[0].Name, tree.Stretches[1].Name), (null, "cycle"));
++        // An end goes to another step, and never over the other one.
++        tree.Mark(two.First, two.Last); host.Settle(); P3Sent(host); tree.MoveEnd("stretch/3", false, two.Last + 3); Equal(P3Said(host), TreeWords.OverTheOther); tree.MoveEnd("stretch/3", true, two.First - 2); Equal(P3Said(host), TreeWords.OverTheOther); tree.MoveEnd("stretch/3", true, host.Undo[1195] + 1); Equal(P3Said(host), TreeWords.OneLine, "an end that is no step"); P3Nothing(host, "an end over the other one");
++        long later = host.Undo[1196]; tree.MoveEnd("stretch/3", true, later); Equal(P3Sent(host), $"recording.stretch.set {{\"stretch\":{{\"record\":\"stretch/3\",\"version\":1}},\"line\":0,\"name\":\"\",\"first\":{two.First},\"last\":{later}}}"); host.Settle(); tree.MoveEnd("stretch/3", false, later); host.Settle(); Equal(tree.Stretches.Single(each => each.Key == "stretch/3") is var moved ? (moved.First, moved.Last) : default, (later, later)); P3Sent(host);
++        // Marked from the later step to the earlier one it is the same stretch.
++        tree.Mark(host.Undo[30], host.Undo[20], "back"); Equal(P3Sent(host), $"recording.stretch.set {{\"line\":0,\"name\":\"back\",\"first\":{host.Undo[20]},\"last\":{host.Undo[30]}}}"); host.Settle(); tree.Mark(0, host.Undo[3]); Equal(P3Said(host), TreeWords.OneLine);
++        // Without a name of its own no row that takes a name is sent for it.
++        tree.CopyStretch("stretch/1"); Equal(P3Said(host), TreeWords.StretchNeedsName); tree.PlayStretch("stretch/1"); Equal(P3Said(host), TreeWords.StretchNeedsName); tree.NameStretch("stretch/4", "cycle"); host.Settle(); P3Sent(host); tree.PlayStretch("stretch/4"); Equal(P3Said(host), TreeWords.TwoOfTheName); P3Nothing(host, "another stretch of the name"); tree.NameStretch("stretch/4", "own"); host.Settle(); P3Sent(host);
++        tree.CopyStretch("stretch/4"); tree.PlayStretch("stretch/4"); Equal(P3Sent(host), """recording.convert {"recording":"own","target":"source"} | recording.play {"recording":"own"}"""); SolvePress shelf = tree.Shelf("stretch/1"); Equal((shelf.Row, shelf.Args), ("macro.save", $"{{\"word\":{{\"history\":{{\"first\":{one.First},\"last\":{one.Last}}}}}}}")); P3Nothing(host, "the shelf asks for a name first");
++        // The mark goes, and the steps stay.
++        int steps = host.Entries.Count; tree.RemoveStretch("stretch/1"); P3Yes(host, $"Take the mark \u201c{one.Called}\u201d away? Its steps stay."); Equal(P3Sent(host), """recording.stretch.set {"stretch":{"record":"stretch/1","version":1},"line":0,"name":""}"""); host.Settle(); Equal((tree.Stretches.Count, host.Entries.Count), (3, steps)); tree.RemoveStretch("stretch/1"); Equal(P3Said(host), TreeWords.NoStretch);
++    }
++
++    // ----- 6: dragging -----
++
++    private static void P3DraggingOnlyLooks()
++    {
++        P3Host host = P3Open(solve => { solve.Commit(3); solve.Begin("ring"); for (int i = 0; i < 9; i++) solve.Commit(2); }); SolveTree tree = host.Tree!; int reads = host.Reads;
++        foreach (long step in new long[] { 9, 6, 3, 1, 0, 4 }) { tree.Drag(step); host.Frames(1); P3Nothing(host, "the drag itself asks"); } Equal(tree.Pointer, "step 4 \u00b7 ring \u00b7 back 7 steps, 14 turns"); P3Plain(tree.Pointer); tree.Drag(11); Equal(tree.Pointer, "step 11 \u00b7 ring \u00b7 here"); tree.Drag(0); Equal(tree.Pointer, "Start of the session \u00b7 back 10 steps, 21 turns"); Equal(host.Reads, reads, "the drag reads");
++        tree.Drop(false); P3Nothing(host, "let go outside of the line"); Equal((tree.Dragged, tree.Here), (null, 11)); tree.Drag(4); tree.Leave(); tree.Drop(true); P3Nothing(host, "let go after Esc"); tree.Drag(11); tree.Drop(true); P3Nothing(host, "let go where it began"); Equal(host.Said.Count, 0);
++        tree.Drag(4); tree.Drop(true); Equal(tree.Question!.Words, "Go back 7 steps, 14 turns?"); tree.Drag(5); Equal(tree.Question, null, "the question of another place"); tree.Drop(true); tree.Leave(); P3Nothing(host, "Esc at the question"); tree.Drag(5); tree.Drop(true); P3Yes(host, "Go back 6 steps, 12 turns?"); Equal(tree.Here, 5L);
++    }
++
++    // ----- 7: an import -----
++
++    private static void P3AnImportSaysWhatStaysInTheFile()
++    {
++        // The engine's sentences of rust/c600-session/tests/log_parts.rs.
++        foreach (string said in new[] { "2 goals, 1 line, 1 stretch, 1 plan and 3 open locks stay in the file.", "1 goal stays in the file." }) Equal(TreeWords.LeftOut($$"""{"checkpoint":"before","left_out":{"goals":2,"lines":1,"stretches":1,"plans":1,"layers":3},"message":"{{said}}"}"""), said);
++        foreach (string? none in new[] { null, "", "{\"checkpoint\":\"before\"}", "{\"message\":\"the log is not one\"}", "[]", "no answer", "{\"left_out\":3,\"message\":\"3 later entries\"}" }) Equal(TreeWords.LeftOut(none), null, "something is said where nothing stays: " + none);
++        P3Host host = P3Open(solve => { solve.Commit(3); solve.Begin("ring"); solve.Commit(2); }, true); SolveTree tree = host.Tree!; (long total, int goals, int lines) = (tree.Total, tree.Goals.Count, tree.Lines.Count); host.Does(() => host.Commit(400, origin: "import")); host.Settle(); Equal((tree.Total, tree.Goals.Count, tree.Lines.Count), (total + 1, goals, lines));
++    }
++
++    // ----- what is read, and when -----
++
++    // Never: a part of a page looks like the whole.
++    private static void P3APartNeverLooksLikeTheWhole()
++    {
++        var host = new P3Host(); for (int i = 0; i < 1000; i++) { if (i == 900) host.Begin("ring"); host.Commit(1, notice: i == 5 ? "old note" : null); } SolveTree tree = host.Tree = new SolveTree(host); Equal((tree.Filled, tree.Note), (false, SessionRows.NoSession)); host.Tell(); Equal((tree.Filled, tree.Note, tree.Count), (true, SolveHistoryWords.Reading, 1));
++        host.Frames(3); TreeRow last = tree.Range(tree.Count - 1, 1)[0]; Equal((last.Kind, last.Words, tree.Missing, tree.Total), (TreeRowKind.Unread, "800 older steps are not read yet", 800, 1000)); P3Plain(last.Words); Equal(tree.Find("old note") is var part ? (part.Keys.Count, part.All) : default, (0, false)); Equal((tree.StepAt(1000), tree.StepAt(800), tree.PlaceOf(host.Undo[900])), (host.Undo[999], null, 901));
++        tree.Go(2); Equal(P3Said(host), TreeWords.Late); Equal(tree.Reveal(2), TreeWords.Late); P3Nothing(host, "a step that is not read"); int reads = host.Reads; host.Frames(1); Equal(host.Reads, reads + 1, "more than one reading in a frame"); host.Settle(); Equal((tree.Range(tree.Count - 1, 1)[0].Kind, tree.Missing), (TreeRowKind.Start, 0)); Equal(tree.Chosen, "step/2", "the step that was looked for"); Equal(tree.Find("old note") is var whole ? (whole.Keys.Count, whole.All) : default, (1, true));
++        // Out of sight and while a turn moves nothing is read.
++        host.Does(() => host.Commit()); reads = host.Reads; host.Frames(5, false); tree.Step(true, true); Equal(host.Reads, reads); Equal(tree.Stale, true); Equal(tree.Note, SolveRail.EarlierState);
++        // The reading fails: no rows that look like a history, and the reason.
++        var broken = new P3Host(); broken.Commit(); broken.Tree = new SolveTree(new P3Deaf(broken)); broken.Tell(); broken.Frames(8); Check(broken.Tree.Note is { } note && note.Contains("no answer", StringComparison.Ordinal), "the failure is not said: " + broken.Tree.Note); Equal(broken.Tree.Range(0, 1)[0].Kind, TreeRowKind.Unread);
++    }
++
++    // A host that gives no answer.
++    private sealed class P3Deaf(P3Host inner) : IRailHost
++    {
++        public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class => request.Failed("no answer");
++        public string? Prepare() => null;
++        public SentCall Send(string row, string args, bool confirms) => inner.Send(row, args, confirms);
++        public void Say(string row, string why) => inner.Say(row, why);
++    }
++
++    private static void P3ACommitCostsOneShortPage()
++    {
++        P3Host host = P3Open(solve => { for (int i = 0; i < 3000; i++) solve.Commit(); }); SolveTree tree = host.Tree!; host.Asked.Clear();
++        host.Does(() => host.Commit(5)); host.Settle(); Equal(host.Asked.Count, 2, "the steps are read again after each turn"); Check(host.Asked[1].Contains("\"limit\":50", StringComparison.Ordinal), host.Asked[1]); Equal((tree.Total, P3Row(tree, "step/3001").Here), (3001, true)); host.Asked.Clear();
++        // An undo and a redo change no entry, so only the goals are asked.
++        host.Does(() => host.Back(1200)); host.Settle(); Equal((host.Asked.Count, tree.Here, P3Row(tree, "step/1802").Late), (1, 1801, true)); host.Does(() => host.Forward(3)); host.Settle(); Equal((host.Asked.Count, tree.Here), (2, 1804)); host.Asked.Clear();
++        // A turn after 1,197 steps back ends all of them, and the list says so of each.
++        host.Does(() => host.Commit()); host.Settle(); Check(host.Asked.Count is > 5 and < 12, "it reads " + host.Asked.Count); Equal(P3Rows(tree).Count(row => row.Kind == TreeRowKind.Fork), 1); Equal(P3Row(tree, $"left/{host.Order}").Words, "1197 steps before"); Equal(tree.Total, 1805L);
++    }
++
++    // Steps can leave the history without an undo: the older actions of a record that is written again. The counts of the receipt show it.
++    private static void P3StepsThatLeaveTheHistoryAreReadAgain()
++    {
++        P3Host host = P3Open(solve => { for (int i = 0; i < 300; i++) solve.Commit(); }); SolveTree tree = host.Tree!; host.Does(() => { host.Undo.Remove(20); host.Entries[20].By = 301; host.Order++; host.Workspace++; }); host.Settle(); Equal((tree.Total, P3Row(tree, "left/301").Words), (299, "1 step before")); tree.Go(10); Equal(tree.Question!.Words, "Go back 289 steps, 289 turns?"); tree.Leave();
++        host.Does(() => { host.Undo.Remove(290); host.Entries.Remove(290); host.Order++; host.Workspace++; }); host.Settle(); Equal((tree.Total, tree.RowOf("step/290")), (298, -1), "an entry that went to another history");
++        // A receipt was lost on the way: what stands is not trusted.
++        host.Back(1); host.Commit(); host.Tree = null; host.Tell(); host.Tree = tree; host.Tell(); host.Settle(); Sequence(P3Rows(tree).Where(row => row is { Entry: not null, Depth: 0 }).Select(row => row.Entry!.Entry), host.Undo.AsEnumerable().Reverse());
++    }
++
++    // Never: an answer of an earlier revision is acted on.
++    private static void P3AnAnswerOfAnEarlierStateIsNothing()
++    {
++        P3Host host = P3Open(solve => { solve.Commit(); solve.Begin("ring"); solve.Commit(); }); SolveTree tree = host.Tree!; host.Does(() => host.Commit()); host.Meanwhile = () => host.Does(() => host.Commit()); host.Frames(1); Equal(tree.Stale, true, "the goals of the state before"); host.Settle(); Equal((tree.Stale, tree.Here), (false, 5L)); Equal(tree.Goals[0].On[0].Steps, 3L);
++        host.Does(() => host.Commit()); host.Frames(1); host.Meanwhile = () => host.Does(() => host.Commit()); host.Frames(1); host.Settle(); Equal(P3Rows(tree).Count(row => row.Entry != null), host.Entries.Count);
++        // Another solve: nothing of the one before is left, and a yes to its question is none.
++        tree.Choose(3); tree.Toggle("goal/1"); host.Opening = "o2"; host.Entries.Clear(); host.Undo.Clear(); host.Goals.Clear(); host.Order = 0; host.Tell(); Equal((tree.Chosen, tree.Goals.Count, tree.Count, tree.Filled), (null, 0, 1, false)); host.Settle(); tree.Close(); Equal((tree.Note, tree.Count), (SessionRows.NoSession, 1)); tree.Go(0); Equal(P3Said(host), SessionRows.NoSession);
++    }
++
++    // ----- the list -----
++
++    // Never: the list moves under the pointer when a step comes.
++    private static void P3TheListStaysUnderThePointer()
++    {
++        P3Host host = P3Open(solve => { for (int i = 0; i < 60; i++) { if (i == 20) solve.Begin("ring"); if (i == 40) solve.Begin("cross"); solve.Commit(); } }); SolveTree tree = host.Tree!; Equal(tree.Top, 0.0);
++        // At the newest step the list follows, until the pointer is on a row.
++        host.Does(() => host.Commit()); host.Settle(); Equal(tree.Top, 0.0); string key = tree.Range(6, 1)[0].Key; double On() => tree.RowOf(key) - tree.Top; tree.Over(key); for (int i = 0; i < 5; i++) { host.Does(() => host.Commit()); host.Frames(1); Equal(On(), 6.0, "the row went from under the pointer"); host.Settle(); Equal(On(), 6.0, "the row went from under the pointer"); } Equal(tree.Top, 5.0); tree.Over(null); Equal(tree.Top, 0.0, "away from the pointer it is at the newest step again");
++        // Further down it stays where the solver is, with the pointer and without it.
++        string Top() => tree.Range((int)tree.Top, 1)[0].Key; tree.Scroll(15.5); key = Top(); host.Does(() => host.Commit()); host.Frames(1); Equal((Top(), tree.Top % 1), (key, .5)); host.Settle(); Equal((Top(), tree.Top % 1), (key, .5));
++        // Where the goal of that step ends and closes, the goal stands at its place.
++        host.Does(() => { host.Begin("fourth"); host.Commit(); }); host.Settle(); Equal((Top(), tree.Top % 1), ("goal/2", .5)); key = Top(); host.Does(() => host.Back(3)); host.Settle(); Equal(tree.Range((int)tree.Top, 1)[0].Key, key);
++        // The row under the pointer goes into another one: the next older one that is there takes its place.
++        tree.Scroll(0); tree.Over("step/" + host.Redo[0]); double at = tree.RowOf("step/" + host.Redo[0]) - tree.Top; host.Does(() => host.Commit()); host.Settle(); Equal(tree.RowOf("left/" + host.Order) - tree.Top, at);
++        // A goal that the solver opens or closes stays under the pointer too.
++        tree.Over("goal/1"); at = tree.RowOf("goal/1") - tree.Top; tree.Toggle("goal/1"); Equal(tree.RowOf("goal/1") - tree.Top, at); tree.Toggle("goal/1"); Equal(tree.RowOf("goal/1") - tree.Top, at);
++    }
++
++    private static void P3FoldsAndTheLookUp()
++    {
++        P3Host host = P3Open(solve => { for (int i = 0; i < 30; i++) { if (i is 10 or 20) solve.Begin("goal " + i); solve.Commit(); } }); SolveTree tree = host.Tree!;
++        // A finished goal is closed and the open one is open; what the solver said of one stays, also when it ends.
++        Equal((P3Row(tree, "goal/1").Folded, P3Row(tree, "goal/2").Folded, tree.Count), (true, false, 23)); tree.Toggle("goal/2"); Equal(tree.Count, 13); tree.End(); host.Settle(); Equal(P3Row(tree, "goal/2").Folded, true, "a goal opens by itself when it ends"); P3Sent(host);
++        // A step in a closed goal is found at the goal, and looked up it is opened and chosen.
++        long inside = host.Undo[15]; Equal(tree.RowOf(SolveTree.StepKey(inside)), tree.RowOf("goal/1")); tree.Choose(inside); Equal((P3Row(tree, "goal/1").Inside, P3Row(tree, "goal/2").Inside), (true, false)); Equal(tree.Reveal(inside), null); Equal((P3Row(tree, SolveTree.StepKey(inside)).Chosen, P3Row(tree, "goal/1").Folded), (true, false)); Equal(tree.Reveal(11), "There is no such step.", "the number of an act that is no step"); Equal(tree.Reveal(0), null);
++        // Arrows in the list go over its rows, and on the time line over the steps.
++        tree.Toggle("goal/1"); tree.Choose("goal/2"); tree.Move(1); Equal(tree.Chosen, "goal/1"); tree.Move(1); Equal(tree.Chosen, "step/10"); tree.Move(-1); Equal(tree.Chosen, "goal/1"); tree.Move(-99); Equal(tree.Chosen, "goal/2"); tree.Move(99); Equal(tree.Chosen, "step/0"); tree.Walk(1); Equal(tree.Chosen, "step/1"); tree.Walk(-1); tree.Walk(-1); Equal(tree.Chosen, "step/0"); tree.Choose(10); tree.Walk(1); Equal(tree.Chosen, SolveTree.StepKey(host.Undo[10])); tree.Walk(99); Equal(tree.Chosen, SolveTree.StepKey(host.Undo[^1]));
++        // In steps that were replaced, in a closed goal: both open.
++        host.Does(() => { host.Back(25); host.Commit(); }); host.Settle(); long gone = host.Entries.Keys.Last(key => host.Entries[key].By != null); Equal(tree.Reveal(gone), null); Equal((P3Row(tree, SolveTree.StepKey(gone)).Depth, tree.Chosen), (1, SolveTree.StepKey(gone))); P3Nothing(host, "the choice goes nowhere");
++    }
++
++    private static void P3Finding()
++    {
++        P3Host host = P3Open(solve => { P3Brief(solve); solve.Goals[0].Done = "when the corner is blue"; solve.Entries[93].Notice = "by hand"; }, true); SolveTree tree = host.Tree!;
++        Sequence(tree.Find(" CORNER ").Keys, ["goal/3", "line/118"]); Sequence(tree.Find("cycle").Keys, ["stretch/2"]); Sequence(tree.Find("by hand").Keys, ["step/93"]); Equal(tree.Find("164").Keys[0], "step/164"); Equal(tree.Find(" ").Keys.Count, 0);
++        tree.Notes(new SolveRecord(0, false, null, false, null, null, [new RecordStep(95, null, [], "the hard one")], null, "", null, null, null)); Sequence(tree.Find("hard").Keys, ["step/95"]); tree.Notes(null); Equal(tree.Find("hard") is var none ? (none.Keys.Count, none.All) : default, (0, true));
++    }
++
++    private static void P3TheTimeLineHasOnePlaceForEachStep()
++    {
++        P3Host host = P3Open(solve => { for (int i = 0; i < 30; i++) { if (i is 10 or 20) solve.Begin("goal " + i); if (i == 12) { solve.Commit(); solve.Commit(); solve.Back(2); } solve.Commit(); } solve.Back(4); }); SolveTree tree = host.Tree!; long[] way = host.Undo.Concat(host.Redo.AsEnumerable().Reverse()).ToArray();
++        Equal((tree.Total, tree.PlaceOf(0), tree.StepAt(0)), (30, 0, 0)); for (int i = 0; i < way.Length; i++) Equal((tree.PlaceOf(way[i]), tree.StepAt(i + 1)), (i + 1, way[i])); Equal((tree.PlaceOf(host.Entries.Keys.First(key => host.Entries[key].By != null)), tree.StepAt(31)), (null, null), "a step that is not on the way has a place on it");
++        Sequence(tree.Reaches.Select(reach => (reach.Goal.Key, reach.First, reach.Last)), [("goal/1", 11L, 20L), ("goal/2", 21L, 30L)]); Equal(tree.PlaceOf(tree.Here), 26L); host.Does(() => { host.End(); host.Begin("empty"); }); host.Settle(); Equal(tree.Reaches[2].First > tree.Reaches[2].Last, true, "a goal without a step has a place");
++    }
++
++    // ----- 8: speed -----
++
++    private static void P3Speed()
++    {
++        var host = new P3Host { Built = true }; var random = new Random(8); for (int i = 0; i < 20_000; i++) { if (i % 100 == 0) host.Begin("goal " + i); host.Entries[host.Order + 1] = new P3Host.Entry { Class = "word", Letters = 3, Turns = 3 }; if (i % 200 == 150) { host.Entries.Remove(host.Order + 1); host.Back(1 + random.Next(20)); } if (i % 200 == 150) host.Commit(3); else host.Make(host.Order + 1, P3Act.Turns, 3); }
++        host.Tree = new SolveTree(host); host.Tell(); host.Settle(); SolveTree tree = host.Tree; Check(tree.Total > 18_000 && tree.Lines.Count > 90 && tree.Goals.Count == 200, $"{tree.Total} steps, {tree.Lines.Count} lines"); long middle = host.Undo[host.Undo.Count / 2]; foreach (TreeGoal goal in tree.Goals) if (tree.Folded(goal)) tree.Toggle(goal.Key);
++        // The fastest of some tries: what it takes, and not what else this machine does.
++        double Least(Action act) { double least = double.MaxValue; for (int i = 0; i < 40; i++) { long start = Stopwatch.GetTimestamp(); act(); least = Math.Min(least, Stopwatch.GetElapsedTime(start).TotalMilliseconds); } return least; }
++        int top = 0; double fold = Least(() => tree.Toggle("goal/100")), look = Least(() => tree.RowOf(SolveTree.StepKey(middle))), range = Least(() => tree.Range(top += 200, 60)), far = Least(() => tree.Far(middle)); Console.WriteLine(FormattableString.Invariant($"P3Speed: fold {fold:0.000} ms, look-up {look:0.0000} ms, range {range:0.000} ms, distance {far:0.0000} ms"));
++        foreach (var (what, took) in new[] { ("a fold", fold), ("the look-up", look), ("the drawn rows", range), ("the distance", far) }) Check(took < 2, $"{what} takes {took} ms");
++    }
++}

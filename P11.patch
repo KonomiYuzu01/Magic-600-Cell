@@ -1,0 +1,2651 @@
+diff --git a/tools/looklab/app/Chrome/Model/DayPage.cs b/tools/looklab/app/Chrome/Model/DayPage.cs
+new file mode 100644
+index 000000000..85e751f7c
+--- /dev/null
++++ b/tools/looklab/app/Chrome/Model/DayPage.cs
+@@ -0,0 +1,152 @@
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++using System.Linq;
++using System.Text.Json;
++
++namespace Magic600.Chrome;
++
++// The page that ends the day (ADR-D01.88, Q8.6; window package P11): what was done since local midnight, what is kept and where, and one line for
++// tomorrow. It opens by the solver's press alone, it holds no window back from closing, and a number that the engine does not know is said to be not known.
++
++// What the engine says of the solve since a moment (solve.day; P4-H). Null is "not known" and never 0.
++public sealed record SolveDay(string Since, long? Commits, long? Turns, long? Seconds, IReadOnlyList<int>? Finished, IReadOnlyList<string>? Goals, IReadOnlyList<(string Name, long Times)>? Macros,
++    long? Marks, long? Documents, long? Unsaved, string? Tomorrow)
++{
++    public static SolveRequest<SolveDay> Request(DateTimeOffset since)
++    {
++        string from = since.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
++        return new($"{{\"read\":\"solve.day\",\"since\":\"{from}\"}}", root =>
++        {
++            JsonElement r = root.GetProperty("value");
++            JsonElement? Given(string name) => r.GetProperty(name) is { ValueKind: not JsonValueKind.Null } given ? given : null;
++            long Count(JsonElement given) => given.GetInt64() is >= 0 and var n ? n : throw new FormatException("a number of a day is below 0");
++            long? Number(string name) => Given(name) is { } given ? Count(given) : null;
++            T[]? All<T>(string name, Func<JsonElement, T> one) => Given(name) is { } list ? list.EnumerateArray().Select(one).ToArray() : null;
++            if (r.GetProperty("since").GetString() != from) throw new FormatException("a day that was not asked for");
++            return new SolveDay(from, Number("commits"), Number("turns"), Number("seconds"), All("finished", one => one.GetInt32() is >= 0 and < OrbitAtlas.Count and var orbit ? orbit : throw new FormatException("no orbit")),
++                All("goals", one => one.GetString() ?? throw new FormatException("a goal without a name")), All("macros", one => (one.GetProperty("name").GetString() ?? throw new FormatException("a macro without a name"), Count(one.GetProperty("times")))),
++                Number("marks"), Number("documents"), Number("unsaved"), r.GetProperty("tomorrow").GetString());
++        });
++    }
++
++    /// <summary>The first moment of the day that the clock shows there. Where the clock leaves midnight out, the day begins with the jump; where
++    /// it shows midnight twice, with the first one.</summary>
++    public static DateTimeOffset Midnight(DateTimeOffset now, TimeZoneInfo zone)
++    {
++        DateTime day = TimeZoneInfo.ConvertTime(now, zone).Date;
++        TimeSpan offset = zone.IsInvalidTime(day) ? zone.GetUtcOffset(day.AddHours(-3)) : zone.IsAmbiguousTime(day) ? zone.GetAmbiguousTimeOffsets(day).Max() : zone.GetUtcOffset(day);
++        return new DateTimeOffset(DateTime.SpecifyKind(day - offset, DateTimeKind.Utc));
++    }
++}
++
++public interface IDayHost : ISolveReader
++{
++    // The computer's clock and its zone. Both may change while the page stands.
++    DateTimeOffset Now { get; }
++    TimeZoneInfo Zone { get; }
++    // The name of the place where this solve is kept, as the window shows it, or null.
++    string? Place { get; }
++    SentCall Send(string row, string args, string expect);
++}
++
++public sealed class DayPage(IDayHost host)
++{
++    public const string PlanRow = "solve.plan.set", NotKnown = "not known", Reading = "Reading the day\u2026", Nothing = "Nothing was done today yet";
++    public const string NotKept = "not kept yet", Kept = "kept";
++    // As many characters as the engine keeps.
++    public const int Most = 500;
++    // The typed line: of which opening, why it was not kept, and whether the engine took it and only the reading of it is still to come.
++    private sealed record Typed(string Text, string Opening, string? Why = null, bool Sent = false);
++    private SolveMoment? present; private SolveDay? day; private DateTimeOffset from; private SolveRefusal? untold; private Typed? typed; private bool due;
++
++    public event Action? Changed;
++    public bool IsOpen { get; private set; }
++
++    /// <summary>"End the day". Only the solver's press opens the page.</summary>
++    public void Open(UserEvent asked) { ArgumentNullException.ThrowIfNull(asked); (IsOpen, due) = (true, true); Safe.Raise(Changed); }
++    /// <summary>The page goes, and the line that was typed goes to the solve. Nothing is asked and nothing waits, also when the program closes.</summary>
++    public void Close() { Save(); IsOpen = false; Safe.Raise(Changed); }
++
++    private DateTimeOffset Since => SolveDay.Midnight(host.Now, host.Zone);
++    /// <summary>What was done today, or null while that is not read. A reading of yesterday is not today's, whatever the clock did since.</summary>
++    public SolveDay? Shown => day != null && from == Since ? day : null;
++    public string Title => "Today, " + TimeZoneInfo.ConvertTime(host.Now, host.Zone).ToString("dddd d MMMM", CultureInfo.InvariantCulture);
++    /// <summary>What stands in place of the numbers, or null.</summary>
++    public string? Note => present == null ? SessionRows.NoSession : Shown is not { } shown ? untold?.Why ?? Reading
++        : shown is { Commits: 0, Turns: 0, Marks: 0, Finished.Count: 0, Macros.Count: 0 } ? Nothing : null;
++
++    public void Take(CommandReceipt receipt)
++    {
++        if (receipt.Moment == present) return;
++        // Another solve has its own line. What was typed for the last one went when its field was left.
++        if (receipt.Moment?.Opening != present?.Opening) (typed, day) = (null, null);
++        (present, due, untold) = (receipt.Moment, true, null);
++        Safe.Raise(Changed);
++    }
++
++    /// <summary>One reading at most, while the page stands: after a change, and when another day has begun.</summary>
++    public void Step(bool waits)
++    {
++        if (!IsOpen || waits || present is not { } at) return;
++        DateTimeOffset since = Since;
++        if (!due && from == since) return;
++        SolveAnswer<SolveDay> told = host.Read(SolveDay.Request(since), at);
++        if (at != present) return;
++        (due, from, day, untold) = (false, since, (told as SolveTold<SolveDay>)?.Value, (told as SolveUntold<SolveDay>)?.Reason);
++        // What the engine has now is typed no more. What it has not stays in the field.
++        if (day != null && typed is { Sent: true }) typed = null;
++        Safe.Raise(Changed);
++    }
++
++    private static string Count(long? n, string one) => n is not { } count ? NotKnown : RecordText.Number(count) + " " + one + (count == 1 ? "" : "s");
++    private static string List(IEnumerable<string>? names) => names == null ? NotKnown : string.Join(", ", names) is { Length: > 0 } said ? said : "none";
++
++    /// <summary>What was done today. Empty while it is not read.</summary>
++    public IReadOnlyList<(string Name, string Said)> Lines => Shown is not { } d ? Array.Empty<(string, string)>() : new[]
++    {
++        ("Steps", Count(d.Commits, "step") + (d.Turns == null ? "" : ", " + Count(d.Turns, "turn"))), ("Time", d.Seconds is { } seconds ? SessionTimer.Text(seconds) : NotKnown),
++        ("Orbits finished", List(d.Finished?.Select(OrbitAtlas.Name))), ("Goals", List(d.Goals)), ("Macros", List(d.Macros?.Select(one => $"{one.Name} ({RecordText.Number(one.Times)} time{(one.Times == 1 ? "" : "s")})"))), ("Marked places", Count(d.Marks, "place")),
++    };
++
++    /// <summary>What is kept and where. Steps are kept as they are made, so only texts can be in no file.</summary>
++    public IReadOnlyList<(string Name, string Said)> Keeps => Shown is not { } d ? Array.Empty<(string, string)>() : new[]
++    {
++        ("The solve", "every step is kept as it is made" + (host.Place is { } place ? ", in " + place : "")),
++        ("Documents", d.Unsaved switch { null => Count(d.Documents, "document") + "; whether all are saved is not known", 0 => Count(d.Documents, "document") + ", all saved", 1 => "1 has text that is in no file", var n => $"{RecordText.Number(n.Value)} have text that is in no file" }),
++    };
++
++    // ---- the line for tomorrow -------------------------------------------------------------------------------------------------------------------
++
++    /// <summary>The line as it stands in the field: the solver's own words until the engine has them.</summary>
++    public string Tomorrow => typed?.Text ?? Shown?.Tomorrow ?? day?.Tomorrow ?? "";
++    /// <summary>How the line stands, or null where nothing was typed.</summary>
++    public string? TomorrowNote => typed == null ? null : typed.Sent ? Kept : typed.Why is { } why ? $"{NotKept}: {why}" : NotKept;
++
++    public void Type(string text)
++    {
++        if (present is not { } at || text == Tomorrow) return;
++        typed = new Typed(text, at.Opening);
++        Safe.Raise(Changed);
++    }
++
++    /// <summary>The field is left. A line that the engine does not take stays there with the reason, and goes again when it is left again.</summary>
++    public void Save()
++    {
++        if (typed is not { Sent: false } line || present is not { } at) return;
++        string text = line.Text.Trim(); int length = text.EnumerateRunes().Count();
++        string? why = length > Most ? $"{RecordText.Number(length)} characters, and at most {Most} can be kept" : null;
++        if (why == null)
++        {
++            SentCall call = host.Send(PlanRow, PlanArgs(text), Expect.Opening(line.Opening));
++            why = call is { State: SentState.Ended, Receipt.Outcome: CommandOutcome.Committed or CommandOutcome.NoEffect } ? null : RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.OutcomeUnknown;
++        }
++        // The send itself may have brought another solve.
++        if (typed == line) typed = line with { Why = why, Sent = why == null };
++        if (why == null) due = true;
++        Safe.Raise(Changed);
++    }
++
++    // P4-H: an edit of the plan; an empty line takes it away.
++    public static string PlanArgs(string text) => JsonSerializer.Serialize(new { plan = new[] { new { @set = "tomorrow", to = text.Length == 0 ? null : text } } });
++}
+diff --git a/tools/looklab/app/Chrome/Model/FinishPage.cs b/tools/looklab/app/Chrome/Model/FinishPage.cs
+new file mode 100644
+index 000000000..4ed4faeaa
+--- /dev/null
++++ b/tools/looklab/app/Chrome/Model/FinishPage.cs
+@@ -0,0 +1,342 @@
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++using System.Linq;
++using System.Text.Json;
++
++namespace Magic600.Chrome;
++
++// Review (ADR-D01.88, Q13.3; window package P11): a summary first, then check, export and import, and the way to a backup and back. Two things are never
++// mixed here: what the open solve is, which the engine judged (RecordModel), and what a log's file says of itself, of which only the check is judged. The
++// check, the question before an import and its yes are LogImport's and run by the window's services, so there is one state of a check and one way in.
++
++// What a log's file says (file.log.summary; P7-H1). Nothing of it is replayed, and null is "not known". Checked is the engine's own word on these bytes.
++public sealed record LogSummary(string Sha256, long? Steps, long? Turns, long? Seconds, IReadOnlyList<string>? Scripts, long? Macros, string? Puzzle, long? LeftOut, (bool Passed, long Problems)? Checked,
++    IReadOnlyList<string>? Unread)
++{
++    public const string Row = "file.log.summary";
++    public static LogSummary? Read(string? answer) => answer == null ? null : CommandReceipt.Tried(() =>
++    {
++        using JsonDocument told = J.Parse(answer);
++        JsonElement r = told.RootElement;
++        JsonElement? Given(string name) => r.GetProperty(name) is { ValueKind: not JsonValueKind.Null } given ? given : null;
++        long? Number(string name) => Given(name)?.GetInt64() is { } n ? n >= 0 ? n : throw new FormatException(name) : null;
++        string[]? Names(string name) => Given(name)?.EnumerateArray().Select(one => one.GetString() ?? throw new FormatException(name)).ToArray();
++        return new LogSummary(r.GetProperty("sha256").GetString() ?? throw new FormatException("no digest"), Number("steps"), Number("turns"), Number("seconds"), Names("scripts"), Number("macros"), Given("puzzle")?.GetString(),
++            Number("left_out"), Given("checked") is { } given ? (given.GetProperty("passed").GetBoolean(), given.GetProperty("problems").GetInt64()) : null, Names("unread"));
++    });
++}
++
++// What the engine found in a file (file.log.check). Stays is its own sentence on what an import leaves in the file, and null where nothing stays.
++public sealed record LogCheck(string File, string Sha256, bool Passed, IReadOnlyList<string> Problems, string? Stays)
++{
++    public const string Row = "file.log.check";
++    public static LogCheck? Read(string? answer) => answer == null ? null : CommandReceipt.Tried(() =>
++    {
++        using JsonDocument told = J.Parse(answer);
++        JsonElement r = told.RootElement;
++        string[] problems = r.GetProperty("problems").EnumerateArray().Select(one => RowWords.Plain(one.GetProperty("message").GetString()) ?? "a problem without words").ToArray();
++        return new LogCheck(r.GetProperty("file").GetString()!, r.GetProperty("sha256").GetString()!, r.GetProperty("passed").GetBoolean() && problems.Length == 0, problems,
++            r.TryGetProperty("message", out JsonElement says) ? says.GetString() : null);
++    });
++}
++
++public interface IFinishHost : ISolveReader
++{
++    // A row of the window's services with its argument, as a document's own buttons run it (SessionServices.Run). Null: it ran, asks, or is on its way.
++    string? Run(string row, string? argument, UserEvent asked);
++    SentCall Send(string row, string args, string expect);
++}
++
++// A button of the page: Why it cannot be pressed now, or null.
++public sealed record FinishButton(string Id, string Word, string? Why);
++
++public sealed class FinishPage(IFinishHost host, RecordModel record, LogImport question)
++{
++    public const string NotKnown = "not known", FileSays = "What the file says", SolveSays = "This solve", NotChecked = "Not checked", Checking = "Checking\u2026", Passed = "Checked: no problem found";
++    public const string NeedsLog = "choose a log first", ExportRow = "file.log.export", Format = "c600log";
++    public const string OldSolve = "A solve of version 0.4 comes in by the session menu", StaysUnread = "what stays in the file is not read yet";
++    // Before an export: what goes along. How many of the solver's texts stay here is the engine's count, which comes with the file.
++    public const string GoesAlong = "Goals, the plan with its notes, and notebooks with their pictures go along. Once the file is written, the program says how many texts stay here.";
++    private readonly Dictionary<ulong, (string File, string Digest)> reads = new();
++    private Document? log; private (string File, string Digest)? key; private LogSummary? says; private LogCheck? found; private string? unread; private bool due = true, checking;
++    private SolveMoment? present; private SolveTimeReading? time; private bool timeDue, first = true;
++
++    public event Action? Changed;
++    public string? Line { get; private set; }
++    /// <summary>The setting "Summary first". Off, no file is read for it.</summary>
++    public bool SummaryFirst { get => first; set { if (first == value) return; first = value; Draw(); } }
++
++    private void Draw() => Safe.Raise(Changed);
++    private void Say(string? line) { Line = line; Draw(); }
++
++    // The file and the bytes that everything said of a file is of. A text that is in no file, or a file that has another text by now, has none.
++    private static (string, string)? KeyOf(Document? of) => of is { Kind: DocumentKind.Log, DiskChanged: false, Held: { File: { } file, Dirty: false } held } ? (file, held.Digest) : null;
++
++    /// <summary>The log that Review shows, or null for the open solve; also after every change of the documents. Other bytes or another file: no word of the
++    /// last one stands, and a question about it is closed.</summary>
++    public void Show(Document? shown)
++    {
++        (string, string)? now = KeyOf(shown);
++        if (ReferenceEquals(shown, log) && now == key) return;
++        if (now != key) { (says, found, unread, due, checking, Line) = (null, null, null, true, false, null); if (shown == null) question.Close(); else question.Shown(shown); }
++        (log, key) = (shown, now);
++        Draw();
++    }
++
++    public void Take(CommandReceipt receipt)
++    {
++        if (receipt.Moment == present) return;
++        // Another solve has no check of this one's.
++        if (receipt.Moment?.Opening != present?.Opening) { reads.Clear(); (says, found, unread, due, checking, time) = (null, null, null, true, false, null); }
++        (present, timeDue) = (receipt.Moment, true);
++        Draw();
++    }
++
++    public void Step(bool seen, bool waits)
++    {
++        if (!seen || waits || present is not { } at) return;
++        if (log == null && timeDue) { timeDue = false; time = (host.Read(SolveRequests.Time, at) as SolveTold<SolveTimeReading>)?.Value; Draw(); return; }
++        if (key is not { } of || !first || !due) return;
++        due = false;
++        SentCall call = host.Send(LogSummary.Row, JsonSerializer.Serialize(new { file = of.File }), Expect.Opening(at.Opening));
++        // A long act has the session: it is asked again.
++        if (call.Busy) due = true;
++        else if (call is { State: SentState.Running, Job: { } job }) reads[job] = of;
++        else unread = RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.Unreadable;
++        Draw();
++    }
++
++    /// <summary>The end of a job that read a file, whoever asked for it: its result as JSON text, or why there is none. What is of other bytes than the log
++    /// shown has now is thrown away.</summary>
++    public void Ended(string row, ulong job, string? value, string? why = null)
++    {
++        if (row == LogCheck.Row)
++        {
++            LogCheck? check = LogCheck.Read(value);
++            // The services hold the check; the sentence on what stays in the file goes with it.
++            if (check is { Passed: true }) question.Says(check.File, check.Sha256, check.Stays);
++            if (check == null ? !checking : key != (check.File, check.Sha256)) return;
++            (checking, found) = (false, check);
++            Say(check == null ? RowWords.Plain(why) ?? SessionFeed.Unreadable : null);
++            return;
++        }
++        if (row != LogSummary.Row || !reads.Remove(job, out var of) || of != key) return;
++        LogSummary? read = LogSummary.Read(value);
++        says = read?.Sha256 == of.Digest ? read : null;
++        unread = says != null ? null : read != null ? LogImport.OtherFile : RowWords.Plain(why) ?? SessionFeed.Unreadable;
++        Draw();
++    }
++
++    // ---- what the page shows ---------------------------------------------------------------------------------------------------------------------
++
++    public string Head => log == null ? record.Head : log.Name;
++    public string Title => log == null ? SolveSays : FileSays;
++
++    private static string Count(long? n, string one) => n is not { } count ? NotKnown : RecordText.Number(count) + " " + one + (count == 1 ? "" : "s");
++    private static string List(IReadOnlyList<string>? names) => names == null ? NotKnown : names.Count == 0 ? "none" : string.Join(", ", names);
++
++    /// <summary>The summary, or nothing where the solver turned it off or nothing is read.</summary>
++    public IReadOnlyList<(string Name, string Said)> Summary
++    {
++        get
++        {
++            if (!first) return Array.Empty<(string, string)>();
++            if (log == null)
++                return record.Shown is not { } r ? Array.Empty<(string, string)>() : new[]
++                {
++                    ("Steps", Count(r.Commits, "step")), ("Turns", Count(r.Turns, "turn")), ("Time", time?.Seconds is { } seconds ? SessionTimer.Text(seconds) : NotKnown),
++                    ("Macros", r.Macros == null ? NotKnown : Count(r.Macros.Count, "macro")),
++                };
++            return says is not { } s ? Array.Empty<(string, string)>() : new (string, string)?[]
++            {
++                ("Steps", Count(s.Steps, "step")), ("Turns", Count(s.Turns, "turn")), ("Time", s.Seconds is { } spent ? SessionTimer.Text(spent) : NotKnown), ("Scripts", List(s.Scripts)), ("Macros", Count(s.Macros, "macro")),
++                ("Puzzle", s.Puzzle switch { "jumble-on" => "Jumble on", "jumble-off" => "Jumble off", _ => NotKnown }), ("Left out of the file", Count(s.LeftOut, "text")),
++                s.Unread is { Count: > 0 } other ? ("Not read by this program", List(other)) : null,
++            }.OfType<(string, string)>().ToArray();
++        }
++    }
++
++    /// <summary>What stands in place of the summary, or null.</summary>
++    public string? Note => log == null || !first ? null : key == null ? question.LiveReason(log, null) ?? LogImport.OtherFile : says == null ? unread ?? "Reading the file\u2026" : null;
++
++    /// <summary>The one word of a check: of exactly the bytes that the log has now, or that there is none.</summary>
++    public string? Checked => log == null ? null : checking ? Checking : (found is { } f ? (f.Passed, (long)f.Problems.Count) : says?.Checked) is not { } end ? NotChecked
++        : end.Passed ? Passed : end.Problems == 0 ? "Checked: it did not pass" : $"Checked: {Count(end.Problems, "problem")} found";
++    public IReadOnlyList<string> Problems => found?.Problems ?? Array.Empty<string>();
++
++    public IReadOnlyList<FinishButton> Buttons
++    {
++        get
++        {
++            string? file = log == null ? NeedsLog : question.LiveReason(log, null);
++            return new[] { new FinishButton(LogCheck.Row, "Check", log == null ? NeedsLog : key == null ? file ?? LogImport.OtherFile : checking ? LogImport.Checking : null), new(ExportRow, "Export", present == null ? SessionRows.NoSession : null),
++                new(LogImport.Row, "Import", present == null ? SessionRows.NoSession : present.Mode == "jumble_on" ? LogImport.JumbleOn : file) };
++        }
++    }
++
++    /// <summary>The question before an import, with what stays in the file, or null while nothing is asked of this log.</summary>
++    public string? Question => log != null && question.AskingOf(log) ? question.Line : null;
++    /// <summary>Why the import's yes cannot be pressed, or null: nobody says yes before they could read what stays in the file.</summary>
++    public string? Waits => Question == null ? LogImport.NotAsked : question.Told(log!) ? null : StaysUnread;
++
++    // ---- what the solver presses -------------------------------------------------------------------------------------------------------------------
++
++    private bool Ready(string row) { string? why = Buttons.First(one => one.Id == row).Why; if (why != null) Say(why); return why == null; }
++
++    public void Check(UserEvent asked)
++    {
++        if (!Ready(LogCheck.Row)) return;
++        string? why = host.Run(LogCheck.Row, key!.Value.File, asked);
++        (checking, found) = (why == null, null);
++        Say(why);
++    }
++
++    /// <summary>"Import": the services check the file, and then its bar asks. A check whose sentence is not known here is made again first.</summary>
++    public void Import(UserEvent asked)
++    {
++        if (!Ready(LogImport.Row)) return;
++        if (question.Stands(log!) && !question.Told(log!)) question.Drop(key!.Value.File, key.Value.Digest);
++        bool again = !question.Stands(log!); string? why = host.Run(LogImport.Row, null, asked);
++        if (why == null && again) (checking, found) = (true, null);
++        Say(why);
++    }
++
++    /// <summary>The bar's answer. Only the press on the bar is a yes (LogImport.IsBarPress).</summary>
++    public void Confirm(UserEvent asked) => Say(Waits is { } why ? why : !LogImport.IsBarPress(asked) ? LogImport.SolversOwn : host.Run(LogImport.Row, LogImport.ConfirmWord, asked));
++    public void Cancel(UserEvent asked) { if (Question != null) Say(host.Run(LogImport.Row, LogImport.CancelWord, asked)); }
++
++    /// <summary>The open solve as a log in this file. A file that is there is asked about by the services, and stays until the yes.</summary>
++    public void Export(string file, UserEvent asked) { if (Ready(ExportRow)) Say(host.Run(ExportRow, Format + ":" + file, asked)); }
++}
++
++// ---- a backup and the way back -----------------------------------------------------------------------------------------------------------------------
++
++// The backup in a folder, as m6h_backup_look says it. Why is the engine's word why its solve cannot come back, or null, and Message the same as a sentence.
++public sealed record BackupSolve(string Session, string Puzzle, bool Practice, long Step, long Turns, long Bytes, string? Last);
++public sealed record BackupLook(bool Whole, string? Why, string? Message, BackupSolve? Of, IReadOnlyList<(string Folder, string Relation)> Solves)
++{
++    /// <summary>The answer to this look. Pending: the engine still looks. Null where it does not read or is of another look.</summary>
++    public static (bool Pending, BackupLook? Look) Read(string? answer, int look)
++    {
++        bool pending = false;
++        BackupLook? read = answer == null ? null : CommandReceipt.Tried(() =>
++        {
++            using JsonDocument told = J.Parse(answer);
++            JsonElement r = told.RootElement;
++            if (r.GetProperty("look").GetInt64() != look) return null;
++            if (r.GetProperty("status").GetString() == "pending") { pending = true; return null; }
++            BackupSolve? of = r.GetProperty("backup") is { ValueKind: JsonValueKind.Object } b ? new(b.GetProperty("session").GetString()!, b.GetProperty("puzzle").GetString()!, b.GetProperty("practice").GetBoolean(),
++                b.GetProperty("step").GetInt64(), b.GetProperty("turns").GetInt64(), b.GetProperty("bytes").GetInt64(), b.GetProperty("last").GetString()) : null;
++            return new BackupLook(r.GetProperty("whole").GetBoolean(), r.GetProperty("why").GetString(), r.GetProperty("message").GetString(), of,
++                r.GetProperty("solves").ValueKind == JsonValueKind.Array ? r.GetProperty("solves").EnumerateArray().Select(one => (one.GetProperty("folder").GetString()!, one.GetProperty("relation").GetString()!)).ToArray() : Array.Empty<(string, string)>());
++        });
++        return (pending, read);
++    }
++}
++
++public interface IBackupHost
++{
++    // Why this window cannot bring a solve back, or null where it can.
++    string? NoWayBack { get; }
++    TimeZoneInfo Zone { get; }
++    // m6h_backup_start, m6h_backup_look and m6h_backup_restore with their request.
++    SentCall Start(string request, UserEvent asked);
++    string? Look(string request);
++    SentCall Restore(string request, UserEvent asked);
++}
++
++/// <summary>"Back up" and "Restore" beside the import. A backup comes back as a solve of its own in a new folder, which the engine makes: no request here names
++/// the open solve, and none can go over it.</summary>
++public sealed class SolveBackups(IBackupHost host)
++{
++    public const string BackUp = "Back up", RestoreWord = "Restore", BackupRow = "file.session.backup", RestoreRow = "file.session.restore", HoldsTexts = "m6h:backup.holds_texts";
++    public const string NotYet = "not possible yet", LookFirst = "choose the folder of a backup first", Looking = "Looking at the backup\u2026", Apart = "The open solve stays as it is.";
++    private ulong? saving, coming; private string folder = ""; private int look; private bool waits;
++
++    public event Action? Changed;
++    public string? Line { get; private set; }
++    // An earlier backup there has texts that the solve has not any more: the solver says whether they go.
++    public bool AsksTexts { get; private set; }
++    public BackupLook? Found { get; private set; }
++    public string? RestoreWhy => host.NoWayBack is { } none ? $"{NotYet}: {none}" : null;
++    public bool Busy => saving != null || coming != null;
++
++    private void Say(string? line) { Line = line; Safe.Raise(Changed); }
++    private static string Request(string folder, bool replace) => replace ? JsonSerializer.Serialize(new { folder, replace }) : JsonSerializer.Serialize(new { folder });
++
++    public void Save(string to, UserEvent asked) { if (Busy) return; folder = to; Send(false, asked); }
++    public void AnswerTexts(bool go, UserEvent asked) { if (!AsksTexts) return; AsksTexts = false; if (go) Send(true, asked); else Say("No backup was written. The earlier one is there still"); }
++    private void Send(bool replace, UserEvent asked)
++    {
++        AsksTexts = false;
++        SentCall call = host.Start(Request(folder, replace), asked);
++        saving = call.State == SentState.Running ? call.Job : null;
++        Say(saving != null ? "Writing the backup\u2026" : $"No backup was written: {RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.OutcomeUnknown}");
++    }
++
++    /// <summary>Looks at the folder's backup. Nothing changes by it.</summary>
++    public void Look(string at)
++    {
++        if (Busy) return;
++        if (RestoreWhy is { } why) { Say(why); return; }
++        (folder, waits, Found) = (at, true, null); look++;
++        Say(Looking);
++    }
++
++    public void Step()
++    {
++        if (!waits) return;
++        (bool pending, BackupLook? read) = BackupLook.Read(host.Look(JsonSerializer.Serialize(new { look, folder })), look);
++        if (pending) return;
++        (waits, Found) = (false, read);
++        Say(read == null ? SessionFeed.Unreadable : read.Why == null && read.Of != null ? null : read.Message ?? "this backup cannot be brought back");
++    }
++
++    /// <summary>The question before a backup comes back, or null where none can.</summary>
++    public string? Question
++    {
++        get
++        {
++            if (Found is not { Why: null, Whole: true, Of: { } of } found || RestoreWhy != null) return null;
++            string when = SolveHistoryWords.Time(of.Last, host.Zone) is { } last ? $", last step on {last}" : "";
++            string known = found.Solves.Count == 0 ? "" : found.Solves.Any(one => one.Relation == "same") ? " This program has a solve with the same steps already." : found.Solves.All(one => one.Relation == "older") ? " This program has a newer state of this solve." : " This program has another state of this solve.";
++            return $"Bring this solve of {RecordText.Number(of.Turns)} turn{(of.Turns == 1 ? "" : "s")}{when} back as one of its own? {Apart}{known}";
++        }
++    }
++
++    /// <summary>The yes to that question, by the solver's second press.</summary>
++    public void Restore(UserEvent asked)
++    {
++        if (Busy) return;
++        if (Question == null) { Say(RestoreWhy ?? LookFirst); return; }
++        Found = null;
++        SentCall call = host.Restore(Request(folder, false), asked with { Confirms = true });
++        coming = call.State == SentState.Running ? call.Job : null;
++        Say(coming != null ? "Bringing the solve back\u2026" : $"Nothing was brought back: {RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.OutcomeUnknown}");
++    }
++
++    /// <summary>The end of the job, with its result where it has one. The way back ends once the solve has its place in the list.</summary>
++    public void Take(CommandReceipt receipt, string? result = null)
++    {
++        if (receipt.Job is not { } job || job != saving && job != coming) return;
++        bool back = job == coming, done = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect; (saving, coming) = (null, null);
++        if (!back && receipt.Code == HoldsTexts) { AsksTexts = true; Say(RowWords.Plain(receipt.Message) ?? "The backup there has texts that this solve has not any more. Write over it?"); return; }
++        // A backup that has its name but that the folder did not confirm is not one that is simply there.
++        if (!back && done && Unsure(result) is { } unsure) { Say("The backup is written, but " + unsure); return; }
++        string why = receipt.Outcome == CommandOutcome.Unknown ? SessionFeed.OutcomeUnknown : RowWords.Plain(receipt.Message) ?? SolveAction.NotNow;
++        Say(back ? done ? $"The solve is back as one of its own: open it from the list of solves. {Apart}" : "Nothing was brought back: " + why : done ? "The backup is written" : "No backup was written: " + why);
++    }
++
++    private static string? Unsure(string? result)
++    {
++        bool sure = false;
++        string? why = result == null ? null : CommandReceipt.Tried(() =>
++        {
++            using JsonDocument told = J.Parse(result);
++            if (sure = told.RootElement.GetProperty("publication").GetString() == "published") return null;
++            return RowWords.Plain(told.RootElement.GetProperty("problem").GetProperty("message").GetString());
++        });
++        return sure ? null : why ?? "how it ended is not known: look at it once more";
++    }
++}
+diff --git a/tools/looklab/app/Chrome/Model/KeyBoardMap.cs b/tools/looklab/app/Chrome/Model/KeyBoardMap.cs
+new file mode 100644
+index 000000000..8aa5edd27
+--- /dev/null
++++ b/tools/looklab/app/Chrome/Model/KeyBoardMap.cs
+@@ -0,0 +1,296 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Text.Json;
++
++namespace Magic600.Chrome;
++
++// The page "Keys" (ADR-D01.74, revision 7; window package P11): the key board with its three pages, the search by word and by a key, the
++// keys that are only tried, a command that goes to another key, two sets side by side, and a set as a file. It keeps no keys: what stands is the
++// window's, read each time. What a press says and where it goes is decided here, so the frame asks Press before it routes a key.
++
++public enum KeyPage { Views, Editor, Jumble }
++
++// What the page asks of the window.
++public interface IKeysHost
++{
++    // The keys in force, and the same as they were when this set was chosen or read in: "Back" goes there and not to the shipped ones.
++    Keymap Keys { get; }
++    Keymap Loaded { get; }
++    string SetName { get; }
++    // These keys from now on, as one step of the layout's history. Null: they are in force. Else why not, and then nothing has changed.
++    string? Take(Keymap keys, UserEvent asked);
++    // What this window does with a key that no set binds, or null: a key of the live session, a turn of the grip.
++    string? Other(string key) => null;
++    // Whether the finder offers this command here. One that it does not gets no key.
++    bool Offers(string command) => true;
++    // The bytes of a file, or why they cannot be read.
++    (byte[]? Bytes, string? Why) Bytes(string file);
++    SentCall Send(string row, string args, UserEvent? asked, string? expect = null);
++    // The kept key set as file.keymap.export names it, as JSON text, and the opening that an export is for; null where nothing is kept.
++    (string Revision, string Opening)? Kept { get; }
++    // Whether the file is there already, so that the solver is asked (services.rs, "exists").
++    bool IsThere(SentCall sent);
++}
++
++// A press: whether it goes on to the window, and what the page says of it.
++public sealed record KeyPress(bool Passes, string? Says);
++// A command that the search found: with its key, or with none. Stays is why it has no other key, or null.
++public sealed record KeyHit(Binding What, string Label, KeyPage Page, string? Stays);
++// A set that was read from a file, before the yes: every key that changes, what is refused, and why it cannot be taken, or null.
++public sealed record KeyReading(string File, KeySetFile? Set, Keymap Over, IReadOnlyList<KeyChange> Changes, IReadOnlyList<KeyRefusal> Refused, string? Why)
++{
++    public string Head => Set == null ? Why! : Why ?? $"{Set.Name}: {Counted(Changes.Count(c => c.Before == null), "new")}, {Counted(Changes.Count(c => c.Before != null && c.After != null), "changed")}, "
++        + $"{Counted(Changes.Count(c => c.After == null), "lost")}, {Counted(Refused.Count, "refused")}";
++    private static string Counted(int n, string what) => (n == 0 ? "none" : n.ToString(System.Globalization.CultureInfo.InvariantCulture)) + " " + what;
++}
++
++// Moving and growing of the picture, in units of a key's width.
++public sealed class KeyBoardView
++{
++    public const float Least = .5f, Most = 3f;
++    public float X { get; private set; }
++    public float Y { get; private set; }
++    public float Zoom { get; private set; } = 1;
++    public void Pan(float x, float y) { if (float.IsFinite(x) && float.IsFinite(y)) (X, Y) = (X + x, Y + y); }
++    // What lies under the pointer stays there.
++    public void By(float factor, float atX, float atY)
++    {
++        if (!float.IsFinite(factor) || factor <= 0 || !float.IsFinite(atX) || !float.IsFinite(atY)) return;
++        float next = Math.Clamp(Zoom * factor, Least, Most);
++        (X, Y, Zoom) = (atX - (atX - X) / Zoom * next, atY - (atY - Y) / Zoom * next, next);
++    }
++    public void Whole() => (X, Y, Zoom) = (0, 0, 1);
++}
++
++public sealed class KeyBoardMap(IKeysHost host, CommandRegistry registry, KeyKeep keep, SeatKeys? seats = null)
++{
++    public const string TryWord = "Try keys", BackWord = "Back to the set", NoMove = "nothing was changed", KeepFirst = "the file has the keys that are kept: keep yours first";
++    private readonly HashSet<string> down = new(StringComparer.Ordinal);
++    private string query = "";
++
++    public event Action? Changed;
++    public KeyPage Page { get; private set; }
++    public string View { get; private set; } = "global-view";
++    public bool Preview { get; private set; }
++    public (bool Ctrl, bool Alt, bool Shift) Held { get; private set; }
++    public KeyBoardView Sight { get; } = new();
++    // A press only says what the key does.
++    public bool Trying { get; private set; }
++    // The next key is what is looked for; it leaves "Try keys" as it is.
++    public bool ByKey { get; private set; }
++    // The command that waits for its new key.
++    public Binding? Chosen { get; private set; }
++    // A taken key: the solver chooses.
++    public KeyMove? Asked { get; private set; }
++    public KeyReading? Reading { get; private set; }
++    public (string Name, IReadOnlyList<KeyChange> Changes)? Compared { get; private set; }
++    // The key that was pressed last while the keys are tried or looked for, and what the page says.
++    public string? Pressed { get; private set; }
++    public string? Line { get; private set; }
++    // The file that an export would write over, until the solver says yes or leaves it.
++    public string? Overwrite { get; private set; }
++
++    public string Query { get => query; set { if (query == value) return; (query, Pressed) = (value, null); Draw(); } }
++
++    private void Draw() => Safe.Raise(Changed);
++    private void Say(string? line) { Line = line; Draw(); }
++
++    public void Show(KeyPage page, string? view = null, bool preview = false)
++    {
++        (Page, View, Preview) = (page, view is "local-view" or "global-view" ? view : View, preview);
++        Draw();
++    }
++    public void Hold(bool ctrl, bool alt, bool shift) { Held = (ctrl, alt, shift); Draw(); }
++
++    // The places whose keys the page shows, the first one first.
++    public IReadOnlyList<string> Contexts => Keymap.Chain(Page == KeyPage.Editor ? new[] { "editor" } : Preview ? new[] { "preview" } : null, View);
++
++    // Every key that is not as it was loaded.
++    public IReadOnlyList<KeyChange> Moved => KeyMoves.Meanings(host.Loaded, host.Keys, registry);
++
++    public IReadOnlyList<IReadOnlyList<KeyCap>> Caps() => KeyMapModel.Mark(KeyMapModel.Caps(host.Keys, registry, Contexts, Held.Ctrl, Held.Alt, Held.Shift, down, seats: Page == KeyPage.Jumble ? seats : null),
++        KeyMapModel.Changes(host.Loaded, host.Keys, registry), Held.Ctrl, Held.Alt, Held.Shift);
++
++    /// <summary>Why this key of the picture stays as it is, or null.</summary>
++    public string? Stays(string cap)
++    {
++        string key = Keymap.KeyName(Held.Ctrl, Held.Alt, Held.Shift, cap);
++        return keep.OfKey(key) ?? (host.Keys.Resolve(key, Contexts) is { } here ? keep.OfCommand(here.Command) : null);
++    }
++
++    // ---- presses --------------------------------------------------------------------------------------------------------------------------------
++
++    /// <summary>The page's word on a press, before the window routes it. Esc, the way into safe mode and the exit go on in every state; a page that is not
++    /// tried, asked or waiting leaves every key alone.</summary>
++    public KeyPress Press(string chord, UserEvent asked)
++    {
++        if (KeyKeep.Passes(host.Keys, chord, Contexts)) return new(true, null);
++        if (Chosen is { } what) { Chosen = null; Put(what, chord, asked); return new(false, Line); }
++        // A question waits for its answer and not for a key that could be one.
++        if (Asked != null) return new(false, Line);
++        if (!Trying && !ByKey) return new(true, null);
++        (ByKey, Pressed) = (false, chord);
++        if (Trying) down.Add(Keymap.KeyOf(chord));
++        Say(Does(chord));
++        return new(false, Line);
++    }
++
++    public void Release(string key) { if (down.Remove(Keymap.KeyOf(key))) Draw(); }
++
++    /// <summary>What the key does on this page, or where else it does something.</summary>
++    public string Does(string chord)
++    {
++        if (host.Keys.Resolve(chord, Contexts) is { } here) return $"{chord}: {KeyMapModel.Label(here, registry)}{(KeyMapModel.Where.TryGetValue(here.Context, out string? place) ? " (" + place + ")" : "")}";
++        if (Page == KeyPage.Jumble && seats != null && (seats.OfKey(chord) != null || seats.Retained.Any(r => r.Key == chord))) return keep.OfKey(chord)!;
++        if (host.Other(chord) is { } own) return $"{chord}: {own}";
++        string[] there = host.Keys.Bindings.Where(b => b.Key == chord).Select(b => KeyMapModel.Label(b, registry) + (KeyMapModel.Where.TryGetValue(b.Context, out string? at) ? " " + at : "")).ToArray();
++        return there.Length == 0 ? $"{chord} does nothing" : $"{chord} does nothing here: {string.Join(", ", there)}";
++    }
++
++    public void Try(bool on) { (Trying, ByKey) = (on, false); Loose(); Draw(); }
++    public void LookByKey() { ByKey = true; Draw(); }
++    private void Loose() { down.Clear(); Pressed = null; }
++
++    /// <summary>Esc and a press beside the page: lets go of the innermost thing that is open, and says whether there was one. Then the page closes.</summary>
++    public bool Back()
++    {
++        if (Overwrite != null) Overwrite = null;
++        else if (Asked != null) Asked = null;
++        else if (Chosen != null) Chosen = null;
++        else if (ByKey) ByKey = false;
++        else if (Reading != null) Reading = null;
++        else if (Trying) { Trying = false; Loose(); }
++        else return false;
++        Say(null);
++        return true;
++    }
++
++    // Nothing of an open page goes on after it: no tried key, no question, no waiting command.
++    public void Close() { (Trying, ByKey, Chosen, Asked, Reading, Compared, Overwrite, query) = (false, false, null, null, null, null, null, ""); Loose(); Say(null); }
++
++    // ---- the search ----------------------------------------------------------------------------------------------------------------------------
++
++    /// <summary>The commands that the words or the pressed key name, by page and in the order of the command table. A command without a key comes too, so
++    /// that it can be given one.</summary>
++    public IReadOnlyList<KeyHit> Hits()
++    {
++        string[] words = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
++        Keymap keys = host.Keys;
++        if (words.Length == 0 && Pressed == null) return Array.Empty<KeyHit>();
++        KeyHit Hit(Binding one) => new(one, KeyMapModel.Label(one, registry), one.Context == "editor" ? KeyPage.Editor : KeyPage.Views, (one.Key.Length > 0 ? keep.OfKey(one.Key) : null) ?? keep.OfCommand(one.Command));
++        if (words.Length == 0) return keys.Bindings.Where(b => b.Key == Pressed).Select(Hit).OrderBy(hit => hit.Page).ToArray();
++        var at = registry.Order.Select((id, index) => (id, index)).ToDictionary(one => one.id, one => one.index, StringComparer.Ordinal);
++        HashSet<string> bound = keys.Bindings.Select(b => b.Command).ToHashSet(StringComparer.Ordinal);
++        return keys.Bindings.Concat(registry.Order.Where(id => !bound.Contains(id) && host.Offers(id)).Select(id => new Binding("", Keymap.Global, id, null, null))).Select(Hit)
++            .Where(hit => WordSearch.Has(words, hit.Label, hit.What.Command, registry.ShippedAlias(hit.What.Command), hit.What.Key))
++            .OrderBy(hit => hit.Page).ThenBy(hit => at.GetValueOrDefault(hit.What.Command, int.MaxValue)).ToArray();
++    }
++
++    // ---- moving --------------------------------------------------------------------------------------------------------------------------------
++
++    /// <summary>Enter on a command: the next key is its new one.</summary>
++    public void Choose(Binding what)
++    {
++        if ((keep.OfCommand(what.Command) ?? (what.Key.Length > 0 ? keep.OfKey(what.Key) : null)) is { } stays) { Say(stays); return; }
++        (Chosen, Asked) = (what, null);
++        Say($"Press the new key for {KeyMapModel.Label(what, registry)}");
++    }
++
++    /// <summary>A command on a key, by a drag or by a press. A free key takes it at once; a taken one asks.</summary>
++    public void Put(Binding what, string key, UserEvent asked)
++    {
++        KeyMove move = KeyMoves.Ask(host.Keys, keep, registry, what, key, host.Other); (Chosen, Asked) = (null, null);
++        if (move.Answer == KeyAnswer.Free) { Do(move, KeyChoice.Take, asked); return; }
++        if (move.Answer == KeyAnswer.Taken) Asked = move;
++        Say(move.Says);
++    }
++
++    /// <summary>The answer to the question. Keys that changed since it was asked ask again.</summary>
++    public void Answer(KeyChoice choice, UserEvent asked)
++    {
++        if (Asked is not { } was) return;
++        Asked = null;
++        if (choice == KeyChoice.Leave) { Say(NoMove); return; }
++        KeyMove now = KeyMoves.Ask(host.Keys, keep, registry, was.What, was.To, host.Other);
++        if (now.Answer != was.Answer || now.Holder != was.Holder || !now.Notes.SequenceEqual(was.Notes)) { Asked = now.Answer == KeyAnswer.Taken ? now : null; Say($"{KeyMoves.Meanwhile}: {now.Says}"); return; }
++        Do(now, choice, asked);
++    }
++
++    private void Do(KeyMove move, KeyChoice choice, UserEvent asked)
++    {
++        if (KeyMoves.Done(host.Keys, registry, move, choice) is { } after) Take(after, asked); else Say(NoMove);
++    }
++
++    // One way to the window for every change, which names each key that does something else now.
++    private bool Take(Keymap after, UserEvent asked)
++    {
++        Keymap before = host.Keys;
++        if (host.Take(after, asked) is { } why) { Say($"{NoMove}: {why}"); return false; }
++        Say(KeyMapModel.Said(host.SetName, KeyMoves.Meanings(before, host.Keys, registry)));
++        return true;
++    }
++
++    /// <summary>All keys as the set was chosen or read in.</summary>
++    public void BackToSet(UserEvent asked) { Asked = null; Chosen = null; Take(host.Loaded, asked); }
++
++    /// <summary>One key as it was. Its command comes back by a move as any other: where that takes a key from something, the solver is asked.</summary>
++    public void BackKey(string key, string context, UserEvent asked)
++    {
++        string[] place = { context }; Keymap now = host.Keys;
++        Binding? was = host.Loaded.Resolve(key, place), stands = now.Resolve(key, place);
++        if (was == stands) { Say($"{key} is as it was"); return; }
++        static bool Same(Binding? a, Binding? b) => a?.Command == b?.Command && a?.Argument == b?.Argument && a?.Context == b?.Context;
++        // Where the command stands now and did not stand before.
++        Binding? Strayed(Binding of) => now.Bindings.FirstOrDefault(b => Same(b, of) && !Same(host.Loaded.Resolve(b.Key, place), of));
++        if (was != null) { Put(Strayed(was) ?? was with { Key = "" }, key, asked); return; }
++        // Nothing stood here: what does goes to the key that it had, or has none again.
++        if (host.Loaded.Bindings.FirstOrDefault(b => Same(b, stands) && !Same(now.Resolve(b.Key, place), stands)) is { } home) { Put(stands!, home.Key, asked); return; }
++        if (keep.OfKey(key) is { } stays) { Say(stays); return; }
++        Take(KeyMoves.Over(now, registry, new[] { (key, context, (Binding?)null) }), asked);
++    }
++
++    // ---- sets --------------------------------------------------------------------------------------------------------------------------------------
++
++    /// <summary>What each key does now and what it does with the other set. Null puts the comparison away.</summary>
++    public void Compare(string? name, Keymap? other) { Compared = name == null || other == null ? null : (name, KeyMoves.Meanings(host.Keys, other, registry)); Draw(); }
++
++    /// <summary>Reads a set in, for the solver to look at. Nothing changes by it.</summary>
++    public void Read(string file, Keymap shipped)
++    {
++        KeyReading Refused(string why) => new(file, null, host.Keys, Array.Empty<KeyChange>(), Array.Empty<KeyRefusal>(), why);
++        (Asked, Chosen) = (null, null);
++        (byte[]? bytes, string? unread) = host.Bytes(file);
++        (KeySetFile? set, string? why) = bytes == null ? (null, unread ?? KeySetFile.Unread) : KeySetFile.Read(bytes, registry, shipped, keep);
++        if (set == null) { Reading = Refused(why!); Say(why); return; }
++        // The engine is the judge. What it refuses is said, and so is a count that the window cannot name key by key.
++        SentCall call = host.Send(KeySetFile.CheckRow, KeySetFile.CheckArgs(file), null);
++        KeyFileCheck? check = KeyFileCheck.Read(call.Answer);
++        IReadOnlyList<KeyChange> lists = KeyMapModel.Changes(host.Keys, set.Keys, registry);
++        why = check == null ? RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.Unreadable : !check.Names(lists) ? "the program counts other keys in this file than can be named here, so it is not read in"
++            : lists.Count == 0 ? "the file changes no key" : null;
++        Reading = new KeyReading(file, set, host.Keys, lists, set.Refused.Concat(check?.Refused ?? Array.Empty<KeyRefusal>()).DistinctBy(one => one.Key).ToArray(), why);
++        Say(Reading.Head);
++    }
++
++    /// <summary>The yes to what was shown, of the bytes that were named and over the keys that were compared.</summary>
++    public void TakeReading(UserEvent asked)
++    {
++        if (Reading is not { Why: null, Set: { } set } read) return;
++        Reading = null;
++        if (KeyMoves.Differences(read.Over, host.Keys).Count > 0) { Say($"{KeyMoves.Meanwhile}: read the file again"); return; }
++        SentCall call = host.Send(KeySetFile.ApplyRow, set.ApplyArgs(read.File), asked with { Confirms = true });
++        if (call.State != SentState.Ended || SolveHistory.NotRun(call) is not null) { Say($"{NoMove}: {RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.OutcomeUnknown}"); return; }
++        Take(set.Keys, asked);
++    }
++
++    /// <summary>Saves the kept keys as a file. A file that is there stays until the solver says that it goes.</summary>
++    public void Save(string file, UserEvent asked, bool replace = false)
++    {
++        bool yes = replace && Overwrite == file; Overwrite = null;
++        if (host.Kept is not { } kept) { Say(KeepFirst); return; }
++        SentCall call = host.Send(KeySetFile.ExportRow, $"{{\"keymap\":{kept.Revision},\"destination\":{JsonSerializer.Serialize(file)}}}", asked, Expect.Opening(kept.Opening, yes));
++        if (host.IsThere(call)) { Overwrite = file; Say($"{file} is there already. Write over it?"); return; }
++        Say(SolveHistory.NotRun(call) is { } why ? $"{file} was not saved: {RowWords.Plain(why)}" : "Saved " + file);
++    }
++}
+diff --git a/tools/looklab/app/Chrome/Model/KeyMap.cs b/tools/looklab/app/Chrome/Model/KeyMap.cs
+index 5106c2faa..e5f3d4e06 100644
+--- a/tools/looklab/app/Chrome/Model/KeyMap.cs
++++ b/tools/looklab/app/Chrome/Model/KeyMap.cs
+@@ -485,3 +485,199 @@ public sealed class KeyDisclosure
+ 
+     private void Bump() { Version++; Safe.Raise(Changed); }
+ }
++
++// The round of the ADR changes, P11 (ADR-D01.74, revision 7): a command goes to another key, two key sets are compared, and a set is read in
++// from a file. Nothing here has keys of its own: each step makes a new Keymap from the one in force, which the window takes or refuses.
++
++// One of the three ways that no key set takes away: its name, its key, and why it stays.
++public sealed record KeyWay(string Name, string Key, string Says);
++
++// What stays on its key, in one place. The engine keeps the same and refuses the rest when the keys are written (rust/c600-overlay/src/lay.rs, kept
++// and bind); the window says so before the move. A test reads the engine's list, so that the two cannot drift apart.
++public sealed class KeyKeep
++{
++    public static readonly KeyWay Esc = new("Esc", "Escape", "Esc closes what is open and stops what runs, so it stays as it is");
++    public static readonly KeyWay Exit = new("The exit", "Alt+F4", "Alt+F4 closes the program, so it stays as it is");
++    // No key of a set: a modifier alone binds nothing, and while the program starts no set is read yet.
++    public static readonly KeyWay SafeMode = new("The way into safe mode", "Shift", "Shift held while the program starts is the way into safe mode, so it stays as it is");
++    public static readonly IReadOnlyList<KeyWay> Ways = Array.AsReadOnly(new[] { Esc, Exit, SafeMode });
++    public static readonly IReadOnlyList<string> Rows = Array.AsReadOnly(new[] { "command.find", "settings.show" });
++    public const string ExitRow = "app.exit";
++    private readonly CommandRegistry registry;
++    private readonly Dictionary<string, string> kept = new(StringComparer.Ordinal);
++
++    public KeyKeep(CommandRegistry registry, Keymap shipped, SeatKeys? seats)
++    {
++        this.registry = registry;
++        foreach (Binding binding in shipped.Bindings.Where(b => OfCommand(b.Command) != null)) kept.TryAdd(binding.Key, $"{binding.Key} stays with {KeyMapModel.Label(binding, registry)}");
++        foreach (string key in seats == null ? Array.Empty<string>() : seats.Retained.Select(r => r.Key).Concat(seats.Held.Select(h => h.Key))) kept.TryAdd(key, $"{key} stays with the twists of Jumble");
++    }
++
++    public static bool Modifier(string key) => key is "Shift" or "Ctrl" or "Alt" or "Meta";
++
++    /// <summary>Why nothing else goes on this key and its command does not leave it, or null. It holds in every place: the engine keeps a key, not a place.</summary>
++    public string? OfKey(string key) => Ways.FirstOrDefault(way => way.Key == key)?.Says ?? (Modifier(Keymap.KeyOf(key)) ? $"{key} alone is no key for a command" : kept.GetValueOrDefault(key));
++
++    /// <summary>Why this command stays on its keys, or null.</summary>
++    public string? OfCommand(string command) => !registry.Commands.TryGetValue(command, out ChromeCommand? row) ? null
++        : row.Kind == "commit" ? $"{row.Label} changes the solve, so it stays on its keys" : Rows.Contains(command) ? $"{row.Label} stays on its keys" : null;
++
++    /// <summary>Whether a press goes to the window also while the keys are tried: the three ways, and a key of the solver's own for the exit.</summary>
++    public static bool Passes(Keymap keys, string chord, IEnumerable<string> contexts) =>
++        Ways.Any(way => way.Key == chord) || Modifier(Keymap.KeyOf(chord)) || keys.Resolve(chord, contexts)?.Command == ExitRow;
++}
++
++// What a move would do, before anything is changed. Free: nothing stands there. Taken: Holder does, and the solver chooses. Same: it is there already.
++// Kept: it cannot be done, and Says is why. Notes name what the key does in other places.
++public enum KeyAnswer { Free, Taken, Same, Kept }
++public enum KeyChoice { Swap, Take, Leave }
++public sealed record KeyMove(KeyAnswer Answer, Binding What, string To, Binding? Holder, string Says)
++{
++    public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
++    // A command without a key has none to give in return.
++    public IReadOnlyList<KeyChoice> Choices => Answer != KeyAnswer.Taken ? Array.Empty<KeyChoice>() : What.Key.Length > 0 ? new[] { KeyChoice.Swap, KeyChoice.Take, KeyChoice.Leave } : new[] { KeyChoice.Take, KeyChoice.Leave };
++}
++
++public static class KeyMoves
++{
++    public const string Meanwhile = "the keys changed meanwhile";
++    public static string Word(KeyChoice choice) => choice switch { KeyChoice.Swap => "Swap", KeyChoice.Take => "Take it", _ => "Leave" };
++    private static string In(string context) => KeyMapModel.Where.TryGetValue(context, out string? place) ? " (" + place + ")" : "";
++
++    /// <summary>What moving this command to that key would do. A command that has no key yet comes with the empty one. Other names what this window
++    /// does with a key that no set binds: a chord of the live session, or a turn of the grip.</summary>
++    public static KeyMove Ask(Keymap now, KeyKeep keep, CommandRegistry registry, Binding what, string to, Func<string, string?>? other = null)
++    {
++        KeyMove No(string why) => new(KeyAnswer.Kept, what, to, null, why);
++        if (what.Key.Length > 0 && !now.Bindings.Contains(what)) return No(Meanwhile);
++        string name = KeyMapModel.Label(what, registry);
++        if (keep.OfCommand(what.Command) is { } stays) return No(stays);
++        if (what.Key == to) return new(KeyAnswer.Same, what, to, null, $"{to} runs {name} already");
++        if ((what.Key.Length > 0 ? keep.OfKey(what.Key) : null) is { } from) return No(from);
++        if (keep.OfKey(to) is { } there) return No(there);
++        Binding? holder = now.Bindings.FirstOrDefault(b => b.Key == to && b.Context == what.Context);
++        if (holder != null && keep.OfCommand(holder.Command) is { } held) return No($"{to} is taken: {held}");
++        if (holder != null && holder.Command == what.Command && holder.Argument == what.Argument) return new(KeyAnswer.Same, what, to, holder, $"{to} runs {name} already");
++        try { _ = Over(now, registry, new[] { (to, what.Context, (Binding?)what) }); }
++        catch (FormatException) { return No($"{to} is no key for a command"); }
++        // Said before the yes: where the key goes on doing something else, and what it hides where the command goes.
++        var notes = new List<string>();
++        if (what.Context == Keymap.Global)
++            notes.AddRange(now.Bindings.Where(b => b.Key == to && b.Context != Keymap.Global).Select(b => $"{to} stays {KeyMapModel.Label(b, registry)}{In(b.Context)}"));
++        else if (now.Bindings.FirstOrDefault(b => b.Key == to && b.Context == Keymap.Global) is { } hidden) notes.Add($"It hides {KeyMapModel.Label(hidden, registry)} there");
++        if (holder == null && other?.Invoke(to) is { } own) notes.Add($"It hides {own}");
++        if (holder == null) return new(KeyAnswer.Free, what, to, null, $"{to} is free{In(what.Context)}") { Notes = notes };
++        string[] left = now.Bindings.Where(b => b.Command == holder.Command && b.Argument == holder.Argument && b != holder).Select(b => b.Key).Distinct().ToArray();
++        string label = KeyMapModel.Label(holder, registry);
++        notes.Add(left.Length == 0 ? $"\"{Word(KeyChoice.Take)}\" leaves {label} without a key" : $"{label} also has {string.Join(", ", left)}");
++        return new(KeyAnswer.Taken, what, to, holder, $"{to} is taken by {label}{In(holder.Context)}") { Notes = notes };
++    }
++
++    /// <summary>The keys after the move, or null where there is none. Only the two keys that the move names change.</summary>
++    public static Keymap? Done(Keymap now, CommandRegistry registry, KeyMove move, KeyChoice choice)
++    {
++        if (choice == KeyChoice.Leave || move.Answer is KeyAnswer.Kept or KeyAnswer.Same || move.Answer == KeyAnswer.Taken && !move.Choices.Contains(choice)) return null;
++        var changes = new List<(string Key, string Context, Binding? What)> { (move.To, move.What.Context, move.What) };
++        if (move.What.Key.Length > 0) changes.Add((move.What.Key, move.What.Context, choice == KeyChoice.Swap ? move.Holder : null));
++        return Over(now, registry, changes);
++    }
++
++    /// <summary>These keys with other bindings at the named places; null takes one away. The radial menus stay.</summary>
++    public static Keymap Over(Keymap keys, CommandRegistry registry, IEnumerable<(string Key, string Context, Binding? What)> changes) =>
++        Keymap.Parse("{\"format\":\"magic600-design-keymap\",\"version\":1,\"radials\":{},\"bindings\":" + Json(changes) + "}", registry, keys);
++
++    /// <summary>Bindings in the form that the solver's customisations and a key file keep: an empty command takes the shipped one away.</summary>
++    public static string Json(IEnumerable<(string Key, string Context, Binding? What)> changes) => JsonSerializer.Serialize(changes.Select(change =>
++    {
++        var one = new Dictionary<string, string> { ["key"] = change.Key, ["context"] = change.Context, ["command"] = change.What?.Command ?? "" };
++        if (change.What?.Argument is { } argument) one["argument"] = argument;
++        if (change.What?.Label is { } label) one["label"] = label;
++        return one;
++    }));
++
++    /// <summary>What makes these keys out of the shipped ones, in one order.</summary>
++    public static IReadOnlyList<(string Key, string Context, Binding? What)> Differences(Keymap shipped, Keymap keys)
++    {
++        static Dictionary<(string, string), Binding> Of(Keymap map) => map.Bindings.GroupBy(b => (b.Key, b.Context)).ToDictionary(g => g.Key, g => g.First());
++        Dictionary<(string, string), Binding> was = Of(shipped), now = Of(keys);
++        return was.Keys.Union(now.Keys).OrderBy(k => k.Item2, StringComparer.Ordinal).ThenBy(k => k.Item1, StringComparer.Ordinal)
++            .Where(k => was.GetValueOrDefault(k) != now.GetValueOrDefault(k)).Select(k => (k.Item1, k.Item2, now.GetValueOrDefault(k))).ToArray();
++    }
++
++    // The editor and a preview lie over the chosen view, whose key comes through where they have none.
++    public const string Under = "what the chosen view has";
++
++    /// <summary>Every key that does something else with the other set, place by place, and what it does there: also where a key of everywhere comes
++    /// through or is hidden. KeyMapModel.Changes compares the lists; this compares what the solver meets.</summary>
++    public static IReadOnlyList<KeyChange> Meanings(Keymap before, Keymap after, CommandRegistry registry)
++    {
++        string? Does(Keymap keys, string key, string context)
++        {
++            if (keys.Resolve(key, new[] { context }) is { } own) return KeyMapModel.Label(own, registry);
++            return context is "editor" or "preview" ? Under : context != Keymap.Global && keys.Resolve(key, new[] { Keymap.Global }) is { } through ? KeyMapModel.Label(through, registry) : null;
++        }
++        Binding? Runs(Keymap keys, string key, string context) => keys.Resolve(key, context is "editor" or "preview" ? new[] { context } : new[] { context, Keymap.Global });
++        return Differences(before, after).Where(d => Runs(before, d.Key, d.Context) is var a && Runs(after, d.Key, d.Context) is var b && (a?.Command != b?.Command || a?.Argument != b?.Argument))
++            .Select(d => new KeyChange(d.Key, d.Context, Does(before, d.Key, d.Context), Does(after, d.Key, d.Context))).ToArray();
++    }
++}
++
++// A key set as a file (R0, part 3): {"format":"600-cell-keys-1","name","bindings"}, the bindings over the shipped keys, in the form of the solver's
++// customisations. The engine writes, checks and applies it; the window reads the same bytes only to name each key that changes. What the brief leaves
++// open about the engine's answer is held here alone: KeyFileCheck, and that a set read in takes the place of the solver's own keys.
++public sealed record KeyRefusal(string Key, string Why);
++public sealed record KeySetFile(string Name, string Sha256, Keymap Keys, IReadOnlyList<KeyRefusal> Refused)
++{
++    public const string Format = "600-cell-keys-1", ExportRow = "file.keymap.export", CheckRow = "file.keymap.check", ApplyRow = "file.keymap.apply";
++    public const int Most = 256 * 1024, LongestName = 80;
++    public const string TooLarge = "the file is larger than a key set can be", Unread = "the file does not read as a key set";
++
++    /// <summary>The set in these bytes, or why there is none. A command that this build does not have, a key bound twice or a broken file refuses the whole
++    /// file. A key that stays where it is only refuses itself, by name.</summary>
++    public static (KeySetFile? Set, string? Why) Read(byte[] bytes, CommandRegistry registry, Keymap shipped, KeyKeep keep)
++    {
++        if (bytes.Length > Most) return (null, TooLarge);
++        try
++        {
++            using JsonDocument file = J.Parse(new System.Text.UTF8Encoding(false, true).GetString(bytes));
++            JsonElement root = file.RootElement;
++            J.Keys(root, "the key set", "format", "name", "bindings");
++            if (J.Text(root, "format") is var format && format != Format) return (null, $"the file has the format {format}, and this program reads {Format}");
++            string name = J.Text(root, "name");
++            if (name.Length > LongestName || name.Any(char.IsControl)) return (null, "the key set's name is too long or has a line break");
++            string Over(string bindings) => "{\"format\":\"magic600-design-keymap\",\"version\":1,\"radials\":{},\"bindings\":" + bindings + "}";
++            // All of it has to read, also what is refused after.
++            _ = Keymap.Parse(Over(root.GetProperty("bindings").GetRawText()), registry, shipped);
++            var refused = new List<KeyRefusal>(); var taken = new List<string>();
++            foreach (JsonElement one in root.GetProperty("bindings").EnumerateArray())
++            {
++                string key = J.Text(one, "key"), command = one.GetProperty("command").GetString()!; string? argument = one.TryGetProperty("argument", out JsonElement a) ? a.GetString() : null;
++                Binding? stands = shipped.Resolve(key, new[] { J.Text(one, "context") });
++                if ((stands?.Command ?? "") == command && stands?.Argument == argument) continue;
++                if ((keep.OfKey(key) ?? keep.OfCommand(command)) is { } why) refused.Add(new KeyRefusal(key, why)); else taken.Add(one.GetRawText());
++            }
++            return (new KeySetFile(name, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)), Keymap.Parse(Over("[" + string.Join(",", taken) + "]"), registry, shipped), refused), null);
++        }
++        catch (Exception wrong) when (wrong is JsonException or FormatException or KeyNotFoundException or InvalidOperationException or ArgumentException)
++        { return (null, wrong is FormatException ? Unread + ": " + wrong.Message : Unread); }
++    }
++
++    public string ApplyArgs(string file) => JsonSerializer.Serialize(new { @checked = new { file, sha256 = Sha256 }, confirm = true });
++    public static string CheckArgs(string file) => JsonSerializer.Serialize(new { file });
++}
++
++// The engine's word on a key file: how many keys are new, changed and lost, one for each key in each place, and what it refuses.
++public sealed record KeyFileCheck(string Name, long New, long Changed, long Lost, IReadOnlyList<KeyRefusal> Refused)
++{
++    public static KeyFileCheck? Read(string? answer) => answer == null ? null : CommandReceipt.Tried(() =>
++    {
++        using JsonDocument told = J.Parse(answer);
++        JsonElement root = told.RootElement;
++        long Count(string name) => root.GetProperty(name).GetInt64() is >= 0 and var n ? n : throw new FormatException(name);
++        return new KeyFileCheck(root.GetProperty("name").GetString()!, Count("new"), Count("changed"), Count("lost"),
++            root.GetProperty("refused").EnumerateArray().Select(one => new KeyRefusal(one.GetProperty("key").GetString()!, RowWords.Plain(one.GetProperty("why").GetString()) ?? "it cannot be changed")).ToArray());
++    });
++
++    /// <summary>Whether the window can name every key that the engine counts. Where it cannot, the set is not offered.</summary>
++    public bool Names(IReadOnlyList<KeyChange> lists) => lists.Count(c => c.Before == null) == New && lists.Count(c => c.Before != null && c.After != null) == Changed && lists.Count(c => c.After == null) == Lost;
++}
+diff --git a/tools/looklab/app/Chrome/Model/LogImport.cs b/tools/looklab/app/Chrome/Model/LogImport.cs
+index 91b3fc39c..92ca63ae3 100644
+--- a/tools/looklab/app/Chrome/Model/LogImport.cs
++++ b/tools/looklab/app/Chrome/Model/LogImport.cs
+@@ -47,6 +47,9 @@ public sealed class LogImport
+     // that digest and never by one that the window computed.
+     private readonly HashSet<(string File, string Digest)> passed = new();
+     private string? digest;
++    // P11: the engine's own sentence on what an import leaves in a file, by the same bytes: null where nothing stays. A file that is not here is one of
++    // which nobody knows it yet.
++    private readonly Dictionary<(string File, string Digest), string?> stays = new();
+     // The log the solver is asked about (its document id), or null.
+     public string? Asking { get; private set; }
+     // A question opened or closed. Nothing was imported by it.
+@@ -132,7 +135,15 @@ public sealed class LogImport
+     public bool Stands(Document log) => log.Held is { File: { } file, Dirty: false } held && passed.Contains((file, held.Digest));
+ 
+     // K2: another solve is open, or none: no check and no question of the earlier one stands.
+-    public void Forget() { passed.Clear(); Close(); }
++    public void Forget() { passed.Clear(); stays.Clear(); Close(); }
++
++    // P11: what the check of these bytes said of what stays in the file. A bar that stands already takes the sentence in.
++    public void Says(string file, string sha256, string? sentence)
++    {
++        stays[(file, sha256)] = string.IsNullOrWhiteSpace(sentence) ? null : sentence;
++        if (Asking != null) Safe.Raise(Asked);
++    }
++    public bool Told(Document log) => log.Held is { File: { } file } held && stays.ContainsKey((file, held.Digest));
+ 
+     // K2: the bar's Confirm on the live solve: the file and the digest that its check gave, once. The question closes before
+     // the solve is asked, so a second press finds none. Null when the press is not the bar's or no question stands.
+@@ -144,9 +155,11 @@ public sealed class LogImport
+     }
+ 
+     // K2: what the import will do to the live solve, as the bar that stands says it, or null.
+-    public string? Line { get; private set; }
++    public string? Line { get => line == null ? null : of is { } at && stays.GetValueOrDefault(at) is { } left ? line + " " + left : line; private set => line = value; }
++    private string? line;
++    private (string, string)? of;
+ 
+-    public string AskLive(Document shown) { Line = LineOf(shown); return Ask(shown); }
++    public string AskLive(Document shown) { (Line, of) = (LineOf(shown), shown.Held is { File: { } file } held ? (file, held.Digest) : null); return Ask(shown); }
+ 
+     // The length is left out where the text does not say it.
+     public static string LineOf(Document log) => FormattableString.Invariant(
+diff --git a/tools/looklab/app/Chrome/Model/Settings.cs b/tools/looklab/app/Chrome/Model/Settings.cs
+index 42b0543fa..fd302a978 100644
+--- a/tools/looklab/app/Chrome/Model/Settings.cs
++++ b/tools/looklab/app/Chrome/Model/Settings.cs
+@@ -2,6 +2,7 @@ using System;
+ using System.Collections.Generic;
+ using System.Globalization;
+ using System.Linq;
++using System.Text.Json;
+ 
+ namespace Magic600.Chrome;
+ 
+@@ -95,6 +96,35 @@ public static class SettingsList
+         return all;
+     }
+ 
++    // A switch that another part holds (P11: the summary of Review; P7: a cell that runs again), as a line of the list. On is its usual state.
++    public const string ReviewArea = "Review", SettingsPanel = "settings", SummarySetting = "review.summary";
++    public static Setting Switch(string id, string area, string label, bool on, bool usual = true) => new(id, area, label, SettingsPanel, "Switch_" + id.Replace('.', '_'), OnOff(on), OnOff(usual));
++    public static Setting Summary(bool on) => Switch(SummarySetting, ReviewArea, "Summary first", on);
++
++    /// <summary>Sets one setting of the look back to its default, and nothing else. False: it is not the look's, so its own part does it.</summary>
++    public static bool SetBack(Appearance look, string id, string? startTheme = null)
++    {
++        const string marks = "appearance.rewards.", knob = "tuning.knob.", role = "tuning.role.";
++        switch (id)
++        {
++            case "appearance.theme": look.SetTheme((look.Themes.FirstOrDefault(t => t.Id == startTheme) ?? look.Themes[0]).Id); return true;
++            case "appearance.density": look.SetDensity(look.System.ShippedDensity); return true;
++            case "appearance.scale": look.SetDisplayScale(1); return true;
++            case "appearance.contrast": look.HighContrast = false; return true;
++            case "appearance.character": look.OtherCharacter = false; return true;
++            case "appearance.scene": look.SetSceneLook(ThemeFamily.SceneLooks[0]); return true;
++            case "appearance.rewards": look.Rewards = true; return true;
++            case "appearance.buttons": look.PieceButtons = true; return true;
++            case "appearance.signs": look.EdgeSigns = true; return true;
++            case "appearance.checklist": look.CheckList = CheckListOpens.Long; return true;
++            case "motion.reduced": look.ReducedMotion = false; return true;
++        }
++        if (id.StartsWith(marks, StringComparison.Ordinal) && Occasions.Each.Any(one => one.Id == id[marks.Length..])) { look.SetMark(id[marks.Length..], true); return true; }
++        if (id.StartsWith(knob, StringComparison.Ordinal) && look.Family.Knobs.TryGetValue(id[knob.Length..], out Knob? set)) { look.SetKnob(id[knob.Length..], set.Default); return true; }
++        if (id.StartsWith(role, StringComparison.Ordinal) && look.Family.Roles.ContainsKey(id[role.Length..])) { look.ResetOverride(id[role.Length..]); return true; }
++        return false;
++    }
++
+     public static Setting? Named(IReadOnlyList<Setting>? all, string? id) => id == null ? null : all?.FirstOrDefault(s => s.Id == id);
+ 
+     // Why settings.show cannot run with this argument, or null.
+@@ -107,3 +137,100 @@ public static class SettingsList
+     // The role a setting's id names, where it is a role's colour; null otherwise.
+     public static string? RoleOf(Setting setting) => setting.Id.StartsWith("tuning.role.", StringComparison.Ordinal) ? setting.Id.Substring("tuning.role.".Length) : null;
+ }
++
++// The words of a search on a page: each of them stands somewhere in the texts, in any order.
++public static class WordSearch
++{
++    public static bool Has(IReadOnlyList<string> words, params string?[] texts) => words.All(word => texts.Any(text => text?.Contains(word, StringComparison.OrdinalIgnoreCase) == true));
++    public static string[] Of(string? query) => (query ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
++}
++
++// A module of another author that the solver agreed to (ADR-D01.32): it runs by this consent for exactly these bytes. Words is what the
++// solver agreed to, as the sheet said it. The engine's list has it for each version (P7-H2, second part); that form is held here alone.
++public sealed record Consent(string Digest, string Module, string Words, DateTimeOffset Since)
++{
++    public static Consent? Read(string module, JsonElement version) => version.TryGetProperty("consent", out var one) && one.ValueKind == JsonValueKind.Object
++        ? new(one.GetProperty("digest").GetString()!, module, one.GetProperty("words").GetString()!, one.GetProperty("time").GetDateTimeOffset()) : null;
++    public string Withdraw => JsonSerializer.Serialize(new { @do = "withdraw", digest = Digest });
++}
++
++// What the page of the settings asks of the window. It reads the settings where they live each time and keeps no copy of one.
++public interface ISettingsHost
++{
++    IReadOnlyList<Setting> All();
++    // Sets one back by its own control or row, as the solver's own act. Null: done. Else why not.
++    string? Back(Setting setting, UserEvent asked);
++    // The consents, or why they cannot be listed.
++    (IReadOnlyList<Consent>? All, string? Why) Consents();
++    string? Withdraw(Consent consent, UserEvent asked);
++}
++
++// A line of the page: a setting or a consent, never both.
++public sealed record SettingsLine(string Id, string Area, string Text, string Detail, bool Marked, Setting? Setting, Consent? Consent)
++{
++    public string? Act => Consent != null ? SettingsPage.TakeBack : Marked ? SettingsPage.SetBack : null;
++}
++
++// The one page of the settings (window package P11; ADR-D01.44, .32): areas, a search over all of them, a mark where a value is not the
++// usual one, and the consents. Delete sets the chosen line back.
++public sealed class SettingsPage(ISettingsHost host)
++{
++    public const string SetBack = "Set back", TakeBack = "Take back", ConsentArea = "Packages of others", Usual = "it is at its default already", NoLine = "no line is chosen";
++    private string query = ""; private string? area;
++    public event Action? Changed;
++    public string Query { get => query; set { if (query == value) return; query = value; Keep(); } }
++    // The one area that is shown, or null for all.
++    public string? Area { get => area; set { if (area == value) return; area = value; Keep(); } }
++    public string? Chosen { get; private set; }
++    public string? Line { get; private set; }
++
++    private void Say(string? line) { Line = line; Safe.Raise(Changed); }
++    // A line that the search leaves out is not the one that Delete is for.
++    private void Keep() { if (Chosen != null && Lines().All(one => one.Id != Chosen)) Chosen = null; Say(null); }
++
++    private IReadOnlyList<SettingsLine> Every()
++    {
++        var all = host.All().Select(one => new SettingsLine(one.Id, one.Area, one.Line, one.DefaultLine, one.Differs, one, null)).ToList();
++        if (host.Consents().All is { } given) all.AddRange(given.Select(one => new SettingsLine("consent." + one.Digest, ConsentArea, one.Module, $"{one.Words}. Agreed on {one.Since.ToString("d MMMM yyyy", CultureInfo.InvariantCulture)}", false, null, one)));
++        return all;
++    }
++    // Why the consents are not in the list, or null.
++    public string? ConsentsNote => host.Consents().Why;
++
++    public IReadOnlyList<string> Areas => Every().Select(one => one.Area).Distinct().ToArray();
++    public IReadOnlyList<SettingsLine> Lines()
++    {
++        string[] words = WordSearch.Of(query);
++        return Every().Where(one => (area == null || one.Area == area) && WordSearch.Has(words, one.Text, one.Detail, one.Area, one.Id, one.Setting?.Words)).ToArray();
++    }
++
++    /// <summary>How many settings are not at their default and are not in the list now, in words, or null.</summary>
++    public string? Outside
++    {
++        get
++        {
++            HashSet<string> shown = Lines().Select(one => one.Id).ToHashSet(StringComparer.Ordinal);
++            int n = Every().Count(one => one.Marked && !shown.Contains(one.Id));
++            return n == 0 ? null : n == 1 ? "1 more changed setting is not in this list" : $"{n} more changed settings are not in this list";
++        }
++    }
++
++    public void Choose(string? id) { Chosen = Lines().Any(one => one.Id == id) ? id : null; Say(null); }
++
++    /// <summary>Delete, or the press beside the line: sets the chosen line back, or takes the consent back.</summary>
++    public void Back(UserEvent asked)
++    {
++        if (Chosen == null || Lines().FirstOrDefault(one => one.Id == Chosen) is not { } line) { Say(NoLine); return; }
++        if (line.Consent is { } consent)
++        {
++            string? kept = host.Withdraw(consent, asked);
++            Say(kept != null ? $"{consent.Module}: {kept}" : $"{consent.Module} does not run until you agree again");
++            return;
++        }
++        if (!line.Marked) { Say($"{line.Setting!.Label}: {Usual}"); return; }
++        string? why = host.Back(line.Setting!, asked);
++        // What the setting itself says now, and not what was asked for.
++        Setting? now = host.All().FirstOrDefault(one => one.Id == line.Id);
++        Say(why != null ? $"{line.Setting!.Label} stays: {why}" : now is { Differs: false } ? now.Line : $"{line.Setting!.Label} did not change");
++    }
++}
+diff --git a/tools/looklab/app/Chrome/Model/ShowMe.cs b/tools/looklab/app/Chrome/Model/ShowMe.cs
+new file mode 100644
+index 000000000..a59b7a168
+--- /dev/null
++++ b/tools/looklab/app/Chrome/Model/ShowMe.cs
+@@ -0,0 +1,188 @@
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Linq;
++using System.Text.Json;
++using System.Text.RegularExpressions;
++
++namespace Magic600.Chrome;
++
++// "Show me" (ADR-D01.73, revision 7; window package P11): an act played step by step on a practice copy, in the practice window and nowhere else. That window
++// is a program of its own and nothing goes between the two, so a show comes in by its name at the start (Show.Argument). A show is data and names rows, never
++// keys: the key of a step is the one that the solver has now. Each step is done by the solver's own press on "Go on", none of them commits, and any other key
++// of the solver's ends the show. Then the copy is theirs.
++
++// Something that a copy may not have: its name, the line that says so, and whether nothing can be shown without it.
++public sealed record ShowNeed(string Id, string Says, bool Must);
++
++// One step: a row with its argument, or a turn of the chosen cell by its item, or neither where the window has no row for it and the step is only shown. In is the
++// place where its key acts, At the part that it is at, Press what the mouse does, and Says the sentence. Again: doing it twice adds nothing.
++public sealed record ShowStep(string? Row, string? Argument, int? Turn, string In, string At, string Press, string Says, string? Needs, bool Again);
++
++// Then: the row that the solver would press after it. It is only named.
++public sealed record Show(string Id, string Title, IReadOnlyList<ShowNeed> Needs, IReadOnlyList<ShowStep> Steps, string? Then)
++{
++    public const string Format = "magic600-show", Option = "--show=";
++    private static readonly Regex Name = new(@"\A[a-z]+(-[a-z]+)*\z", RegexOptions.CultureInvariant);
++
++    /// <summary>The show in this text. One that names a row which the window does not have, or one that commits, is none.</summary>
++    public static Show Parse(string text, CommandRegistry registry)
++    {
++        using JsonDocument file = J.Parse(text);
++        JsonElement root = J.Root(file, Format, "id", "title", "needs", "steps", "then");
++        string id = J.Text(root, "id"); string? then = root.GetProperty("then").GetString();
++        if (!Name.IsMatch(id)) throw J.Error("id", "not the name of a show");
++        if (then != null && !registry.Commands.ContainsKey(then)) throw J.Error(then, "unknown command");
++        ShowNeed[] needs = root.GetProperty("needs").EnumerateArray().Select(one => { J.Keys(one, "needs", "id", "says", "must"); return new ShowNeed(J.Text(one, "id"), J.Text(one, "says"), one.GetProperty("must").GetBoolean()); }).ToArray();
++        ShowStep[] steps = root.GetProperty("steps").EnumerateArray().Select(one => Step(one, id, needs, registry)).ToArray();
++        return steps.Length > 0 ? new Show(id, J.Text(root, "title"), needs, steps, then) : throw J.Error(id, "a show without a step");
++    }
++
++    private static ShowStep Step(JsonElement one, string id, IReadOnlyList<ShowNeed> needs, CommandRegistry registry)
++    {
++        foreach (JsonProperty part in one.EnumerateObject())
++            if (part.Name is not ("row" or "argument" or "turn" or "in" or "at" or "press" or "says" or "needs" or "again")) throw J.Error(part.Name, "unknown in a step of " + id);
++        string? Given(string name) => one.TryGetProperty(name, out JsonElement given) ? J.String(given, name) : null;
++        int? turn = one.TryGetProperty("turn", out JsonElement item) ? item.GetInt32() is >= 1 and <= StepTurns.All and var n ? n : throw J.Error("turn", "no turn of a cell") : null;
++        string? row = Given("row"), need = Given("needs"); string place = Given("in") ?? Keymap.Global, at = J.Text(one, "at");
++        if (row != null && turn != null) throw J.Error(id, "a step is a row or a turn");
++        if (row != null && Refuses(row, registry) is { } why) throw J.Error(row, why);
++        if (need != null && needs.All(known => known.Id != need)) throw J.Error(need, "nothing says that the copy may lack it");
++        if (!Keymap.Contexts.Contains(place)) throw J.Error(place, "unknown place of a key");
++        if (Parts.Of(at) == null) throw J.Error(at, "no part of the window");
++        return new ShowStep(row, Given("argument"), turn, place, at, J.Text(one, "press"), J.Text(one, "says"), need, one.TryGetProperty("again", out JsonElement again) && again.GetBoolean());
++    }
++
++    /// <summary>Why a show may not run this row, or null.</summary>
++    public static string? Refuses(string row, CommandRegistry registry) => !registry.Commands.TryGetValue(row, out ChromeCommand? command) ? "unknown command" : command.Kind == "commit" ? "a show commits nothing" : null;
++
++    public static IReadOnlyList<Show> Load(string folder, CommandRegistry registry) => !Directory.Exists(folder) ? Array.Empty<Show>()
++        : Directory.GetFiles(folder, "*.json").OrderBy(path => path, StringComparer.Ordinal).Select(path => Parse(File.ReadAllText(path), registry) is var show && show.Id == Path.GetFileNameWithoutExtension(path) ? show
++            : throw J.Error(path, "a show is named as its file")).ToArray();
++
++    /// <summary>The argument that the practice window starts with for this show, and the show that the arguments ask for, or null.</summary>
++    public static string Argument(string id) => Name.IsMatch(id) ? Option + id : throw J.Error(id, "not the name of a show");
++    public static string? Asked(IEnumerable<string> arguments) => arguments.LastOrDefault(one => one.StartsWith(Option, StringComparison.Ordinal)) is { } given && Name.IsMatch(given[Option.Length..]) ? given[Option.Length..] : null;
++}
++
++// The window that a show plays in.
++public interface IShowCopy
++{
++    // Whether this window is a practice copy. In any other a show does nothing at all.
++    bool Practice { get; }
++    bool Has(string need);
++    Keymap Keys { get; }
++    // The view that the keys act in, as a context of the key map, or null.
++    string? View { get; }
++    // The solver's key for a turn of the chosen cell by its item, as the live session has it now, or null.
++    string? TurnKey(int item);
++    // Does a step as the solver's own key for it would, on the copy. Null: it is done. Else why not.
++    string? Do(ShowStep step, UserEvent asked);
++}
++
++public enum ShowState { None, Lacks, Plays, Over }
++
++// Whether the press was the show's, and whether it goes on to the copy.
++public readonly record struct ShowPress(bool Mine, bool Passes);
++
++public sealed class ShowMe(IShowCopy copy, CommandRegistry registry)
++{
++    public const string GoKey = "Space", AgainKey = "Backspace", StopKey = "Escape", GoOn = "Go on", AgainWord = "Again", Stop = "Stop";
++    public const string OnlyInCopy = "An act is shown on a practice copy only", Yours = "The copy is yours now", ByYou = "You went on by yourself. " + Yours, NoneLeft = "Without it there is nothing to show";
++    private IReadOnlyList<ShowStep> steps = Array.Empty<ShowStep>();
++
++    public event Action? Changed;
++    public ShowState State { get; private set; }
++    public Show? Playing { get; private set; }
++    /// <summary>The step that stands, from 0 on; -1 before the first.</summary>
++    public int At { get; private set; } = -1;
++    public int Count => steps.Count;
++    public ShowStep? Step => State == ShowState.Plays && At >= 0 ? steps[At] : null;
++    /// <summary>What the show says now.</summary>
++    public string? Line { get; private set; }
++    /// <summary>Why the step that stands was not done here, or null.</summary>
++    public string? NotDone { get; private set; }
++
++    private void Say(ShowState state, string? line) { (State, Line) = (state, line); Safe.Raise(Changed); }
++
++    /// <summary>The show from its first line on. What the copy lacks is said there, before anything is done.</summary>
++    public void Start(Show show)
++    {
++        (Playing, steps, At, NotDone) = (show, Array.Empty<ShowStep>(), -1, null);
++        if (!copy.Practice) { Playing = null; Say(ShowState.None, OnlyInCopy); return; }
++        ShowNeed[] lacks = show.Needs.Where(need => !copy.Has(need.Id)).ToArray();
++        ShowStep[] left = show.Steps.Where(step => step.Needs == null || lacks.All(need => need.Id != step.Needs)).ToArray();
++        string said = string.Join(" ", lacks.Select(need => need.Says));
++        if (lacks.Any(need => need.Must)) Say(ShowState.Over, said);
++        else if (left.Length == 0) Say(ShowState.Over, $"{said} {NoneLeft}");
++        else if (lacks.Length > 0) { steps = left; Say(ShowState.Lacks, $"{said} {(left.Length == show.Steps.Count ? "Begin all the same?" : $"Begin without {Left(show.Steps.Count - left.Length)}?")}"); }
++        else { steps = left; Say(ShowState.Plays, show.Title); }
++    }
++    private static string Left(int n) => n == 1 ? "that step" : $"those {n} steps";
++
++    /// <summary>A key in the practice window, before the window routes it. The show has three keys while it stands; every other one is the solver's: it ends
++    /// the show and goes on to the copy.</summary>
++    public ShowPress Press(string chord, UserEvent asked)
++    {
++        if (State is ShowState.None or ShowState.Over || KeyKeep.Modifier(Keymap.KeyOf(chord))) return new(false, true);
++        switch (chord)
++        {
++            case GoKey: Go(asked); return new(true, false);
++            case AgainKey: Repeat(asked); return new(true, false);
++            case StopKey: End(Yours); return new(true, false);
++            default: End(ByYou); return new(false, true);
++        }
++    }
++
++    /// <summary>A press of the solver's in the window that is none of the show's three buttons.</summary>
++    public void Touch() { if (State is ShowState.Lacks or ShowState.Plays) End(ByYou); }
++    public void Leave() { if (State is ShowState.Lacks or ShowState.Plays) End(Yours); }
++    private void End(string line) { (At, NotDone) = (-1, null); Say(ShowState.Over, line); }
++
++    public void Go(UserEvent asked)
++    {
++        if (State == ShowState.Lacks) { Say(ShowState.Plays, Playing!.Title); return; }
++        if (State != ShowState.Plays) return;
++        if (At + 1 >= steps.Count) { End(Playing!.Then is { } then ? $"{After(then)} {Yours}" : Yours); return; }
++        At++;
++        Do(asked);
++    }
++
++    /// <summary>The same step once more. One that would add something twice is only shown again.</summary>
++    public void Repeat(UserEvent asked)
++    {
++        if (Step is not { } step) return;
++        if (step.Again || NotDone != null) Do(asked); else Say(ShowState.Plays, step.Says);
++    }
++
++    private void Do(UserEvent asked)
++    {
++        ShowStep step = steps[At]; int at = At; Show? show = Playing;
++        // Asked again at each step, whatever the file said and whatever the window became.
++        string? why = !copy.Practice ? OnlyInCopy : step.Row != null ? Show.Refuses(step.Row, registry) : null;
++        if (why == null && (step.Row != null || step.Turn != null)) why = copy.Do(step, asked);
++        // The step itself may have ended the show, or begun another one.
++        if (State != ShowState.Plays || At != at || Playing != show) return;
++        NotDone = why == null ? null : "This is not shown here: " + (RowWords.Plain(why) ?? SolveAction.NotNow);
++        Say(ShowState.Plays, step.Says);
++    }
++
++    /// <summary>The solver's key for a step now, or null where they have none for it.</summary>
++    public string? KeyOf(ShowStep step)
++    {
++        if (step.Turn is { } item) return copy.TurnKey(item);
++        if (step.Row == null) return null;
++        // Of the keys that run exactly this row at the step's place, and never one that does something else there.
++        string keys = copy.Keys.KeysFor(step.Row, step.Argument, Keymap.Chain(step.In is "editor" or "preview" ? new[] { step.In } : null, step.In is "global-view" or "local-view" ? step.In : copy.View));
++        return keys.Length > 0 ? keys : null;
++    }
++
++    /// <summary>How the step that stands is done: its key, and what the mouse does.</summary>
++    public string? How => Step is not { } step ? null : KeyOf(step) is { } key ? $"{key}, or: {step.Press}" : step.Press;
++
++    private string After(string row)
++    {
++        string keys = copy.Keys.KeysFor(row, null, Keymap.Chain(null, copy.View));
++        return $"{registry.Commands[row].Label}{(keys.Length > 0 ? " (" + keys + ")" : "")} would come after this, and only you press it.";
++    }
++}
+diff --git a/tools/looklab/app/Chrome/Model/SolveRecord.cs b/tools/looklab/app/Chrome/Model/SolveRecord.cs
+index cbf4ce2c5..da2a87219 100644
+--- a/tools/looklab/app/Chrome/Model/SolveRecord.cs
++++ b/tools/looklab/app/Chrome/Model/SolveRecord.cs
+@@ -19,6 +19,8 @@ public sealed record SolveRecord(long Solve, bool Jumble, string? Start, bool Pr
+ {
+     // When its last step was made: the day in the name of its file.
+     public string? Last { get; init; }
++    // P11: how many steps the solver made in it.
++    public long? Commits { get; init; }
+     public const string Row = "session.completion", Note = "solve.record.note", Export = "file.solve.record.export";
+ 
+     public static SolveRequest<SolveRecord> Request(long solve) => new($"{{\"read\":\"solve.record\",\"solve\":{RecordText.Plain(solve)}}}", root =>
+@@ -28,7 +30,7 @@ public sealed record SolveRecord(long Solve, bool Jumble, string? Start, bool Pr
+         return new SolveRecord(r.GetProperty("solve").GetInt64(), r.GetProperty("puzzle").GetString() == "jumble-on", r.GetProperty("start").GetString(), r.GetProperty("practice").GetBoolean(),
+             r.GetProperty("complete") is { ValueKind: not JsonValueKind.Null } whole ? whole.GetBoolean() : null, Steps(r.GetProperty("finished")), Steps(r.GetProperty("elsewhere"))!, Said(r),
+             r.GetProperty("file").GetString()!, number("days"), number("turns"), All(r.GetProperty("macros"), one => (one.GetProperty("name").GetString()!, one.GetProperty("times").GetInt64())))
+-            { Last = r.GetProperty("last").GetString() };
++            { Last = r.GetProperty("last").GetString(), Commits = r.TryGetProperty("commits", out JsonElement made) && made.ValueKind == JsonValueKind.Number ? made.GetInt64() : null };
+     });
+ 
+     private static T[]? All<T>(JsonElement list, Func<JsonElement, T> one) => list.ValueKind == JsonValueKind.Null ? null : list.EnumerateArray().Select(one).ToArray();
+diff --git a/tools/looklab/data/design/shows/goal.json b/tools/looklab/data/design/shows/goal.json
+new file mode 100644
+index 000000000..d03e62059
+--- /dev/null
++++ b/tools/looklab/data/design/shows/goal.json
+@@ -0,0 +1,28 @@
++{
++  "format": "magic600-show",
++  "version": 1,
++  "id": "goal",
++  "title": "A goal",
++  "needs": [],
++  "steps": [
++    {
++      "row": "solve.goal.begin",
++      "at": "timeline",
++      "press": "press \"Goal\"",
++      "says": "A goal begins here, on the time line."
++    },
++    {
++      "row": "solve.goal.name",
++      "at": "timeline",
++      "press": "press the name and write",
++      "says": "Give it a name that tells you later what you wanted."
++    },
++    {
++      "row": "solve.goal.end",
++      "at": "timeline",
++      "press": "press \"End\"",
++      "says": "It ends when you say so. The steps between belong to it."
++    }
++  ],
++  "then": null
++}
+diff --git a/tools/looklab/data/design/shows/jumble-dial.json b/tools/looklab/data/design/shows/jumble-dial.json
+new file mode 100644
+index 000000000..5edd9f8f6
+--- /dev/null
++++ b/tools/looklab/data/design/shows/jumble-dial.json
+@@ -0,0 +1,38 @@
++{
++  "format": "magic600-show",
++  "version": 1,
++  "id": "jumble-dial",
++  "title": "With Jumble on, a twist at the dial",
++  "needs": [
++    {
++      "id": "jumble",
++      "says": "Jumble is off in this copy. Turn it on, and ask for this again.",
++      "must": true
++    }
++  ],
++  "steps": [
++    {
++      "row": "jumble.cap.name",
++      "at": "dial",
++      "press": "press a cap in Global",
++      "says": "The dial has the 60 places round the named cap.",
++      "needs": "jumble",
++      "again": true
++    },
++    {
++      "turn": 12,
++      "at": "dial",
++      "press": "drag the hand of the dial",
++      "says": "A twist by a fifth of a turn. It leaves the lattice, and the gauges say what follows.",
++      "needs": "jumble"
++    },
++    {
++      "row": "jumble.twist.append",
++      "at": "steps",
++      "press": "press \"Add\" beside the loose step",
++      "says": "It waits in the row as every other step.",
++      "needs": "jumble"
++    }
++  ],
++  "then": "operation.execute"
++}
+diff --git a/tools/looklab/data/design/shows/layer-of-locks.json b/tools/looklab/data/design/shows/layer-of-locks.json
+new file mode 100644
+index 000000000..ce755838b
+--- /dev/null
++++ b/tools/looklab/data/design/shows/layer-of-locks.json
+@@ -0,0 +1,37 @@
++{
++  "format": "magic600-show",
++  "version": 1,
++  "id": "layer-of-locks",
++  "title": "A layer of locks",
++  "needs": [],
++  "steps": [
++    {
++      "row": "protection.position.protect",
++      "in": "local-view",
++      "at": "locks",
++      "press": "press \"Lock\" beside the chosen piece",
++      "says": "A lock on a place says that its piece stays."
++    },
++    {
++      "row": "protection.layer.save",
++      "at": "locks",
++      "press": "press \"New layer\"",
++      "says": "Locks go together into a layer with a name."
++    },
++    {
++      "row": "protection.layer.switch",
++      "argument": "off",
++      "at": "locks",
++      "press": "press the switch of the layer",
++      "says": "One switch opens the whole layer."
++    },
++    {
++      "row": "protection.layer.switch",
++      "argument": "on",
++      "at": "locks",
++      "press": "press the switch of the layer",
++      "says": "And closes it again. Only you open a lock."
++    }
++  ],
++  "then": null
++}
+diff --git a/tools/looklab/data/design/shows/macro-by-hand.json b/tools/looklab/data/design/shows/macro-by-hand.json
+new file mode 100644
+index 000000000..96dff31ce
+--- /dev/null
++++ b/tools/looklab/data/design/shows/macro-by-hand.json
+@@ -0,0 +1,38 @@
++{
++  "format": "magic600-show",
++  "version": 1,
++  "id": "macro-by-hand",
++  "title": "A macro laid by hand",
++  "needs": [
++    {
++      "id": "macro",
++      "says": "This copy has no macro yet.",
++      "must": true
++    }
++  ],
++  "steps": [
++    {
++      "row": "macro.select",
++      "at": "shelf",
++      "press": "press a tile",
++      "says": "Open the shelf and choose the macro that you want to lay.",
++      "needs": "macro",
++      "again": true
++    },
++    {
++      "at": "stencil",
++      "press": "drag the tile onto a view, and turn the wheel",
++      "says": "In your hand the macro stops at every place where a turned copy of it can lie, and says what stands there.",
++      "needs": "macro"
++    },
++    {
++      "row": "operation.preview",
++      "at": "stencil",
++      "press": "let go over the place",
++      "says": "Let go, and the copy that you saw becomes a preview.",
++      "needs": "macro",
++      "again": true
++    }
++  ],
++  "then": "operation.execute"
++}
+diff --git a/tools/looklab/data/design/shows/macro-from-shelf.json b/tools/looklab/data/design/shows/macro-from-shelf.json
+new file mode 100644
+index 000000000..7710e003c
+--- /dev/null
++++ b/tools/looklab/data/design/shows/macro-from-shelf.json
+@@ -0,0 +1,45 @@
++{
++  "format": "magic600-show",
++  "version": 1,
++  "id": "macro-from-shelf",
++  "title": "A macro from the shelf",
++  "needs": [
++    {
++      "id": "macro",
++      "says": "This copy has no macro yet.",
++      "must": false
++    }
++  ],
++  "steps": [
++    {
++      "row": "macro.base.open",
++      "at": "shelf",
++      "press": "open the shelf at the left",
++      "says": "Your macros stand by the orbits that they move.",
++      "again": true
++    },
++    {
++      "row": "macro.select",
++      "at": "shelf",
++      "press": "press a tile",
++      "says": "A tile says how many turns the macro has and what it moves.",
++      "needs": "macro",
++      "again": true
++    },
++    {
++      "row": "macro.add",
++      "at": "shelf",
++      "press": "drag the tile to the steps",
++      "says": "The macro goes to the end of the row.",
++      "needs": "macro"
++    },
++    {
++      "row": "operation.preview",
++      "at": "commit",
++      "press": "press \"Preview\"",
++      "says": "The preview works out anew what it does here.",
++      "again": true
++    }
++  ],
++  "then": "operation.execute"
++}
+diff --git a/tools/looklab/data/design/shows/preview-and-slider.json b/tools/looklab/data/design/shows/preview-and-slider.json
+new file mode 100644
+index 000000000..f0e67c4d8
+--- /dev/null
++++ b/tools/looklab/data/design/shows/preview-and-slider.json
+@@ -0,0 +1,54 @@
++{
++  "format": "magic600-show",
++  "version": 1,
++  "id": "preview-and-slider",
++  "title": "A preview and its slider",
++  "needs": [],
++  "steps": [
++    {
++      "turn": 1,
++      "at": "local",
++      "press": "drag a grip of the chosen cell",
++      "says": "A word to look at: one turn."
++    },
++    {
++      "row": "operation.phase.append_twist",
++      "at": "steps",
++      "press": "press \"Add\" beside the loose step",
++      "says": "It goes into the row."
++    },
++    {
++      "row": "operation.preview",
++      "at": "commit",
++      "press": "press \"Preview\"",
++      "says": "The preview shows every piece that the row moves.",
++      "again": true
++    },
++    {
++      "row": "view.preview.scrub",
++      "argument": "back",
++      "in": "preview",
++      "at": "stops",
++      "press": "drag the slider to the left",
++      "says": "The slider goes back through the turns, in both views.",
++      "again": true
++    },
++    {
++      "row": "view.preview.scrub",
++      "argument": "forward",
++      "in": "preview",
++      "at": "stops",
++      "press": "drag the slider to the right",
++      "says": "And forward again.",
++      "again": true
++    },
++    {
++      "row": "operation.preview.cancel",
++      "in": "preview",
++      "at": "stops",
++      "press": "press \"Close\"",
++      "says": "The preview goes, and the solve is as it was."
++    }
++  ],
++  "then": null
++}
+diff --git a/tools/looklab/data/design/shows/reading-cell.json b/tools/looklab/data/design/shows/reading-cell.json
+new file mode 100644
+index 000000000..d24f2692d
+--- /dev/null
++++ b/tools/looklab/data/design/shows/reading-cell.json
+@@ -0,0 +1,39 @@
++{
++  "format": "magic600-show",
++  "version": 1,
++  "id": "reading-cell",
++  "title": "A cell that reads the solve",
++  "needs": [],
++  "steps": [
++    {
++      "row": "work.layout.set",
++      "argument": "layout:script",
++      "at": "bar",
++      "press": "press \"Write\"",
++      "says": "Write has your notebooks.",
++      "again": true
++    },
++    {
++      "row": "file.document.new",
++      "argument": "notebook",
++      "at": "notebook",
++      "press": "press \"New\"",
++      "says": "A new notebook is empty. It is a file of its own, and not the solve."
++    },
++    {
++      "row": "file.document.compile",
++      "at": "notebook",
++      "press": "press \"Check\"",
++      "says": "The check says what the cell would do before it runs.",
++      "again": true
++    },
++    {
++      "row": "program.again",
++      "at": "notebook",
++      "press": "press \"Run\"",
++      "says": "The result stands under the cell, with the step that it was worked out at.",
++      "again": true
++    }
++  ],
++  "then": null
++}
+diff --git a/tools/looklab/data/design/shows/steps-and-bracket.json b/tools/looklab/data/design/shows/steps-and-bracket.json
+new file mode 100644
+index 000000000..c5142f022
+--- /dev/null
++++ b/tools/looklab/data/design/shows/steps-and-bracket.json
+@@ -0,0 +1,47 @@
++{
++  "format": "magic600-show",
++  "version": 1,
++  "id": "steps-and-bracket",
++  "title": "Several steps and a bracket",
++  "needs": [],
++  "steps": [
++    {
++      "turn": 1,
++      "at": "local",
++      "press": "drag a grip of the chosen cell",
++      "says": "The first turn goes there."
++    },
++    {
++      "row": "operation.phase.append_twist",
++      "at": "steps",
++      "press": "press \"Add\" beside the loose step",
++      "says": "It is the first step of the row."
++    },
++    {
++      "turn": 3,
++      "at": "local",
++      "press": "drag a grip of the chosen cell",
++      "says": "A second turn."
++    },
++    {
++      "row": "operation.phase.append_twist",
++      "at": "steps",
++      "press": "press \"Add\" beside the loose step",
++      "says": "The row has two steps now."
++    },
++    {
++      "row": "operation.cleanup.from_prepare",
++      "at": "steps",
++      "press": "press \"There\" on the last of the first steps",
++      "says": "The bracket brings the way back: the first steps, turned round, at the end."
++    },
++    {
++      "row": "operation.preview",
++      "at": "commit",
++      "press": "press \"Preview\"",
++      "says": "The preview shows what the whole row does.",
++      "again": true
++    }
++  ],
++  "then": "operation.execute"
++}
+diff --git a/tools/looklab/data/design/shows/target-and-buffers.json b/tools/looklab/data/design/shows/target-and-buffers.json
+new file mode 100644
+index 000000000..03156f9e3
+--- /dev/null
++++ b/tools/looklab/data/design/shows/target-and-buffers.json
+@@ -0,0 +1,37 @@
++{
++  "format": "magic600-show",
++  "version": 1,
++  "id": "target-and-buffers",
++  "title": "Target and buffers",
++  "needs": [],
++  "steps": [
++    {
++      "row": "target.current.set",
++      "argument": "next",
++      "at": "global",
++      "press": "choose a place, then \"Target\"",
++      "says": "The Target is the place that you want to fill."
++    },
++    {
++      "row": "buffer.assign",
++      "argument": "A:next",
++      "at": "global",
++      "press": "choose a place, then \"A\"",
++      "says": "Buffer A is the first place that you let change on the way."
++    },
++    {
++      "row": "buffer.assign",
++      "argument": "B:next",
++      "at": "global",
++      "press": "choose a place, then \"B\"",
++      "says": "Buffer B is the second one."
++    },
++    {
++      "row": "target.frame.set",
++      "at": "piece",
++      "press": "press \"Frame\" on the page of the piece",
++      "says": "The frame says which way round the piece has to stand there."
++    }
++  ],
++  "then": null
++}
+diff --git a/tools/looklab/data/design/shows/turn-by-key.json b/tools/looklab/data/design/shows/turn-by-key.json
+new file mode 100644
+index 000000000..9bf101eea
+--- /dev/null
++++ b/tools/looklab/data/design/shows/turn-by-key.json
+@@ -0,0 +1,30 @@
++{
++  "format": "magic600-show",
++  "version": 1,
++  "id": "turn-by-key",
++  "title": "A turn by key",
++  "needs": [],
++  "steps": [
++    {
++      "row": "view.local",
++      "argument": "choose",
++      "at": "local",
++      "press": "click Local",
++      "says": "Choose Local. The turn keys then act on the cell in the middle.",
++      "again": true
++    },
++    {
++      "turn": 1,
++      "at": "local",
++      "press": "drag a grip of the chosen cell",
++      "says": "One key turns the chosen cell. Both views show the turn, and the solve has not changed."
++    },
++    {
++      "row": "operation.phase.append_twist",
++      "at": "steps",
++      "press": "press \"Add\" beside the loose step",
++      "says": "The turn goes into the row of steps, where it waits."
++    }
++  ],
++  "then": "operation.execute"
++}
+diff --git a/tools/looklab/data/design/shows/turn-by-ring.json b/tools/looklab/data/design/shows/turn-by-ring.json
+new file mode 100644
+index 000000000..2e4e23762
+--- /dev/null
++++ b/tools/looklab/data/design/shows/turn-by-ring.json
+@@ -0,0 +1,31 @@
++{
++  "format": "magic600-show",
++  "version": 1,
++  "id": "turn-by-ring",
++  "title": "A turn by grip and ring",
++  "needs": [],
++  "steps": [
++    {
++      "row": "view.local",
++      "argument": "choose",
++      "at": "local",
++      "press": "click Local",
++      "says": "Choose Local, and point at the cell in the middle.",
++      "again": true
++    },
++    {
++      "row": "twist.radial",
++      "at": "local",
++      "press": "press the cell and hold",
++      "says": "The ring has the 11 turns of this cell. Each one shows itself while you point at it.",
++      "again": true
++    },
++    {
++      "turn": 3,
++      "at": "local",
++      "press": "drag a grip of the chosen cell",
++      "says": "Let go at a turn. It stands loose in both views."
++    }
++  ],
++  "then": "operation.execute"
++}
+diff --git a/tools/looklab/data/design/shows/way-of-setup.json b/tools/looklab/data/design/shows/way-of-setup.json
+new file mode 100644
+index 000000000..8669c420c
+--- /dev/null
++++ b/tools/looklab/data/design/shows/way-of-setup.json
+@@ -0,0 +1,38 @@
++{
++  "format": "magic600-show",
++  "version": 1,
++  "id": "way-of-setup",
++  "title": "A way of setup",
++  "needs": [],
++  "steps": [
++    {
++      "row": "target.current.set",
++      "argument": "next",
++      "at": "global",
++      "press": "choose a place, then \"Target\"",
++      "says": "A setup begins with a Target."
++    },
++    {
++      "row": "setup.search",
++      "at": "steps",
++      "press": "press \"Setup\"",
++      "says": "The search lists ways that bring the Target to where your macro works. The order says nothing about them.",
++      "again": true
++    },
++    {
++      "row": "setup.row.use",
++      "argument": "1",
++      "at": "steps",
++      "press": "press a row of the list",
++      "says": "You pick a row. Here it is the first one, only to show what happens."
++    },
++    {
++      "row": "operation.preview",
++      "at": "commit",
++      "press": "press \"Preview\"",
++      "says": "The steps and the way back stand round your macro.",
++      "again": true
++    }
++  ],
++  "then": "operation.execute"
++}
+diff --git a/tools/looklab/tests/AdrP11Tests.cs b/tools/looklab/tests/AdrP11Tests.cs
+new file mode 100644
+index 000000000..1d572e2c7
+--- /dev/null
++++ b/tools/looklab/tests/AdrP11Tests.cs
+@@ -0,0 +1,689 @@
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++using System.IO;
++using System.Linq;
++using System.Text;
++using System.Text.Json;
++using System.Text.Json.Nodes;
++using System.Text.RegularExpressions;
++using Magic600.Chrome;
++using Magic600.Shell;
++
++// Window package P11 (docs/progress/1.0/adr-round/P11.md), the models: the shows, the keys that move, the settings as one list, the page of the day and
++// Review. What must never happen has a test each. The hosts here answer as the real ones do: the log's check and import are K2LogHost's behind the window's
++// own services, the record's are K2RecHost's, a file's summary is that of rust/c600-session/src/documents/summary.rs, a backup's answers those of
++// renderer/bridge/host/src/backup.rs. solve.day, file.keymap.* and the consents are not built there yet: their form is the brief's.
++internal static partial class Program
++{
++    static partial void AdrP11Tests(List<(string Name, Action Run)> tests) => tests.AddRange(new (string, Action)[]
++    {
++        (nameof(AdrP11TwelveShows), AdrP11TwelveShows),
++        (nameof(AdrP11AShowCommitsNothing), AdrP11AShowCommitsNothing),
++        (nameof(AdrP11AShowPlaysInACopyOnly), AdrP11AShowPlaysInACopyOnly),
++        (nameof(AdrP11AnyOtherKeyEndsTheShow), AdrP11AnyOtherKeyEndsTheShow),
++        (nameof(AdrP11AStepShowsTheKeyOfNow), AdrP11AStepShowsTheKeyOfNow),
++        (nameof(AdrP11WhatTheCopyLacks), AdrP11WhatTheCopyLacks),
++        (nameof(AdrP11OnceMoreAddsNothing), AdrP11OnceMoreAddsNothing),
++        (nameof(AdrP11AShowByItsName), AdrP11AShowByItsName),
++        (nameof(AdrP11FiveHundredMoves), AdrP11FiveHundredMoves),
++        (nameof(AdrP11ABadKeyFile), AdrP11ABadKeyFile),
++        (nameof(AdrP11TheEngineKeepsTheSameRows), AdrP11TheEngineKeepsTheSameRows),
++        (nameof(AdrP11ATriedKeyDoesNothing), AdrP11ATriedKeyDoesNothing),
++        (nameof(AdrP11ThreeKeysPassInEveryState), AdrP11ThreeKeysPassInEveryState),
++        (nameof(AdrP11ASetReadInNamesEachKey), AdrP11ASetReadInNamesEachKey),
++        (nameof(AdrP11ASetThatIsNotTaken), AdrP11ASetThatIsNotTaken),
++        (nameof(AdrP11ATakenKeyAsks), AdrP11ATakenKeyAsks),
++        (nameof(AdrP11OneKeyBack), AdrP11OneKeyBack),
++        (nameof(AdrP11TheSearchOfTheKeys), AdrP11TheSearchOfTheKeys),
++        (nameof(AdrP11AKeyFileIsNotWrittenOver), AdrP11AKeyFileIsNotWrittenOver),
++        (nameof(AdrP11EachSettingGoesBack), AdrP11EachSettingGoesBack),
++        (nameof(AdrP11TheListOfSettings), AdrP11TheListOfSettings),
++        (nameof(AdrP11AConsentIsTakenBack), AdrP11AConsentIsTakenBack),
++        (nameof(AdrP11TheDayOpensByAPress), AdrP11TheDayOpensByAPress),
++        (nameof(AdrP11TheDayAndItsMidnight), AdrP11TheDayAndItsMidnight),
++        (nameof(AdrP11NotKnownIsNoZero), AdrP11NotKnownIsNoZero),
++        (nameof(AdrP11TheLineForTomorrow), AdrP11TheLineForTomorrow),
++        (nameof(AdrP11TheExitAsksTheSame), AdrP11TheExitAsksTheSame),
++        (nameof(AdrP11TheFileSaysAndTheEngineJudges), AdrP11TheFileSaysAndTheEngineJudges),
++        (nameof(AdrP11ALateAnswerIsOfItsOwnFile), AdrP11ALateAnswerIsOfItsOwnFile),
++        (nameof(AdrP11AFileThatChanged), AdrP11AFileThatChanged),
++        (nameof(AdrP11NoSummary), AdrP11NoSummary),
++        (nameof(AdrP11AnImportNeedsTheBar), AdrP11AnImportNeedsTheBar),
++        (nameof(AdrP11NoFileIsWrittenOver), AdrP11NoFileIsWrittenOver),
++        (nameof(AdrP11ABackupIsNotWrittenOver), AdrP11ABackupIsNotWrittenOver),
++        (nameof(AdrP11ABackupComesBackBesideTheSolve), AdrP11ABackupComesBackBesideTheSolve),
++    });
++
++    // Every row of the window, with the two families' rows that the live one has beside the table.
++    private static readonly Lazy<CommandRegistry> P11Rows = new(() =>
++    {
++        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root!, "docs/progress/1.0/command-table.json")));
++        foreach (string file in new[] { "d02", "d03" }) registry.AddRows(Read($"data/design/command-rows-{file}.json"));
++        registry.Relabel(Read("data/design/command-labels.json"));
++        return registry;
++    });
++    private static readonly Lazy<Keymap> P11Keys = new(() => Keymap.Parse(Read("data/design/keymap-d03.json"), P11Rows.Value, Keymap.Parse(Read("data/design/keymap.json"), P11Rows.Value)));
++    private static readonly Lazy<SeatKeys> P11Seats = new(() => SeatKeys.Read(Read("data/design/keymap.json"))!);
++    private static readonly Lazy<KeyKeep> P11Keep = new(() => new KeyKeep(P11Rows.Value, P11Keys.Value, P11Seats.Value));
++    private static Keymap P11Left => Keymap.Parse(Read("data/design/keymaps/left-hand.json"), P11Rows.Value, P11Keys.Value);
++    private static Keymap P11Over(Keymap keys, params (string Key, string Context, string? Command, string? Argument)[] changes) => KeyMoves.Over(keys, P11Rows.Value,
++        changes.Select(c => (c.Key, c.Context, c.Command == null ? null : new Binding(c.Key, c.Context, c.Command, c.Argument, c.Argument == null ? null : "moved"))));
++    private static UserEvent P11Press => UserEvent.Click("button");
++    // The words that the window does not use on the screen.
++    private static void P11Plain(string? words) => Check(words == null || !Regex.IsMatch(words, @"\b(draft|direct|phase|protect\w*|prepare|core|cleanup|better|best|good|recommended|safe|should|KN\d)\b", RegexOptions.IgnoreCase), "a word that the window does not use: " + words);
++
++    // ---- the shows ---------------------------------------------------------------------------------------------------------------------------------
++
++    private static readonly string[] P11Names = { "goal", "jumble-dial", "layer-of-locks", "macro-by-hand", "macro-from-shelf", "preview-and-slider", "reading-cell", "steps-and-bracket", "target-and-buffers", "turn-by-key", "turn-by-ring", "way-of-setup" };
++    private static IReadOnlyList<Show> P11Shows => Show.Load(FileAt("data/design/shows"), P11Rows.Value);
++
++    private sealed class P11Copy : IShowCopy
++    {
++        public bool Practice { get; set; } = true;
++        public readonly HashSet<string> Lacks = new();
++        public readonly List<ShowStep> Did = new();
++        public Keymap Keys { get; set; } = P11Keys.Value;
++        public string? View { get; set; } = "local-view";
++        public string? Refuses;
++        public Action? Meanwhile;
++        public bool Has(string need) => !Lacks.Contains(need);
++        public string? TurnKey(int item) => "Shift+" + item;
++        public string? Do(ShowStep step, UserEvent asked) { Meanwhile?.Invoke(); if (Refuses != null) return Refuses; Did.Add(step); return null; }
++    }
++
++    private static void AdrP11TwelveShows()
++    {
++        IReadOnlyList<Show> shows = P11Shows; CommandRegistry rows = P11Rows.Value; Sequence(shows.Select(show => show.Id), P11Names, "the twelve acts: " + string.Join(", ", shows.Select(show => show.Id)));
++        foreach (Show show in shows)
++        {
++            P11Plain(show.Title); Check(show.Steps.Count is >= 3 and <= 7, show.Id + " is too short or too long");
++            foreach (ShowNeed need in show.Needs) { P11Plain(need.Says); Check(show.Steps.Any(step => step.Needs == need.Id), show.Id + " asks for what no step needs"); }
++            foreach (ShowStep step in show.Steps)
++            {
++                P11Plain(step.Says); P11Plain(step.Press);
++                if (step.Row != null) Check(rows.Commands[step.Row].Kind != "commit", $"{show.Id} commits with {step.Row}");
++                // A show names no key: the player says it.
++                Check(!Regex.IsMatch(step.Says + " " + step.Press, @"\b(Ctrl|Shift|Alt|Space|Enter|Esc|F\d|[Kk]ey [A-Z]|press [A-Z0-9])\b"), $"{show.Id} names a key: {step.Says} {step.Press}");
++            }
++            // The whole act, and then the copy is the solver's.
++            var copy = new P11Copy(); var player = new ShowMe(copy, rows); player.Start(show); Equal(player.Line, show.Title);
++            for (int n = 0; n < show.Steps.Count; n++) { player.Go(P11Press); Equal((player.At, player.Line, player.NotDone), (n, show.Steps[n].Says, null), show.Id); }
++            player.Go(P11Press); Equal(player.State, ShowState.Over); Check(player.Line!.EndsWith(ShowMe.Yours, StringComparison.Ordinal), player.Line); P11Plain(player.Line);
++            Sequence(copy.Did, show.Steps.Where(step => step.Row != null || step.Turn != null), show.Id + " did something else");
++            player.Go(P11Press); Equal(copy.Did.Count, show.Steps.Count(step => step.Row != null || step.Turn != null), "a show that is over goes on");
++        }
++    }
++
++    private static void AdrP11AShowCommitsNothing()
++    {
++        CommandRegistry rows = P11Rows.Value; string text = Read("data/design/shows/turn-by-key.json");
++        foreach (string row in new[] { "twist.apply", "operation.execute", "session.undo", "jumble.twist.menu", "jumble.on" }) Refuse(() => Show.Parse(text.Replace("\"view.local\"", $"\"{row}\""), rows), row);
++        Refuse(() => Show.Parse(text.Replace("\"view.local\"", "\"no.such.row\""), rows), "no.such.row"); Refuse(() => Show.Parse(text.Replace("\"operation.execute\"", "\"no.such.row\""), rows), "no.such.row");
++        // One that came past the reading is stopped at the step, and the copy is not asked.
++        Show show = Show.Parse(text, rows), bad = show with { Steps = new[] { show.Steps[0] with { Row = "operation.execute", Argument = null } } }; var copy = new P11Copy(); var player = new ShowMe(copy, rows);
++        player.Start(bad); player.Go(P11Press); Equal(copy.Did.Count, 0, "a show committed"); Check(player.NotDone != null, "it is not said that the step was not done"); player.Press(ShowMe.AgainKey, P11Press); Equal(copy.Did.Count, 0, "again, a show committed");
++        // What would commit is only named after the last step.
++        player.Start(show); for (int n = 0; n <= show.Steps.Count; n++) player.Go(P11Press); Check(player.Line!.Contains("only you press it", StringComparison.Ordinal), player.Line); Check(copy.Did.All(step => step.Row != "operation.execute"), "the last row ran");
++    }
++
++    private static void AdrP11AShowPlaysInACopyOnly()
++    {
++        var copy = new P11Copy { Practice = false }; var player = new ShowMe(copy, P11Rows.Value); player.Start(P11Shows[0]); Equal((player.State, player.Line), (ShowState.None, ShowMe.OnlyInCopy));
++        player.Go(P11Press); Equal(player.Press(ShowMe.GoKey, P11Press), new ShowPress(false, true), "a key of the solve's window is taken"); Equal(copy.Did.Count, 0, "a show wrote into the solve");
++        // The window asks at each step what it is.
++        copy.Practice = true; player.Start(P11Shows[0]); player.Go(P11Press); copy.Practice = false; player.Go(P11Press); Equal(copy.Did.Count, 1, "a show wrote into the solve"); Check(player.NotDone!.Contains(ShowMe.OnlyInCopy, StringComparison.Ordinal), player.NotDone);
++    }
++
++    private static void AdrP11AnyOtherKeyEndsTheShow()
++    {
++        Show show = P11Shows.First(one => one.Id == "steps-and-bracket");
++        foreach (string chord in P11Keys.Value.Bindings.Select(b => b.Key).Append("F12").Append("Ctrl+Space").Distinct().Where(key => key is not (ShowMe.GoKey or ShowMe.AgainKey or ShowMe.StopKey)))
++        {
++            var copy = new P11Copy(); var player = new ShowMe(copy, P11Rows.Value); player.Start(show); player.Go(P11Press); player.Go(P11Press); int did = copy.Did.Count;
++            Equal(player.Press(chord, UserEvent.Key(chord)), new ShowPress(false, true), chord + " does not reach the copy"); Equal((player.State, player.Line), (ShowState.Over, ShowMe.ByYou), chord);
++            player.Go(P11Press); player.Repeat(P11Press); Equal(player.Press(ShowMe.GoKey, P11Press), new ShowPress(false, true), "Space is the copy's now"); Equal(copy.Did.Count, did, chord + ": the show went on after a key of the solver's");
++        }
++        // A modifier alone is no key yet, and the three keys are the show's. A press elsewhere ends it as a key does.
++        var one = new P11Copy(); var plays = new ShowMe(one, P11Rows.Value); plays.Start(show); Equal(plays.Press("Shift", P11Press), new ShowPress(false, true)); Equal(plays.State, ShowState.Plays, "a modifier ends it");
++        Equal(plays.Press(ShowMe.GoKey, P11Press), new ShowPress(true, false)); Equal((plays.At, one.Did.Count), (0, 1)); plays.Touch(); Equal(plays.Line, ShowMe.ByYou);
++        plays.Start(show); Equal(plays.Press(ShowMe.StopKey, P11Press), new ShowPress(true, false)); Equal((plays.State, plays.Line), (ShowState.Over, ShowMe.Yours));
++        // A key that comes while a step is done ends it there, and the step does not open the show again.
++        plays.Start(show); one.Meanwhile = plays.Touch; plays.Go(P11Press); Equal((plays.State, plays.Line), (ShowState.Over, ShowMe.ByYou), "the step put the show back");
++    }
++
++    private static void AdrP11AStepShowsTheKeyOfNow()
++    {
++        Keymap moved = P11Over(P11Keys.Value, ("Alt+T", Keymap.Global, "target.current.set", "next"), ("E", Keymap.Global, "buffer.assign", "A:next"), ("A", Keymap.Global, null, null), ("J", "local-view", "help.open", null), ("Left", "preview", "help.open", null));
++        Keymap[] sets = { P11Keys.Value, P11Left, moved }; var said = new List<string>();
++        foreach (Keymap keys in sets)
++        {
++            var player = new ShowMe(new P11Copy { Keys = keys }, P11Rows.Value); int found = 0;
++            foreach (ShowStep step in P11Shows.SelectMany(show => show.Steps))
++            {
++                string? key = player.KeyOf(step); said.Add($"{Array.IndexOf(sets, keys)} {step.Row} {step.Argument} {key}"); if (step.Turn is { } item) { Equal(key, "Shift+" + item, "a turn's key is the live session's"); continue; }
++                if (key == null) continue;
++                // Each of them, pressed there, runs exactly that row.
++                IReadOnlyList<string> places = Keymap.Chain(step.In is "preview" or "editor" ? new[] { step.In } : null, "local-view"); found++;
++                foreach (string one in key.Split(new[] { ", ", " or " }, StringSplitOptions.RemoveEmptyEntries)) Check(keys.Resolve(one, places) is { } does && does.Command == step.Row && does.Argument == step.Argument, $"{one} does something else than {step.Row} {step.Argument}");
++            }
++            Check(found > 8, "no step has a key: " + found);
++        }
++        string At(int set, string row) => said.First(line => line.StartsWith($"{set} {row} ", StringComparison.Ordinal)); Check(At(0, "target.current.set").EndsWith(" E", StringComparison.Ordinal) && At(2, "target.current.set").EndsWith(" Alt+T", StringComparison.Ordinal), "the key is not that of now: " + At(2, "target.current.set"));
++        Check(!At(2, "operation.phase.append_twist").EndsWith("J", StringComparison.Ordinal), "a key that the chosen view hides is shown"); Check(!At(2, "view.preview.scrub back").Contains("Left", StringComparison.Ordinal), "a key that does something else is shown");
++        var shown = new ShowMe(new P11Copy { Keys = moved }, P11Rows.Value); shown.Start(P11Shows.First(show => show.Id == "way-of-setup")); shown.Go(P11Press); Check(shown.How!.StartsWith("Alt+T, or: ", StringComparison.Ordinal), shown.How);
++    }
++
++    private static void AdrP11WhatTheCopyLacks()
++    {
++        Show shelf = P11Shows.First(show => show.Id == "macro-from-shelf"), hand = P11Shows.First(show => show.Id == "macro-by-hand"); var copy = new P11Copy(); copy.Lacks.Add("macro"); var player = new ShowMe(copy, P11Rows.Value);
++        player.Start(shelf); Equal((player.State, copy.Did.Count), (ShowState.Lacks, 0)); Equal(player.Line, "This copy has no macro yet. Begin without those 2 steps?"); Equal(player.Press(ShowMe.GoKey, P11Press), new ShowPress(true, false)); Equal((player.State, player.At, copy.Did.Count), (ShowState.Plays, -1, 0), "the yes does a step already");
++        for (int n = 0; n < player.Count; n++) player.Go(P11Press); Sequence(copy.Did.Select(step => step.Row), new[] { "macro.base.open", "operation.preview" }, "a step ran that the copy cannot do");
++        // Without it there is nothing to show, and that is the first line.
++        player.Start(hand); Equal((player.State, player.Line), (ShowState.Over, "This copy has no macro yet.")); player.Go(P11Press); Equal(copy.Did.Count, 2);
++        // A step that the copy refuses is said, and the show stays.
++        copy.Lacks.Clear(); copy.Refuses = "KN2:workspace.no_step the row has no step"; player.Start(shelf); player.Go(P11Press); Check(player.State == ShowState.Plays && player.NotDone!.StartsWith("This is not shown here: ", StringComparison.Ordinal), "a refused step: " + player.NotDone); P11Plain(player.NotDone);
++    }
++
++    private static void AdrP11OnceMoreAddsNothing()
++    {
++        Show show = P11Shows.First(one => one.Id == "turn-by-key"); var copy = new P11Copy(); var player = new ShowMe(copy, P11Rows.Value); player.Start(show); Equal(player.Press(ShowMe.AgainKey, P11Press), new ShowPress(true, false)); Equal(copy.Did.Count, 0, "again before the first step");
++        player.Go(P11Press); player.Repeat(P11Press); Equal(copy.Did.Count, 2, "what may be done twice"); player.Go(P11Press); player.Repeat(P11Press); player.Repeat(P11Press); Equal((copy.Did.Count, player.At, player.Line), (3, 1, show.Steps[1].Says), "a turn came twice");
++        // One that was not done may be done again.
++        copy.Refuses = "no"; player.Go(P11Press); copy.Refuses = null; player.Repeat(P11Press); Equal((copy.Did.Count, player.NotDone), (4, null));
++    }
++
++    private static void AdrP11AShowByItsName()
++    {
++        Equal(Show.Argument("goal"), "--show=goal"); Equal(Show.Asked(new[] { "--windowed", Show.Argument("way-of-setup") }), "way-of-setup"); Equal(Show.Asked(new[] { "--windowed" }), null);
++        foreach (string bad in new[] { "", "../goal", "goal.json", "a b", "Goal", "goal\n" }) { Refuse(() => Show.Argument(bad), "not the name"); Equal(Show.Asked(new[] { Show.Option + bad }), null, "a name that is a path: " + bad); }
++        string text = Read("data/design/shows/goal.json"); Refuse(() => Show.Parse(text.Replace("\"id\": \"goal\"", "\"id\": \"../goal\""), P11Rows.Value), "id"); Refuse(() => Show.Parse(text.Replace("\"at\": \"timeline\"", "\"at\": \"nowhere\""), P11Rows.Value), "nowhere");
++        Equal(Show.Load(FileAt("data/design/no-such-folder"), P11Rows.Value).Count, 0);
++    }
++
++    // ---- the keys ----------------------------------------------------------------------------------------------------------------------------------
++
++    // The window around the page: its keys, the key file of the engine, and whatever reaches the puzzle.
++    private sealed class P11Window : IKeysHost
++    {
++        public Keymap Keys { get; set; } = P11Keys.Value;
++        public Keymap Loaded { get; set; } = P11Keys.Value;
++        public string SetName => "Your keys";
++        public string? Refuses, EngineRefuses;
++        public readonly Dictionary<string, byte[]> Files = new();
++        public readonly List<(string Row, string Args, UserEvent? Asked, string? Expect)> Sent = new();
++        public readonly List<string> Ran = new();
++        // What the engine says beside the window's own count.
++        public int Miscounts; public bool Busy;
++        public readonly KeyBoardMap Page;
++        public P11Window() => Page = new KeyBoardMap(this, P11Rows.Value, P11Keep.Value, P11Seats.Value);
++        public string? Take(Keymap keys, UserEvent asked) { if (Refuses != null) return Refuses; Keys = keys; return null; }
++        public string? Other(string key) => key == "Shift+1" ? "a turn of the chosen cell" : null;
++        public (byte[]? Bytes, string? Why) Bytes(string file) => Files.TryGetValue(file, out byte[]? bytes) ? (bytes, null) : (null, "its file does not open");
++        public (string Revision, string Opening)? Kept { get; set; } = ("{\"id\":\"k1\",\"version\":2}", "o1");
++        public bool IsThere(SentCall sent) => sent.Why == "exists";
++        public SentCall Send(string row, string args, UserEvent? asked, string? expect = null)
++        {
++            Sent.Add((row, args, asked, expect)); JsonElement given = JsonDocument.Parse(args).RootElement;
++            if (Busy) return new SentCall(SentState.NotSent, Why: "the solve is busy") { Busy = true };
++            switch (row)
++            {
++                case KeySetFile.CheckRow:
++                    KeySetFile set = KeySetFile.Read(Files[given.GetProperty("file").GetString()!], P11Rows.Value, P11Keys.Value, P11Keep.Value).Set!; IReadOnlyList<KeyChange> changes = KeyMapModel.Changes(Keys, set.Keys, P11Rows.Value);
++                    return new SentCall(SentState.Ended) { Receipt = P11Receipt(row), Answer = JsonSerializer.Serialize(new { name = set.Name, @new = changes.Count(c => c.Before == null) + Miscounts, changed = changes.Count(c => c.Before != null && c.After != null), lost = changes.Count(c => c.After == null), refused = set.Refused.Select(one => new { key = one.Key, why = one.Why }) }) };
++                case KeySetFile.ApplyRow:
++                    Equal(given.GetProperty("checked").GetProperty("sha256").GetString(), Document.Hash(Files[given.GetProperty("checked").GetProperty("file").GetString()!]), "another file is applied");
++                    return EngineRefuses == null ? new SentCall(SentState.Ended) { Receipt = P11Receipt(row) } : new SentCall(SentState.NotSent, Why: EngineRefuses);
++                case KeySetFile.ExportRow:
++                    string to = given.GetProperty("destination").GetString()!; if (Files.ContainsKey(to) && !expect!.Contains("\"replace\":true", StringComparison.Ordinal)) return new SentCall(SentState.NotSent, Why: "exists");
++                    Files[to] = Encoding.UTF8.GetBytes("{}"); return new SentCall(SentState.Ended) { Receipt = P11Receipt(row) };
++                default: throw new Exception("the page sent " + row);
++            }
++        }
++        // A key as the window gets it: the page first, and then the row that it runs.
++        public KeyPress Press(string chord) { KeyPress press = Page.Press(chord, UserEvent.Key(chord)); if (press.Passes && Keys.Resolve(chord, Page.Contexts) is { } does) Ran.Add(does.Command); return press; }
++        public void Put(string file, string name, string bindings) => Files[file] = Encoding.UTF8.GetBytes(P11File(name, bindings));
++    }
++    private static string P11File(string name, string bindings) => $$"""{"format":"600-cell-keys-1","name":"{{name}}","bindings":[{{bindings}}]}""";
++    private static string P11Bind(string key, string command, string context = "global", string? argument = null) => JsonSerializer.Serialize(argument == null ? (object)new { key, context, command } : new { key, context, command, argument, label = "moved" });
++    private static CommandReceipt P11Receipt(string row, string outcome = "committed", ulong? job = null)
++    {
++        var solve = new K2EvHost(); solve.Open("s1", 3); solve.Did(row, outcome, job); return CommandReceipt.Read(solve.Since(0))[^1];
++    }
++    private static void P11Sound(Keymap keys)
++    {
++        Check(keys.Bindings.GroupBy(b => (b.Key, b.Context)).All(g => g.Count() == 1), "a key has two commands in one place");
++        foreach (Binding was in P11Keys.Value.Bindings.Where(b => P11Keep.Value.OfCommand(b.Command) != null || P11Keep.Value.OfKey(b.Key) != null)) Check(keys.Bindings.Contains(was), $"{was.Key} lost {was.Command}");
++        foreach (Binding now in keys.Bindings.Where(b => !P11Keys.Value.Bindings.Contains(b))) Check(P11Keep.Value.OfCommand(now.Command) == null && P11Keep.Value.OfKey(now.Key) == null, $"{now.Key} got {now.Command}");
++        foreach (KeyWay way in KeyKeep.Ways) Sequence(keys.Bindings.Where(b => b.Key == way.Key), P11Keys.Value.Bindings.Where(b => b.Key == way.Key), way.Name + " went");
++    }
++
++    private static void AdrP11FiveHundredMoves()
++    {
++        var random = new Random(600); CommandRegistry rows = P11Rows.Value; var window = new P11Window(); int moved = 0, swapped = 0, read = 0, kept = 0;
++        string[] keys = P11Keys.Value.Bindings.Select(b => b.Key).Concat(new[] { "F7", "F8", "F9", "Alt+J", "Ctrl+J", "Shift+F7", "Alt+F4", "Shift", "Escape", "Space", "Z", "I" }).Distinct().ToArray();
++        for (int n = 0; n < 500; n++)
++        {
++            Keymap before = window.Keys; window.Page.Close();
++            if (random.Next(10) == 0)
++            {
++                var file = new List<string>(); foreach (string key in keys.OrderBy(_ => random.Next()).Take(random.Next(1, 9))) file.Add(random.Next(3) == 0 ? P11Bind(key, "") : P11Bind(key, rows.Order[random.Next(rows.Order.Count)]));
++                window.Put("a.json", "Set " + n, string.Join(",", file.Where(one => !one.Contains("\"Shift\"", StringComparison.Ordinal)))); window.Page.Read("a.json", P11Keys.Value); KeyReading shown = window.Page.Reading!; window.Page.TakeReading(P11Press);
++                if (shown.Why != null) { Sequence(window.Keys.Bindings, before.Bindings, "a set that is refused changed a key"); continue; }
++                Sequence(shown.Changes, KeyMapModel.Changes(before, window.Keys, rows), "a key changed that the list did not name"); read++;
++            }
++            else
++            {
++                Binding what = random.Next(6) == 0 ? new Binding("", Keymap.Global, rows.Order[random.Next(rows.Order.Count)], null, null) : before.Bindings[random.Next(before.Bindings.Count)]; string to = keys[random.Next(keys.Length)];
++                window.Page.Put(what, to, P11Press); KeyMove? asked = window.Page.Asked; KeyChoice choice = KeyChoice.Take;
++                if (asked != null) { Check(window.Keys == before, "a taken key changed before the answer"); choice = asked.Choices[random.Next(asked.Choices.Count)]; window.Page.Answer(choice, P11Press); }
++                (string, string)[] differ = KeyMoves.Differences(before, window.Keys).Select(d => (d.Key, d.Context)).ToArray(); if (differ.Length == 0) { kept++; continue; }
++                Check(differ.All(d => d.Item2 == what.Context && (d.Item1 == to || d.Item1 == what.Key)), "a move changed another key: " + string.Join(", ", differ)); moved++; if (choice == KeyChoice.Swap) swapped++;
++                foreach (KeyChange change in KeyMoves.Meanings(before, window.Keys, rows)) Check(window.Page.Line!.Contains(change.Key, StringComparison.Ordinal), $"{change.Key} changed and is not named: {window.Page.Line}");
++            }
++            P11Sound(window.Keys);
++        }
++        Check(moved > 100 && swapped > 10 && read > 10 && kept > 10, $"the moves are not mixed: {moved} {swapped} {read} {kept}");
++        window.Page.BackToSet(P11Press); Equal(KeyMoves.Differences(P11Keys.Value, window.Keys).Count, 0, "the way back to the set");
++    }
++
++    private static void AdrP11ABadKeyFile()
++    {
++        var window = new P11Window(); byte[] Text(string text) => Encoding.UTF8.GetBytes(text); string one = P11Bind("F7", "help.open");
++        var bad = new (string Name, byte[] Bytes, string Says)[]
++        {
++            ("broken", Text(P11File("a", one)[..^3]), KeySetFile.Unread), ("large", Text(P11File("a", one) + new string(' ', 2 * 1024 * 1024)), KeySetFile.TooLarge), ("unknown command", Text(P11File("a", one + "," + P11Bind("F8", "no.such.row"))), "no.such.row"),
++            ("unknown place", Text(P11File("a", P11Bind("F7", "help.open", "nowhere"))), "nowhere"), ("twice", Text(P11File("a", one + "," + P11Bind("F7", "theme.select"))), "F7"), ("another format", Text(P11File("a", one).Replace("keys-1", "keys-9")), "600-cell-keys-9"),
++            ("more fields", Text(P11File("a", one).Replace("\"name\"", "\"script\":\"x\",\"name\"")), "script"), ("no text", new byte[] { 0x7b, 0xff, 0xfe }, KeySetFile.Unread), ("empty", Array.Empty<byte>(), KeySetFile.Unread), ("a list", Text("[]"), KeySetFile.Unread),
++            ("a long name", Text(P11File(new string('a', 81), one)), "name"),
++        };
++        foreach ((string name, byte[] bytes, string says) in bad)
++        {
++            window.Files["k.json"] = bytes; window.Page.Read("k.json", P11Keys.Value); Check(window.Page.Reading is { Set: null, Why: { } why } && why.Contains(says, StringComparison.Ordinal), $"{name}: {window.Page.Reading?.Why}"); Equal(window.Page.Line, window.Page.Reading!.Why);
++            window.Page.TakeReading(P11Press); Check(window.Keys == P11Keys.Value && window.Sent.Count == 0, name + " changed something");
++        }
++        window.Page.Read("gone.json", P11Keys.Value); Equal(window.Page.Line, "its file does not open");
++    }
++
++    private static void AdrP11TheEngineKeepsTheSameRows()
++    {
++        Match list = Regex.Match(Repo("rust/c600-overlay/src/lay.rs"), @"pub const KEPT_ROWS: \[&str; \d+\] = \[([^\]]*)\]"); Check(list.Success, "the engine's list is not found");
++        Sequence(Regex.Matches(list.Groups[1].Value, "\"([^\"]+)\"").Select(one => one.Groups[1].Value), KeyKeep.Rows, "the engine keeps other rows than the window says");
++        foreach (string row in KeyKeep.Rows) Check(P11Keep.Value.OfCommand(row) != null, row); Check(P11Rows.Value.Commands.Values.Where(row => row.Kind == "commit").All(row => P11Keep.Value.OfCommand(row.Id) != null), "a row that commits can move");
++    }
++
++    private static void AdrP11ATriedKeyDoesNothing()
++    {
++        var window = new P11Window(); window.Page.Try(true); string[] pass = { "Escape", "Alt+F4", "Shift" };
++        foreach (KeyPage page in Enum.GetValues<KeyPage>())
++            foreach (string view in new[] { "global-view", "local-view" })
++            {
++                window.Page.Show(page, view);
++                foreach (string chord in P11Keys.Value.Bindings.Select(b => b.Key).Concat(P11Seats.Value.Held.Select(h => h.Key)).Concat(P11Seats.Value.Retained.Select(r => r.Key)).Append("F12").Distinct().Except(pass))
++                { KeyPress press = window.Press(chord); Check(!press.Passes && press.Says!.StartsWith(chord, StringComparison.Ordinal), $"{chord} acts while the map is tried: {press.Says}"); window.Page.Release(chord); }
++            }
++        Equal(window.Ran.Count, 0, "a tried key ran " + string.Join(", ", window.Ran)); Check(window.Keys == P11Keys.Value && window.Sent.Count == 0, "a tried key changed something");
++        // Off, or with the page closed, every key is the window's again.
++        window.Page.Try(false); window.Press("F1"); Sequence(window.Ran, new[] { "help.open" }); window.Page.Try(true); window.Page.Close(); window.Press("F1"); Equal(window.Ran.Count, 2, "a closed page holds a key");
++    }
++
++    private static void AdrP11ThreeKeysPassInEveryState()
++    {
++        Binding help = P11Keys.Value.Bindings.First(b => b.Command == "help.open" && b.Key == "F1");
++        foreach (var (name, set) in new (string, Action<P11Window>)[]
++        {
++            ("nothing", _ => { }), ("tried", w => w.Page.Try(true)), ("looked for", w => w.Page.LookByKey()), ("waiting", w => w.Page.Choose(help)), ("asked", w => w.Page.Put(help, "E", P11Press)),
++            ("read", w => { w.Put("a", "A", P11Bind("F7", "help.open")); w.Page.Read("a", P11Keys.Value); w.Page.Try(true); }), ("own exit", w => { w.Keys = P11Over(w.Keys, ("Ctrl+Q", Keymap.Global, KeyKeep.ExitRow, null)); w.Page.Try(true); }),
++        })
++            foreach (string key in KeyKeep.Ways.Select(way => way.Key).Concat(name == "own exit" ? new[] { "Ctrl+Q" } : Array.Empty<string>()))
++            {
++                if (name == "own exit" && !P11Rows.Value.Commands.ContainsKey(KeyKeep.ExitRow)) continue;
++                var window = new P11Window(); set(window); Keymap before = window.Keys; Check(window.Page.Press(key, UserEvent.Key(key)).Passes, $"{key} is held while {name}"); Check(window.Keys == before, key + " was moved");
++            }
++        foreach (KeyWay way in KeyKeep.Ways) { var window = new P11Window(); window.Page.Put(help, way.Key, P11Press); Check(window.Keys == P11Keys.Value && window.Page.Asked == null && window.Page.Line == way.Says, $"{way.Name}: {window.Page.Line}"); }
++        // Esc lets go of one thing after the other, and then the page closes.
++        var page = new P11Window(); page.Page.Try(true); page.Page.Choose(help); Check(page.Page.Back() && page.Page is { Chosen: null, Trying: true }, "the innermost goes first"); Check(page.Page.Back() && !page.Page.Trying && !page.Page.Back(), "the page does not close");
++    }
++
++    private static void AdrP11ASetReadInNamesEachKey()
++    {
++        var window = new P11Window(); window.Put("mine.json", "Mine", string.Join(",", P11Bind("F7", "help.open"), P11Bind("E", "buffer.assign", argument: "A:next"), P11Bind("F6", ""), P11Bind("Escape", "help.open"), P11Bind("Ctrl+K", ""), P11Bind("F8", "session.undo"), P11Bind("Alt+F4", "help.open")));
++        window.Page.Read("mine.json", P11Keys.Value); KeyReading read = window.Page.Reading!; Equal(read.Why, null); Check(window.Keys == P11Keys.Value, "reading it changed the keys");
++        Sequence(read.Changes.Select(c => (c.Key, c.Before != null, c.After != null)).OrderBy(c => c.Key, StringComparer.Ordinal), new[] { ("E", true, true), ("F6", true, false), ("F7", false, true) }, "the list: " + string.Join("; ", read.Changes));
++        Sequence(read.Refused.Select(one => one.Key).OrderBy(key => key, StringComparer.Ordinal), new[] { "Alt+F4", "Ctrl+K", "Escape", "F8" }, "what is refused: " + string.Join("; ", read.Refused)); Equal(read.Head, "Mine: 1 new, 1 changed, 1 lost, 4 refused"); foreach (KeyRefusal no in read.Refused) P11Plain(no.Why);
++        window.Page.TakeReading(P11Press); P11Sound(window.Keys); Equal(window.Keys.Resolve("F7", new[] { Keymap.Global })?.Command, "help.open"); Equal(window.Keys.Resolve("Escape", new[] { Keymap.Global })?.Command, "transient.close", "Esc went with a set"); Check(window.Sent[^1].Asked!.Confirms, "the yes is not the solver's");
++        foreach (string key in new[] { "E", "F6", "F7" }) Check(window.Page.Line!.Contains(key, StringComparison.Ordinal), $"{key} is not named: {window.Page.Line}");
++        // A yes comes once.
++        int sent = window.Sent.Count; window.Page.TakeReading(P11Press); Equal(window.Sent.Count, sent);
++        // Two sets side by side change nothing.
++        window.Page.Compare("Left hand", P11Left); Check(window.Page.Compared!.Value.Changes.Any(c => c.Key == "Q" && c.Before != c.After), "the comparison"); window.Page.Compare(null, null); Equal(window.Page.Compared, null);
++    }
++
++    private static void AdrP11ASetThatIsNotTaken()
++    {
++        P11Window Shown(Action<P11Window>? before = null) { var window = new P11Window(); window.Put("a.json", "A", P11Bind("F7", "help.open")); before?.Invoke(window); window.Page.Read("a.json", P11Keys.Value); return window; }
++        P11Window one = Shown(w => w.Miscounts = 1); Check(one.Page.Reading!.Why != null, "a set is offered of which a key is not named"); one.Page.TakeReading(P11Press); Check(one.Keys == P11Keys.Value && one.Sent.Count == 1, "it was taken all the same");
++        one = Shown(w => w.Busy = true); Check(one.Page.Reading!.Why!.Contains("busy", StringComparison.Ordinal), one.Page.Reading.Why);
++        // Keys that moved since the list was made, an engine that says no, and a window that says no: nothing changes.
++        one = Shown(); one.Keys = P11Over(one.Keys, ("F9", Keymap.Global, "help.open", null)); Keymap stands = one.Keys; one.Page.TakeReading(P11Press); Check(one.Keys == stands && one.Sent.Count == 1 && one.Page.Line!.StartsWith(KeyMoves.Meanwhile, StringComparison.Ordinal), "a list of other keys was taken");
++        one = Shown(w => w.EngineRefuses = "the file's bytes changed since its check"); one.Page.TakeReading(P11Press); Check(one.Keys == P11Keys.Value && one.Page.Line == "nothing was changed: the file's bytes changed since its check", one.Page.Line!);
++        one = Shown(w => w.Refuses = "the keys are held"); one.Page.TakeReading(P11Press); Check(one.Keys == P11Keys.Value && one.Page.Line == "nothing was changed: the keys are held", one.Page.Line!);
++        one = Shown(w => w.Put("a.json", "A", P11Bind("F1", "help.open"))); Equal(one.Page.Reading!.Why, "the file changes no key");
++    }
++
++    private static void AdrP11ATakenKeyAsks()
++    {
++        Binding target = P11Keys.Value.Bindings.First(b => b.Command == "target.current.set"), a = P11Keys.Value.Bindings.First(b => b.Argument == "A:next"); string[] global = { Keymap.Global };
++        P11Window Asks() { var w = new P11Window(); w.Page.Choose(target); Check(!w.Press("A").Passes, "the new key ran its old row"); return w; }
++        P11Window window = Asks(); Check(window.Page.Asked is { Answer: KeyAnswer.Taken } && window.Keys == P11Keys.Value, "a taken key did not ask"); Sequence(window.Page.Asked!.Choices.Select(KeyMoves.Word), new[] { "Swap", "Take it", "Leave" }); P11Plain(window.Page.Line);
++        // No key is the answer to the question.
++        Check(!window.Press("A").Passes && !window.Press("Enter").Passes && window.Keys == P11Keys.Value && window.Page.Asked != null, "a key answered");
++        window.Page.Answer(KeyChoice.Swap, P11Press); Equal((window.Keys.Resolve("A", global)?.Command, window.Keys.Resolve("E", global)?.Argument), (target.Command, a.Argument), "the swap");
++        window = Asks(); window.Page.Answer(KeyChoice.Take, P11Press); Equal((window.Keys.Resolve("A", global)?.Command, window.Keys.Resolve("E", global)?.Command), (target.Command, null), "taken"); Check(window.Page.Line!.Contains('E') && window.Page.Line.Contains('A'), window.Page.Line);
++        window = Asks(); window.Page.Answer(KeyChoice.Leave, P11Press); Check(window.Keys == P11Keys.Value && window.Page.Line == KeyBoardMap.NoMove, "left");
++        // What the key does when the answer comes is asked about, not what it did.
++        window = Asks(); window.Keys = P11Over(window.Keys, ("A", Keymap.Global, "help.open", null)); window.Page.Answer(KeyChoice.Take, P11Press); Check(window.Keys.Resolve("A", global)?.Command == "help.open" && window.Page.Asked != null, "another command lost its key"); 
++        // A free key is taken at once, with what it hides; a late refusal changes nothing.
++        window = new P11Window(); window.Page.Put(target, "Shift+1", P11Press); Equal(window.Keys.Resolve("Shift+1", global)?.Command, target.Command); KeyMove hides = KeyMoves.Ask(P11Keys.Value, P11Keep.Value, P11Rows.Value, target, "Shift+1", window.Other); Check(hides.Notes.Single().Contains("a turn of the chosen cell", StringComparison.Ordinal), "what it hides is not said");
++        window = new P11Window { Refuses = "the layout is locked" }; window.Page.Put(target, "F7", P11Press); Check(window.Keys == P11Keys.Value && window.Page.Line!.Contains("the layout is locked", StringComparison.Ordinal), window.Page.Line!);
++        // What commits stays, as the source and as the place.
++        window = new P11Window(); window.Page.Choose(P11Keys.Value.Bindings.First(b => b.Command == "operation.execute")); Equal(window.Page.Chosen, null); window.Page.Put(target, "Ctrl+Z", P11Press); Check(window.Keys == P11Keys.Value && window.Page.Asked == null, "undo lost its key");
++    }
++
++    private static void AdrP11OneKeyBack()
++    {
++        string[] global = { Keymap.Global }; var window = new P11Window(); Binding target = P11Keys.Value.Bindings.First(b => b.Command == "target.current.set");
++        window.Page.Put(target, "F7", P11Press); Sequence(window.Page.Moved.Select(c => c.Key).OrderBy(k => k, StringComparer.Ordinal), new[] { "E", "F7" }); window.Page.BackKey("E", Keymap.Global, P11Press); Equal(KeyMoves.Differences(P11Keys.Value, window.Keys).Count, 0, "the key back");
++        window.Page.Put(target, "F7", P11Press); window.Page.BackKey("F7", Keymap.Global, P11Press); Equal(KeyMoves.Differences(P11Keys.Value, window.Keys).Count, 0, "the free key back: " + window.Page.Line);
++        // Where something else stands there now, the solver is asked, and no command loses its key unsaid.
++        window.Page.Put(target, "F7", P11Press); Binding help = window.Keys.Bindings.First(b => b.Command == "help.open" && b.Key == "F1"); window.Page.Put(help, "E", P11Press); window.Page.BackKey("E", Keymap.Global, P11Press); Check(window.Page.Asked is { Holder.Command: "help.open" }, "a command lost its key: " + window.Page.Line);
++        window.Page.Answer(KeyChoice.Swap, P11Press); Equal(window.Keys.Resolve("E", global)?.Command, target.Command); Check(window.Keys.Bindings.Count(b => b.Command == "help.open") == P11Keys.Value.Bindings.Count(b => b.Command == "help.open"), "a binding is gone"); P11Sound(window.Keys);
++        window.Page.BackKey("N", Keymap.Global, P11Press); Equal(window.Page.Line, "N is as it was");
++    }
++
++    private static void AdrP11TheSearchOfTheKeys()
++    {
++        var window = new P11Window(); KeyBoardMap page = window.Page; Equal(page.Hits().Count, 0, "nothing is looked for"); page.Query = "help"; Check(page.Hits().Any(hit => hit.What is { Command: "help.open", Key: "F1" }), "a command by its word");
++        page.Query = "compose macros"; KeyHit bare = page.Hits().First(hit => hit.What.Command == "macro.compose"); Equal(bare.What.Key, "", "a command without a key is not found"); page.Choose(bare.What); window.Press("F7"); Equal(window.Keys.Resolve("F7", new[] { Keymap.Global })?.Command, "macro.compose");
++        page.Query = "no such words"; Equal(page.Hits().Count, 0); page.Query = ""; page.LookByKey(); Check(!window.Press("E").Passes && !page.ByKey && !page.Trying, "the search by a key leaves the keys tried"); Sequence(page.Hits().Select(hit => hit.What.Command), new[] { "target.current.set" }, "a command by its key");
++        window.Press("F1"); Sequence(window.Ran, new[] { "help.open" }, "the next key is still taken"); Check(page.Does("F12").Contains("does nothing", StringComparison.Ordinal), page.Does("F12")); page.Query = "undo"; Check(page.Hits().Where(hit => hit.What.Command == "session.undo").All(hit => hit.Stays != null), "why it stays is not said");
++        // The picture keeps what is under the pointer, between its two bounds.
++        page.Sight.By(2, 3, 1); Equal((page.Sight.X, page.Sight.Y, page.Sight.Zoom), (-3f, -1f, 2f)); page.Sight.By(100, 0, 0); Equal(page.Sight.Zoom, KeyBoardView.Most); page.Sight.By(float.NaN, 0, 0); page.Sight.By(.001f, 0, 0); Equal(page.Sight.Zoom, KeyBoardView.Least); page.Sight.Whole(); Equal((page.Sight.X, page.Sight.Zoom), (0f, 1f));
++    }
++
++    private static void AdrP11AKeyFileIsNotWrittenOver()
++    {
++        var window = new P11Window(); window.Files["k.json"] = new byte[] { 1 }; window.Page.Save("k.json", P11Press); Equal((window.Files["k.json"].Length, window.Page.Overwrite), (1, "k.json"), "a file went without a question"); Equal(window.Sent[^1].Expect, Expect.Opening("o1"));
++        window.Page.Back(); window.Page.Save("k.json", P11Press, replace: true); Equal(window.Files["k.json"].Length, 1, "a yes to no question wrote over the file"); window.Page.Save("k.json", P11Press, replace: true); Equal((window.Files["k.json"].Length, window.Page.Line), (2, "Saved k.json"));
++        window.Kept = null; int sent = window.Sent.Count; window.Page.Save("b.json", P11Press); Equal((window.Sent.Count, window.Page.Line), (sent, KeyBoardMap.KeepFirst));
++    }
++
++    // ---- the settings ------------------------------------------------------------------------------------------------------------------------------
++
++    private static void AdrP11EachSettingGoesBack()
++    {
++        // A look with everything changed, built anew for each setting: that one goes back, and nothing else does.
++        Appearance Changed()
++        {
++            Appearance look = TuningLook(); look.SetTheme(look.Themes[^1].Id); look.SetDensity(look.System.Densities.First(id => id != look.System.ShippedDensity)); look.SetDisplayScale(1.25); look.HighContrast = true; look.OtherCharacter = true; look.SetSceneLook(ThemeFamily.SceneLooks[1]);
++            look.Rewards = false; foreach (var (id, _) in Occasions.Each) look.SetMark(id, false); look.PieceButtons = false; look.EdgeSigns = false; look.CheckList = Enum.GetValues<CheckListOpens>().First(one => one != CheckListOpens.Long); look.ReducedMotion = true;
++            foreach (string id in ThemeFamily.KnobIds) { Knob knob = look.Family.Knobs[id]; look.SetKnob(id, knob.Default == knob.Max ? knob.Min : knob.Max); }
++            return look;
++        }
++        string[] ids = SettingsList.Of(Changed(), tuning: true).Where(one => one.Differs).Select(one => one.Id).ToArray(); Check(ids.Length >= 15, "few settings differ: " + string.Join(", ", ids));
++        foreach (string id in ids)
++        {
++            Appearance look = Changed(); Dictionary<string, bool> before = SettingsList.Of(look, tuning: true).ToDictionary(one => one.Id, one => one.Differs); Check(SettingsList.SetBack(look, id), id + " has no way back"); IReadOnlyList<Setting> after = SettingsList.Of(look, tuning: true); Check(!after.First(one => one.Id == id).Differs, id + " did not go back");
++            if (id != "appearance.theme") foreach (Setting other in after.Where(one => one.Id != id)) Equal(other.Differs, before[other.Id], $"{other.Id} went with {id}");
++        }
++        Check(!SettingsList.SetBack(Changed(), "keys.set") && !SettingsList.SetBack(Changed(), "tuning.knob.none"), "a setting of another part is said to be back");
++    }
++
++    private sealed class P11Settings : ISettingsHost
++    {
++        public readonly Appearance Look = TuningLook();
++        public bool Summary = false, Deaf;
++        public readonly List<Consent> Agreed = new() { new("d1", "Counter", "It may read the solve", DateTimeOffset.Parse("2026-12-24T09:00:00Z", CultureInfo.InvariantCulture)) };
++        public string? Refuses, Unlisted;
++        public readonly List<string> Did = new();
++        public IReadOnlyList<Setting> All() => SettingsList.Of(Look).Append(SettingsList.Summary(Summary)).ToArray();
++        public string? Back(Setting setting, UserEvent asked) { Did.Add(setting.Id); if (Refuses != null) return Refuses; if (Deaf) return null; if (setting.Id == SettingsList.SummarySetting) Summary = true; else SettingsList.SetBack(Look, setting.Id); return null; }
++        public (IReadOnlyList<Consent>? All, string? Why) Consents() => Unlisted == null ? (Agreed, null) : (null, Unlisted);
++        public string? Withdraw(Consent consent, UserEvent asked) { Did.Add(consent.Withdraw); if (Refuses != null) return Refuses; Agreed.Remove(consent); return null; }
++    }
++
++    private static void AdrP11TheListOfSettings()
++    {
++        var host = new P11Settings(); host.Look.ReducedMotion = true; var page = new SettingsPage(host); Equal(page.Lines().Count, host.All().Count + 1); Sequence(page.Lines().Where(one => one.Marked).Select(one => one.Id), new[] { "motion.reduced", SettingsList.SummarySetting }, "the marks");
++        page.Query = "MOTION reduced"; Sequence(page.Lines().Select(one => one.Id), new[] { "motion.reduced" }, "the words in any order"); Equal(page.Outside, "1 more changed setting is not in this list"); page.Query = ""; Equal(page.Outside, null); page.Area = SettingsList.ReviewArea; Equal(page.Lines().Single().Id, SettingsList.SummarySetting); page.Area = null;
++        page.Back(P11Press); Equal((page.Line, host.Did.Count), (SettingsPage.NoLine, 0)); page.Choose("motion.reduced"); page.Back(P11Press); Check(!host.Look.ReducedMotion && page.Line!.Contains("off", StringComparison.Ordinal), page.Line!); page.Back(P11Press); Equal(host.Did.Count, 1, "one at its default is set again"); Check(page.Line!.EndsWith(SettingsPage.Usual, StringComparison.Ordinal), page.Line);
++        // Delete is for a line that is seen.
++        page.Choose(SettingsList.SummarySetting); page.Query = "theme"; page.Back(P11Press); Check(!host.Summary && page.Chosen == null, "a line that is not in the list went back"); page.Query = ""; page.Choose(SettingsList.SummarySetting);
++        host.Refuses = "a run holds it"; page.Back(P11Press); Check(!host.Summary && page.Line!.EndsWith("a run holds it", StringComparison.Ordinal), page.Line!); host.Refuses = null; host.Deaf = true; page.Back(P11Press); Check(page.Line!.EndsWith("did not change", StringComparison.Ordinal), "it says what did not happen: " + page.Line); host.Deaf = false; page.Back(P11Press); Check(host.Summary, "the summary");
++    }
++
++    private static void AdrP11AConsentIsTakenBack()
++    {
++        var host = new P11Settings(); var page = new SettingsPage(host); page.Query = "counter"; SettingsLine line = page.Lines().Single(); Equal((line.Area, line.Act, line.Detail), (SettingsPage.ConsentArea, SettingsPage.TakeBack, "It may read the solve. Agreed on 24 December 2026")); page.Choose(line.Id);
++        host.Refuses = "it runs now"; page.Back(P11Press); Equal((host.Agreed.Count, page.Line), (1, "Counter: it runs now")); host.Refuses = null; page.Back(P11Press); Equal(host.Agreed.Count, 0); Equal(host.Did[^1], "{\"do\":\"withdraw\",\"digest\":\"d1\"}"); Check(page.Line!.Contains("until you agree again", StringComparison.Ordinal), page.Line);
++        host.Unlisted = "they cannot be read now"; Equal((page.ConsentsNote, page.Lines().Count(one => one.Consent != null)), ("they cannot be read now", 0)); using JsonDocument version = JsonDocument.Parse("""{"consent":{"digest":"d2","words":"w","time":"2026-12-24T09:00:00Z"},"other":{"consent":null}}""");
++        Equal(Consent.Read("M", version.RootElement)?.Digest, "d2"); Equal(Consent.Read("M", version.RootElement.GetProperty("other")), null);
++    }
++
++    // ---- the day -----------------------------------------------------------------------------------------------------------------------------------
++
++    private sealed class P11Today : IDayHost
++    {
++        public DateTimeOffset Now { get; set; } = DateTimeOffset.Parse("2026-12-31T20:00:00Z", CultureInfo.InvariantCulture);
++        public TimeZoneInfo Zone { get; set; } = TimeZoneInfo.Utc;
++        public string? Place => "Solves";
++        public readonly K2EvHost Solve = new();
++        public readonly Dictionary<string, object?> Value = new() { ["commits"] = 12, ["turns"] = 340, ["seconds"] = 3723, ["finished"] = new[] { 7 }, ["goals"] = new[] { "Corners" }, ["macros"] = new object[] { new { name = "abc", times = 6 } }, ["marks"] = 1, ["documents"] = 2, ["unsaved"] = 1, ["tomorrow"] = null };
++        public readonly List<string> Read_ = new(); public readonly List<(string Row, string Args, string Expect)> Sent = new();
++        public string? Refuses; public bool Fails; public string? Since; public DayPage Page = null!; private ulong seen;
++        public P11Today() { Page = new DayPage(this); Solve.Open("s1", 3); Take(); }
++        public void Take() { foreach (CommandReceipt receipt in CommandReceipt.Read(Solve.Since(seen))) { seen = (ulong)receipt.Sequence; Page.Take(receipt); } }
++        public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
++        {
++            Read_.Add(request.Json); if (Fails) return request.Failed("the host is busy"); JsonNode asked = JsonNode.Parse(request.Json)!; JsonObject value = JsonSerializer.SerializeToNode(Value)!.AsObject(); value["since"] = Since ?? (string)asked["since"]!;
++            return request.Read(JsonSerializer.Serialize(new { version = 1, read = "solve.day", request = asked, opening = present.Opening, reading = new { order = 1 }, refused = (object?)null, value, revision = new { session = present.Session, epoch = present.Epoch, identity = present.Identity, mode = present.Mode, head = present.Head, state = present.State, workspace = present.Workspace, protection = present.Protection, digest = present.Digest } }), present);
++        }
++        public SentCall Send(string row, string args, string expect) { Sent.Add((row, args, expect)); if (Refuses != null) return new SentCall(SentState.NotSent, Why: Refuses); Value["tomorrow"] = (string?)JsonNode.Parse(args)!["plan"]![0]!["to"]; return new SentCall(SentState.Ended) { Receipt = P11Receipt(row) }; }
++        public string Said(string name) => Page.Lines.Concat(Page.Keeps).First(one => one.Name == name).Said;
++    }
++
++    private static void AdrP11TheDayOpensByAPress()
++    {
++        var day = new P11Today(); for (int n = 0; n < 5; n++) { day.Solve.Turn(n == 4 ? "complete" : null); day.Take(); day.Page.Step(false); } day.Now = day.Now.AddDays(1); day.Page.Step(false); Check(!day.Page.IsOpen && day.Read_.Count == 0, "the page opened by itself");
++        day.Page.Open(P11Press); Check(day.Page.IsOpen && day.Page.Shown == null && day.Page.Lines.Count == 0, "numbers before they are read"); Equal(day.Page.Note, DayPage.Reading); day.Page.Step(true); Equal(day.Read_.Count, 0, "it reads while a turn waits"); day.Page.Step(false); day.Page.Step(false); Equal(day.Read_.Count, 1);
++        Equal((day.Said("Steps"), day.Said("Goals"), day.Said("Macros"), day.Said("Marked places")), ("12 steps, 340 turns", "Corners", "abc (6 times)", "1 place")); Equal(day.Said("Documents"), "1 has text that is in no file"); Equal(day.Page.Title, "Today, Friday 1 January");
++        foreach (var (_, said) in day.Page.Lines.Concat(day.Page.Keeps)) P11Plain(said);
++    }
++
++    private static void AdrP11TheDayAndItsMidnight()
++    {
++        TimeZoneInfo zone = TimeZoneInfo.CreateCustomTimeZone("P11", TimeSpan.FromHours(8), "P11", "P11"); DateTimeOffset At(string time) => DateTimeOffset.Parse(time, CultureInfo.InvariantCulture); Equal(SolveDay.Midnight(At("2026-12-31T15:59:59Z"), zone), At("2026-12-30T16:00:00Z")); Equal(SolveDay.Midnight(At("2026-12-31T16:00:00Z"), zone), At("2026-12-31T16:00:00Z"));
++        var day = new P11Today { Zone = zone, Now = At("2026-12-31T15:00:00Z") }; day.Page.Open(P11Press); day.Page.Step(false); Check(day.Read_[^1].Contains("2026-12-30T16:00:00Z", StringComparison.Ordinal), day.Read_[^1]);
++        // Midnight passes while the page stands: yesterday's numbers are not today's.
++        day.Now = At("2026-12-31T16:00:05Z"); Equal((day.Page.Shown, day.Page.Lines.Count), (null, 0), "yesterday is shown as today"); foreach (string what in new[] { "commits", "turns", "marks" }) day.Value[what] = 0; (day.Value["finished"], day.Value["macros"], day.Value["goals"]) = (Array.Empty<int>(), Array.Empty<object>(), Array.Empty<string>());
++        day.Page.Step(false); Check(day.Read_[^1].Contains("2026-12-31T16:00:00Z", StringComparison.Ordinal), "the day that is asked for: " + day.Read_[^1]); Equal(day.Page.Note, DayPage.Nothing); Equal(day.Said("Orbits finished"), "none");
++        // The clock goes back, or into another zone: another day again.
++        day.Now = At("2026-12-30T12:00:00Z"); Equal(day.Page.Shown, null); day.Page.Step(false); Check(day.Read_[^1].Contains("2026-12-29T16:00:00Z", StringComparison.Ordinal), day.Read_[^1]); day.Zone = TimeZoneInfo.Utc; Equal(day.Page.Shown, null, "the day of another zone"); day.Page.Step(false); int read = day.Read_.Count; day.Page.Step(false); Equal(day.Read_.Count, read);
++        // An answer of another day is none.
++        day.Since = "2026-12-01T00:00:00Z"; day.Solve.Turn(); day.Take(); day.Page.Step(false); Equal(day.Page.Shown, null, "the answer of another day is shown");
++        // A clock that leaves midnight out, and one that shows it twice.
++        TimeZoneInfo.TransitionTime Turn(int month) => TimeZoneInfo.TransitionTime.CreateFixedDateRule(new DateTime(1, 1, 1, 0, 0, 0), month, 10); TimeZoneInfo.TransitionTime back = TimeZoneInfo.TransitionTime.CreateFixedDateRule(new DateTime(1, 1, 1, 1, 0, 0), 10, 10);
++        TimeZoneInfo jumps = TimeZoneInfo.CreateCustomTimeZone("P11b", TimeSpan.Zero, "P11b", "P11b", "P11b summer", new[] { TimeZoneInfo.AdjustmentRule.CreateAdjustmentRule(new DateTime(2020, 1, 1), new DateTime(2030, 12, 31), TimeSpan.FromHours(1), Turn(4), back) });
++        Equal(SolveDay.Midnight(At("2026-04-10T12:00:00Z"), jumps).UtcDateTime, new DateTime(2026, 4, 10, 0, 0, 0), "the day begins with the jump"); Equal(SolveDay.Midnight(At("2026-10-10T12:00:00Z"), jumps).UtcDateTime, new DateTime(2026, 10, 9, 23, 0, 0), "the first of two midnights");
++    }
++
++    private static void AdrP11NotKnownIsNoZero()
++    {
++        var day = new P11Today(); foreach (string what in day.Value.Keys.ToArray()) day.Value[what] = null; day.Page.Open(P11Press); day.Page.Step(false); Check(day.Page.Shown != null, "a day of which nothing is known is not read");
++        foreach (var (name, said) in day.Page.Lines.Concat(day.Page.Keeps).Where(one => one.Name != "The solve")) Check(said.Contains(DayPage.NotKnown, StringComparison.Ordinal) && !said.Any(char.IsAsciiDigit), $"{name}: {said}"); Equal(day.Page.Note, null, "nothing known is said to be nothing done");
++        // A reading that failed has no number at all.
++        day = new P11Today { Fails = true }; day.Page.Open(P11Press); day.Page.Step(false); Equal(day.Page.Lines.Count, 0); Check(day.Page.Note!.Contains("busy", StringComparison.Ordinal), day.Page.Note);
++        foreach (var (what, bad) in new (string, object?)[] { ("turns", -1), ("finished", new[] { 99 }), ("commits", "many") }) { day = new P11Today(); day.Value[what] = bad; day.Page.Open(P11Press); day.Page.Step(false); Equal(day.Page.Shown, null, $"a day with {what} = {bad}"); }
++    }
++
++    private static void AdrP11TheLineForTomorrow()
++    {
++        var day = new P11Today(); day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Begin with orbit 8"); Equal((day.Sent.Count, day.Page.TomorrowNote), (0, DayPage.NotKept)); day.Page.Save(); Equal(day.Sent[^1], (DayPage.PlanRow, "{\"plan\":[{\"set\":\"tomorrow\",\"to\":\"Begin with orbit 8\"}]}", Expect.Opening("o1")));
++        Equal(day.Page.TomorrowNote, DayPage.Kept); day.Page.Step(false); Equal((day.Page.Tomorrow, day.Page.TomorrowNote), ("Begin with orbit 8", null)); day.Page.Save(); Equal(day.Sent.Count, 1, "the same line goes twice");
++        // Refused: the words stay, with the reason.
++        day.Refuses = "the solve is busy"; day.Page.Type("Other"); day.Page.Save(); Equal((day.Page.Tomorrow, day.Page.TomorrowNote), ("Other", "not kept yet: the solve is busy")); day.Solve.Turn(); day.Take(); day.Page.Step(false); Equal(day.Page.Tomorrow, "Other", "a turn took the typed line"); day.Refuses = null; day.Page.Close(); Equal(day.Value["tomorrow"], "Other");
++        day.Page.Open(P11Press); day.Page.Step(false); int sent = day.Sent.Count; day.Page.Type(string.Concat(Enumerable.Repeat("\U0001F9CA", DayPage.Most + 1))); day.Page.Save(); Equal(day.Sent.Count, sent, "a line that is too long is sent"); day.Page.Type(""); day.Page.Save(); Check(day.Sent[^1].Args.EndsWith("\"to\":null}]}", StringComparison.Ordinal), day.Sent[^1].Args);
++        // Another solve has another line.
++        day.Page.Step(false); day.Page.Type("Of the first"); day.Solve.Open("s2"); day.Take(); sent = day.Sent.Count; day.Page.Save(); Equal((day.Sent.Count, day.Page.Tomorrow), (sent, ""), "a line went to another solve");
++    }
++
++    private static void AdrP11TheExitAsksTheSame()
++    {
++        // The window's own exit over the same unsaved document: once without the page, and once with it open, a line typed that the engine does not take.
++        (string Question, string Sent) Leaves(P11Today? day)
++        {
++            var host = new K2LogHost(); host.Script("solves/a.6cs", "text"); host.Read(); host.Services.Settle(); int before = host.Sent.Count;
++            if (day != null) { day.Refuses = "the solve is busy"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Tomorrow"); }
++            string asks = JsonSerializer.Serialize(host.Services.Unsaved.Select(one => one.Id)); day?.Page.Close(); return (asks, string.Join("\n", host.Sent.Skip(before)));
++        }
++        var open = new P11Today(); Equal(Leaves(open), Leaves(null), "the page changed what the exit asks"); Check(!open.Page.IsOpen && open.Sent.Count == 1, "the exit waits for the page, or the line was not sent"); Equal(open.Read_.Count, 1, "the exit reads the day");
++        // What the page sends names no document, so no exit is asked about it, and no part of the exit knows the page.
++        Check(!open.Sent[0].Expect.Contains("documents", StringComparison.Ordinal), open.Sent[0].Expect); foreach (string file in new[] { "SessionServices.cs", "ServiceAnswers.cs" }) Check(!Repo("renderer/shell/project/" + file).Contains("DayPage", StringComparison.Ordinal), file + " asks the page");
++    }
++
++    // ---- Review ------------------------------------------------------------------------------------------------------------------------------------
++
++    // The window's services behind the page: a check, its bar, an import and an export are theirs; the summary of a file is the engine's job.
++    private sealed class P11Review : IFinishHost
++    {
++        public readonly K2LogHost Window = new(); public readonly K2RecHost Solve = new(); public readonly FinishPage Page;
++        public readonly List<(ulong Job, string File)> Jobs = new(); public readonly List<string> Ran = new(); public readonly Dictionary<string, JsonObject> Says = new(); public readonly Dictionary<string, string> Stays = new();
++        public bool Busy; private ulong job = 1000, told;
++        public P11Review() { Page = new FinishPage(this, Solve.Model, Window.Question); Page.Take(Solve.Last!); }
++        public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class => request.Json.Contains("solve.time", StringComparison.Ordinal) ? request.Read(JsonSerializer.Serialize(new
++        {
++            version = 1, read = "solve.time", request = JsonNode.Parse(request.Json), opening = present.Opening, reading = new { order = 1 }, refused = (object?)null, value = new { seconds = 3723, running = false, since = (string?)null, interrupted = false, notice = (object?)null },
++            revision = new { session = present.Session, epoch = present.Epoch, identity = present.Identity, mode = present.Mode, head = present.Head, state = present.State, workspace = present.Workspace, protection = present.Protection, digest = present.Digest },
++        }), present) : Solve.Read(request, present);
++        public string? Run(string row, string? argument, UserEvent asked) { Ran.Add(argument == null ? row : row + " " + argument); return row == FinishPage.ExportRow ? null : Window.Run(row, argument, asked); }
++        public SentCall Send(string row, string args, string expect)
++        {
++            Equal(row, LogSummary.Row, "the page sent"); if (Busy) return new SentCall(SentState.NotSent, Why: "busy") { Busy = true };
++            Jobs.Add((++job, JsonDocument.Parse(args).RootElement.GetProperty("file").GetString()!)); return new SentCall(SentState.Running, job);
++        }
++        // What summary.rs answers for this file as it is when the job runs.
++        public string Summary(string file, object? judged = null, long? steps = 3) => JsonSerializer.Serialize(new { sha256 = Document.Hash(Encoding.UTF8.GetBytes(Window.Files[file])), steps, turns = 237, seconds = (long?)null, scripts = new[] { "a.6cs" }, macros = 2, puzzle = "jumble-off", left_out = 4, @checked = judged, unread = (string[]?)null });
++        public void EndSummary(int n = 0, string? value = null) { (ulong id, string file) = Jobs[n]; Jobs.RemoveAt(n); Page.Ended(LogSummary.Row, id, value ?? Summary(file)); }
++        public Document Shows(string file, string state = "[1, 2]", bool sound = true) { Document log = Window.Shows(file, K2LogText(state, sound)); Checks(); Page.Show(log); return log; }
++        // The end of every check, with the engine's sentence on what stays in the file.
++        public void Checks()
++        {
++            Window.Ends();
++            for (ulong id = told + 1; ((IServiceHost)Window).Result("", "", "d" + id) is (true, var json, _); id++)
++            {
++                told = id; JsonNode result = JsonNode.Parse(json)!; if ((string)result["row"]! != LogCheck.Row) continue; JsonObject value = result["value"]!.AsObject(); if (Stays.TryGetValue((string)value["file"]!, out string? left)) value["message"] = left;
++                Page.Ended(LogCheck.Row, id, value.ToJsonString());
++            }
++        }
++        public void Step() => Page.Step(seen: true, waits: false);
++        public string Said(string name) => Page.Summary.First(one => one.Name == name).Said;
++    }
++    private const string P11Left_ = "2 goals and 1 notebook stay in the file.";
++
++    private static void AdrP11TheFileSaysAndTheEngineJudges()
++    {
++        var review = new P11Review(); review.Step(); Equal((review.Page.Title, review.Said("Steps"), review.Said("Turns"), review.Said("Time")), (FinishPage.SolveSays, "9 steps", "1,234 turns", SessionTimer.Text(3723))); Equal(review.Page.Checked, null); Equal(review.Page.Buttons.First(one => one.Word == "Check").Why, FinishPage.NeedsLog);
++        review.Shows("logs/a.c600log"); Equal((review.Page.Title, review.Page.Summary.Count, review.Page.Checked), (FinishPage.FileSays, 0, FinishPage.NotChecked)); review.Step(); review.Step(); Equal(review.Jobs.Count, 1, "the file is read once"); review.EndSummary();
++        Equal((review.Said("Steps"), review.Said("Time"), review.Said("Scripts"), review.Said("Left out of the file")), ("3 steps", FinishPage.NotKnown, "a.6cs", "4 texts")); Equal(review.Page.Checked, FinishPage.NotChecked, "what the file says is taken for a check");
++        // Only the engine's word on these bytes is a check.
++        review.Page.Check(P11Press); Equal(review.Page.Checked, FinishPage.Checking); review.Checks(); Equal((review.Page.Checked, review.Page.Problems.Count), (FinishPage.Passed, 0)); review.Shows("logs/bad.c600log", sound: false); Equal(review.Page.Checked, FinishPage.NotChecked, "another file is checked"); review.Page.Check(P11Press); review.Checks(); Equal(review.Page.Checked, "Checked: 1 problem found"); Check(review.Page.Problems.Single().Contains("seal", StringComparison.Ordinal), review.Page.Problems[0]);
++        // Nothing of all that touches the words on the solve itself.
++        review.Page.Show(null); Equal((review.Page.Head, review.Page.Checked), (review.Solve.Model.Head, null)); foreach (FinishButton button in review.Page.Buttons) P11Plain(button.Why); P11Plain(FinishPage.GoesAlong); foreach (string word in new[] { "solved", "checked" }) Check(!review.Page.Summary.Any(one => one.Said.Contains(word, StringComparison.OrdinalIgnoreCase)), word);
++        // A check of the engine from before is in the summary.
++        review.Shows("logs/c.c600log", "[3]"); review.Jobs.Clear(); review.Step(); review.EndSummary(0, review.Summary("logs/c.c600log", new { passed = false, problems = 2 })); Equal(review.Page.Checked, "Checked: 2 problems found"); Equal(LogSummary.Read("{\"sha256\":\"x\",\"steps\":-1}"), null);
++    }
++
++    private static void AdrP11ALateAnswerIsOfItsOwnFile()
++    {
++        var review = new P11Review(); Document a = review.Shows("logs/a.c600log"); review.Step(); review.Page.Check(P11Press); Document b = review.Window.Shows("logs/b.c600log", K2LogText("[2, 1]")); review.Page.Show(b); review.Step(); Equal(review.Page.Checked, FinishPage.NotChecked); review.Checks(); Equal(review.Page.Checked, FinishPage.NotChecked, "A's check stands at B");
++        Equal((review.Window.Question.Asking, review.Window.Imports.Length), (null, 0), "A's answer asks for B"); review.EndSummary(0); Equal(review.Page.Summary.Count, 0, "A's summary stands at B"); review.EndSummary(0); Equal(review.Said("Steps"), "3 steps");
++        // An answer of other bytes than those of the log is none.
++        review.Page.Show(a); review.Step(); review.EndSummary(0, review.Summary("logs/b.c600log")); Equal((review.Page.Summary.Count, review.Page.Note), (0, LogImport.OtherFile));
++        // A file that is not read for a busy session is asked for again.
++        review.Page.Show(b); review.Busy = true; review.Step(); Equal(review.Jobs.Count, 0); review.Busy = false; review.Step(); Equal(review.Jobs.Count, 1);
++    }
++
++    private static void AdrP11AFileThatChanged()
++    {
++        var review = new P11Review(); Document log = review.Shows("logs/a.c600log"); review.Step(); review.EndSummary(); review.Page.Check(P11Press); review.Checks(); Equal(review.Page.Checked, FinishPage.Passed);
++        foreach (HeldDocument held in new[] { log.Held! with { Digest = "other" }, log.Held! with { Dirty = true }, log.Held! with { Place = HeldDocument.Changed }, log.Held! with { File = null } })
++        {
++            DocumentSet set = SessionServices.Documents(); set.Hold(held with { Id = "x" }); Document changed = set.Active; review.Page.Show(log); review.Page.Check(P11Press); review.Checks(); Equal(review.Page.Checked, FinishPage.Passed); review.Page.Show(changed);
++            Equal((review.Page.Checked, review.Page.Summary.Count, review.Page.Problems.Count), (FinishPage.NotChecked, 0, 0), "a word on other bytes stands: " + held); if (held.Digest != "other") Check(review.Page.Buttons.First(one => one.Word == "Check").Why != null, "a file without these bytes is checked");
++        }
++    }
++
++    private static void AdrP11NoSummary()
++    {
++        var review = new P11Review(); review.Page.SummaryFirst = false; review.Shows("logs/a.c600log"); review.Step(); Equal((review.Jobs.Count, review.Page.Summary.Count, review.Page.Note), (0, 0, null), "a summary that is off is read"); review.Page.Check(P11Press); review.Checks(); Equal(review.Page.Checked, FinishPage.Passed, "the check needs no summary"); review.Page.Show(null); Equal(review.Page.Summary.Count, 0);
++        review = new P11Review(); review.Shows("logs/a.c600log"); review.Step(); (ulong id, _) = review.Jobs[0]; review.Page.Ended(LogSummary.Row, id, null, "the file is no log"); Equal((review.Page.Summary.Count, review.Page.Note), (0, "the file is no log")); Equal(review.Page.Buttons.First(one => one.Word == "Import").Why, null, "without a summary nothing goes on");
++        // All of it unknown: no number is made up.
++        review = new P11Review(); review.Shows("logs/a.c600log"); review.Step(); string sha = Document.Hash(Encoding.UTF8.GetBytes(review.Window.Files["logs/a.c600log"])); review.EndSummary(0, $$"""{"sha256":"{{sha}}","steps":null,"turns":null,"seconds":null,"scripts":null,"macros":null,"puzzle":null,"left_out":null,"checked":null,"unread":null}""");
++        foreach (var (name, said) in review.Page.Summary) Equal(said, FinishPage.NotKnown, name);
++    }
++
++    private static void AdrP11AnImportNeedsTheBar()
++    {
++        var review = new P11Review(); review.Stays["logs/a.c600log"] = P11Left_; Document log = review.Shows("logs/a.c600log"); UserEvent bar = UserEvent.Click(LogImport.BarInput); review.Page.Confirm(bar); Equal(review.Window.Imports.Length, 0, "a yes to no question");
++        review.Page.Import(P11Press); Equal((review.Page.Question, review.Window.Imports.Length), (null, 0)); review.Checks(); Check(review.Page.Question!.EndsWith(P11Left_, StringComparison.Ordinal), "what stays in the file is not said before the yes: " + review.Page.Question); Equal(review.Page.Waits, null);
++        // No other press and no key is the yes.
++        foreach (UserEvent other in new[] { P11Press, UserEvent.Key("Enter"), UserEvent.Key("Space") }) { review.Page.Confirm(other); Equal((review.Window.Imports.Length, review.Page.Line), (0, LogImport.SolversOwn), "an import without the solver's press"); }
++        review.Page.Cancel(P11Press); Equal((review.Page.Question, review.Window.Imports.Length), (null, 0)); review.Page.Import(P11Press); review.Checks(); review.Page.Confirm(bar); Equal(review.Window.Imports.Length, 1); review.Page.Confirm(bar); Equal(review.Window.Imports.Length, 1, "one yes, two imports");
++        // A check from before this page knows no sentence, so the file is checked once more before the yes.
++        review = new P11Review(); review.Stays["logs/a.c600log"] = P11Left_; log = review.Window.Shows("logs/a.c600log", K2LogText("[1, 2]")); review.Window.Run(K2LogCheck, "logs/a.c600log"); review.Window.Ends(); review.Page.Show(log); Check(review.Window.Question.Stands(log) && !review.Window.Question.Told(log), "the case"); int checks = review.Window.Checks; review.Page.Import(P11Press);
++        if (review.Page.Question != null) Equal(review.Page.Waits, FinishPage.StaysUnread, "a yes before what stays is read"); review.Checks(); Equal(review.Window.Checks, checks + 1); Check(review.Page.Question!.EndsWith(P11Left_, StringComparison.Ordinal), review.Page.Question);
++        // Another log on the screen closes the question; a log of another puzzle mode is not asked for.
++        review.Shows("logs/b.c600log", "[2, 1]"); Equal((review.Page.Question, review.Window.Question.Asking), (null, null)); review.Solve.Solve.Jumbles("jumble.on"); review.Solve.Step(); review.Page.Take(review.Solve.Last!); Equal(review.Page.Buttons.First(one => one.Word == "Import").Why, LogImport.JumbleOn);
++    }
++
++    private static void AdrP11NoFileIsWrittenOver()
++    {
++        // A log goes out by the services, in the log's own format; what goes along is said before, and no number that nobody knows.
++        var review = new P11Review(); review.Page.Export("logs/out.c600log", P11Press); Equal(review.Ran[^1], "file.log.export c600log:logs/out.c600log"); Check(!FinishPage.GoesAlong.Any(char.IsAsciiDigit), FinishPage.GoesAlong);
++        // The record: the file that is there stays until the yes, and the yes is for the words that were chosen then.
++        K2RecHost host = review.Solve; RecordModel model = host.Model; model.Type("Mine"); model.Save(); host.Step(); model.WithWords = true; RecordFile file = model.File()!; host.There = true; model.Write(file, "f/a.json"); Equal((host.Asked.Count, host.Said.Count(line => line.Contains("saved", StringComparison.Ordinal))), (1, 0), "no question"); Check(!host.Sent[^1].Expect.Contains("replace", StringComparison.Ordinal), "it was written over at once");
++        model.WithWords = false; model.Choose(host.Of(20)); host.There = false; model.Write(host.Asked[0].File, host.Asked[0].Destination, replace: true); Equal(host.Sent[^1], (SolveRecord.Export, file.Args("f/a.json"), Expect.Opening(file.Opening, true))); Check(host.Sent[^1].Args.EndsWith("\"words\":true}", StringComparison.Ordinal), "the words went with the question: " + host.Sent[^1].Args);
++    }
++
++    private sealed class P11Backups : IBackupHost
++    {
++        public string? NoWayBack { get; set; } public TimeZoneInfo Zone => TimeZoneInfo.Utc; public readonly List<(string Call, string Request, bool Yes)> Sent = new(); public string Answer = ""; public string? Refuses; private ulong job;
++        private SentCall Call(string call, string request, UserEvent asked) { Sent.Add((call, request, asked.Confirms)); return Refuses != null ? new SentCall(SentState.NotSent, Why: Refuses) : new SentCall(SentState.Running, ++job); }
++        public SentCall Start(string request, UserEvent asked) => Call("start", request, asked); public SentCall Restore(string request, UserEvent asked) => Call("restore", request, asked); public string? Look(string request) { Sent.Add(("look", request, false)); return Answer; }
++        public ulong Job => job;
++    }
++    private static CommandReceipt P11End(string row, ulong job, string outcome = "no_effect", string? code = null, string? message = null) => P11Receipt(row, outcome, job) with { Code = code, Message = message };
++
++    private static void AdrP11ABackupIsNotWrittenOver()
++    {
++        var host = new P11Backups(); var page = new SolveBackups(host); page.Save("D", P11Press); Equal(host.Sent[^1].Request, "{\"folder\":\"D\"}"); page.Save("E", P11Press); Equal(host.Sent.Count, 1, "two at once"); page.Take(P11End(SolveBackups.BackupRow, 99)); Check(page.Busy, "another job ended it");
++        page.Take(P11End(SolveBackups.BackupRow, host.Job, "refused", SolveBackups.HoldsTexts, "the backup there has a text that is gone here: notes")); Check(page is { AsksTexts: true, Busy: false } && host.Sent.Count == 1, "the texts went without a question"); page.AnswerTexts(false, P11Press); Equal(host.Sent.Count, 1, "a no wrote it"); page.AnswerTexts(true, P11Press); Equal(host.Sent.Count, 1, "a yes to no question");
++        page.Save("D", P11Press); page.Take(P11End(SolveBackups.BackupRow, host.Job, "refused", SolveBackups.HoldsTexts, "x")); page.AnswerTexts(true, P11Press); Equal(host.Sent[^1].Request, "{\"folder\":\"D\",\"replace\":true}"); page.Take(P11End(SolveBackups.BackupRow, host.Job), "{\"publication\":\"published\",\"problem\":null}"); Equal(page.Line, "The backup is written");
++        // Another solve's backup stays whatever the solver says; an end that is not sure is not said to be good.
++        page.Save("D", P11Press); page.Take(P11End(SolveBackups.BackupRow, host.Job, "refused", "m6h:backup.other_solve", "the folder has the backup of another solve")); Check(!page.AsksTexts && page.Line!.EndsWith("another solve", StringComparison.Ordinal), page.Line!);
++        page.Save("D", P11Press); page.Take(P11End(SolveBackups.BackupRow, host.Job), "{\"publication\":\"uncertain\",\"problem\":{\"code\":\"m6h:backup.unconfirmed\",\"message\":\"the folder did not confirm it\"}}"); Equal(page.Line, "The backup is written, but the folder did not confirm it"); page.Save("D", P11Press); page.Take(P11End(SolveBackups.BackupRow, host.Job)); Check(page.Line!.Contains("not known", StringComparison.Ordinal), page.Line);
++        host.Refuses = "one runs already"; page.Save("D", P11Press); Equal((page.Busy, page.Line), (false, "No backup was written: one runs already"));
++    }
++
++    private static void AdrP11ABackupComesBackBesideTheSolve()
++    {
++        const string backup = """{"session":"s1","puzzle":"jumble-off","practice":false,"step":40,"turns":237,"bytes":9000,"written":1767000000000,"last":"2026-12-24T09:00:00Z"}"""; string Ready(int look, string rest) => $$"""{"version":1,"look":{{look}},"status":"ready",{{rest}}}""";
++        var host = new P11Backups(); var page = new SolveBackups(host); page.Restore(P11Press); Equal((host.Sent.Count, page.Line), (0, SolveBackups.LookFirst), "a way back without a look"); page.Look("D"); host.Answer = """{"version":1,"look":1,"status":"pending","progress":null}"""; page.Step(); Equal((page.Question, page.Line), (null, SolveBackups.Looking));
++        host.Answer = Ready(1, $$""""whole":true,"why":null,"message":null,"backup":{{backup}},"solves":[{"folder":"solve-1","relation":"older"}]""""); page.Step(); Check(page.Question!.Contains("237 turns", StringComparison.Ordinal) && page.Question.Contains(SolveBackups.Apart, StringComparison.Ordinal) && page.Question.Contains("newer state", StringComparison.Ordinal), page.Question); P11Plain(page.Question); Check(host.Sent.All(one => one.Call == "look"), "a look brought it back");
++        // The request names the folder of the backup and nothing of the open solve, and it goes once.
++        page.Restore(P11Press); Equal(host.Sent[^1], ("restore", "{\"folder\":\"D\"}", true), "the way back"); int sent = host.Sent.Count; page.Restore(P11Press); Equal(host.Sent.Count, sent, "two ways back at once"); page.Take(P11End(SolveBackups.RestoreRow, host.Job)); Check(page.Line!.Contains(SolveBackups.Apart, StringComparison.Ordinal), page.Line); page.Restore(P11Press); Equal(host.Sent.Count, sent, "once more without a look");
++        // One that cannot come back, an answer to another look, and a window that has no way back.
++        page.Look("E"); host.Answer = Ready(1, $$""""whole":true,"why":null,"message":null,"backup":{{backup}},"solves":[]""""); page.Step(); Equal(page.Question, null, "the answer to another look is taken"); page.Look("E"); host.Answer = Ready(3, $$""""whole":false,"why":"damaged","message":"the backup is damaged","backup":null,"solves":null""""); page.Step(); Equal((page.Question, page.Line), (null, "the backup is damaged"));
++        host.NoWayBack = "this window has no call for it"; sent = host.Sent.Count; page.Look("D"); page.Step(); page.Restore(P11Press); Equal((host.Sent.Count, page.Line), (sent, "not possible yet: this window has no call for it"));
++    }
++}

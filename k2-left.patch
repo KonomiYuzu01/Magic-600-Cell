@@ -1,0 +1,604 @@
+diff --git a/ANSWER.md b/ANSWER.md
+new file mode 100644
+index 0000000..1cd26e6
+--- /dev/null
++++ b/ANSWER.md
+@@ -0,0 +1,43 @@
++# K2 Left Pieces
++## Look
++- Left pieces: hollow diamond (severity.warning, window.background halo) in both views; thicker when hovered or selected.
++- Belongs place (hovered or selected left piece): open four-tick crosshair (severity.ok, same halo) and dashed link when both lie in one pane.
++- Distinct by form from found place (circle ring), Target/buffers (square), Wanted (dot); drawn at Overlays index 0 beneath them.
++- Production lines: 219 (LeftPieces.cs 121, ShellAdapters.Left.cs 98).
++## Screen text
++- Command: "Left pieces" (view.left_pieces) — "Shows or hides marks on pieces not at home when colours are restored".
++- Global readout: "<N> left" (<=200, paging, or none in sight); "<M> of <N> marked" (>200, "200 of <N> marked" at cap).
++- Refusals: "the colours are not restored", "every label is at home", "nothing to do for <arg>", plus existing no-session / not-read / not-known.
++## Six rules (test, line, first failure)
++1. Home/earlier state: K2LeftNeverMarksHomeOrEarlierState (K2LeftTests.cs:79) — first failure at :84, ArgumentNullException (Pieces null).
++2. Piece-number order: K2LeftOrderIsPieceNumbersOnly (K2LeftTests.cs:129) — first failure at :133, (False, True, 0, ) != (False, False, 8892, 2).
++3. Moment decides: K2LeftOnlyMomentShowsByItself (K2LeftTests.cs:155) — first failure at :163, shown by itself on session.new ("0 left" != null).
++4. Unknown says nothing: K2LeftUnknownSaysNothing (K2LeftTests.cs:191) — first failure at :196, said "0 left" while host did not know.
++5. Changes nothing else: K2LeftMarksChangeNothingElse (K2LeftTests.cs:213) — first failure at :217, Left has no seat in ShellAdapters.All.
++6. No wait / no hidden paging: K2LeftNeverWaitsOrPagesWhileHidden (K2LeftTests.cs:227) — first failure at :233, asked for pages while hidden.
++## Three broken on purpose and restored
++- Rule 1: removed stands != piece in LeftPieces.Request -> K2LeftNeverMarksHomeOrEarlierState failed at :115 ("a home piece in the answer is accepted"); restored.
++- Rule 3: removed practice guard in LeftPieces.Show -> K2LeftOnlyMomentShowsByItself failed at :166 ("shown by itself in practice copy"); restored.
++- Rule 4: returned "0 left" when left is null in LeftPieces.Line -> K2LeftUnknownSaysNothing failed at :196 ("said something while host does not know"); restored.
++## Patches for untouched files
++- None required for search (LeftAdapter.Attach registers LeftPieces.Rows and DraftRows idempotently). No patch for ShellAdapters.Record.cs or ShellAdapters.History.cs.
++- Optional patch for renderer/shell/project/ShellChrome.cs (so ComponentGallery lists view.left_pieces before Attach):
++```diff
++@@ -294,1 +294,2 @@
++         if (live) foreach (ChromeCommand row in OwnModules.Rows) registry.Add(row);
+++        if (live) foreach (ChromeCommand row in LeftPieces.Rows) registry.Add(row);
++@@ -390,1 +390,1 @@
++-        palette.DraftRows.UnionWith(OwnChanges.Rows.Concat(OwnModules.Rows).Select(row => row.Id));
+++        palette.DraftRows.UnionWith(OwnChanges.Rows.Concat(OwnModules.Rows).Concat(LeftPieces.Rows).Select(row => row.Id));
++```
++## Real-window check (presses)
++- Only a live window proves readability over 3D stickers, z-order under Target/Wanted/buffers/found ring, Graphite/Paper/high-contrast legibility, and frame smoothness at >200 left.
++- Presses: commit turn restoring colours (diamonds + "<N> left" appear once); hover then click a left piece (crosshair + dashed link to home); Space, "left", Enter (hides); turn/undo (stays hidden); Space, "left", Enter (shows); rotate with >200 left ("200 of <N> marked"); break colours or solve (ends); repeat in Paper and high contrast.
++## Checks (last lines; untouched baseline errors noted, not repaired)
++- helper/looklab_net10.py .: looklab check: checkout unchanged (including ignored files) (1314 passed, 2 baseline fails: D02TrackJTracePreservesTintAndFocus missing prepare_host, K2PracticeARealProcessIsWatchedAndNotWaitedFor ping blocked; 6/6 K2Left* passed).
++- renderer/shell/build_shell.py --godot ...: ModuleNotFoundError: No module named 'prepare_host' (baseline; offline dotnet build of staged Magic600Shell.csproj vs Godot 4.7.2 nupkgs: 0 errors).
++- tests/test_renderer_shell.py: FAILED (errors=100) (baseline prepare_host; SolveState + ControlRows: Ran 7 tests, OK).
++- tests/test_shared_chrome.py: FAILED (errors=1) (baseline prepare_host).
++- tests/test_k2_start.py: FAILED (errors=1) (baseline prepare_host).
++- tests/test_language_scans.py: OK
++- tests/test_d03_a.py: FAILED (errors=22) (baseline prepare_host).
+diff --git a/renderer/shell/project/ShellAdapters.Left.cs b/renderer/shell/project/ShellAdapters.Left.cs
+new file mode 100644
+index 0000000..0c8fe33
+--- /dev/null
++++ b/renderer/shell/project/ShellAdapters.Left.cs
+@@ -0,0 +1,98 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using Godot;
++using Magic600.Chrome;
++
++namespace Magic600.Shell;
++
++internal static partial class ShellAdapters { public static LeftAdapter Left { get; } = new(); }
++
++// K2: marks the pieces left when only the colours are restored, drawn over both views beneath Target, Wanted, buffers and found place.
++internal sealed class LeftAdapter : IShellAdapter, ISolveReader
++{
++    private readonly LeftPieces _model = new();
++    private AdapterSeat? _seat; private LeftMarks? _marks; private int[]? _head, _next; private int _drawn; private string? _line;
++
++    public string? Missing => null;
++    public bool Handles(string command, string? argument) => _seat != null && command == LeftPieces.Row;
++    public string? Unavailable(string command, string? argument) => argument != null ? "nothing to do for " + argument : _model.Unavailable;
++    public void Execute(string command, string? argument, UserEvent? asked) => _model.Toggle();
++
++    public void Attach(AdapterSeat seat)
++    {
++        if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero) return;
++        _seat = seat;
++        if (!seat.Registry.Commands.ContainsKey(LeftPieces.Row)) foreach (var row in LeftPieces.Rows) seat.Registry.Add(row);
++        if (seat.Frame.Overlays.GetChildren().OfType<CommandPalette>().FirstOrDefault() is { } palette) palette.DraftRows.Add(LeftPieces.Row);
++        var marks = _marks = new LeftMarks(() => seat.Frame.Tokens);
++        seat.Frame.Overlays.AddChild(marks); seat.Frame.Overlays.MoveChild(marks, 0);
++        seat.Feed.Received += _model.Take; seat.Feed.Closed += _model.Close; seat.Frame.Rebuilt += Redraw; seat.Frame.Recoloured += Redraw;
++        ShellAdapters.Lifecycle.Events.Begins(events => events.Shown += Happened);
++        if (seat.Feed.Last is { } last) _model.Take(last);
++    }
++
++    public void Detach()
++    {
++        if (_seat is { } seat) { seat.Feed.Received -= _model.Take; seat.Feed.Closed -= _model.Close; seat.Frame.Rebuilt -= Redraw; seat.Frame.Recoloured -= Redraw; ViewLine.Set(seat.Frame.Global, "LeftPiecesLine", null, null, seat.Frame.Tokens.C("text.dim")); }
++        _model.Close(); (_seat, _marks, _drawn, _line) = (null, null, 0, null);
++    }
++
++    public void Step(ulong adopted)
++    {
++        if (_seat is not { } seat) return;
++        _model.Step(this, D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
++        Draw(seat, adopted);
++    }
++
++    public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class =>
++        _seat is not { Library: { } library } seat ? request.Failed(SessionRows.NoSession)
++        : library.SolveRead(seat.Host, request, present) is var answer && seat.Follow() ? request.Failed(SessionRows.OtherSession) : answer;
++
++    private void Happened(SolveEvent one, bool stands) { if (_seat is not null) _model.Show(one, stands, ShellAdapters.Lifecycle.Open.Copy); }
++    private void Redraw() { (_drawn, _line) = (0, null); _marks?.QueueRedraw(); }
++
++    private void Draw(AdapterSeat seat, ulong adopted)
++    {
++        if (_marks is not { } marks || !GodotObject.IsInstanceValid(marks)) return;
++        if (!_model.Active || _model.Pieces is null || ShellAdapters.Strip.Places() is not { } tables) { if (_drawn != 0) marks.Put([], [], []); _drawn = 0; Line(seat, _model.Line(0)); return; }
++        var (views, panes) = seat.Panes(tables.Core);
++        var focus = _model.Focused(D02.ShellPick.HoverAtPointer is { } h && h.Revision == adopted ? (int?)h.Piece : null, D02.ShellPick.NowAt(adopted) is { } s ? (int?)s.Piece : null);
++        var key = HashCode.Combine(views, _model.Version, focus?.Piece ?? -1);
++        if (key == _drawn) return;
++        _drawn = key;
++        var spots = new Dictionary<int, List<Vector2>>();
++        var visible = _model.Visible(p => { if (p.Stands is not { } pos) return false; List<Vector2>? at = null; foreach (var pane in panes) if (Spot(tables, pane, pos) is { } pt) (at ??= new()).Add(pt); if (at is null) return false; spots[p.Piece] = at; return true; });
++        var home = new List<Vector2>(); var links = new List<(Vector2, Vector2)>();
++        if (focus is { Stands: { } from }) foreach (var pane in panes) if (Spot(tables, pane, focus.Belongs) is { } to) { home.Add(to); if (from != focus.Belongs && Spot(tables, pane, from) is { } start) links.Add((start, to)); }
++        marks.Put(visible.SelectMany(p => spots[p.Piece].Select(pt => (pt, p.Piece == focus?.Piece))).ToArray(), home, links);
++        Line(seat, _model.Line(visible.Count));
++    }
++
++    private void Line(AdapterSeat seat, string? text) { if (text != _line) ViewLine.Set(seat.Frame.Global, "LeftPiecesLine", _line = text, text, seat.Frame.Tokens.C("text.dim")); }
++
++    private Vector2? Spot(StripPlaces tables, D02.ShellGrip.GripPane pane, int position)
++    {
++        if (_head is null) { (_head, _next) = (new int[CorePlaces.Pieces], new int[CorePlaces.Slots]); Array.Fill(_head, -1); for (var slot = CorePlaces.Slots - 1; slot >= 0; slot--) if (tables.Position(slot) is { } pos) (_next[slot], _head[pos]) = (_head[pos], slot); }
++        for (var slot = _head[position]; slot >= 0; slot = _next![slot]) if (tables.Core.Place(slot, pane.View) is { } at) return pane.Rect.Position + new Vector2((float)at.X, (float)at.Y) * pane.Rect.Size;
++        return null;
++    }
++}
++
++// Hollow diamonds on left pieces and an open crosshair on where the hovered or selected one belongs.
++internal sealed partial class LeftMarks : Control
++{
++    private readonly Func<TokenSet> _tokens;
++    private IReadOnlyList<(Vector2 At, bool Stressed)> _left = []; private IReadOnlyList<Vector2> _home = []; private IReadOnlyList<(Vector2 From, Vector2 To)> _links = [];
++
++    public LeftMarks(Func<TokenSet> tokens) { (_tokens, Name, MouseFilter) = (tokens, "LeftMarks", MouseFilterEnum.Ignore); SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); }
++    public void Put(IReadOnlyList<(Vector2 At, bool Stressed)> left, IReadOnlyList<Vector2> home, IReadOnlyList<(Vector2 From, Vector2 To)> links) { (_left, _home, _links) = (left, home, links); QueueRedraw(); }
++
++    public override void _Draw()
++    {
++        var t = _tokens(); float r = t.Px("icon.small") * .55f; Color ground = t.C("window.background", .7f), mark = t.C("severity.warning"), home = t.C("severity.ok");
++        foreach (var (from, to) in _links) { DrawDashedLine(from, to, ground, 3.5f, 5, true); DrawDashedLine(from, to, home, 1.5f, 5, true); }
++        foreach (var (at, stressed) in _left) { float d = stressed ? r * 1.2f : r; Vector2[] pts = [at + new Vector2(0, -d), at + new Vector2(d, 0), at + new Vector2(0, d), at + new Vector2(-d, 0), at + new Vector2(0, -d)]; DrawPolyline(pts, ground, stressed ? 5 : 4, true); DrawPolyline(pts, mark, stressed ? 2.6f : 1.8f, true); }
++        foreach (var at in _home) foreach (Vector2 dir in new[] { Vector2.Right, Vector2.Left, Vector2.Down, Vector2.Up }) { DrawLine(at + dir * (r * .45f), at + dir * (r * 1.35f), ground, 4.5f, true); DrawLine(at + dir * (r * .45f), at + dir * (r * 1.35f), home, 2.2f, true); }
++    }
++}
+diff --git a/renderer/shell/project/ShellAdapters.cs b/renderer/shell/project/ShellAdapters.cs
+index 8f2d220..5758216 100644
+--- a/renderer/shell/project/ShellAdapters.cs
++++ b/renderer/shell/project/ShellAdapters.cs
+@@ -99,7 +99,7 @@ internal static partial class ShellAdapters
+     public const string NotBuilt = RowWords.NotBuilt;
+ 
+     private static IShellAdapter[]? _all;
+-    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Draft, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Practice, Find, Solves, Record, Modules };
++    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Draft, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Practice, Find, Solves, Record, Modules, Left };
+ 
+     /// <summary>The built package that carries out this row, or null: then the shell's own rows answer for it. Sample mode
+     /// keeps its own rows.</summary>
+diff --git a/renderer/shell/solve-state.json b/renderer/shell/solve-state.json
+index a335913..1f1a6f9 100644
+--- a/renderer/shell/solve-state.json
++++ b/renderer/shell/solve-state.json
+@@ -87,6 +87,9 @@
+   "JumbleHost": "Checks Classes Contact Covers Nu Overlay OverlayLine PoseOf Repair RepairSteps RepairVariant Style TintLine cap capMarked certificate checkedCorrections coversError domainShown drawnOverlay drawnTint errorPoseDigest errors heightShown map meeting nuRevision nuState pieceMasks poseDigest refused results sliceNote totals totalsMarked",
+   "JumbleSurface": "checks covers drawn facts inspect repair repairSteps scrub",
+   "KeptChecks": "entries pending released",
++  "LeftAdapter": "_drawn _line",
++  "LeftMarks": "_home _left _links",
++  "LeftPieces": "Pieces Shown Version changes colours complete due last left making paging part present",
+   "LifecycleAdapter": "_heard _lifecycle _practises _seat _texts",
+   "LifecycleAdapter.SolveHost": "_unread",
+   "LiveReads": "Locks",
+@@ -268,6 +271,7 @@
+   "LearnLadder": "LastCheck Selected byId fixtures passed transferred",
+   "LearnModel": "LevelName Selected",
+   "LearnPane": "ladderRows rewards",
++  "LeftAdapter": "_head _next _seat",
+   "LifecycleAdapter": "_bodies",
+   "LineHistory": "cursor lines",
+   "LiveReads": "newest",
+diff --git a/tests/test_renderer_shell.py b/tests/test_renderer_shell.py
+index ae738b8..c5a2d2c 100644
+--- a/tests/test_renderer_shell.py
++++ b/tests/test_renderer_shell.py
+@@ -4828,6 +4828,7 @@ class ControlRows(unittest.TestCase):
+         "work.changes.restore": "it is one step of the layout history, made of the rows of what it puts back (K2 C1)",
+         "work.layout.retry": "it asks again for a change of the layout that waits (K2 C1)",
+         "work.modules.open": "the list of the program's modules is a surface of the window; what is pressed in it is no row, so no key, script or macro has it (K2 gap 26w)",
++        "view.left_pieces": "shows or hides marks on the pieces left when colours are restored; a view-only switch of the window (K2 left pieces)",
+         "script.layout.orbit_plan": "it is the shipped script of an orbit's plan, and a script's row has the script's name",
+     }
+     # What the solver sets by a press or a gesture that has no row, or a draft row. Each has its reason.
+diff --git a/tools/looklab/app/Chrome/Model/LeftPieces.cs b/tools/looklab/app/Chrome/Model/LeftPieces.cs
+new file mode 100644
+index 0000000..2e0a9d4
+--- /dev/null
++++ b/tools/looklab/app/Chrome/Model/LeftPieces.cs
+@@ -0,0 +1,121 @@
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++using System.Linq;
++using System.Text.Json;
++
++namespace Magic600.Chrome;
++
++// K2: pieces left when only the colours are restored (solve.completion), in ascending piece-number order, with no ranking or move choice.
++public sealed record LeftPiece(int Piece, int Orbit, int? Stands, string Issue) { public int Belongs => Piece; }
++public sealed record LeftPage(bool? Complete, bool? Colours, long? Left, IReadOnlyList<LeftPiece> Pieces, int? Next, string Reading);
++
++public sealed class LeftPieces(int limit = LeftPieces.PageSize)
++{
++    public const int PageSize = 1000, MarkCap = 200;
++    public const string Row = "view.left_pieces", Title = "Left pieces", NotRestored = "the colours are not restored", AllHome = "every label is at home";
++    public const string Help = "Shows or hides marks on pieces not at home when colours are restored";
++    public static readonly IReadOnlyList<ChromeCommand> Rows = new[] { new ChromeCommand(Row, Title, "view", new[] { "any" }, Help) };
++
++    private SolveMoment? present; private string? last; private bool due, paging; private bool? complete, colours; private long? left;
++    private LeftPage? part; private List<LeftPiece> making = new(); private int changes;
++
++    public bool Shown { get; private set; }
++    public IReadOnlyList<LeftPiece>? Pieces { get; private set; }
++    public int Version { get; private set; }
++    public bool Active => Shown && colours == true && complete == false && left is > 0;
++    public string? Unavailable => present == null ? SessionRows.NoSession : Shown ? null : complete == true ? AllHome
++        : colours == false ? NotRestored : colours == true && complete == false && left is > 0 ? null : due ? SolveRail.NotRead : SolveRail.NotKnown;
++
++    public static SolveRequest<LeftPage> Request(int count, LeftPage? after)
++    {
++        static string N(int n) => n.ToString(CultureInfo.InvariantCulture);
++        return new($"{{\"read\":\"solve.completion\",\"limit\":{N(count)},\"after\":{(after == null ? "null" : N(after.Next!.Value))},\"at\":{after?.Reading ?? "null"}}}", root =>
++        {
++            JsonElement value = root.GetProperty("value"), facts = value.GetProperty("facts");
++            bool known = facts.ValueKind != JsonValueKind.Null; int prev = after?.Next ?? -1;
++            LeftPiece[] pieces = value.GetProperty("pieces").EnumerateArray().Select(row =>
++            {
++                int piece = row.GetProperty("piece").GetInt32(), orbit = row.GetProperty("orbit").GetInt32();
++                int? stands = row.GetProperty("stands") is { ValueKind: not JsonValueKind.Null } s ? s.GetInt32() : null;
++                string issue = row.GetProperty("issue").GetString()!;
++                bool ok = piece > prev && piece >= 0 && piece < CorePlaces.Pieces && issue switch { "moved" => stands is >= 0 and < CorePlaces.Pieces && stands != piece, "turned" => stands == piece, "off_lattice" => stands == null, _ => false };
++                return ok ? new LeftPiece(prev = piece, orbit, stands, issue) : throw J.Error("pieces", "a piece contradicts itself or its order");
++            }).ToArray();
++            int? next = value.GetProperty("next") is { ValueKind: not JsonValueKind.Null } n ? n.GetInt32() : null;
++            if ((count == 0 && (pieces.Length > 0 || next != null)) || (next != null && (pieces.Length == 0 || next != prev))) throw J.Error("next", "the cursor does not match the page");
++            return new LeftPage(known ? facts.GetProperty("complete").GetBoolean() : null, known ? facts.GetProperty("colours_restored").GetBoolean() : null,
++                known ? facts.GetProperty("left").GetInt64() : null, pieces, next, root.GetProperty("reading").GetRawText());
++        });
++    }
++
++    public void Take(CommandReceipt receipt)
++    {
++        SolveMoment? was = present, now = receipt.Moment;
++        if (now != null && now == was) return;
++        present = now;
++        if (now == null || was == null || now.Opening != was.Opening || now.Session != was.Session || now.Epoch != was.Epoch
++            || (receipt.Row == "session.reset" && receipt.Outcome == CommandOutcome.Committed)) { Clear(true); due = now != null; return; }
++        if ((now.Identity, now.State, now.Digest, now.Mode) != (was.Identity, was.State, was.Digest, was.Mode)) { Clear(false); due = true; }
++        else if (due || paging) { changes++; part = null; making = new(); }
++    }
++
++    public void Close() { present = null; Clear(true); }
++
++    public bool Show(SolveEvent one, bool stands, bool practice)
++    {
++        if (!stands || practice || one.Kind != SolveKind.ColoursRestored || one.Of is not { } at || (at.Session, at.Digest) != (present?.Session, present?.Digest) || one.Id == last) return false;
++        (last, Shown) = (one.Id, true); Version++;
++        if (!due) { if (colours == true && complete == false && left is > 0 && Pieces == null) (paging, part, making) = (true, null, new()); else if (colours == null) due = true; }
++        return true;
++    }
++
++    public bool Toggle()
++    {
++        if (Unavailable != null) return false;
++        Shown = !Shown; Version++; changes++;
++        (paging, part, making) = (Shown && Pieces == null && colours == true && complete == false && left is > 0, null, new());
++        return true;
++    }
++
++    public void Step(ISolveReader reader, bool busy)
++    {
++        if (busy || present is not { } at || (!due && !(Shown && paging))) return;
++        int before = changes; bool factsOnly = due; due = false;
++        SolveAnswer<LeftPage> answer = reader.Read(Request(factsOnly ? 0 : limit, factsOnly ? null : part), at);
++        if (changes != before) return;
++        if (answer is not SolveTold<LeftPage> { Value: var got }) { (paging, part, making) = (false, null, new()); return; }
++        (complete, colours, left) = (got.Complete, got.Colours, got.Left);
++        if (got.Complete == true || got.Colours == false) { (Shown, paging, part, making) = (false, false, null, new()); Version++; return; }
++        bool ready = got.Colours == true && got.Complete == false && got.Left is > 0;
++        if (factsOnly) { if (Shown && ready) (paging, part, making) = (true, null, new()); Version++; return; }
++        if (!ready) { (paging, part, making) = (false, null, new()); Version++; return; }
++        making.AddRange(got.Pieces); part = got;
++        if (got.Next != null) return;
++        (paging, part) = (false, null);
++        if (making.Count == got.Left) { Pieces = making; making = new(); Version++; } else making = new();
++    }
++
++    public LeftPiece? Focused(int? hovered, int? selected) => !Active || Pieces == null ? null : Find(hovered) ?? Find(selected);
++    private LeftPiece? Find(int? piece)
++    {
++        if (piece is not { } id || Pieces is not { } list) return null;
++        int lo = 0, hi = list.Count - 1;
++        while (lo <= hi) { int mid = lo + ((hi - lo) >> 1), at = list[mid].Piece; if (at == id) return list[mid]; if (at < id) lo = mid + 1; else hi = mid - 1; }
++        return null;
++    }
++
++    public IReadOnlyList<LeftPiece> Visible(Func<LeftPiece, bool> inSight)
++    {
++        if (!Active || Pieces is not { } list) return Array.Empty<LeftPiece>();
++        int cap = list.Count > MarkCap ? MarkCap : list.Count; var shown = new List<LeftPiece>(cap);
++        foreach (LeftPiece piece in list) { if (!inSight(piece)) continue; shown.Add(piece); if (shown.Count == cap) break; }
++        return shown;
++    }
++
++    public string? Line(int marked) => !Active || left is not { } total ? null
++        : total > MarkCap && Pieces != null && marked > 0 ? $"{marked.ToString("N0", CultureInfo.InvariantCulture)} of {total.ToString("N0", CultureInfo.InvariantCulture)} marked"
++        : $"{total.ToString("N0", CultureInfo.InvariantCulture)} left";
++
++    private void Clear(bool ended) { changes++; Version++; if (ended) (Shown, last) = (false, null); (complete, colours, left, Pieces, part, due, paging, making) = (null, null, null, null, null, false, false, new()); }
++}
+diff --git a/tools/looklab/tests/K2LeftTests.cs b/tools/looklab/tests/K2LeftTests.cs
+new file mode 100644
+index 0000000..423c29f
+--- /dev/null
++++ b/tools/looklab/tests/K2LeftTests.cs
+@@ -0,0 +1,258 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Text.Json;
++using System.Text.Json.Nodes;
++using System.Text.RegularExpressions;
++using Magic600.Chrome;
++
++// K2: the pieces that are left when only the colours are restored (LeftPieces.cs, ShellAdapters.Left.cs).
++// Each of the six "must never happen" rules has its own test here. Program.cs registers this list once.
++internal static partial class Program
++{
++    private static IEnumerable<(string Name, Action Run)> K2LeftTests() => new Action[]
++    {
++        K2LeftNeverMarksHomeOrEarlierState,
++        K2LeftOrderIsPieceNumbersOnly,
++        K2LeftOnlyMomentShowsByItself,
++        K2LeftUnknownSaysNothing,
++        K2LeftMarksChangeNothingElse,
++        K2LeftNeverWaitsOrPagesWhileHidden,
++    }.Select(run => (run.Method.Name, run));
++
++    private const string K2LeftModelPath = "tools/looklab/app/Chrome/Model/LeftPieces.cs", K2LeftAdapterPath = "renderer/shell/project/ShellAdapters.Left.cs";
++
++    private sealed class K2LeftHost : ISolveReader
++    {
++        public string Opening = "o1", Session = "s1", Mode = "jumble_off";
++        public int Epoch = 1, State = 1, Workspace;
++        public bool? Complete = false, Colours = true;
++        public bool UnknownFacts, Fails, Reversed, HomeInList;
++        public int? BadCount;
++        public List<LeftPiece> Away = new() { new(10, 0, 20, "moved"), new(20, 0, 10, "moved"), new(30, 1, 30, "turned") };
++        public readonly List<(int Limit, int? After)> Asked = new();
++        public Action? Meanwhile;
++
++        private JsonObject Revision => new() { ["session"] = Session, ["epoch"] = Epoch, ["identity"] = "full", ["mode"] = Mode, ["head"] = "e" + State, ["state"] = State, ["workspace"] = Workspace, ["protection"] = 0, ["digest"] = "d" + State };
++        private JsonObject Reading => new() { ["epoch"] = Epoch, ["order"] = State + Workspace, ["session"] = Session };
++        public SolveMoment Now => SolveMoment.Of(Opening, Revision.ToJsonString())!;
++        public CommandReceipt Receipt(string? row = "twist.apply", string outcome = "committed") =>
++            new K2MacHost().Receipt(outcome == "committed" ? CommandOutcome.Committed : CommandOutcome.Refused, null) with { Row = row, Moment = Now };
++        public SolveEvent Event(SolveKind kind = SolveKind.ColoursRestored, string? id = null) =>
++            new(id ?? $"{Session}:{State}:{kind}", kind, Now, State, (ulong)State) { Left = Away.Count };
++
++        public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
++        {
++            JsonNode asked = JsonNode.Parse(request.Json)!;
++            int limit = (int)asked["limit"]!, after = (int?)asked["after"] ?? -1;
++            Asked.Add((limit, (int?)asked["after"]));
++            Action? act = Meanwhile; Meanwhile = null; act?.Invoke();
++            if (Fails) return request.Failed("the host is busy");
++            JsonNode? refused = asked["after"] != null && !JsonNode.DeepEquals(asked["at"], Reading)
++                ? new JsonObject { ["code"] = SolveRequests.Stale, ["message"] = "stale reading" } : null;
++            LeftPiece[] page = limit == 0 || UnknownFacts ? Array.Empty<LeftPiece>()
++                : Away.Where(p => p.Piece > after).Take(limit).ToArray();
++            if (Reversed && page.Length > 1) Array.Reverse(page);
++            if (HomeInList && page.Length > 0) page[0] = new(page[0].Piece, page[0].Orbit, page[0].Piece, "moved");
++            bool more = limit > 0 && !UnknownFacts && page.Length > 0 && Away[^1].Piece > page[^1].Piece;
++            JsonNode? facts = UnknownFacts ? null : new JsonObject
++            {
++                ["complete"] = Complete, ["colours_restored"] = Colours, ["left"] = BadCount ?? (Complete == true ? 0 : Away.Count),
++            };
++            var value = new JsonObject
++            {
++                ["facts"] = facts,
++                ["solve"] = new JsonObject { ["entry"] = 0, ["start"] = "mixed", ["practice"] = false },
++                ["moments"] = new JsonArray(),
++                ["pieces"] = new JsonArray(page.Select(p => (JsonNode)new JsonObject { ["piece"] = p.Piece, ["orbit"] = p.Orbit, ["stands"] = p.Stands, ["issue"] = p.Issue }).ToArray()),
++                ["next"] = more ? page[^1].Piece : null,
++            };
++            return request.Read(new JsonObject
++            {
++                ["version"] = 1, ["read"] = "solve.completion", ["request"] = asked.DeepClone(), ["opening"] = Opening,
++                ["revision"] = Revision, ["reading"] = Reading, ["refused"] = refused, ["value"] = refused == null ? value : null,
++            }.ToJsonString(), present);
++        }
++    }
++
++    // Must never happen 1: a mark stands on a piece that is at home, or on a piece of an earlier state, after a turn, an undo, a jump, another solve.
++    private static void K2LeftNeverMarksHomeOrEarlierState()
++    {
++        var host = new K2LeftHost(); var model = new LeftPieces(2);
++        model.Take(host.Receipt()); model.Show(host.Event(), true, false);
++        for (int i = 0; i < 4; i++) model.Step(host, false);
++        Sequence(model.Pieces!.Select(p => p.Piece), new[] { 10, 20, 30 }, "initial left pieces");
++        Equal(model.Focused(10, null)?.Belongs, 10); Equal(model.Focused(99, null), null, "a piece at home is focused");
++        Equal(model.Focused(99, 20)?.Piece, 20, "selected left piece when hovering home");
++        // Committed turn: earlier marks clear immediately; piece 30 goes home and is not marked again.
++        host.State++; host.Away.RemoveAll(p => p.Piece == 30); model.Take(host.Receipt("twist.apply"));
++        Equal(model.Pieces, null, "marks of the state before a turn stay");
++        for (int i = 0; i < 4; i++) model.Step(host, false);
++        Sequence(model.Pieces!.Select(p => p.Piece), new[] { 10, 20 }, "piece at home stays marked after turn");
++        // Undo that breaks colours: marks clear immediately and end after reading facts.
++        host.State++; host.Colours = false; model.Take(host.Receipt("session.undo"));
++        Equal(model.Pieces, null, "marks stay after undo");
++        for (int i = 0; i < 3; i++) model.Step(host, false);
++        Equal((model.Shown, model.Pieces), (false, null), "marks stay when colours are no longer restored");
++        // Jump (rollback) when colours restored then complete: marks clear immediately and end on complete.
++        host.State++; host.Colours = true; model.Take(host.Receipt()); model.Show(host.Event(), true, false);
++        for (int i = 0; i < 4; i++) model.Step(host, false);
++        host.State++; host.Complete = true; host.Away.Clear(); model.Take(host.Receipt("session.rollback"));
++        Equal(model.Pieces, null, "marks stay after jump");
++        for (int i = 0; i < 3; i++) model.Step(host, false);
++        Equal((model.Shown, model.Pieces), (false, null), "marks stay when solve is complete");
++        // Another solve: marks and shown state end immediately.
++        host.State++; host.Complete = false; host.Away = new() { new(10, 0, 20, "moved"), new(20, 0, 10, "moved") };
++        model.Take(host.Receipt()); model.Show(host.Event(), true, false);
++        for (int i = 0; i < 4; i++) model.Step(host, false);
++        Check(model.Pieces != null && model.Shown, "marks shown before switch");
++        host.Opening = "o2"; host.Session = "s2"; host.State = 1; model.Take(host.Receipt(null));
++        Equal((model.Shown, model.Pieces), (false, null), "marks cross into another solve");
++        // A piece contradicting itself as moved to its own place (home) or a count mismatch is refused.
++        host = new K2LeftHost { HomeInList = true }; model = new LeftPieces(10);
++        model.Take(host.Receipt()); model.Show(host.Event(), true, false);
++        for (int i = 0; i < 4; i++) model.Step(host, false);
++        Equal(model.Pieces, null, "a home piece in the answer is accepted");
++        host = new K2LeftHost { BadCount = 99 }; model = new LeftPieces(10);
++        model.Take(host.Receipt()); model.Show(host.Event(), true, false);
++        for (int i = 0; i < 4; i++) model.Step(host, false);
++        Equal(model.Pieces, null, "a mismatched piece count is accepted");
++        // Workspace-only change keeps valid marks without flickering.
++        host = new K2LeftHost(); model = new LeftPieces(10);
++        model.Take(host.Receipt()); model.Show(host.Event(), true, false);
++        for (int i = 0; i < 3; i++) model.Step(host, false);
++        host.Workspace++; model.Take(host.Receipt("orbit.switch"));
++        Equal(model.Pieces!.Count, 3, "workspace change drops valid marks");
++    }
++
++    // Must never happen 2: the program chooses a piece to begin with, an order that ranks, a move, a macro. The order is the pieces' own numbers.
++    private static void K2LeftOrderIsPieceNumbersOnly()
++    {
++        // Real recorded host answer from solve-readings.json ("completion").
++        LeftPage real = K2ReadTold("completion", LeftPieces.Request(2, null));
++        Equal((real.Complete, real.Colours, real.Left, real.Next), (false, false, 8892L, 2));
++        Sequence(real.Pieces, new[] { new LeftPiece(1, 0, 437, "moved"), new LeftPiece(2, 0, 5, "moved") });
++        // More than 200 left: marks only those in sight, at most 200, strictly in ascending piece-number order, with "200 of N marked".
++        var host = new K2LeftHost { Away = Enumerable.Range(1, 250).Select(i => new LeftPiece(i * 2, 0, i * 2 + 1, "moved")).ToList() };
++        var model = new LeftPieces(1000); model.Take(host.Receipt()); model.Show(host.Event(), true, false);
++        for (int i = 0; i < 3; i++) model.Step(host, false);
++        IReadOnlyList<LeftPiece> visible = model.Visible(p => p.Piece > 20);
++        Equal(visible.Count, LeftPieces.MarkCap, "mark cap");
++        Sequence(visible.Select(p => p.Piece), Enumerable.Range(11, 200).Select(i => i * 2), "order is not ascending piece numbers");
++        Equal(model.Line(visible.Count), "200 of 250 marked");
++        // Out-of-order page from host is rejected.
++        host = new K2LeftHost { Reversed = true }; model = new LeftPieces(10);
++        model.Take(host.Receipt()); model.Show(host.Event(), true, false);
++        for (int i = 0; i < 3; i++) model.Step(host, false);
++        Equal(model.Pieces, null, "out-of-order pieces accepted");
++        // Source scan: neither file ranks, sorts, chooses a piece to start with, or names a move/macro.
++        string sources = Repo(K2LeftModelPath) + "\n" + Repo(K2LeftAdapterPath);
++        Check(!Regex.IsMatch(sources, @"\b(OrderBy\w*|\.Order\(|\.Sort\(|MinBy|MaxBy|Reverse\(|macro\.|twist\.|operation\.)"), "code ranks or suggests moves/macros");
++        Check(!Regex.IsMatch(sources, @"""[^""\n]*\b([Bb]est|[Ss]uggest\w*|[Rr]ecommend\w*|[Ss]tart with|[Ff]irst piece)\b"), "text ranks or chooses");
++    }
++
++    // Must never happen 3: the marks come at a new solve, a reset, an import or in a practice copy by themselves (the moment decides, not the numbers).
++    private static void K2LeftOnlyMomentShowsByItself()
++    {
++        var host = new K2LeftHost(); var model = new LeftPieces(10);
++        // New solve, reset, import: even when host facts say colours_restored=true, marks never appear by themselves.
++        foreach (string? row in new[] { "session.new", "session.reset", "log.import" })
++        {
++            host.State++; model.Take(host.Receipt(row));
++            for (int i = 0; i < 4; i++) model.Step(host, false);
++            Equal((model.Shown, model.Pieces, model.Line(0)), (false, null, null), "shown by itself on " + row);
++        }
++        // Practice copy: never shows by itself, even if a ColoursRestored event is delivered.
++        Check(!model.Show(host.Event(), true, practice: true), "shown by itself in practice copy");
++        Equal(model.Shown, false, "practice copy turned on marks");
++        // Real ColoursRestored moment shows once.
++        SolveEvent moment = host.Event();
++        Check(model.Show(moment, true, practice: false), "moment did not show marks");
++        for (int i = 0; i < 3; i++) model.Step(host, false);
++        Equal((model.Shown, model.Pieces!.Count, model.Line(3)), (true, 3, "3 left"));
++        // Hiding via view.left_pieces stays hidden across turns and duplicate moment until the next moment.
++        Check(model.Toggle(), "hide toggle refused"); Equal(model.Shown, false);
++        Check(!model.Show(moment, true, false), "same moment showed marks a second time");
++        host.State++; model.Take(host.Receipt("twist.apply"));
++        for (int i = 0; i < 3; i++) model.Step(host, false);
++        Equal((model.Shown, model.Pieces), (false, null), "hidden marks returned after turn");
++        // Next distinct ColoursRestored moment shows again.
++        Check(model.Show(host.Event(), true, false), "next moment did not show marks");
++        Equal(model.Shown, true);
++        // Manual show works when colours restored and labels not, and is refused when complete or not restored.
++        model.Toggle(); Equal(model.Shown, false); Equal(model.Unavailable, null); Check(model.Toggle() && model.Shown, "manual show failed");
++        host.State++; host.Colours = false; model.Take(host.Receipt()); model.Step(host, false);
++        Equal(model.Unavailable, LeftPieces.NotRestored); Check(!model.Toggle() && !model.Shown, "toggled while colours not restored");
++        host.State++; host.Colours = true; host.Complete = true; model.Take(host.Receipt()); model.Step(host, false);
++        Equal(model.Unavailable, LeftPieces.AllHome); Check(!model.Toggle() && !model.Shown, "toggled while complete");
++    }
++
++    // Must never happen 4: "0 left" or nothing marked while the host does not know the numbers; then nothing is said.
++    private static void K2LeftUnknownSaysNothing()
++    {
++        var host = new K2LeftHost { UnknownFacts = true }; var model = new LeftPieces(10);
++        model.Take(host.Receipt()); model.Show(host.Event(), true, false);
++        for (int i = 0; i < 4; i++) model.Step(host, false);
++        Equal((model.Active, model.Pieces, model.Line(0)), (false, null, null), "said something while host does not know");
++        Equal(model.Visible(_ => true).Count, 0);
++        // Host reading fails: nothing said, nothing marked.
++        host = new K2LeftHost { Fails = true }; model = new LeftPieces(10);
++        model.Take(host.Receipt()); model.Show(host.Event(), true, false);
++        for (int i = 0; i < 3; i++) model.Step(host, false);
++        Equal((model.Active, model.Pieces, model.Line(0)), (false, null, null), "said something after failed reading");
++        // While paging >200 pieces, never says "0 of N marked".
++        host = new K2LeftHost { Away = Enumerable.Range(1, 220).Select(i => new LeftPiece(i, 0, i + 1000, "moved")).ToList() };
++        model = new LeftPieces(100); model.Take(host.Receipt()); model.Show(host.Event(), true, false);
++        model.Step(host, false); // facts only
++        Equal(model.Line(0), "220 left", "said 0 of N while paging");
++        string sources = Repo(K2LeftModelPath) + "\n" + Repo(K2LeftAdapterPath);
++        Check(!sources.Contains("?? 0", StringComparison.Ordinal) && !sources.Contains("\"0 left\"", StringComparison.Ordinal), "fabricates zero");
++    }
++
++    // Must never happen 5: a selection, the Target, a role, a found piece or the draft changes because of the marks.
++    private static void K2LeftMarksChangeNothingElse()
++    {
++        Equal(LeftPieces.Rows.Single().Id, LeftPieces.Row);
++        string adapter = Repo(K2LeftAdapterPath), model = Repo(K2LeftModelPath), all = Repo("renderer/shell/project/ShellAdapters.cs");
++        Check(all.Split("IShellAdapter[] { ")[1].Split(" }")[0].Split(", ").Contains("Left"), "Left has no seat in ShellAdapters.All");
++        Check(!Regex.IsMatch(adapter + "\n" + model, @"\.Send(On)?\(|Invoke\w*\(|ShellPick\.(Choose|Clear|Click|GripClick)|target\.current|buffer\.assign|orbit\.switch|ShellAdapters\.(Find|Draft|Macros|Rail|Record)\b"), "marks modify selection, roles, found piece or draft");
++        // Drawn under Target, Wanted, buffers and found place (MoveChild(..., 0)), with distinct non-ring form from theme tokens.
++        K2P4InOrder(adapter, "overlay z-order", "Overlays.AddChild(marks);", "Overlays.MoveChild(marks, 0);");
++        Check(adapter.Contains("DrawPolyline(", StringComparison.Ordinal) && adapter.Contains("DrawLine(", StringComparison.Ordinal), "form is not diamond + crosshair");
++        Check(!adapter.Contains("DrawArc(", StringComparison.Ordinal), "uses found place's ring form");
++        Check(adapter.Contains("severity.warning", StringComparison.Ordinal) && adapter.Contains("severity.ok", StringComparison.Ordinal) && adapter.Contains("window.background", StringComparison.Ordinal), "does not use theme tokens");
++    }
++
++    // Must never happen 6: a frame waits for a page of the answer, or asks for pages while no marks are shown.
++    private static void K2LeftNeverWaitsOrPagesWhileHidden()
++    {
++        var host = new K2LeftHost { Away = Enumerable.Range(1, 5).Select(i => new LeftPiece(i * 10, 0, i * 10 + 1, "moved")).ToList() };
++        var model = new LeftPieces(2); model.Take(host.Receipt());
++        // While hidden: asks limit 0 once, never asks any page even over many frames.
++        for (int i = 0; i < 10; i++) model.Step(host, false);
++        Sequence(host.Asked, new (int, int?)[] { (0, null) }, "asked for pages while hidden");
++        // While busy: asks nothing.
++        host.Asked.Clear(); model.Show(host.Event(), true, false);
++        for (int i = 0; i < 5; i++) model.Step(host, busy: true);
++        Equal(host.Asked.Count, 0, "asked while busy");
++        // One page per frame: 5 pieces with limit 2 takes 3 frames (after: null, 20, 40); never all pages in one frame.
++        model.Step(host, false); Equal((host.Asked.Count, model.Pieces), (1, null), "more than one page in frame 1");
++        model.Step(host, false); Equal((host.Asked.Count, model.Pieces), (2, null), "more than one page in frame 2");
++        model.Step(host, false); Equal((host.Asked.Count, model.Pieces!.Count), (3, 5), "finished on frame 3");
++        Sequence(host.Asked, new (int, int?)[] { (2, null), (2, 20), (2, 40) });
++        // Steady state: asks nothing more.
++        for (int i = 0; i < 5; i++) model.Step(host, false);
++        Equal(host.Asked.Count, 3, "asked again in steady state");
++        // Hiding mid-paging stops asking for remaining pages immediately.
++        host.State++; host.Asked.Clear(); model.Take(host.Receipt());
++        model.Step(host, false); // limit 0
++        model.Step(host, false); // page 1
++        Equal(host.Asked.Count, 2);
++        model.Toggle(); // hide
++        for (int i = 0; i < 5; i++) model.Step(host, false);
++        Equal(host.Asked.Count, 2, "kept asking for pages after hiding");
++        // Source scan: no blocking wait in model or adapter.
++        string sources = Repo(K2LeftModelPath) + "\n" + Repo(K2LeftAdapterPath);
++        Check(!Regex.IsMatch(sources, @"\b(Thread\.Sleep|Task\.Wait|GetAwaiter|\.Wait\()"), "frame blocks waiting for answer");
++    }
++}
+diff --git a/tools/looklab/tests/Program.cs b/tools/looklab/tests/Program.cs
+index f444798..3209645 100644
+--- a/tools/looklab/tests/Program.cs
++++ b/tools/looklab/tests/Program.cs
+@@ -543,6 +543,8 @@ internal static partial class Program
+         tests.AddRange(K2RecordTests());
+         // K2 gap 26w: the solver's own copies of the program's modules, and the editor's line and buttons.
+         tests.AddRange(K2ModulesTests());
++        // K2: the pieces that are left when only the colours are restored.
++        tests.AddRange(K2LeftTests());
+         int passed = 0, failed = 0, skipped = 0;
+         foreach (var (name, run) in tests)
+         {

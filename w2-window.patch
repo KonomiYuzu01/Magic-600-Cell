@@ -1,0 +1,1242 @@
+diff --git a/renderer/shell/project/D02/ShellOwnView.cs b/renderer/shell/project/D02/ShellOwnView.cs
+index 3b0992c61..53950a7b8 100644
+--- a/renderer/shell/project/D02/ShellOwnView.cs
++++ b/renderer/shell/project/D02/ShellOwnView.cs
+@@ -41,7 +41,7 @@ internal sealed partial class ShellOwnView : PanelContainer, INarrow
+         _sheet = new Sheet(view, tokens, () => Callable.From(Tell).CallDeferred(), source) { TooltipText = PanKeys };
+         var buttons = new HFlowContainer { Name = "OwnViewButtons" };
+         void Add(OwnedButton button, Action pressed) { button.Pressed += pressed; buttons.AddChild(button); }
+-        Add(_stop, stop); Add(_share, share); _share.FocusMode = FocusModeEnum.None; Add(_again, () => run(false)); Add(_with, () => run(true));
++        Add(_stop, stop); Add(_share, share); Add(_again, () => run(false)); Add(_with, () => run(true));
+         Add(_clear, () => { _view.Unmark(); _sheet.QueueRedraw(); }); Add(_fit, () => { _view.Fit(); _sheet.QueueRedraw(); });
+         Add(_source, source);
+         if (toggleMarks != null) Add(_marks, toggleMarks);
+diff --git a/renderer/shell/project/OverlaySession.cs b/renderer/shell/project/OverlaySession.cs
+index 56149234c..63416413c 100644
+--- a/renderer/shell/project/OverlaySession.cs
++++ b/renderer/shell/project/OverlaySession.cs
+@@ -838,13 +838,22 @@ public sealed partial class OverlaySession
+         foreach (string name in before.Keys.Union(after.Keys))
+         {
+             string? now = after.GetValueOrDefault(name), was = before.GetValueOrDefault(name);
+-            if (now == was) continue;
+-            if (now == null && values.GetValueOrDefault(name) != was) continue;
++            if (Same(now, was)) continue;
++            if (now == null && !Same(values.GetValueOrDefault(name), was)) continue;
+             if ((now ?? product.GetValueOrDefault(name)) is { } value) values[name] = value; else values.Remove(name);
+         }
+         return string.Join("\n", values.Select(value => value.Key + "=" + value.Value));
+     }
+ 
++    // Whether two texts are one value: a file may say 1.50 where the appearance stores 1.5.
++    private static bool Same(string? one, string? other)
++    {
++        if (one == null || other == null || one == other) return one == other;
++        static double? Of(string text) => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : null;
++        string[] ones = one.Split(' ', StringSplitOptions.RemoveEmptyEntries), others = other.Split(' ', StringSplitOptions.RemoveEmptyEntries);
++        return ones.Length == others.Length && ones.Zip(others).All(part => part.First == part.Second || Of(part.First) is { } value && value == Of(part.Second));
++    }
++
+     private static Dictionary<string, string> Values(string stored)
+     {
+         var values = new Dictionary<string, string>(StringComparer.Ordinal);
+diff --git a/renderer/shell/solve-state.json b/renderer/shell/solve-state.json
+index b174edfc2..e8b47c481 100644
+--- a/renderer/shell/solve-state.json
++++ b/renderer/shell/solve-state.json
+@@ -280,7 +280,7 @@
+   "ErrorLog": "clears errors file",
+   "EventLog": "Puzzles _body _control _correct _customised _detail _foreground _keys _opened _pending _puzzle _swapChains _uiFrames _window",
+   "FeedbackModel": "Armed ArmsFirst Hidden Logged Openings Reworded asked beside console left next problems tasks",
+-  "FeedbackPanel": "Fixes Found drawn openings refreshing registry reworded undoable unfolded windowFirst",
++  "FeedbackPanel": "Fixes Found drawn openings refreshing registry reworded undoable unfolded wholeProblem windowFirst",
+   "FileChoice": "DialogConfirmed Folder leaving standing waited",
+   "FilterRest": "Ways",
+   "FilterSentenceView": "conditions open",
+diff --git a/tools/looklab/app/Chrome/Model/KeptRows.cs b/tools/looklab/app/Chrome/Model/KeptRows.cs
+index 23a2299e6..ea3c0da87 100644
+--- a/tools/looklab/app/Chrome/Model/KeptRows.cs
++++ b/tools/looklab/app/Chrome/Model/KeptRows.cs
+@@ -81,5 +81,7 @@ public static class TextWords
+ {
+     public static string Place(int line, int column) => line <= 0 ? "" : column <= 0 ? $"line {line}" : $"line {line}, column {column}";
+     // The place of a row of Problems. A row of the sample keeps its own form.
+-    public static string Place(Problem of) => of.At is not { } at ? $"{of.Source}:{of.Line}" : of.Line == 0 ? of.Source : $"{of.Source}, {Place(of.Line, at.Column)}";
++    public static string Place(Problem of) => of.Source + LineOf(of);
++    // What stands in the place after the document's name: a row without room cuts the name, and none of this.
++    public static string LineOf(Problem of) => of.At is not { } at ? $":{of.Line}" : of.Line == 0 ? "" : ", " + Place(of.Line, at.Column);
+ }
+diff --git a/tools/looklab/app/Chrome/Model/RunLeft.cs b/tools/looklab/app/Chrome/Model/RunLeft.cs
+index 4d76ed279..d8e27aec9 100644
+--- a/tools/looklab/app/Chrome/Model/RunLeft.cs
++++ b/tools/looklab/app/Chrome/Model/RunLeft.cs
+@@ -20,7 +20,8 @@ public sealed class RunLeft
+     public RunLeft(string output, string? type, long cut = 0) => (this.output, this.type, this.cut) = (output.Trim(), type, cut);
+ 
+     public int Length => output?.Length ?? 0;
+-    public bool IsWord => type == "Word" || (output != null && SolveMacros.ParseWord(Text).Why == null);
++    // A word with the menu's item 0 is one too: the press says why it is not saved.
++    public bool IsWord => type == "Word" || (output != null && SolveMacros.ParseWord(Text).Why is null or SolveMacros.ItemZero);
+     // The window keeps the newest values only (FeedbackModel.LeftKept).
+     public void Drop() => output = null;
+ 
+diff --git a/tools/looklab/app/Chrome/Model/SolveMacros.cs b/tools/looklab/app/Chrome/Model/SolveMacros.cs
+index 69372f239..884aa0012 100644
+--- a/tools/looklab/app/Chrome/Model/SolveMacros.cs
++++ b/tools/looklab/app/Chrome/Model/SolveMacros.cs
+@@ -128,7 +128,8 @@ public sealed class SolveMacros
+         NamesUnread = "the names in the library are still being read", NoPhase = "choose Prepare, Core or Cleanup", NeedsPhase = "choose in the Library which phase to save",
+         Empty = "this phase is empty", NoDraft = "the draft is empty", NotAsked = "look at the question again", DraftMoved = "the draft changed; look at what would be saved again",
+         WentOn = "the solve went on; choose again in the History what to save",
+-        BadWord = "That text is not a word; select a word such as word[+1, +8, -1]", NoWordTurns = "There are no turns to save";
++        BadWord = "That text is not a word; select a word such as word[+1, +8, -1]", NoWordTurns = "There are no turns to save",
++        ItemZero = "The menu's item 0 moves nothing";
+     private const int Generators = 1200, WordShown = 12;
+     private static readonly string[] Phases = { "Prepare", "Core", "Cleanup" };
+     private static readonly Regex Versioned = new(@"\Amacro:([0-9]{1,18}):(.+)\z", RegexOptions.CultureInvariant | RegexOptions.Singleline),
+@@ -364,12 +365,15 @@ public sealed class SolveMacros
+         Safe.Raise(Changed);
+     }
+ 
+-    // Reads a literal word[+1, +8, -1], menu[0:0, 57:17], or canonical MenuWord JSON as macro.save's word argument, or gives one sentence why it is not one.
++    // Reads a literal word[+1, +8, -1] or menu[0:1, 57:17], or a MenuWord as the program writes it, as macro.save's word argument, or gives one sentence why it is not one.
+     public static (string? WordJson, string? Display, int Turns, string? Why) ParseWord(string? text)
+     {
+-        static (string? WordJson, string? Display, int Turns, string? Why) FormatMenu(List<(int Cap, int Item)> pairs)
++        // The engine takes no use of the menu's identity, its item 0.
++        static (string? WordJson, string? Display, int Turns, string? Why) Menu(List<(int Cap, int Item)> pairs)
+         {
+             if (pairs.Count == 0) return (null, null, 0, NoWordTurns);
++            if (pairs.Any(p => p.Cap is < 0 or >= CapLayout.Caps || p.Item is < 0 or >= 60)) return (null, null, 0, BadWord);
++            if (pairs.Any(p => p.Item < 1)) return (null, null, 0, ItemZero);
+             string json = $"{{\"menu\":[{string.Join(",", pairs.Select(p => FormattableString.Invariant($"[{p.Cap},{p.Item}]")))}]}}";
+             string shown = "menu[" + string.Join(", ", pairs.Take(WordShown).Select(p => FormattableString.Invariant($"{p.Cap}:{p.Item}"))) + (pairs.Count > WordShown ? ", \u2026]" : "]");
+             return (json, shown, pairs.Count, null);
+@@ -390,15 +394,14 @@ public sealed class SolveMacros
+                     foreach (JsonElement one in letters.EnumerateArray())
+                     {
+                         if (one.ValueKind != JsonValueKind.Array || one.GetArrayLength() != 2
+-                            || !one[0].TryGetInt32(out int cap) || cap < 0 || cap >= CapLayout.Caps
+-                            || !one[1].TryGetInt32(out int item) || item < 0 || item >= 60)
++                            || !one[0].TryGetInt32(out int cap) || !one[1].TryGetInt32(out int item))
+                             return (null, null, 0, BadWord);
+                         pairs.Add((cap, item));
+                     }
+-                    return FormatMenu(pairs);
++                    return Menu(pairs);
+                 }
+             }
+-            catch (JsonException) { }
++            catch (Exception error) when (error is JsonException or InvalidOperationException) { }
+             return (null, null, 0, BadWord);
+         }
+         if (!trimmed.EndsWith(']')) return (null, null, 0, BadWord);
+@@ -430,12 +433,12 @@ public sealed class SolveMacros
+             {
+                 string[] both = part.Trim().Split(':');
+                 if (both.Length != 2
+-                    || !int.TryParse(both[0].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int cap) || cap < 0 || cap >= CapLayout.Caps
+-                    || !int.TryParse(both[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int item) || item < 0 || item >= 60)
++                    || !int.TryParse(both[0].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int cap)
++                    || !int.TryParse(both[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int item))
+                     return (null, null, 0, BadWord);
+                 pairs.Add((cap, item));
+             }
+-            return FormatMenu(pairs);
++            return Menu(pairs);
+         }
+         return (null, null, 0, BadWord);
+     }
+diff --git a/tools/looklab/app/Chrome/Ui/InspectorPanels.cs b/tools/looklab/app/Chrome/Ui/InspectorPanels.cs
+index 4c0db2ba3..6bc9ab569 100644
+--- a/tools/looklab/app/Chrome/Ui/InspectorPanels.cs
++++ b/tools/looklab/app/Chrome/Ui/InspectorPanels.cs
+@@ -563,9 +563,10 @@ public sealed partial class FeedbackPanel : VBoxContainer
+                     detail.GrabFocus();
+                 };
+                 line.AddChild(all);
+-                Label place = ChromeWidgets.Text(TextWords.Place(p), "CodeLabel");
+-                place.TooltipText = place.Text; place.MouseFilter = MouseFilterEnum.Pass; place.HorizontalAlignment = HorizontalAlignment.Right;
+-                place.SizeFlagsHorizontal = SizeFlags.ShrinkEnd;
++                // The place gets its part of the row, however long the document's name is: the name ends where its room does, and its line and column stay whole.
++                var place = new HBoxContainer { Name = "ProblemPlace", SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsStretchRatio = 0.4f }; place.AddThemeConstantOverride("separation", 0);
++                Label document = ChromeWidgets.Text(p.Source, "CodeLabel", true), where = ChromeWidgets.Text(TextWords.LineOf(p), "CodeLabel"); document.HorizontalAlignment = HorizontalAlignment.Right;
++                foreach (Label part in new[] { document, where }) { part.TooltipText = TextWords.Place(p); part.MouseFilter = MouseFilterEnum.Pass; place.AddChild(part); }
+                 line.AddChild(place);
+                 row.GuiInput += input => { if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) { Found = p.Id; Refresh(); Safe.Raise(Opened, p); } };
+                 List.AddChild(row);
+diff --git a/tools/looklab/app/Live/K2SmallUi.cs b/tools/looklab/app/Live/K2SmallUi.cs
+index b353b5baf..9bee34ce8 100644
+--- a/tools/looklab/app/Live/K2SmallUi.cs
++++ b/tools/looklab/app/Live/K2SmallUi.cs
+@@ -84,9 +84,41 @@ internal static class K2SmallUi
+         macros.Stay(); await Frames(3); macros.NameWord("word[+1]"); await Frames(3); Check(library.NameField.Text == "", $"a name that was let go stands there again: \"{library.NameField.Text}\"");
+         // A question about entries goes by itself after a turn, and what was typed waits for the next one. In another solve nothing of it is left.
+         macros.Name("""{"word":{"history":{"first":1,"last":2}}}""", 2); await Frames(3); library.NameField.Text = "two turns"; macros.Take(Receipt(revision: Revision.Replace("e0", "e1", StringComparison.Ordinal))); await Frames(3);
+-        Check(macros.Asked == null && macros.Refused != null, "the fixture: a turn leaves the question"); macros.NameWord("word[+1]"); await Frames(3); Check(library.NameField.Text == "two turns", $"a question that went took the typed name along: \"{library.NameField.Text}\"");
++        Check(macros.Asked == null && macros.Refused != null, "the fixture: a turn leaves the question");
++        macros.Take(Receipt(revision: Revision.Replace("e0", "e2", StringComparison.Ordinal))); await Frames(3); Check(macros.Refused == null && library.NameField.Text == "two turns", $"the next turn took the typed name along: \"{library.NameField.Text}\""); macros.NameWord("word[+1]"); await Frames(3); Check(library.NameField.Text == "two turns", $"a question that went took the typed name along: \"{library.NameField.Text}\"");
+         library.Visible = false; macros.Take(Receipt("o2")); macros.NameWord("word[+1]"); library.Visible = true; await Frames(3); Check(library.NameField.Text == "", $"a name of the solve before stands in this one: \"{library.NameField.Text}\""); library.QueueFree(); await Frames(1);
+ 
++        // A row of Problems: a long name of its document takes nothing from the message and cuts no number of the place.
++        const string Short = "a.6cs", Long = "cleanup of the fifth orbit after the third pass with the longest name.6cs", Message = "there is no orbit of that name here, and none of the other tools has one";
++        var store = new MemoryDocumentStore(); var set = new DocumentSet(store, new SampleDocumentCompiler("m", Array.Empty<SolvingState>())); var found = new FeedbackModel(); string lines1240 = string.Concat(Enumerable.Repeat("let x = 1;\n", 1240));
++        foreach (string name in new[] { Short, Long }) { store.Write(name, System.Text.Encoding.UTF8.GetBytes(lines1240)); set.Checked(set.Open(name)!, new[] { new TextFinding(Message, 1234, 56) }); }
++        found.Texts(set.Rows()); found.Report(Severity.Error, Message, Long, 1234);
++        var problems = new FeedbackPanel(found, FeedbackPanel.Kind.Problems, () => frame.Tokens); frame.AddChild(problems);
++        foreach (int wide in new[] { 900, 560, 380 })
++        {
++            problems.Size = new Vector2(wide, 300); await Frames(4); var messages = new List<float>();
++            foreach (PanelContainer row in problems.List.GetChildren().OfType<PanelContainer>())
++            {
++                Label[] texts = row.FindChildren("*", nameof(Label), true, false).OfType<Label>().ToArray(); Label document = texts[^2], where = texts[^1], message = texts.First(one => one.Text == Message); string at = $"{wide} px, {document.Text}";
++                messages.Add(message.Size.X); Check(where.Text.Contains("1234", StringComparison.Ordinal) && where.Atr(where.Text) == where.Text && where.Size.X >= where.GetThemeFont("font").GetStringSize(where.Text, HorizontalAlignment.Left, -1, where.GetThemeFontSize("font_size")).X - 1 && where.GetGlobalRect().End.X <= problems.GetGlobalRect().End.X + 1, $"{at}: the line is cut: \"{where.Atr(where.Text)}\"");
++                Check(document.Atr(document.Text).Contains('…') == (document.Text == Long) || document.Text == Short && wide < 900, $"{at}: the name is shown as \"{document.Atr(document.Text)}\""); Check(where.TooltipText.StartsWith(document.Text, StringComparison.Ordinal), at + ": the whole place has no tooltip");
++            }
++            Check(messages.Count == 3 && messages[1] > 100 && messages[1] == messages[2] && messages[0] >= messages[1], $"{wide} px: a name takes its room from the message: {string.Join(", ", messages)}");
++        }
++        // The whole problem that one reads stays open while rows come, until Back or until it is no problem any more.
++        ReadText Whole() => problems.GetNode<ReadText>("WholeProblem"); async Task Press(string word)
++        {
++            Button? button = problems.FindChildren("*", nameof(Button), true, false).OfType<Button>().FirstOrDefault(one => one.Text == word && one.IsVisibleInTree()); Check(button != null, "no button " + word + " in Problems"); button?.EmitSignal(BaseButton.SignalName.Pressed); await Frames(2);
++        }
++        await Press("Show all"); Check(Whole().Visible && Whole().Text.Contains(Message, StringComparison.Ordinal), "Show all shows nothing"); string whole = Whole().Text;
++        found.Report(Severity.Warning, "another one", "b.6cs", 9); await Frames(2); Check(Whole().Visible && Whole().Text == whole, "another problem closes the one that is read");
++        await Press("Back"); found.Report(Severity.Warning, "a third one", "b.6cs", 9); await Frames(2); Check(!Whole().Visible, "a problem that was left with Back opens again");
++        await Press("Show all"); Check(Whole().Visible, "the fixture: no problem is open"); foreach (string source in found.Problems.Select(one => one.Source).ToArray()) found.ClearSource(source); await Frames(2); Check(!Whole().Visible, "a problem that is none any more stays open"); problems.QueueFree(); await Frames(1);
++
++        // A preview that was refused or cannot be made keeps its colour, whatever changed since.
++        foreach ((PreviewStatus status, string word, string colour) in new[] { (PreviewStatus.Refused, "refused", "severity.error"), (PreviewStatus.Impossible, "impossible", "state.invalid"), (PreviewStatus.Ready, "ready", "state.stale") })
++            if (CommitBar.Said(new PreviewModel(), new Preview(1, "a", "src", Array.Empty<string>(), status, null, Array.Empty<OrbitEffect>(), "none") { Since = "edited since" }) is var said && said != (word, colour)) bad.Add($"a preview that is {word}, with a change since, says {said}");
++
+         // What lies over the rail or the band has the press, whatever is beneath it.
+         void Point(Vector2 at) => port.PushInput(new InputEventMouseMotion { Position = at, GlobalPosition = at });
+         frame.States.Say(Special.Recording, StateBand.Recording(true)); await Frames(3);
+diff --git a/tools/looklab/tests/K2EditorPanelTests.cs b/tools/looklab/tests/K2EditorPanelTests.cs
+index d8c1f3850..ac7800067 100644
+--- a/tools/looklab/tests/K2EditorPanelTests.cs
++++ b/tools/looklab/tests/K2EditorPanelTests.cs
+@@ -219,7 +219,7 @@ internal static partial class Program
+         K2P4InOrder(K2P4Body(sheet, "private void Lay()"), "a line of the modules is exchanged", "Input.GetMouseButtonMask() != 0", "row.Same(shows)", "if (down || ", "HasPoint(line.Holder.GetGlobalMousePosition())", "continue;", "Write(line, row);");
+         Check(sheet.Contains("rows == null || list == null) Fill(list, samples); else Follow(list, samples);", StringComparison.Ordinal), "an answer builds the open list anew");
+         // A-05 and A-08: the place in words, and the mark goes with the text that it is of.
+-        Check(Repo("tools/looklab/app/Chrome/Ui/InspectorPanels.cs").Contains("ChromeWidgets.Text(TextWords.Place(p), \"CodeLabel\")", StringComparison.Ordinal), "Problems"); Check(!panel.Contains("{line}:{column}", StringComparison.Ordinal), "a place without words");
++        Check(Repo("tools/looklab/app/Chrome/Ui/InspectorPanels.cs").Contains("ChromeWidgets.Text(TextWords.LineOf(p), \"CodeLabel\")", StringComparison.Ordinal), "Problems"); Check(!panel.Contains("{line}:{column}", StringComparison.Ordinal), "a place without words");
+         K2P4InOrder(K2P4Body(panel, "private void GoTo(int index)"), "the first mistake is said", "GoTo(line, column);", "Say(EditorWords.Mistake(line, column, what));"); Check(K2P4Body(panel, "private void Unread(TextAsk? ask)").Contains("Mark(null);", StringComparison.Ordinal), "the mark of another text");
+         // A-07: a press that waits is asked again once the answers are taken, and only by a library that has no text left.
+         K2P4InOrder(frame, "a press that waits", "!_checks.Busy", "Take();", "if (free && _press.Waits && !_checks.Busy)", "Activate();"); K2P4InOrder(K2P4Body(panel, "private void Activate()"), "a press that cannot go on", "Held() is { } held", "_press.Ends();", "Say("); K2P4InOrder(K2P4Body(panel, "private void Check()"), "Check alone", "_press.Ends();", "Candidate = true");
+diff --git a/tools/looklab/tests/K2FWindowTests.cs b/tools/looklab/tests/K2FWindowTests.cs
+index 78f29685b..92250adf2 100644
+--- a/tools/looklab/tests/K2FWindowTests.cs
++++ b/tools/looklab/tests/K2FWindowTests.cs
+@@ -1,389 +1,27 @@
+ using System;
+ using System.Collections.Generic;
+-using System.IO;
+ using System.Linq;
+-using System.Reflection;
+ using System.Text.Json;
+ using System.Text.Json.Nodes;
+ using Magic600.Chrome;
+ using Magic600.Shell;
+ 
+-// k2-f-window: behavioral regression tests for the ten confirmed repairable window points (1-5, 7-11).
+-// Points 6 (requires do-not-touch files) and 12 (wording proposal only) have no code changes.
++// The small repairs of the window, by their number in the list of the confirmed points, on the models. What only a real control can show is in
++// app/Live/K2SmallUi.cs: the row of Problems (9), the whole problem that stays open (10), the preview's word (3) and the typed name of a macro (7).
+ internal static partial class Program
+ {
+     private static IEnumerable<(string Name, Action Run)> K2FWindowTests() => new Action[]
+     {
+         K2F1MacroAndHistoryReadState,
+-        K2F2RunOnFocusAndTooSoon,
+-        K2F3CommitBarSaidRefusedWithSince,
++        K2F2RunOnTooSoon,
+         K2F4LookOverDensityAndDamaged,
+         K2F5ReplacedComparedStepHiddenHistory,
+-        K2F7MacrosPanelKeepsNameAfterRefusedClears,
+-        K2F8JumblingMenuWordAndItemZero,
+-        K2F9ProblemsRowPlaceStaysWhole,
+-        K2F10WholeProblemSurvivesAndTabsSkipUnchanged,
++        K2F8MenuWordAndItemZero,
++        K2F9ProblemsRowKeepsItsLine,
++        K2F10CheckThatChangesNoTab,
+         K2F11FilterLateAlwaysHasRepeatOrNoCountAgain,
+     }.Select(run => (run.Method.Name, run));
+ 
+-    // Minimal Godot shim for compiling and executing real UI files in-process without starting Godot.
+-    private const string K2FGodotShim = @"#nullable enable
+-using System;
+-using System.Collections.Generic;
+-using System.Linq;
+-
+-namespace Godot
+-{
+-    public struct Vector2
+-    {
+-        public float X, Y;
+-        public Vector2(float x, float y) { X = x; Y = y; }
+-        public static readonly Vector2 Zero = new(0, 0), One = new(1, 1);
+-        public static Vector2 operator +(Vector2 a, Vector2 b) => new(a.X + b.X, a.Y + b.Y);
+-        public static Vector2 operator -(Vector2 a, Vector2 b) => new(a.X - b.X, a.Y - b.Y);
+-        public static Vector2 operator /(Vector2 a, float d) => new(a.X / d, a.Y / d);
+-    }
+-    public struct Vector2I { public int X, Y; public Vector2I(int x, int y) { X = x; Y = y; } }
+-    public struct Rect2
+-    {
+-        public Vector2 Position, Size;
+-        public Vector2 End => new(Position.X + Size.X, Position.Y + Size.Y);
+-        public Rect2(float x, float y, float w, float h) { Position = new(x, y); Size = new(w, h); }
+-        public Rect2(Vector2 p, Vector2 s) { Position = p; Size = s; }
+-        public Rect2 Abs() => new(Math.Min(Position.X, Position.X + Size.X), Math.Min(Position.Y, Position.Y + Size.Y), Math.Abs(Size.X), Math.Abs(Size.Y));
+-        public bool HasPoint(Vector2 p) => p.X >= Position.X && p.Y >= Position.Y && p.X <= End.X && p.Y <= End.Y;
+-    }
+-    public struct Rect2I { public int X, Y, W, H; public Rect2I(int x, int y, int w, int h) { X = x; Y = y; W = w; H = h; } }
+-    public struct Transform2D
+-    {
+-        public static Vector2 operator *(Transform2D _, Vector2 v) => v;
+-    }
+-    public struct Color
+-    {
+-        public float R, G, B, A;
+-        public Color(float r, float g, float b, float a = 1) { R = r; G = g; B = b; A = a; }
+-    }
+-    public static class Mathf
+-    {
+-        public const float Tau = (float)(Math.PI * 2);
+-        public static float Ceil(float v) => (float)Math.Ceiling(v);
+-    }
+-    public enum HorizontalAlignment { Left, Center, Right, Fill }
+-    public enum VerticalAlignment { Top, Center, Bottom, Fill }
+-    public enum Key
+-    {
+-        None, Escape, Tab, Enter, KpEnter, Up, Down, Left, Right, Equal, Delete, Backspace, F12,
+-        Plus, KpAdd, Minus, KpSubtract, Key0, Kp0, Space
+-    }
+-    public enum MouseButton { None, Left, Right, Middle, WheelUp, WheelDown }
+-    [Flags] public enum MouseButtonMask { None = 0, Left = 1, Right = 2, Middle = 4 }
+-    public static class TextServer
+-    {
+-        public enum AutowrapMode { Off, Arbitrary, Word, WordSmart }
+-        public enum OverrunBehavior { NoTrimming, TrimChar, TrimWord, TrimEllipsis, TrimWordEllipsis, TrimWordEllipsisForce }
+-    }
+-    public sealed class Callable
+-    {
+-        private readonly Action act;
+-        private Callable(Action a) => act = a;
+-        public static Callable From(Action a) => new(a);
+-        public void CallDeferred() => act();
+-    }
+-    public class GodotObject
+-    {
+-        public bool Freed;
+-        public static bool IsInstanceValid(GodotObject? o) => o != null && !o.Freed;
+-        public void QueueFree() => Freed = true;
+-    }
+-    public class StyleBox : GodotObject { }
+-    public class StyleBoxEmpty : StyleBox { public float ContentMarginTop, ContentMarginBottom, ContentMarginLeft, ContentMarginRight; }
+-    public class StyleBoxFlat : StyleBox { public Color BgColor, BorderColor; }
+-    public class Resource : GodotObject { }
+-    public class Mesh : Resource { }
+-    public class QuadMesh : Mesh { public Vector2 Size; }
+-    public class MultiMesh : Resource
+-    {
+-        public enum TransformFormatEnum { Transform2D, Transform3D }
+-        public TransformFormatEnum TransformFormat;
+-        public bool UseColors;
+-        public Mesh? Mesh;
+-        public int InstanceCount, VisibleInstanceCount;
+-        public float[] Buffer = Array.Empty<float>();
+-    }
+-    public class Font : Resource
+-    {
+-        public float GetHeight(int size = 14) => size;
+-        public float GetAscent(int size = 14) => size * 0.8f;
+-        public Vector2 GetStringSize(string text, HorizontalAlignment alignment = HorizontalAlignment.Left, float width = -1, int fontSize = 14) => new((text?.Length ?? 0) * fontSize * 0.6f, fontSize);
+-    }
+-    public class Texture2D : Resource { }
+-    public static class DisplayServer { public static string LastClipboard = """"; public static void ClipboardSet(string s) => LastClipboard = s; }
+-    public abstract class InputEvent : GodotObject { public virtual bool IsEcho() => false; public bool IsActionPressed(string _) => false; }
+-    public class InputEventKey : InputEvent
+-    {
+-        public bool Pressed, Echo, ShiftPressed, CtrlPressed, AltPressed, MetaPressed;
+-        public Key Keycode;
+-        public override bool IsEcho() => Echo;
+-    }
+-    public class InputEventMouse : InputEvent { public Vector2 Position; public MouseButtonMask ButtonMask; public bool ShiftPressed, CtrlPressed, AltPressed; }
+-    public class InputEventMouseButton : InputEventMouse { public MouseButton ButtonIndex; public bool Pressed, DoubleClick; }
+-    public class InputEventMouseMotion : InputEventMouse { public Vector2 Relative; }
+-    public class Viewport : GodotObject
+-    {
+-        public Control? FocusOwner;
+-        public Control? GuiGetFocusOwner() => FocusOwner;
+-        public bool GuiIsDragging() => false;
+-    }
+-    public class SceneTree : GodotObject
+-    {
+-        public static class SignalName { public const string ProcessFrame = ""process_frame""; }
+-        public void Connect(string _, Callable c, uint __ = 0) => c.CallDeferred();
+-    }
+-    public class Node : GodotObject
+-    {
+-        public enum ConnectFlags : uint { OneShot = 4 }
+-        private readonly List<Node> children = new();
+-        private readonly Dictionary<string, object?> meta = new(StringComparer.Ordinal);
+-        public string Name = """";
+-        public Node? Parent;
+-        public Viewport? ViewportRef = new();
+-        public SceneTree TreeRef = new();
+-        public event Action? TreeEntered, TreeExiting;
+-        public void AddChild(Node child) { child.Parent = this; children.Add(child); child.TreeEntered?.Invoke(); }
+-        public void RemoveChild(Node child) { if (children.Remove(child)) { child.TreeExiting?.Invoke(); child.Parent = null; } }
+-        public void MoveChild(Node child, int to)
+-        {
+-            int at = children.IndexOf(child); if (at < 0) return;
+-            children.RemoveAt(at);
+-            if (to < 0) to = children.Count;
+-            children.Insert(Math.Clamp(to, 0, children.Count), child);
+-        }
+-        public int GetIndex() => Parent == null ? -1 : Parent.children.IndexOf(this);
+-        public int GetChildCount() => children.Count;
+-        public Node GetChild(int i) => children[i];
+-        public T GetChild<T>(int i) where T : Node => (T)children[i];
+-        public Node[] GetChildren() => children.ToArray();
+-        public Node? GetParent() => Parent;
+-        public T? GetNodeOrNull<T>(string name) where T : Node => children.FirstOrDefault(c => c.Name == name) as T;
+-        public Node? FindChild(string name, bool recursive = true, bool owned = true)
+-        {
+-            foreach (Node c in children)
+-            {
+-                if (c.Name == name) return c;
+-                if (recursive && c.FindChild(name, true, owned) is { } found) return found;
+-            }
+-            return null;
+-        }
+-        public Node[] FindChildren(string pattern, string type = """", bool recursive = true, bool owned = true) => Array.Empty<Node>();
+-        public bool IsAncestorOf(Node? other) { for (Node? p = other?.Parent; p != null; p = p.Parent) if (ReferenceEquals(p, this)) return true; return false; }
+-        public bool IsInsideTree() => true;
+-        public Viewport GetViewport() => ViewportRef ?? new Viewport();
+-        public SceneTree GetTree() => TreeRef;
+-        public void SetMeta(string k, object? v) => meta[k] = v;
+-        public bool HasMeta(string k) => meta.ContainsKey(k);
+-        public void RemoveMeta(string k) => meta.Remove(k);
+-        public virtual void _Ready() { }
+-        public virtual void _Notification(int what) { }
+-    }
+-    public class CanvasItem : Node
+-    {
+-        public bool Visible = true;
+-        public event Action? Draw, VisibilityChanged;
+-        public bool IsVisibleInTree() => Visible;
+-        public void QueueRedraw() => Draw?.Invoke();
+-        public void SetNotifyTransform(bool _) { }
+-        public virtual void _Draw() { }
+-        public void DrawLine(Vector2 a, Vector2 b, Color c, float w = 1) { }
+-        public void DrawMultiline(Vector2[] pts, Color c, float w = 1) { }
+-        public void DrawMultimesh(MultiMesh m, Texture2D? t) { }
+-        public void DrawRect(Rect2 r, Color c, bool filled = true, float w = 1) { }
+-        public void DrawCircle(Vector2 c, float r, Color col) { }
+-        public void DrawArc(Vector2 c, float r, float a, float b, int n, Color col, float w = 1, bool aa = false) { }
+-        public void DrawString(Font f, Vector2 p, string s, HorizontalAlignment a = HorizontalAlignment.Left, float w = -1, int size = 14, Color? c = null) { }
+-        public Transform2D GetGlobalTransform() => default;
+-        public void FireVisibility() => VisibilityChanged?.Invoke();
+-    }
+-    public class Control : CanvasItem
+-    {
+-        public const int NotificationResized = 40, NotificationFocusEnter = 43, NotificationFocusExit = 44, NotificationThemeChanged = 45, NotificationTransformChanged = 2000, NotificationWMWindowFocusOut = 1005;
+-        public static class MethodName { public const string GrabFocus = ""GrabFocus""; }
+-        [Flags] public enum SizeFlags { ShrinkBegin = 0, Fill = 1, Expand = 2, ExpandFill = 3, ShrinkCenter = 4, ShrinkEnd = 8 }
+-        public enum FocusModeEnum { None, Click, All }
+-        public enum MouseFilterEnum { Stop, Pass, Ignore }
+-        public enum CursorShape { Arrow, Hsize }
+-        public enum LayoutPreset { FullRect }
+-        public string ThemeTypeVariation = """";
+-        public string TooltipText = """";
+-        public Vector2 CustomMinimumSize;
+-        public Vector2 Size = new(600, 400);
+-        public SizeFlags SizeFlagsHorizontal = SizeFlags.Fill, SizeFlagsVertical = SizeFlags.Fill;
+-        public float SizeFlagsStretchRatio = 1f;
+-        public FocusModeEnum FocusMode = FocusModeEnum.None;
+-        public MouseFilterEnum MouseFilter = MouseFilterEnum.Stop;
+-        public CursorShape MouseDefaultCursorShape;
+-        public bool ClipContents;
+-        public bool Focused;
+-        public event Action? Resized, FocusEntered, FocusExited, MouseEntered, MouseExited;
+-        public event Action<InputEvent>? GuiInput;
+-        public void GrabFocus() { Focused = true; FocusEntered?.Invoke(); }
+-        public bool HasFocus() => Focused;
+-        public void AcceptEvent() { }
+-        public void UpdateMinimumSize() { }
+-        public Vector2 GetCombinedMinimumSize() => CustomMinimumSize;
+-        public Rect2 GetGlobalRect() => new(Vector2.Zero, Size);
+-        public Vector2 GetGlobalMousePosition() => new(-10, -10);
+-        public void SetAnchorsAndOffsetsPreset(LayoutPreset _) { }
+-        public void CallDeferred(string method) { if (method == MethodName.GrabFocus) GrabFocus(); }
+-        public void AddThemeColorOverride(string name, Color color) { }
+-        public void RemoveThemeColorOverride(string name) { }
+-        public void AddThemeConstantOverride(string name, int value) { }
+-        public void AddThemeStyleboxOverride(string name, StyleBox box) { }
+-        public void RemoveThemeFontOverride(string name) { }
+-        public Font GetThemeFont(string name, string themeType = """") => new();
+-        public int GetThemeFontSize(string name, string themeType = """") => 14;
+-        public virtual Vector2 _GetMinimumSize() => CustomMinimumSize;
+-        public virtual string _GetTooltip(Vector2 at) => TooltipText;
+-        public virtual void _GuiInput(InputEvent e) => GuiInput?.Invoke(e);
+-    }
+-    public class Container : Control { }
+-    public class PanelContainer : Container { }
+-    public class BoxContainer : Container
+-    {
+-        public enum AlignmentMode { Begin, Center, End }
+-        public AlignmentMode Alignment;
+-    }
+-    public class HBoxContainer : BoxContainer { }
+-    public class VBoxContainer : BoxContainer { }
+-    public class FlowContainer : Container { }
+-    public class HFlowContainer : FlowContainer { }
+-    public class SplitContainer : Container { public int SplitOffset; }
+-    public class HSplitContainer : SplitContainer { }
+-    public class VSeparator : Control { }
+-    public class HSeparator : Control { }
+-    public class Range : Control
+-    {
+-        public double MinValue, MaxValue = 100, Step = 1, Value;
+-        public event Action<double>? ValueChanged;
+-        public void SetValueNoSignal(double v) => Value = v;
+-        public void FireValue(double v) { Value = v; ValueChanged?.Invoke(v); }
+-    }
+-    public class ScrollBar : Range { }
+-    public class HSlider : Range { }
+-    public class SpinBox : Range
+-    {
+-        public string Prefix = """";
+-        public bool Editable = true;
+-        private readonly LineEdit line = new();
+-        public LineEdit GetLineEdit() => line;
+-    }
+-    public class ProgressBar : Range { public bool ShowPercentage; }
+-    public class ColorRect : Control { public Color Color; }
+-    public class ScrollContainer : Container
+-    {
+-        public enum ScrollMode { Disabled, Auto, ShowAlways, ShowNever }
+-        public ScrollMode HorizontalScrollMode, VerticalScrollMode;
+-        public bool FollowFocus;
+-        public int ScrollVertical;
+-        private readonly ScrollBar vbar = new();
+-        public ScrollBar GetVScrollBar() => vbar;
+-    }
+-    public class Label : Control
+-    {
+-        public string Text = """";
+-        public bool ClipText;
+-        public TextServer.AutowrapMode AutowrapMode = TextServer.AutowrapMode.Off;
+-        public TextServer.OverrunBehavior TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
+-        public HorizontalAlignment HorizontalAlignment = HorizontalAlignment.Left;
+-        public VerticalAlignment VerticalAlignment = VerticalAlignment.Top;
+-    }
+-    public class ButtonGroup : Resource { }
+-    public class BaseButton : Control
+-    {
+-        public bool Disabled, ToggleMode, ButtonPressed;
+-        public ButtonGroup? ButtonGroup;
+-        public event Action? Pressed, ButtonDown, ButtonUp;
+-        public event Action<bool>? Toggled;
+-        public void SetPressedNoSignal(bool on) => ButtonPressed = on;
+-        public void FirePressed() { if (!Disabled) Pressed?.Invoke(); }
+-        public void FireToggled(bool on) { ButtonPressed = on; Toggled?.Invoke(on); }
+-    }
+-    public class Button : BaseButton
+-    {
+-        public string Text = """";
+-        public bool ClipText, Flat;
+-        public HorizontalAlignment Alignment = HorizontalAlignment.Center;
+-        public TextServer.AutowrapMode AutowrapMode = TextServer.AutowrapMode.Off;
+-        public TextServer.OverrunBehavior TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
+-    }
+-    public class OptionButton : Button
+-    {
+-        private readonly List<string> items = new();
+-        public int Selected = -1;
+-        public event Action<long>? ItemSelected;
+-        public void AddItem(string text) => items.Add(text);
+-        public void Clear() { items.Clear(); Selected = -1; }
+-        public void Select(int idx) => Selected = idx;
+-        public void FireSelect(long idx) { Selected = (int)idx; ItemSelected?.Invoke(idx); }
+-    }
+-    public class LineEdit : Control
+-    {
+-        public string Text = """", PlaceholderText = """";
+-        public bool Editable = true, ClearButtonEnabled, SelectAllOnFocus, KeepEditingOnTextSubmit;
+-        public int MaxLength, CaretColumn;
+-        public event Action<string>? TextChanged, TextSubmitted;
+-        public void Edit() { }
+-        public void FireChanged(string t) { Text = t; TextChanged?.Invoke(t); }
+-        public void FireSubmitted(string t) { Text = t; TextSubmitted?.Invoke(t); }
+-    }
+-    public class TextEdit : Control
+-    {
+-        public enum LineWrappingMode { None, Boundary }
+-        public string Text = """";
+-        public bool Editable = true;
+-        public LineWrappingMode WrapMode;
+-    }
+-    public class PopupMenu : Control
+-    {
+-        public event Action<long>? IdPressed;
+-        public void Clear() { }
+-        public void AddItem(string label, int id = -1) { }
+-    }
+-}
+-";
+-
+-    private static string? K2FRunUi(string extraStub, string driver, params string[] repoFiles)
+-    {
+-        using var dir = new TestFolder();
+-        string shim = Path.Combine(dir.Path, "GodotShim.cs");
+-        string stub = Path.Combine(dir.Path, "ChromeStub.cs");
+-        string run = Path.Combine(dir.Path, "Driver.cs");
+-        string dll = Path.Combine(dir.Path, "k2f_ui.dll");
+-        File.WriteAllText(shim, K2FGodotShim);
+-        File.WriteAllText(stub, "#nullable enable\n" + extraStub);
+-        File.WriteAllText(run, "#nullable enable\n" + driver);
+-
+-        string runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+-        string dotnetRoot = Directory.GetParent(Directory.GetParent(Directory.GetParent(runtimeDir)!.FullName)!.FullName)!.FullName;
+-        string csc = Directory.GetFiles(Path.Combine(dotnetRoot, "sdk"), "csc.dll", SearchOption.AllDirectories).OrderByDescending(p => p).First();
+-        var args = new List<string>
+-        {
+-            csc, "-nologo", "-nullable:enable", "-nowarn:CS0067,CS0169,CS0414,CS0649,CS8618",
+-            "-target:library", "-out:" + dll,
+-            "-r:" + typeof(MacroFiles).Assembly.Location,
+-            "-r:" + typeof(LookLab.Core.Geometry).Assembly.Location,
+-        };
+-        foreach (string r in new[] { "System.Private.CoreLib.dll", "System.Runtime.dll", "System.Collections.dll", "System.Linq.dll", "System.Memory.dll", "System.Text.Json.dll", "System.Text.RegularExpressions.dll", "System.ObjectModel.dll", "netstandard.dll" }
+-            .Select(n => Path.Combine(runtimeDir, n)).Where(File.Exists))
+-            args.Add("-r:" + r);
+-        args.AddRange(new[] { shim, stub, run });
+-        foreach (string file in repoFiles) args.Add(Path.Combine(Root, file.Replace('/', Path.DirectorySeparatorChar)));
+-        var (code, stdout, stderr) = Run("dotnet", args, workingDirectory: dir.Path);
+-        Check(code == 0, "csc failed for " + string.Join(", ", repoFiles) + ":\n" + stdout + stderr);
+-        var asm = Assembly.Load(File.ReadAllBytes(dll));
+-        try { return (string?)asm.GetType("K2FDriver")!.GetMethod("Run")!.Invoke(null, new object[] { K2MwTheme("graphite") }); }
+-        catch (TargetInvocationException ex) when (ex.InnerException != null) { throw ex.InnerException; }
+-    }
+-
+     // Point 1: Never omit "read the state" on a macro file check row or history row whose record carries read_state: true,
+     // and never show "read the state" when read_state is false or absent.
+     private static void K2F1MacroAndHistoryReadState()
+@@ -413,218 +51,35 @@ namespace Godot
+         Check(withRead.Contains("read the state", StringComparison.Ordinal), "history row omitted read the state: " + withRead);
+         Check(!withoutRead.Contains("read the state", StringComparison.Ordinal), "history row falsely showed read the state: " + withoutRead);
+ 
+-        // (b) Macro files list: MacroFiles.ReadCheck + MacroFilesSheet row rendering
+-        string stub = @"
+-using System;
+-using Godot;
+-namespace Magic600.Chrome
+-{
+-    public static class TokenExtensions { public static Color C(this TokenSet t, string r) => new(1, 1, 1); public static int Px(this TokenSet t, string r) => 16; }
+-    public abstract class ChromeOverlay : Control
+-    {
+-        protected Func<TokenSet> Tokens;
+-        protected PanelContainer Panel = new();
+-        protected bool IsOpen;
+-        public event Action? Closed;
+-        protected ChromeOverlay(Func<TokenSet> tokens, float a, float b) { Tokens = tokens; AddChild(Panel); }
+-        protected void Sheet(Control col, Control footer) { Panel.AddChild(col); Panel.AddChild(footer); }
+-        protected bool CanAnswer(Control _) => true;
+-        protected void Open() => IsOpen = true;
+-        protected void Close() { IsOpen = false; Closed?.Invoke(); }
+-        public virtual bool Key(string key) => false;
+-    }
+-    public static class ChromeWidgets
+-    {
+-        public static Label Text(string text, string style = """", bool clip = false) => new() { Text = text, ThemeTypeVariation = style, ClipText = clip };
+-        public static Button Tool(string text, string tip = """", bool toggle = false, string style = ""ToolButton"") => new() { Text = text, TooltipText = tip, ToggleMode = toggle, ThemeTypeVariation = style };
+-        public static void Detach(Node n) => n.GetParent()?.RemoveChild(n);
+-    }
+-    public static class ChromeIcons { public static void Apply(Control c, string icon, float size) { } }
+-    public static class SessionWidgets
+-    {
+-        public static void Clear(Node n) { foreach (Node c in n.GetChildren()) { n.RemoveChild(c); c.QueueFree(); } }
+-        public static Button RowTool(string row, string tip, TokenSet t, Action<string, string?> send, string? arg = null, string? place = null, string? text = null, string variation = ""ToolButton"", bool toggle = false, bool textSize = false)
+-            => new() { Text = text ?? row, TooltipText = tip };
+-    }
+-    public sealed class MacroTile : Control { public MacroTile(SolveMacroTile? tile, TokenSet t, string name) { } }
+-}";
+-        string driver = @"
+-using System;
+-using System.Collections.Generic;
+-using System.Linq;
+-using System.Text.Json;
+-using Godot;
+-using Magic600.Chrome;
+-public static class K2FDriver
+-{
+-    public static string? Run(TokenSet tokens)
+-    {
+-        const string json = @""{
+-            """"file"""":""""m.c600macros"""",""""sha256"""":""""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"""",
+-            """"check"""":""""1:1"""",""""library"""":""""1"""",""""passed"""":true,""""problems"""":[],
+-            """"macros"""":[
+-                {""""action"""":""""new"""",""""name"""":""""reads"""",""""turns"""":3,""""who"""":""""program"""",""""provenance"""":{""""who"""":""""program"""",""""read_state"""":true}},
+-                {""""action"""":""""new"""",""""name"""":""""blind"""",""""turns"""":2,""""who"""":""""program"""",""""provenance"""":{""""who"""":""""program"""",""""read_state"""":false}}
+-            ]
+-        }"";
+-        using JsonDocument doc = JsonDocument.Parse(json);
+-        MacroCheck check = MacroFiles.ReadCheck(doc.RootElement, ""o1"", null) ?? throw new Exception(""ReadCheck failed"");
+-        var files = new MacroFiles();
+-        files.BeginCheck(1, ""m.c600macros"", ""o1"");
+-        var sheet = new MacroFilesSheet(files, () => tokens);
+-        files.TakeCheck(1, check);
+-        VBoxContainer rows = (VBoxContainer)sheet.FindChild(MacroFilesSheet.RowsName, true, false)!;
+-        static string AllText(Node n) => string.Join("" | "", AllLabels(n).Select(l => l.Text));
+-        static IEnumerable<Label> AllLabels(Node n)
++        // (b) Macro files: what the check list says of each macro's maker (MacroFilesSheet writes WhoLabel of these three).
++        using JsonDocument file = JsonDocument.Parse("""
+         {
+-            if (n is Label l) yield return l;
+-            foreach (Node c in n.GetChildren()) foreach (Label x in AllLabels(c)) yield return x;
++          "file":"m.c600macros","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","check":"1:1","library":"1","passed":true,"problems":[],
++          "macros":[
++            {"action":"new","name":"reads","turns":3,"who":"program","provenance":{"who":"program","read_state":true}},
++            {"action":"new","name":"blind","turns":2,"who":"program","provenance":{"who":"program","read_state":false}}
++          ]
+         }
+-        string row0 = AllText(rows.GetChild(0));
+-        string row1 = AllText(rows.GetChild(1));
+-        if (!row0.Contains(""read the state"", StringComparison.Ordinal)) return ""macro file row omitted read the state: "" + row0;
+-        if (row1.Contains(""read the state"", StringComparison.Ordinal)) return ""macro file row falsely showed read the state: "" + row1;
+-        return null;
+-    }
+-}";
+-        string? err = K2FRunUi(stub, driver, "tools/looklab/app/Chrome/Ui/MacroFilesSheet.cs");
+-        Check(err == null, err ?? "");
++        """);
++        MacroCheck check = MacroFiles.ReadCheck(file.RootElement, "o1", null) ?? throw new Exception("the check of the file did not read");
++        Sequence(check.Macros.Select(one => MacroFiles.WhoLabel(one.Who, one.Import, one.ReadState)), new[] { "program \u00b7 read the state", "program" }, "the makers in the check list");
+     }
+ 
+-    // Point 2: Never let "Run on" take keyboard focus, and never drop a press within 0.4 s without telling the solver why.
+-    private static void K2F2RunOnFocusAndTooSoon()
+-    {
+-        // (a) ShellOwnView._share must not take keyboard focus.
+-        string stub = @"
+-using System;
+-using System.Collections.Generic;
+-using Godot;
+-namespace Magic600.Chrome
+-{
+-    public interface INarrow { void Narrow(bool on); }
+-    public interface IOwnKeys { }
+-    public static class TokenExtensions { public static Color C(this TokenSet t, string r) => new(1, 1, 1); public static int Px(this TokenSet t, string r) => 16; }
+-    public sealed class PlainField : LineEdit { }
+-    public sealed class InstrumentMark : Control { public InstrumentMark(string r, string t, Func<TokenSet> tok) { } }
+-    public static class ChromeWidgets
+-    {
+-        public static Label Text(string text, string style = """", bool clip = false) => new() { Text = text, ThemeTypeVariation = style, ClipText = clip };
+-    }
+-    public static class ChromeIcons { public static void Apply(Control c, string icon, float size) { } }
+-    public static class SessionWidgets
+-    {
+-        public static PanelContainer Chip(string text, Color c, string tip = """") => new() { TooltipText = tip };
+-    }
+-    public static class ScriptFrames
+-    {
+-        public static void Apply(Control c, AuthorClass by) { }
+-        public static string Tip(AuthorClass by, string name) => name;
+-        public static void Pattern(Control c, AuthorClass by, TokenSet t) { }
+-    }
+-    public static class NumberKeeper
+-    {
+-        public static string Words(Control c, Font f, int size, string whole, float x, float w) => whole;
+-    }
+-}";
+-        string driver = @"
+-using System;
+-using Godot;
+-using Magic600.Chrome;
+-using Magic600.Shell.D02;
+-public static class K2FDriver
+-{
+-    public static string? Run(TokenSet tokens)
++    // Point 2: Never drop a press of "Run on" within 0.4 s without telling the solver why.
++    private static void K2F2RunOnTooSoon()
+     {
+-        var panel = new ShellOwnView(new OwnView(), () => tokens, _ => { }, () => { }, () => { }, () => { });
+-        var share = panel.FindChild(""OwnViewShare"", true, false) as BaseButton;
+-        if (share == null) return ""OwnViewShare button missing"";
+-        if (share.FocusMode != Control.FocusModeEnum.None) return ""Run on button can take keyboard focus: "" + share.FocusMode;
+-        return null;
+-    }
+-}";
+-        string? err = K2FRunUi(stub, driver, "tools/looklab/app/Chrome/Ui/PieceFilterUi.cs", "renderer/shell/project/D02/ShellOwnView.cs");
+-        Check(err == null, err ?? "");
+-
+-        // (b) Pressing Run on within 0.4 s of the question standing must tell the solver why instead of dropping silently.
+         var view = new OwnView();
+         string standing = K2V1State(0, null, null, "running", null, "tool.mine.count", null)
+             .Replace("\"code\":null", "\"stands\":{\"limit\":\"steps\",\"share\":1,\"detail\":\"step limit reached\"},\"code\":null", StringComparison.Ordinal);
+         view.Read(standing, _ => null);
+         view.Stood(10.0);
+-        MethodInfo giveShare = typeof(OwnView).GetMethod(nameof(OwnView.GiveShare))!;
+-        string? early = giveShare.Invoke(view, new object[] { 10.1 }) as string;
++        string? early = view.GiveShare(10.1);
+         Check(view.Share == null, "press within 0.4 s still gave a share");
+         Check(!string.IsNullOrWhiteSpace(early), "press within 0.4 s was dropped silently");
+-        string? ready = giveShare.Invoke(view, new object[] { 10.5 }) as string;
++        string? ready = view.GiveShare(10.5);
+         Check(ready == null && view.Share == (7ul, 1ul), "press after 0.4 s did not give a share");
+     }
+ 
+-    // Point 3: Never replace a refused or impossible preview's error colour with stale when Since is non-empty.
+-    private static void K2F3CommitBarSaidRefusedWithSince()
+-    {
+-        string stub = @"
+-using System;
+-using System.Collections.Generic;
+-using Godot;
+-namespace Magic600.Chrome
+-{
+-    public static class TokenExtensions { public static Color C(this TokenSet t, string r) => new(1, 1, 1); public static int Px(this TokenSet t, string r) => 16; }
+-    public sealed class ChromeFrame : Control { public TokenSet Tokens = null!; public event Action? Rebuilt, Recoloured; }
+-    public sealed class PlainField : LineEdit { public static void Keep(LineEdit _) { } }
+-    public sealed class SignatureMarks : Control { public SignatureMarks(EffectSignature s, TokenSet t) { } }
+-    public sealed class CheckListUi : Control
+-    {
+-        public CheckListUi(PreviewModel m, Func<TokenSet> t, Control anchor) { }
+-        public void Place() { }
+-        public void Refresh() { }
+-        public void Follow(bool _ = false) { }
+-        public Button? Switch(Preview _) => null;
+-    }
+-    public sealed class PreviewCompare : Control
+-    {
+-        public PreviewCompare(PreviewModel m, Func<TokenSet> t) { }
+-        public void Refresh() { }
+-    }
+-    public static class IconMark { public static void Drop(Control c) { } }
+-    public static class ChromeWidgets
+-    {
+-        public static Label Text(string text, string style = """", bool clip = false) => new() { Text = text, ThemeTypeVariation = style, ClipText = clip };
+-        public static Button Tool(string text, string tip = """", bool toggle = false, string style = ""ToolButton"") => new() { Text = text, TooltipText = tip, ToggleMode = toggle, ThemeTypeVariation = style };
+-        public static void Detach(Node n) => n.GetParent()?.RemoveChild(n);
+-    }
+-    public static class ChromeIcons
+-    {
+-        public readonly record struct Face(string? Text);
+-        public static Face FaceOf(string row, TokenSet t) => new(row);
+-        public static void Apply(Control c, string icon, float size) { }
+-        public static void Apply(Control c, string cmd, TokenSet t, float size, string? place = null, bool textSize = false) { }
+-        public static void Named(Control c, string icon, TokenSet t, float size, string key, string word) { }
+-    }
+-}";
+-        string driver = @"
+-using System;
+-using Magic600.Chrome;
+-public static class K2FDriver
+-{
+-    public static string? Run(TokenSet tokens)
+-    {
+-        var model = new PreviewModel();
+-        var refused = new Preview(1, ""a"", ""src"", Array.Empty<string>(), PreviewStatus.Refused, ""blocked"", Array.Empty<OrbitEffect>(), ""none"") { Since = ""edited since"" };
+-        var impossible = new Preview(2, ""b"", ""src"", Array.Empty<string>(), PreviewStatus.Impossible, ""no"", Array.Empty<OrbitEffect>(), ""none"") { Since = ""edited since"" };
+-        var ready = new Preview(3, ""c"", ""src"", Array.Empty<string>(), PreviewStatus.Ready, null, Array.Empty<OrbitEffect>(), ""none"") { Since = ""edited since"" };
+-        var r = CommitBar.Said(model, refused);
+-        if (r != (""refused"", ""severity.error"")) return $""refused with Since gave ({r.Text}, {r.Colour})"";
+-        var i = CommitBar.Said(model, impossible);
+-        if (i != (""impossible"", ""state.invalid"")) return $""impossible with Since gave ({i.Text}, {i.Colour})"";
+-        var ok = CommitBar.Said(model, ready);
+-        if (ok != (""ready"", ""state.stale"")) return $""ready with Since gave ({ok.Text}, {ok.Colour})"";
+-        return null;
+-    }
+-}";
+-        string? err = K2FRunUi(stub, driver, "tools/looklab/app/Chrome/Ui/SessionPanels.cs");
+-        Check(err == null, err ?? "");
+-    }
+-
+     // Point 4: Never lose the solver's own density when a customisation goes or in safe mode, never lose a set-aside density
+     // at reopening, and never throw on a damaged stored look.
+     private static void K2F4LookOverDensityAndDamaged()
+@@ -637,6 +92,15 @@ public static class K2FDriver
+         string afterGone = OverlaySession.LookOver(ownOver, shipped, Of("density=comfortable"), Of());
+         Check(afterGone.Contains("density=default", StringComparison.Ordinal), "solver's own density lost when customisation went: " + afterGone);
+ 
++        // The value that goes is compared as a value: a file says 1.50 where the appearance stores 1.5.
++        string Gone(string live, string file) => OverlaySession.LookOver(shipped.Replace("scale=1\n", live + "\n", StringComparison.Ordinal), shipped, Of(file), Of());
++        Equal(Gone("scale=1.5", "scale=1.50"), shipped, "a scale of 1.50 stays when the customisation goes");
++        Equal(Gone("scale=1.25", "scale=1.50"), shipped.Replace("scale=1\n", "scale=1.25\n", StringComparison.Ordinal), "the solver's own scale goes with the customisation");
++        const string colour = "override.graphite.state.pending=";
++        Equal(OverlaySession.LookOver(shipped + "\n" + colour + "0.5 0.1 200", shipped, Of(colour + "0.50 0.10 200.0"), Of()), shipped, "a colour stays when the customisation goes");
++        // A file that only writes the same value another way changes nothing, and takes nothing of the solver's.
++        Check(OverlaySession.LookOver(shipped.Replace("scale=1\n", "scale=1.25\n", StringComparison.Ordinal), shipped, Of("scale=1.50"), Of("scale=1.5")).Contains("scale=1.25\n", StringComparison.Ordinal), "1.50 that became 1.5 took the solver's own scale");
++
+         // (b) Damaged stored look (missing '=', duplicate key) must never throw.
+         string damaged = OverlaySession.LookOver("broken-line\ndensity=default\ndensity=comfortable\n=emptykey", shipped, Of(), Of());
+         Check(damaged.Contains("density=comfortable", StringComparison.Ordinal), "damaged stored look did not parse cleanly: " + damaged);
+@@ -700,332 +164,56 @@ public static class K2FDriver
+         Equal(past.HeadLine(_ => (57, 56)), "After entry 57", "PastView.HeadLine allowed step > total");
+     }
+ 
+-    // Point 7: Never clear a macro name kept after a refused naming question when a later receipt resets Refused to null.
+-    private static void K2F7MacrosPanelKeepsNameAfterRefusedClears()
+-    {
+-        string stub = @"
+-using System;
+-using System.Collections.Generic;
+-using Godot;
+-namespace Magic600.Chrome
+-{
+-    public interface INarrow { void Narrow(bool on); }
+-    public static class TokenExtensions { public static Color C(this TokenSet t, string r) => new(1, 1, 1); public static int Px(this TokenSet t, string r) => 16; }
+-    public static class NameFieldKeys { public static void SubmitLater(LineEdit f, InputEvent e, Action<string> s) { } }
+-    public static class ChromeWidgets
+-    {
+-        public static Label Text(string text, string style = """", bool clip = false) => new() { Text = text, ThemeTypeVariation = style, ClipText = clip };
+-        public static Button Tool(string text, string tip = """", bool toggle = false, string style = ""ToolButton"") => new() { Text = text, TooltipText = tip, ToggleMode = toggle, ThemeTypeVariation = style };
+-        public static void Detach(Node n) => n.GetParent()?.RemoveChild(n);
+-    }
+-    public static class ChromeIcons { public static void Apply(Control c, string icon, float size) { } }
+-    public static class SessionWidgets
+-    {
+-        public static void Clear(Node n) { foreach (Node c in n.GetChildren()) { n.RemoveChild(c); c.QueueFree(); } }
+-        public static Button RowTool(string row, string tip, TokenSet t, Action<string, string?> send, string? arg = null, string? place = null, string? text = null, string variation = ""ToolButton"", bool toggle = false, bool textSize = false)
+-            => new() { Text = text ?? row, TooltipText = tip };
+-        public static Button Gate(Button b, Func<string, string?, string?>? u, string cmd, string? arg = null) => b;
+-    }
+-    public sealed class MacroTile : Control
+-    {
+-        public MacroTile(SolveMacroTile? tile, TokenSet t, string name, string? size = null) { }
+-        public static void Before(Control c, IEnumerable<string> names, Func<string, SolveMacro?> find, TokenSet t) { }
+-    }
+-    public sealed class SignatureMarks : Control { public SignatureMarks(EffectSignature s, TokenSet t) { } }
+-    public sealed class MacroBlocksView : Control
+-    {
+-        public MacroBlocksView(MacroBlocks b, Action<string> act, Action copy) { }
+-        public void Refresh(TokenSet t) { }
+-    }
+-}";
+-        string driver = @"
+-using System;
+-using Magic600.Chrome;
+-public static class K2FDriver
+-{
+-    private static CommandReceipt Receipt(string opening, long state) =>
+-        new(state, ""invoke"", null, ""turn"", null, Array.Empty<Letter>(), CommandOutcome.Committed, null, null, ""s-"" + opening, true,
+-            HistoryChange.Mechanical, HistoryWay.Step, 1, new HistoryPlace(null, null, 1, 1, null, null), new HistoryPlace(null, null, 0, 0, null, null),
+-            null, null, PictureState.Current, (ulong)state, state == 1)
+-        { Opening = opening, Moment = new SolveMoment(opening, ""s-"" + opening, 1, ""id"", ""jumble_off"", ""h"" + state, state, 0, 0, ""d"" + state) };
+-
+-    public static string? Run(TokenSet tokens)
+-    {
+-        var macros = new SolveMacros(10, () => 0);
+-        var panel = new SolveMacrosPanel(macros, () => tokens);
+-        macros.Take(Receipt(""o1"", 1));
+-        macros.Name(""{ \""word\"": { \""history\"": { \""first\"": 1, \""last\"": 2 } } }"", 3);
+-        panel.NameField.Text = ""kept_name"";
+-        // Head advances: history-entries naming question goes away refused (Refused = WentOn), name must be kept.
+-        macros.Take(Receipt(""o1"", 2));
+-        if (macros.Refused == null || panel.NameField.Text != ""kept_name"")
+-            return $""name not kept on refusal: refused={macros.Refused}, text='{panel.NameField.Text}'"";
+-        // A later receipt resets Refused to null and triggers Changed -> Naming() runs again: kept name must survive.
+-        macros.Take(Receipt(""o1"", 3));
+-        if (panel.NameField.Text != ""kept_name"")
+-            return $""kept name wiped after Refused cleared: text='{panel.NameField.Text}'"";
+-        // Opening a question and cancelling with Stay still clears NameField.
+-        macros.Name(""{ \""word\"": { \""history\"": { \""first\"": 1, \""last\"": 2 } } }"", 3);
+-        macros.Stay();
+-        if (panel.NameField.Text != """")
+-            return $""Stay did not clear NameField: text='{panel.NameField.Text}'"";
+-        return null;
+-    }
+-}";
+-        string? err = K2FRunUi(stub, driver, "tools/looklab/app/Chrome/Ui/SolveMacrosPanel.cs");
+-        Check(err == null, err ?? "");
+-    }
+-
+-    // Point 8: Never refuse menu item 0 in ParseWord, and never hide "Save to Library" for a Jumbling menu word result.
+-    private static void K2F8JumblingMenuWordAndItemZero()
++    // Point 8: Never save a word with the menu's item 0, which the engine refuses, and say so; never hide "Save to Library" for a word of the menu.
++    private static void K2F8MenuWordAndItemZero()
+     {
+-        var itemZero = SolveMacros.ParseWord("menu[0:0]");
+-        Equal((itemZero.Why, itemZero.WordJson, itemZero.Display, itemZero.Turns), ((string?)null, "{\"menu\":[[0,0]]}", "menu[0:0]", 1), "ParseWord refused menu item 0");
+-        var pair = SolveMacros.ParseWord("menu[57:0, 1:59]");
+-        Equal((pair.Why, pair.WordJson, pair.Display, pair.Turns), ((string?)null, "{\"menu\":[[57,0],[1,59]]}", "menu[57:0, 1:59]", 2), "ParseWord multi-letter with item 0");
+-        Check(SolveMacros.ParseWord("menu[0:60]").Why == SolveMacros.BadWord, "out-of-range item 60 accepted");
+-        Check(SolveMacros.ParseWord("menu[0:-1]").Why == SolveMacros.BadWord, "negative item accepted");
++        var pair = SolveMacros.ParseWord("menu[57:1, 1:59]");
++        Equal((pair.Why, pair.WordJson, pair.Display, pair.Turns), ((string?)null, "{\"menu\":[[57,1],[1,59]]}", "menu[57:1, 1:59]", 2), "a word of the menu");
++        static string Left(string letters) => $$$"""{"letters":[{{{letters}}}],"menu":{"contract_rev":1,"menu_id":0,"menu_order":60,"model_id":"600-cell-jumbling","puzzle":"jumbling"}}""";
++        foreach (string zero in new[] { "menu[0:0]", "menu[57:3, 1:0]", Left("[0,0]"), Left("[57,3],[1,0]") })
++            Equal(SolveMacros.ParseWord(zero), (null, null, 0, "The menu's item 0 moves nothing"), zero);
++        foreach (string bad in new[] { "menu[0:60]", "menu[0:-1]", "menu[600:1]", "menu[600:0]", Left("[0,60]"), Left("[0,-1]"), Left("[600,1]"), Left("[0]"), Left("[\"0\",1]") })
++            Equal(SolveMacros.ParseWord(bad).Why, SolveMacros.BadWord, bad);
+ 
+-        const string menuOutput = """{"letters":[[57,0],[1,12]],"menu":{"contract_rev":1,"menu_id":0,"menu_order":60,"model_id":"600-cell-jumbling","puzzle":"jumbling"}}""";
++        string menuOutput = Left("[57,2],[1,12]");
+         var rawLeft = new RunLeft(menuOutput, null);
+         Check(rawLeft.IsWord, "Jumbling menu word result with null type has IsWord == false");
+         var parsedRaw = SolveMacros.ParseWord(rawLeft.Text);
+-        Equal((parsedRaw.Why, parsedRaw.WordJson, parsedRaw.Display, parsedRaw.Turns), ((string?)null, "{\"menu\":[[57,0],[1,12]]}", "menu[57:0, 1:12]", 2), "ParseWord failed on RunLeft text");
++        Equal((parsedRaw.Why, parsedRaw.WordJson, parsedRaw.Display, parsedRaw.Turns), ((string?)null, "{\"menu\":[[57,2],[1,12]]}", "menu[57:2, 1:12]", 2), "ParseWord failed on RunLeft text");
+ 
+         var typedLeft = new RunLeft(menuOutput, "MenuWord");
+-        Check(typedLeft.IsWord && typedLeft.Text == "menu[57:0, 1:12]", "MenuWord typed RunLeft: " + typedLeft.Text);
++        Check(typedLeft.IsWord && typedLeft.Text == "menu[57:2, 1:12]", "MenuWord typed RunLeft: " + typedLeft.Text);
++
++        // One with the item 0 has the button too, and the press says why it is not saved.
++        foreach (string? type in new[] { null, "MenuWord" }) Check(new RunLeft(Left("[57,0]"), type).IsWord, "a word with item 0 has no Save to Library: " + type);
+ 
+         var emptyMenu = new RunLeft("""{"letters":[],"menu":{"puzzle":"jumbling"}}""", null);
+         Check(!emptyMenu.IsWord, "empty menu word should not offer Save to Library");
+     }
+ 
+-    // Point 9: Never clip or trim the place label of a Problems row.
+-    private static void K2F9ProblemsRowPlaceStaysWhole()
++    // Point 9: a long name of a document never cuts the line and column of a row of Problems: they are a text of their own (K2SmallUi shows the row).
++    private static void K2F9ProblemsRowKeepsItsLine()
+     {
+-        string? err = K2FRunProblemsUi(@"
+-using System;
+-using System.Collections.Generic;
+-using System.Linq;
+-using Godot;
+-using Magic600.Chrome;
+-public static class K2FDriver
+-{
+-    private static IEnumerable<Node> Walk(Node n) { yield return n; foreach (Node c in n.GetChildren()) foreach (Node x in Walk(c)) yield return x; }
+-    public static string? Run(TokenSet tokens)
+-    {
+-        var store = new MemoryDocumentStore();
+-        store.Write(""a.6cs"", System.Text.Encoding.UTF8.GetBytes(""let x = 1;\n""));
+-        var set = new DocumentSet(store, new SampleDocumentCompiler(""m"", Array.Empty<SolvingState>()));
+-        Document doc = set.Open(""a.6cs"");
+-        set.Checked(doc, new[] { new TextFinding(""unexpected token"", 3, 4) });
+-        var model = new FeedbackModel();
+-        model.Texts(set.Rows());
+-        var panel = new FeedbackPanel(model, FeedbackPanel.Kind.Problems, () => tokens);
+-        string want = TextWords.Place(model.Problems[0]);
+-        Label? place = Walk(panel.List).OfType<Label>().FirstOrDefault(l => l.Text == want);
+-        if (place == null) return ""place label not found: "" + want;
+-        if (place.ClipText || place.TextOverrunBehavior != TextServer.OverrunBehavior.NoTrimming)
+-            return $""place label clips at narrow width: ClipText={place.ClipText}, Overrun={place.TextOverrunBehavior}"";
+-        if (place.SizeFlagsHorizontal.HasFlag(Control.SizeFlags.Expand))
+-            return $""place label shrinks/expands instead of keeping its own width: {place.SizeFlagsHorizontal}"";
+-        return null;
+-    }
+-}");
+-        Check(err == null, err ?? "");
++        var window = new K2Problems(); Document doc = window.Host.Set.Active!; var row = new Problem(1, Severity.Error, "no value", "Untitled script", 12, null, 1);
++        foreach ((Problem of, string line) in new[] { (row, ":12"), (row with { At = new TextPlace(doc, doc.Digest, 2, false, null) }, ", line 12, column 2"), (row with { At = new TextPlace(doc, doc.Digest, 2, false, null), Line = 0 }, "") })
++            Equal((TextWords.LineOf(of), TextWords.Place(of)), (line, "Untitled script" + line));
+     }
+ 
+-    // Point 10: Never close an open WholeProblem box on an unrelated list rebuild, and never rebuild document tabs
+-    // when a script check leaves the document's tab signature unchanged.
+-    private static void K2F10WholeProblemSurvivesAndTabsSkipUnchanged()
++    // Point 10: a check that changes nothing on a document's tab never builds the tabs again, under the pointer of one who closes one of them.
++    // That the whole problem stays open beside it is in K2SmallUi; here, that its row keeps the number that it is found by.
++    private static void K2F10CheckThatChangesNoTab()
+     {
+-        // (a) WholeProblem survives rebuild when another problem changes.
+-        string? errA = K2FRunProblemsUi(@"
+-using System;
+-using System.Collections.Generic;
+-using System.Linq;
+-using Godot;
+-using Magic600.Chrome;
+-public static class K2FDriver
+-{
+-    private static IEnumerable<Node> Walk(Node n) { yield return n; foreach (Node c in n.GetChildren()) foreach (Node x in Walk(c)) yield return x; }
+-    public static string? Run(TokenSet tokens)
+-    {
+-        var model = new FeedbackModel();
+-        model.Report(Severity.Error, ""first long problem message"", ""a.6cs"", 3);
+-        var panel = new FeedbackPanel(model, FeedbackPanel.Kind.Problems, () => tokens);
+-        Button? showAll = Walk(panel.List).OfType<Button>().FirstOrDefault(b => b.Text == ""Show all"");
+-        if (showAll == null) return ""Show all button not found"";
+-        showAll.FirePressed();
+-        TextEdit? detail = panel.GetNodeOrNull<TextEdit>(""WholeProblem"");
+-        if (detail == null || !detail.Visible) return ""WholeProblem did not open"";
+-        // Trigger a rebuild by reporting another problem.
+-        model.Report(Severity.Warning, ""second problem"", ""b.6cs"", 9);
+-        detail = panel.GetNodeOrNull<TextEdit>(""WholeProblem"");
+-        if (detail == null || !detail.Visible) return ""WholeProblem closed on list rebuild"";
+-        if (!detail.Text.Contains(""first long problem message"", StringComparison.Ordinal))
+-            return ""WholeProblem lost its text on rebuild: "" + detail.Text;
+-        // Back closes it cleanly.
+-        Button? back = Walk(panel).OfType<Button>().FirstOrDefault(b => b.Text == ""Back"");
+-        if (back == null || !back.Visible) return ""Back button missing while WholeProblem open"";
+-        back.FirePressed();
+-        if (detail.Visible) return ""Back did not close WholeProblem"";
+-        return null;
+-    }
+-}");
+-        Check(errA == null, errA ?? "");
++        var store = new MemoryDocumentStore(); store.Write("a.6cs", System.Text.Encoding.UTF8.GetBytes("let x = 1;\n"));
++        var set = new DocumentSet(store, new SampleDocumentCompiler("m", Array.Empty<SolvingState>())); Document doc = set.Open("a.6cs")!;
++        TextFinding[] none = Array.Empty<TextFinding>(), bad = { new("bad", 1, 1) }, two = { new("bad", 1, 1), new("still bad", 2, 1) };
++        foreach ((TextFinding[] found, bool tab, string what) in new[] { (none, true, "the first check"), (none, false, "the same again"), (bad, true, "a mistake"), (two, false, "another mistake"), (none, true, "no mistake any more") })
++            Equal(set.Checked(doc, found), tab, what);
++        set.Close(doc.Id, true); Check(!set.Checked(doc, bad), "a check of a closed document changes a tab");
+ 
+-        // (b) DocumentProblems.Checked skips D02.ShellDocuments.Checked() when tab signature did not change.
+-        string rowsStub = @"
+-using System;
+-using System.Collections.Generic;
+-using Godot;
+-using Magic600.Chrome;
+-namespace Magic600.Shell
+-{
+-    public interface IShellRows
+-    {
+-        bool Handles(string c, string? a);
+-        string? Unavailable(string c, string? a);
+-        void Execute(string c, string? a, UserEvent? asked);
+-        void Dump(IDictionary<string, object?> line);
+-    }
+-    public sealed class ViewDrag { public int Started; public string? Last; public bool Armed, Carrying; }
+-    public sealed class OrbitRail : Control
+-    {
+-        public IReadOnlyList<RailCell> Cells() => Array.Empty<RailCell>();
+-        public bool Undefined; public bool Instruments; public bool Ticks;
+-        public string Tip(int orbit) => """";
+-        public event Action<int>? Chosen;
+-    }
+-    public sealed class KeyMapPanel : Control { public IReadOnlyList<IReadOnlyList<KeyCap>> Caps = Array.Empty<IReadOnlyList<KeyCap>>(); }
+-    public sealed class ChromeFrame : Control { public string Workspace = """"; public FrameModel Model = null!; public Control Overlays = new(); }
+-    internal static class ShellAdapters
+-    {
+-        internal static class Services { public static DocumentSet Set = null!; }
+-    }
+-}
+-namespace LookLab.App.Live
+-{
+-    public sealed class SampleInspect
+-    {
+-        public FeedbackModel Feedback = new();
+-        public void Picked(PieceInspection? p) { }
+-        public void Orbit(string name, string tip) { }
+-    }
+-    public sealed class SampleScripts
+-    {
+-        public event Action<string>? CaretState;
+-        public void Picked(int? cell) { }
+-    }
+-    public sealed class SampleDemo { public void Show(string state) { } }
+-    public sealed class SampleSolve { public Magic600.Shell.OrbitRail? Rail; public SampleDemo Demo = new(); }
+-    public sealed class SampleMount { public SampleInspect Inspect = new(); public SampleScripts Scripts = new(); public SampleSolve Solve = new(); }
+-}
+-namespace Magic600.Shell.D02
+-{
+-    public readonly record struct PickedItem(uint Piece, uint Sticker, int Cell);
+-    internal static class ShellPick
+-    {
+-        public static event Action? SelectionChanged;
+-        public static PickedItem? NowAt(ulong rev) => null;
+-    }
+-    public sealed class FeedState { public long Revision; public bool Mode; }
+-    public sealed class ShellFeedStub { public FeedState State = new(); }
+-    internal static class ShellJumble { public static ShellFeedStub Feed = new(); }
+-    internal static class ShellDocuments
+-    {
+-        public static int CheckedCalls;
+-        public static string? ImportReason(string? a) => null;
+-        public static string? LayoutReason(string? a) => null;
+-        public static string? CompareReason(string? a) => null;
+-        public static void Import(string? a, UserEvent? u) { }
+-        public static void UseLayout() { }
+-        public static void Compare(string? a) { }
+-        public static void Checked() => CheckedCalls++;
+-    }
+-}";
+-        string rowsDriver = @"
+-using System;
+-using Magic600.Chrome;
+-using Magic600.Shell;
+-using Magic600.Shell.D02;
+-using Magic600.Shell.D03;
+-public static class K2FDriver
+-{
+-    public static string? Run(TokenSet tokens)
+-    {
+-        var store = new MemoryDocumentStore();
+-        store.Write(""a.6cs"", System.Text.Encoding.UTF8.GetBytes(""let x = 1;\n""));
+-        var set = new DocumentSet(store, new SampleDocumentCompiler(""m"", Array.Empty<SolvingState>()));
+-        Document doc = set.Open(""a.6cs"");
+-        ShellAdapters.Services.Set = set;
+-        DocumentProblems.Mount(new FeedbackModel(), new FeedbackModel());
+-        ShellDocuments.CheckedCalls = 0;
+-
+-        // First check: NotCompiled -> Clean (tab changes, must rebuild once).
+-        DocumentProblems.Checked(doc, Array.Empty<TextFinding>());
+-        if (ShellDocuments.CheckedCalls != 1) return $""first check calls={ShellDocuments.CheckedCalls}"";
+-        // Second identical clean check: tab signature unchanged -> must NOT rebuild tabs.
+-        DocumentProblems.Checked(doc, Array.Empty<TextFinding>());
+-        if (ShellDocuments.CheckedCalls != 1) return $""unchanged clean re-check rebuilt tabs: calls={ShellDocuments.CheckedCalls}"";
+-        // Clean -> Problems: must rebuild.
+-        DocumentProblems.Checked(doc, new[] { new TextFinding(""bad"", 1, 1) });
+-        if (ShellDocuments.CheckedCalls != 2) return $""Clean->Problems did not rebuild tabs: calls={ShellDocuments.CheckedCalls}"";
+-        // Problems -> Problems: lamp and tip unchanged -> must NOT rebuild tabs.
+-        DocumentProblems.Checked(doc, new[] { new TextFinding(""still bad"", 2, 1) });
+-        if (ShellDocuments.CheckedCalls != 2) return $""unchanged Problems re-check rebuilt tabs: calls={ShellDocuments.CheckedCalls}"";
+-        // Problems -> Clean: must rebuild.
+-        DocumentProblems.Checked(doc, Array.Empty<TextFinding>());
+-        if (ShellDocuments.CheckedCalls != 3) return $""Problems->Clean did not rebuild tabs: calls={ShellDocuments.CheckedCalls}"";
+-        return null;
+-    }
+-}";
+-        string? errB = K2FRunUi(rowsStub, rowsDriver, "renderer/shell/project/D03/RowsD.cs");
+-        Check(errB == null, errB ?? "");
+-    }
+-
+-    private static string? K2FRunProblemsUi(string driver)
+-    {
+-        string stub = @"
+-using System;
+-using System.Collections.Generic;
+-using Godot;
+-namespace Magic600.Chrome
+-{
+-    public static class TokenExtensions { public static Color C(this TokenSet t, string r) => new(1, 1, 1); public static int Px(this TokenSet t, string r) => 16; }
+-    public sealed class PlainField : LineEdit { }
+-    public sealed class ReadText : TextEdit { }
+-    public sealed class OwnedButton : Button
+-    {
+-        public OwnedButton(string name, string text, string tip, bool toggle = false) { Name = name; Text = text; TooltipText = tip; ToggleMode = toggle; FocusMode = FocusModeEnum.All; }
+-    }
+-    public sealed class RunLine : Label
+-    {
+-        public RunLine(Action<RunLeft> copy) { }
+-        public void Holds(RunLeft left, bool leads) { }
+-    }
+-    public static class SymbolKeys { public static void Attach(LineEdit e) { } }
+-    public static class ChromeWidgets
+-    {
+-        public static Label Text(string text, string style = """", bool clip = false) => new() { Text = text, ThemeTypeVariation = style, ClipText = clip };
+-        public static Label Clipped(Label l, string text, string style = """") { l.Text = text; l.ThemeTypeVariation = style; l.ClipText = true; return l; }
+-        public static Button Tool(string text, string tip = """", bool toggle = false, string style = ""ToolButton"") => new() { Text = text, TooltipText = tip, ToggleMode = toggle, ThemeTypeVariation = style };
+-        public static void Detach(Node n) => n.GetParent()?.RemoveChild(n);
+-    }
+-    public static class ChromeIcons
+-    {
+-        public static void Apply(Control c, string icon, float size) { }
+-        public static void Named(Control c, string icon, TokenSet t, float size, string key, string word) { }
+-    }
+-    public static class SessionWidgets
+-    {
+-        public static void Clear(Node n) { foreach (Node c in n.GetChildren()) { n.RemoveChild(c); c.QueueFree(); } }
+-        public static Button Tool(string icon, string tip, TokenSet t, Action pressed, string? text = null) { var b = new Button { Text = text ?? icon, TooltipText = tip }; b.Pressed += pressed; return b; }
+-        public static Button Named(string icon, string word, string tip, TokenSet t, Action pressed) { var b = new Button { Text = word, TooltipText = tip }; b.Pressed += pressed; return b; }
+-        public static PanelContainer Chip(string text, Color c, string tip = """") => new() { TooltipText = tip };
+-    }
+-}";
+-        return K2FRunUi(stub, driver, "tools/looklab/app/Chrome/Ui/InspectorPanels.cs");
++        doc = set.Open("a.6cs")!; var model = new FeedbackModel();
++        set.Checked(doc, bad); model.Texts(set.Rows()); int id = model.Problems.Single().Id;
++        set.Checked(doc, two); model.Texts(set.Rows());
++        Equal(model.Problems.Single(one => one.Text == "bad").Id, id, "the row that one reads has another number after a check");
+     }
+ 
+     // Point 11: Never show "The state changed meanwhile. Count again." (SolveFilter.Late) while Repeats is false (no Count again button).
