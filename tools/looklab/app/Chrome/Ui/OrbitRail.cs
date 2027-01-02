@@ -60,7 +60,7 @@ public sealed partial class OrbitRail : PanelContainer, IPointed, IPartControl
     public bool Filled => true;
     public PartNeed Need => PartNeed.FromTheStart;
     public bool MayLeave => false;
-    public new event Action? Changed { add { } remove { } }
+    public event Action? Changed { add { } remove { } }
     public string? Settle() => null;
     public void Leave() { }
     public bool Home() => true;

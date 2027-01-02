@@ -56,6 +56,8 @@ public sealed partial class ChromeFrame
             if (!IsInstanceValid(box) || !IsInstanceValid(over) || !over.IsInsideTree()) return;
             Rect2 room = over.GetGlobalRect(); float scale = (float)Tokens.DisplayScale, top = room.Position.Y, high = room.Size.Y;
             if (bandPart is { } line && IsInstanceValid(line) && line.Visible) { top = Math.Max(top, line.GetGlobalRect().End.Y); high = room.End.Y - top; }
+            // The rail stays in sight: the sheet says more of the same orbits, and a cell of it can be carried onto the map.
+            if (Of(Parts.Rail, pairHead)?.GetParent() is Control rail && rail.IsVisibleInTree() && rail.GetGlobalRect().End.Y is var under && room.End.Y - under >= Math.Min(kind.Least.Height * scale, room.Size.Y / 2)) { top = Math.Max(top, under); high = room.End.Y - top; }
             var size = new Vector2(Math.Min(kind.Wants.Width * scale + 2 * Tokens.Px("space.2"), room.Size.X), Math.Min(kind.Wants.Height * scale + head.Size.Y, high));
             box.GlobalPosition = new Vector2(room.Position.X + (room.Size.X - size.X) / 2, top).Round(); box.Size = size.Round();
         }

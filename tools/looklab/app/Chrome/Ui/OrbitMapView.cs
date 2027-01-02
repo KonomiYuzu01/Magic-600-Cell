@@ -85,7 +85,7 @@ public sealed partial class OrbitMapView : VBoxContainer, IPartControl
     public void Refresh()
     {
         if (!IsInstanceValid(this)) return;
-        due = false; count.Text = count.TooltipText = map.Head; tiles.Show();
+        due = false; count.Text = count.TooltipText = map.Head; tiles.Tell();
         tomorrow?.Show(map.Plan?.Tomorrow);
         // A question that another press asked stands where that one was.
         if (map.Source.Question is not { } ask) { asking = false; asks.Show(null, "", "", "", _ => { }); }
@@ -160,13 +160,16 @@ public sealed partial class OrbitMapView : VBoxContainer, IPartControl
         }
     }
 
-    // The keys of the page reach it from its buttons too, and never from a field that is typed in.
-    public override void _GuiInput(InputEvent @event)
+    // The keys of the page reach it from its buttons too, and never from a field that is typed in. A key that the control with the keyboard did
+    // not take comes here before the window's own keys do.
+    public override void _ShortcutInput(InputEvent @event)
     {
-        if (Orbit is not { } orbit || @event is not InputEventKey { Pressed: true, Echo: false, MetaPressed: false } key || GetViewport().GuiGetFocusOwner() is LineEdit or TextEdit) return;
+        if (Orbit is not { } orbit || @event is not InputEventKey { Pressed: true, Echo: false, MetaPressed: false } key || !IsVisibleInTree()) return;
+        if (GetViewport().GuiGetFocusOwner() is not { } owner || owner is LineEdit or TextEdit || !IsAncestorOf(owner)) return;
         string name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
-        if (name == "Escape") { AcceptEvent(); ClosePage(true); }
-        else if (PageKeys.Contains(name)) { AcceptEvent(); if (name == "W") Work(orbit); else fields!.Key(name); }
+        if (name != "Escape" && !PageKeys.Contains(name)) return;
+        GetViewport().SetInputAsHandled();
+        if (name == "Escape") ClosePage(true); else if (name == "W") Work(orbit); else fields!.Key(name);
     }
 }
 
@@ -183,7 +186,7 @@ public sealed partial class MapTiles : Control, IKeepsKeys
     {
         (this.map, this.tokens, Name, FocusMode, SizeFlagsHorizontal) = (map, tokens, "MapTiles", FocusModeEnum.All, SizeFlags.ExpandFill);
         Scroll = new ScrollContainer { Name = "MapScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled }; Scroll.AddChild(this);
-        MouseExited += () => { (under, onLock, aims) = (null, false, false); TooltipText = ""; if (waits) Show(); QueueRedraw(); };
+        MouseExited += () => { (under, onLock, aims) = (null, false, false); TooltipText = ""; if (waits) Tell(); QueueRedraw(); };
         FocusEntered += () => { Chosen ??= placed.Concat(others).Select(tile => (int?)tile.Orbit).FirstOrDefault(); QueueRedraw(); }; FocusExited += QueueRedraw;
         Resized += () => { if (Mathf.Abs(Size.X - laid.Width) > .5f) Lay(); };
     }
@@ -200,9 +203,9 @@ public sealed partial class MapTiles : Control, IKeepsKeys
     private static Rect2 Box(PaneRect at) => new(at.X, at.Y, at.Width, at.Height);
 
     // The solver moved a tile: the new order comes at once, wherever the pointer is.
-    public void Own() { own = true; Show(); own = false; if (Chosen is { } orbit) Into(orbit); }
+    public void Own() { own = true; Tell(); own = false; if (Chosen is { } orbit) Into(orbit); }
 
-    public void Show()
+    public void Tell()
     {
         var (first, second) = map.Tiles(); by = first.Concat(second).ToDictionary(tile => tile.Orbit);
         string order = Order(first, second); bool rests = under != null && IsVisibleInTree() && GetGlobalRect().HasPoint(GetGlobalMousePosition());
@@ -246,29 +249,29 @@ public sealed partial class MapTiles : Control, IKeepsKeys
         if (!PartStyles.Stands) return;
         using var lap = Laps.On ? Laps.In("map, drawn") : default;
         var label = Face(TextRole.Label); float from = Scroll.ScrollVertical, to = from + Scroll.Size.Y;
-        void Head(string words, int top, int count) => DrawString(label.Font, new Vector2(Inset, top + Gap + label.Font.GetAscent(label.Size)), NumberKeeper.Words(this, label.Font, label.Size, $"{words} · {count}", Inset, Size.X - 2 * Inset), HorizontalAlignment.Left, -1, label.Size, Ink(PartCell.Dim));
+        void Head(string words, int top, int count) => DrawString(label.Font, new Vector2(Inset, top + Gap + label.Font.GetAscent(label.Size)), NumberKeeper.Flow(label.Font, label.Size, $"{words} · {count}", Size.X - 2 * Inset, 1), HorizontalAlignment.Left, -1, label.Size, Ink(PartCell.Dim));
         if (map.Plan != null)
         {
             Head(SolverOrder.Placed, places.HeadPlaced, placed.Count); Head(SolverOrder.Unplaced, places.HeadOthers, others.Count);
-            if (placed.Count == 0 && map.Orders) DrawString(label.Font, new Vector2(Inset, places.HeadOthers - places.Tiles[0].At.Height / 2), NumberKeeper.Words(this, label.Font, label.Size, PlanWords.DropHere, Inset, Size.X - 2 * Inset), HorizontalAlignment.Left, -1, label.Size, Ink(PartCell.Off));
+            if (placed.Count == 0 && map.Orders) DrawString(label.Font, new Vector2(Inset, places.HeadOthers - places.Tiles[0].At.Height / 2), NumberKeeper.Flow(label.Font, label.Size, PlanWords.DropHere, Size.X - 2 * Inset, 1), HorizontalAlignment.Left, -1, label.Size, Ink(PartCell.Off));
         }
-        foreach (var (orbit, at) in places.Tiles) if (at.Bottom >= from && at.Y <= to && by.TryGetValue(orbit, out MapTile? tile)) Draw(tile, Box(at));
+        foreach (var (orbit, at) in places.Tiles) if (at.Bottom >= from && at.Y <= to && by.TryGetValue(orbit, out MapTile? tile)) DrawTile(tile, Box(at));
         if (aims) DrawAim();
         if (HasFocus()) DrawRect(new Rect2(0, from, Size.X, Math.Max(1, Math.Min(Size.Y, Scroll.Size.Y))), Ink("accent.line"), false, 1);
     }
 
-    private void Draw(MapTile tile, Rect2 box)
+    private void DrawTile(MapTile tile, Rect2 box)
     {
         bool chosen = tile.Orbit == Chosen && HasFocus(), hovers = tile.Orbit == under; var name = Face(TextRole.Value); var number = Face(TextRole.Number); var small = Face(TextRole.Hint);
         string plain = tile.Aside ? PartCell.Off : tile.Works ? "accent.line" : PartCell.Plain, dim = tile.Aside ? PartCell.Off : PartCell.Dim;
         if (RowGround.Form != null) RowGround.Draw(this, box, (tile.Works ? PartStates.Chosen : 0) | (hovers ? PartStates.Hover : 0) | (chosen ? PartStates.Focus : 0));
-        else { if (tile.Finished) DrawRect(box, Ink("ground.raised")); DrawRect(box, Ink(tile.Works ? "accent.line" : chosen ? "mark.selected" : hovers ? "mark.hovered" : "line.region"), false, tile.Works || chosen ? 2 : 1); }
+        else { if (tile.Finished) DrawRect(box, Ink("ground.raised")); DrawRect(box.Grow(tile.Works || chosen ? -1 : -.5f), Ink(tile.Works ? "accent.line" : chosen ? "mark.selected" : hovers ? "mark.hovered" : "line.region"), false, tile.Works || chosen ? 2 : 1); }
         float x = box.Position.X + Inset, right = box.End.X - Inset, line = box.Position.Y + Gap + name.Font.GetAscent(name.Size);
-        if (tile.Number is { } place) { string digits = NumberKeeper.Words(this, number.Font, number.Size, place.ToString(System.Globalization.CultureInfo.InvariantCulture), 0, Size.X); DrawString(number.Font, new Vector2(x + Wide(number, "35") - Wide(number, digits), line), digits, HorizontalAlignment.Left, -1, number.Size, Ink(dim)); }
+        if (tile.Number is { } place) { string digits = NumberKeeper.Flow(number.Font, number.Size, place.ToString(System.Globalization.CultureInfo.InvariantCulture), Size.X, 1); DrawString(number.Font, new Vector2(x + Wide(number, "35") - Wide(number, digits), line), digits, HorizontalAlignment.Left, -1, number.Size, Ink(dim)); }
         x += Wide(number, "35") + Gap; DrawString(name.Font, new Vector2(x, line), tile.Name, HorizontalAlignment.Left, -1, name.Size, Ink(plain)); x += Wide(name, "O00") + Gap;
         DrawLock(tile, LockBox(box), hovers);
-        float says = Wide(name, tile.Says), room = right - x - High(name) - Gap; string words = NumberKeeper.Words(this, name.Font, name.Size, tile.Says, 0, Math.Max(0, room));
-        DrawString(name.Font, new Vector2(right - Math.Min(says, Wide(name, words)), line), words, HorizontalAlignment.Left, -1, name.Size, Ink(tile.Left == null ? PartCell.Pending : dim));
+        float says = Wide(name, tile.Says), room = right - x - High(name) - Gap; string words = NumberKeeper.Flow(name.Font, name.Size, tile.Says, Math.Max(1, room), 1);
+        DrawString(name.Font, new Vector2(right - Math.Min(says, Wide(name, words)), line), words, HorizontalAlignment.Left, -1, name.Size, Ink(tile.Left == null && !map.Source.Off ? PartCell.Pending : dim));
         // What is left as a length, the same form in each tile; where it is not known there is none, and where none is left the track is whole and plain.
         var track = new Rect2(box.Position.X + Inset, box.Position.Y + Gap + High(name) + 1, box.Size.X - 2 * Inset, Gap - 1);
         DrawRect(track, Ink("line.region"), tile.Finished); if (!tile.Finished) DrawRect(track, Ink("line.region"), false, 1);
@@ -276,7 +279,7 @@ public sealed partial class MapTiles : Control, IKeepsKeys
         float low = track.End.Y + Gap + small.Font.GetAscent(small.Size), end = right;
         foreach (var (text, ink) in new[] { (tile.Time, dim), (tile.Aside ? PlanWords.Aside : null, PartCell.Off) })
             if (text != null) { end -= Wide(small, text); DrawString(small.Font, new Vector2(end, low), text, HorizontalAlignment.Left, -1, small.Size, Ink(ink)); end -= 2 * Gap; }
-        if (tile.Note != null && end > box.Position.X + Inset) DrawString(small.Font, new Vector2(box.Position.X + Inset, low), NumberKeeper.Words(this, small.Font, small.Size, tile.Note, box.Position.X + Inset, end - box.Position.X - Inset), HorizontalAlignment.Left, -1, small.Size, Ink(dim));
+        if (tile.Note != null && end > box.Position.X + Inset) DrawString(small.Font, new Vector2(box.Position.X + Inset, low), NumberKeeper.Flow(small.Font, small.Size, tile.Note, end - box.Position.X - Inset, 1), HorizontalAlignment.Left, -1, small.Size, Ink(dim));
     }
 
     // A lock is a closed padlock and a part of one an open, wider one, as on the rail. An open orbit shows one under the pointer only, where a press locks it.
@@ -346,7 +349,7 @@ public sealed partial class MapTiles : Control, IKeepsKeys
     {
         if (!map.Orders || Carried(data) == null) return false;
         int? gap = places.Gap((int)atPosition.X, (int)atPosition.Y, placed.Select(tile => tile.Orbit).ToArray());
-        if (!aims || aim != gap) { (aims, aim) = (true, gap); QueueRedraw(); }
+        carriedAt = GetGlobalTransform() * atPosition; if (!aims || aim != gap) { (aims, aim) = (true, gap); QueueRedraw(); }
         return true;
     }
 
@@ -359,5 +362,20 @@ public sealed partial class MapTiles : Control, IKeepsKeys
         Chosen = orbit; Own();
     }
 
-    public override void _Notification(int what) { if (what == NotificationDragEnd && aims) { aims = false; QueueRedraw(); } }
+    // A tile that is carried to the upper or lower edge of the list brings what is beyond it into sight.
+    private const int Edge = 28; private const float Speed = 420; private float rest; private Vector2 carriedAt;
+    public override void _Notification(int what)
+    {
+        if (what == NotificationDragBegin) { rest = 0; SetProcess(IsVisibleInTree() && map.Orders && Carried(GetViewport().GuiGetDragData()) != null); }
+        else if (what == NotificationDragEnd) { SetProcess(false); if (aims) { aims = false; QueueRedraw(); } }
+    }
+    public override void _Ready() => SetProcess(false);
+    public override void _Process(double delta)
+    {
+        Rect2 seen = Scroll.GetGlobalRect(); Vector2 at = carriedAt;
+        if (!aims || !seen.HasPoint(at)) return;
+        float way = at.Y < seen.Position.Y + Edge ? -1 : at.Y > seen.End.Y - Edge ? 1 : 0; rest = way == 0 ? 0 : rest + way * Speed * (float)delta;
+        if (Math.Abs(rest) < 1) return;
+        int step = (int)rest; rest -= step; Scroll.ScrollVertical += step;
+    }
 }

@@ -66,7 +66,7 @@ public sealed partial class HandOverView : VBoxContainer, IPartControl
         if (!IsInstanceValid(this)) return;
         due = false; head.Text = head.TooltipText = hand.Title; lines.Show(hand.Rows());
         bool some = hand.Open && !hand.Empty && hand.Next != null, edits = some && change.ButtonPressed;
-        (take.Visible, change.Visible, room.Visible) = (some, some, edits); take.Disabled = !hand.Ticked(HandOver.OrbitKey); holds.Disabled = hand.Locked;
+        (take.Visible, change.Visible, room.Visible) = (some, some, edits); lines.Scroll.SizeFlagsStretchRatio = edits ? .7f : 2; take.Disabled = !hand.Ticked(HandOver.OrbitKey); holds.Disabled = hand.Locked;
         fields.Show(edits ? hand.Next!.Orbit : null);
         asks.Show(hand.Question, hand.Question?.Words ?? "", HandOver.TakeOver, "Stay", hand.Answer, true);
         if (!takes || !lines.IsVisibleInTree()) return;
