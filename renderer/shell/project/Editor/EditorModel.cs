@@ -599,6 +599,17 @@ internal sealed class TextChecks
         }
     }
 
+    /// <summary>Everything that was found since the last question, for who asks about more than one text.</summary>
+    public IReadOnlyList<TextFound> All()
+    {
+        lock (_gate)
+        {
+            var found = _found.ToArray();
+            _found.Clear();
+            return found;
+        }
+    }
+
     /// <summary>No text is read from here on. The read that runs ends first: the library goes after it.</summary>
     public void End()
     {

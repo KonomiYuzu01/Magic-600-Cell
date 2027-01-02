@@ -5,6 +5,7 @@ using System.Text.Json;
 using LookLab.App.Live;
 using Magic600.Chrome;
 using Magic600.Shell;
+using Magic600.Shell.Editor;
 
 // K2 P7, the window's half without the window: the documents and the box (FileBox.cs, SessionServices.cs, ServiceAnswers.cs), the open notebooks
 // (NotebookField.cs), and what the page of cells says and does for a key (NotebookDesk.cs).
@@ -15,6 +16,7 @@ internal static partial class Program
         AdrP7WAnUnknownKindLeavesTheOthers, AdrP7WTheRowsKnowANotebook, AdrP7WTheBoxLooksOnce, AdrP7WTheBoxSaysOneWord, AdrP7WTheBoxesPresses,
         AdrP7WAnOpenNotebookIsTheSessions, AdrP7WANoteBeginsWithAText, AdrP7WNoTypedTextOfANotebookIsLost, AdrP7WAnotherTextOfTheSessionKeepsThePlace,
         AdrP7WTheKeysOfTheCells, AdrP7WAScriptHasOneCell, AdrP7WTheNames, AdrP7WTheWordsUnderACell,
+        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads,
     }.Select(test => (test.Method.Name, test)));
 
     // ----- documents (P7.1, P7.2) -----
@@ -194,5 +196,89 @@ internal static partial class Program
         page.Runs.Turned(P7At(1205)); Equal(Under(), "14:Stale | at step 1,204 \u00b7 before the last turn:Dim"); page.Type("s0", "fn a1", 0); Equal(Under(), "14:Stale | at step 1,204 \u00b7 the text changed since:Dim");
         // A run that fails leaves the old one, and says why over it.
         page.Runs.Run("s0"); page.Runs.Ended(new CellEnd(host.Starts[^1].Id, "", 0, "", null, "line 1 is no command")); Equal(Under(), "Line 1 is no command.:Invalid | 14:Stale | at step 1,204 \u00b7 the text changed since:Dim");
+    }
+
+    // ----- the runs (P7.25, P7.27, P7.31 to P7.33) -----
+
+    // The editor's library and the host as a run meets them: a text has its commands after "cmd ", and those that read in capitals.
+    private sealed class P7Bench : ICellBench
+    {
+        public string? Held { get; set; } public SolveNow? Solve { get; set; } = P7At(1); public string Author = "own"; public string? Caret, No, NoShare = null; public readonly List<string> Did = new(); public readonly List<TextAsk> Asked = new(); public ulong Job = 6; public bool Hold;
+        public TextAsk? Ask(CellRun run) => new(run.Text, run.Digest, Author, "[]"); public void Check(TextAsk ask) => Asked.Add(ask);
+        public IEnumerable<TextFound> Found()
+        {
+            if (Hold) yield break; TextAsk[] all = Asked.ToArray(); Asked.Clear();
+            foreach (TextAsk ask in all)
+            {
+                string[] names = ask.Text.Split("cmd ").Skip(1).Select(one => one.Split(' ')[0]).ToArray(); if (names.Length == 0) { yield return new TextFound(ask, """{"diagnostics":[{"at":{"line":3,"column":5},"summary":"unknown word"}]}"""); continue; }
+                yield return new TextFound(ask, "", JsonSerializer.Serialize(new { module = "m" }), Completion: JsonSerializer.Serialize(new { entries = names, reads = names.Where(name => name == name.ToUpperInvariant()) }));
+            }
+        }
+        public string? Give(string program, string module, IReadOnlyList<string> entries, TextAsk of) { Did.Add($"give {string.Join(",", entries)}"); return No; }
+        public SentCall Invoke(string row) { Did.Add(row); return new SentCall(SentState.Running) { Job = ++Job }; }
+        public void Stop(ulong job) => Did.Add($"stop {job}"); public void Leave() => Did.Add("leave"); public string? Share(ulong job, ulong share) { Did.Add($"share {job} {share}"); return NoShare; } public string? At(string cell) => Caret;
+    }
+    private static (NotebookPage Page, CellRunner Runner, P7Bench Bench, Func<string, string, string, bool> Says, Func<string> Under) P7Runs(params string[] scripts)
+    {
+        var bench = new P7Bench(); var runner = new CellRunner(bench); var cells = new System.Text.Json.Nodes.JsonArray();
+        for (int n = 0; n < scripts.Length; n++) cells.Add(new System.Text.Json.Nodes.JsonObject { ["id"] = $"s{n}", ["kind"] = "script", ["known"] = true, ["module"] = "m", ["text"] = scripts[n], ["digest"] = P7Sha(scripts[n]), ["result"] = null });
+        var page = new NotebookPage(new P7Reader(new System.Text.Json.Nodes.JsonObject { ["version"] = 1, ["title"] = "", ["cells"] = cells, ["size"] = 1 }.ToJsonString()), runner, new RerunSetting(), new CellSitting()); page.Runs.Turned(bench.Solve);
+        runner.Ended += end => page.Runs.Ended(end); runner.Takes = page.Runs.Took; runner.Knows += (digest, does) => page.Runs.Checked(digest, does, page.Runs.Imports); var window = new P7Window { Page = page }; var desk = new NotebookDesk(window);
+        // What m6h_program_result says: the run's status, and its result or the reason.
+        bool Says(string row, string status, string more)
+        {
+            bool done = status == "completed"; string run = JsonSerializer.Serialize(new { job = bench.Job, row, status, stands = more.StartsWith("limit ", StringComparison.Ordinal) ? new { limit = "steps", share = ulong.Parse(more[6..]), detail = "2,000,000 steps" } : null, view = (string?)null, code = done || status is "running" or "asks" ? null : "X1:some.code", detail = done ? null : more });
+            string result = done ? JsonSerializer.Serialize(new { document = P7Sha(page.Cells[0].Text), code = (string?)null, detail = (string?)null, customisation = (object?)null, filter = (object?)null, word = more == "word" ? new[] { 1, -3 } : null, state = more == "word" ? "preview" : "value", output = more }) : "null";
+            using JsonDocument a = JsonDocument.Parse(run), b = JsonDocument.Parse(result); return runner.See(a.RootElement, b.RootElement);
+        }
+        string Under() { foreach (PageCell one in page.Cells) window.Word ??= runner.Asks(one.Id); string line = string.Join(" | ", desk.Under(page.Cells[0]).Select(one => one.Text)); window.Word = null; return line; }
+        return (page, runner, bench, Says, Under);
+    }
+
+    private static void AdrP7WARunGoesAsAScripts()
+    {
+        var (page, runner, bench, says, under) = P7Runs("cmd count ", "cmd other "); Equal(page.Runs.Run("s0"), null); Equal(under(), "checking the text"); runner.Step(); Equal(string.Join("; ", bench.Did), "give count; tool.m.count"); Equal(under(), "running");
+        Check(!says("tool.m.else", "completed", "9"), "another script's result"); Check(says("tool.m.count", "running", ""), "its own run"); Check(says("tool.m.count", "completed", "14"), "its own end"); Equal(under(), "14 | at step 1"); Check(!says("tool.m.count", "completed", "14"), "the same end once more");
+        // A word is a preview, and nothing of the cell commits it.
+        page.Runs.Run("s0"); runner.Step(); says("tool.m.count", "completed", "word"); Check(under().StartsWith("word[+1, -3]", StringComparison.Ordinal) && under().Contains("Your commit key", StringComparison.Ordinal), under()); Check(bench.Did.All(one => !one.Contains("commit", StringComparison.Ordinal)), "a cell commits");
+        // Of two commands the one at the caret, then the one that ran last; without either the solver is asked.
+        page.Type("s0", "cmd one cmd two ", 0); page.Runs.Run("s0"); runner.Step(); Check(under().StartsWith("Put the caret in the command to run: one, two.", StringComparison.Ordinal), under()); bench.Caret = "two"; page.Runs.Run("s0"); runner.Step(); Equal(bench.Did[^1], "tool.m.two"); says("tool.m.two", "completed", "2"); bench.Caret = null; page.Runs.Run("s0"); runner.Step(); Equal(bench.Did[^1], "tool.m.two"); says("tool.m.two", "completed", "2");
+        // The cells of a queue, one at a time.
+        page.Runs.RunFrom("s0"); runner.Step(); Equal(bench.Did[^1], "tool.m.two"); says("tool.m.two", "completed", "2"); runner.Step(); Equal(bench.Did[^1], "tool.m.other"); page.Dispose();
+    }
+
+    private static void AdrP7WWhatEndsARun()
+    {
+        var (page, runner, bench, says, under) = P7Runs("nothing here"); page.Runs.Run("s0"); runner.Step(); Equal((under(), bench.Did.Count), ("Line 3, column 5: unknown word.", 0)); page.Type("s0", "cmd count ", 0);
+        bench.Author = "imported"; page.Runs.Run("s0"); Equal((under(), bench.Did.Count), (NotebookDesk.Foreign, 0), "another author's cell"); bench.Author = "own";
+        bench.Held = "the session is busy"; page.Runs.Run("s0"); Equal(under(), "The session is busy."); bench.Held = null;
+        // A turn between the press and the run: nothing runs on a state that the solver did not press for.
+        bench.Hold = true; page.Runs.Run("s0"); bench.Solve = P7At(2); page.Runs.Turned(bench.Solve); bench.Hold = false; runner.Step(); Equal((under(), bench.Did.Count), ("The solve moved on before it began; run it again.", 0));
+        // Stop: before the run has a job, and after.
+        bench.Hold = true; page.Runs.Run("s0"); page.Runs.Stop(); Check(runner.Cell == null, "a stopped check goes on"); bench.Hold = false; runner.Step(); Equal(bench.Did.Count, 0, "a stopped cell ran"); page.Runs.Run("s0"); runner.Step(); page.Runs.Stop(); Equal(bench.Did[^1], "stop 7"); says("tool.m.count", "cancelled", "the run was cancelled"); Equal(under(), "", "what was stopped says a fault"); 
+        page.Runs.Run("s0"); runner.Step(); says("tool.m.count", "failed", "it divides by zero"); Check(under().Contains("it divides by zero", StringComparison.Ordinal), under()); bench.No = "no room for the rows"; page.Runs.Run("s0"); runner.Step(); Equal(under(), "No room for the rows."); bench.No = null;
+        page.Runs.Run("s0"); runner.Step(); runner.Forget(); Check(runner.Cell == null, "a run of the solve before"); page.Dispose();
+    }
+
+    private static void AdrP7WARunThatWaits()
+    {
+        var (page, runner, bench, says, under) = P7Runs("cmd count "); page.Runs.Run("s0"); runner.Step();
+        // At its limit: one more share by a press, once for each stand.
+        says("tool.m.count", "running", "limit 1"); Equal((under(), runner.Asks("s0")!.More), ("it stands still at its limit: 2,000,000 steps", CellRunner.More)); Equal(runner.Share("s0"), null); Equal((bench.Did[^1], runner.Asks("s0")!.More), ("share 7 1", null)); says("tool.m.count", "running", "limit 1"); Equal(runner.Asks("s0")!.More, null, "a second press for one stand"); says("tool.m.count", "running", "limit 2"); Equal(runner.Asks("s0")!.More, CellRunner.More);
+        says("tool.m.count", "completed", "1");
+        // It asks for its inputs: the run that comes of them is the cell's.
+        page.Runs.Run("s0"); runner.Step(); says("tool.m.count", "asks", ""); Check(under().StartsWith("waits for its values", StringComparison.Ordinal), under()); bench.Job++; says("tool.m.count", "running", ""); says("tool.m.count", "completed", "5"); Check(under().StartsWith("5", StringComparison.Ordinal), under());
+        // Its control was turned, and the host ran it: that result stands under the cell too. Not under another text.
+        bench.Job++; Check(says("tool.m.count", "completed", "6"), "the control's run"); Check(under().StartsWith("6", StringComparison.Ordinal), under()); page.Type("s0", "cmd count 2", 0); bench.Job++; Check(!says("tool.m.count", "completed", "7") && under().StartsWith("6", StringComparison.Ordinal), "a run of an older text: " + under());
+        page.Type("s0", "cmd count ", 0); page.Runs.Run("s0"); runner.Step(); says("tool.m.count", "asks", ""); page.Runs.Stop(); Equal((bench.Did[^1], runner.Cell), ("leave", null)); page.Dispose();
+    }
+
+    private static void AdrP7WACellThatOnlyReads()
+    {
+        var (page, runner, bench, says, _) = P7Runs("cmd COUNT 1"); page.Runs.Run("s0"); runner.Step(); says("tool.m.COUNT", "completed", "1"); int did = bench.Did.Count;
+        void Ticks(double at) { page.Runs.Tick(at); if (page.Runs.Unchecked is { } cell) runner.Look(cell); runner.Step(); }
+        page.Type("s0", "cmd COUNT 2", 10); Ticks(10.1); Ticks(10.2); Equal(bench.Did.Count, did, "it runs before the solver let go"); Ticks(10.7); Ticks(10.8); Equal(bench.Did[^1], "tool.m.COUNT", "it did not run again"); says("tool.m.COUNT", "completed", "2"); did = bench.Did.Count;
+        // One that prepares waits for the press, also where the text before only read.
+        page.Type("s0", "cmd count 3", 20); for (double at = 20; at < 23; at += .2) Ticks(at); Equal(bench.Did.Count, did, "a cell that does more ran by itself"); page.Runs.Run("s0"); runner.Step(); Equal(bench.Did[^1], "tool.m.count"); says("tool.m.count", "completed", "3"); page.Type("s0", "cmd count 4", 30); for (double at = 30; at < 33; at += .2) Ticks(at); Equal(bench.Did[^1], "tool.m.count"); Equal(bench.Did.Count, did + 2); page.Dispose();
     }
 }

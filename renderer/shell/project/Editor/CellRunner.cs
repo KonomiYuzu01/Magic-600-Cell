@@ -76,7 +76,7 @@ internal sealed class CellRunner(ICellBench bench) : ICellHost
         if (bench.Ask(run) is not { } ask) return SessionRows.NoSession;
         // Another author's cell has no consent of its own.
         if (ask.Author is not ("own" or "forked_built_in")) return NotebookDesk.Foreign;
-        _now = new Now(run, ask, Stage.Checks);
+        (_now, _looks) = (new Now(run, ask, Stage.Checks), null);
         bench.Check(ask with { Candidate = true });
         return null;
     }
@@ -100,13 +100,13 @@ internal sealed class CellRunner(ICellBench bench) : ICellHost
     }
 
     // A text whose check is asked for to know whether it only reads. It is given to nobody and runs nothing.
-    private string? _looks;
+    private (string Digest, string Cell)? _looks;
     /// <summary>Asks the checker whether a cell's text only reads. What it says comes by <see cref="Knows"/>.</summary>
     public void Look(PageCell cell)
     {
-        if (_now != null || _looks == cell.Digest || bench.Solve is not { } solve) return;
+        if (_now != null || _looks?.Digest == cell.Digest || bench.Solve is not { } solve) return;
         if (bench.Ask(new CellRun("", cell.Id, cell.Module, cell.Text, cell.Digest, solve, true)) is not { } ask || ask.Author is not ("own" or "forked_built_in")) { Knows?.Invoke(cell.Digest, CellDoes.Unknown); return; }
-        _looks = cell.Digest;
+        _looks = (cell.Digest, cell.Id);
         bench.Check(ask with { Candidate = true });
     }
 
@@ -116,10 +116,10 @@ internal sealed class CellRunner(ICellBench bench) : ICellHost
         foreach (var found in bench.Found().ToArray())
         {
             var reads = found.Completion is { } said ? Names(said, "reads") : Array.Empty<string>();
-            if (_looks == found.Of.Digest)
+            if (_looks is { } looks && looks.Digest == found.Of.Digest)
             {
                 _looks = null;
-                Knows?.Invoke(found.Of.Digest, found.Completion is { } check && Pick(Names(check, "entries"), _rows.Values.FirstOrDefault().Cell) is { } entry && reads.Contains(entry) ? CellDoes.Reads : CellDoes.More);
+                Knows?.Invoke(found.Of.Digest, found.Completion is { } check && Pick(Names(check, "entries"), looks.Cell) is { } entry && reads.Contains(entry) ? CellDoes.Reads : CellDoes.More);
             }
             if (_now is not { At: Stage.Checks } now || found.Of.Digest != now.Ask.Digest) continue;
             if (found.Failed is { } failed) { End(null, $"the text was not checked: {failed}"); continue; }

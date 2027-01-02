@@ -577,6 +577,87 @@ public sealed class EditorPanel : IShellModule
     /// <summary>Where the solver was in the cell that is shown, or null for a script of its own, and what keeps it.</summary>
     internal (Func<CellPlace?>? Shows, Action<string, CellPlace>? Keeps) Place { get; set; }
 
+    // ----- P7: the runs of the cells -----
+
+    private IntPtr _cellEditor;
+    private TextChecks? _cellChecks;
+
+    /// <summary>Who runs the cells of the notebooks. They go by the panel's library and host, as its own scripts do.</summary>
+    internal CellRunner? Cells { get; private set; }
+
+    /// <summary>Which text each import uses now.</summary>
+    internal string Stands => Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.Ask) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
+
+    /// <summary>Makes it, once. <paramref name="solve"/>: where the solve stands.</summary>
+    internal CellRunner Runner(Func<SolveNow?> solve, Action<ulong> stop) => Cells ??= new CellRunner(new Bench(this, solve, stop));
+
+    private sealed class Bench(EditorPanel panel, Func<SolveNow?> solve, Action<ulong> stop) : ICellBench
+    {
+        private HostLibrary Host => panel.Context.Host;
+        private IntPtr Handle => panel.Context.HostHandle;
+
+        public string? Held => ShellAdapters.Surfaces.Refuses(Surfaces.Editor, CheckEntry) ?? ShellAdapters.Services.Held() ?? ShellAdapters.Unsent.Why;
+        public SolveNow? Solve => solve();
+
+        public TextAsk? Ask(CellRun run)
+        {
+            // The field tells of its own text, also of a letter of this frame.
+            var shown = panel.InCell && panel._script?.EndsWith("\n" + run.Cell, StringComparison.Ordinal) == true;
+            if (shown)
+            {
+                panel.SyncNow();
+                if (panel._ask is { } known && known.Digest == run.Digest) return known with { Caret = null };
+            }
+            if (Host.ProgramText(Handle, run.Digest, Opened, string.Empty) != HostLibrary.Ok) return null;
+            using var told = JsonDocument.Parse(Host.Answer(Handle));
+            var (author, lineage, puzzle) = (told.RootElement.GetProperty("author").GetString()!, told.RootElement.GetProperty("lineage").GetRawText(), told.RootElement.GetProperty("identity").GetRawText());
+            var stands = ScriptImports.In(run.Text) && Host.OverlayCopies(Handle, ScriptImports.Ask) == HostLibrary.Ok ? Host.Answer(Handle) : string.Empty;
+            // The host goes by the text that the field shows, and that is another one.
+            if (panel._ask is { } field) Host.ProgramText(Handle, field.Digest, Opened, panel._script is { } script && !NotebookField.IsCell(script) ? JsonSerializer.Serialize(new[] { script }) : string.Empty);
+            return new TextAsk(run.Text, run.Digest, author, lineage, Modules: ScriptImports.With(puzzle, stands));
+        }
+
+        public void Check(TextAsk ask) => (panel._cellChecks ??= new TextChecks(one => panel.Made(ref panel._cellEditor, one))).Ask(ask);
+        public IEnumerable<TextFound> Found() => panel._cellChecks?.All() ?? [];
+
+        public string? Give(string program, string module, IReadOnlyList<string> entries, TextAsk of)
+        {
+            panel._registered.In(panel.Settle());
+            var given = Host.SetProgram(Handle, program, panel._runtime) == HostLibrary.Ok;
+            var why = given ? null : Host.LastError(Handle);
+            panel.Follow();
+            if (why != null) return ServiceAnswers.Plain(why);
+            ShellAdapters.Services.Activated();
+            // The version of a script's own module is another one by now.
+            panel._active.Remove(module);
+            var no = panel.Register(module, entries);
+            ShellAdapters.Overlay.Session.Registered();
+            return no;
+        }
+
+        public SentCall Invoke(string row)
+        {
+            var asked = Open;
+            return panel.Settle() != asked ? new SentCall(SentState.NotSent, Why: SessionRows.OtherSession) : ShellAdapters.Services.Invoke(row);
+        }
+
+        public void Stop(ulong job) => stop(job);
+        public void Leave() => ShellAdapters.Views.Escape();
+
+        public string? Share(ulong job, ulong share)
+        {
+            if (Held is { } held) return held;
+            return Host.RunShare(Handle, job, share) is var code && code == HostLibrary.Ok ? null : code == HostLibrary.Unavailable ? "the session is busy" : ServiceAnswers.Plain(Host.LastError(Handle));
+        }
+
+        public string? At(string cell)
+        {
+            if (!panel.InCell || panel._script?.EndsWith("\n" + cell, StringComparison.Ordinal) != true || !panel._read) return null;
+            var caret = panel.Caret();
+            return panel._commands.Where(c => c.Start <= caret && caret <= c.End).Select(c => c.Name).FirstOrDefault();
+        }
+    }
+
     private void Places()
     {
         if (InCell && !_shows && _script is { } cell && NotebookField.IsCell(cell)) Place.Keeps?.Invoke(cell, NotebookView.PlaceOf(_code));
@@ -756,19 +837,25 @@ public sealed class EditorPanel : IShellModule
     /// none. The handle is made with the first one.</summary>
     private TextFound ReadBack(TextAsk ask)
     {
-        if (_backEditor == IntPtr.Zero && _library.Create(EditorLibrary.UnitsScalar, out _backEditor) != EditorLibrary.Ok)
+        return Made(ref _backEditor, ask);
+    }
+
+    /// <summary>The same with the handle of who asks, for the cells of a notebook too. Completion: what the check said of the candidate.</summary>
+    private TextFound Made(ref IntPtr editor, TextAsk ask)
+    {
+        if (editor == IntPtr.Zero && _library.Create(EditorLibrary.UnitsScalar, out editor) != EditorLibrary.Ok)
         {
             throw new InvalidOperationException("m6e_create failed");
         }
-        var found = Read(_backEditor, ask);
+        var found = Read(editor, ask);
         if (found.Checked is not { } made)
         {
             return found;
         }
         using var candidate = JsonDocument.Parse(made);
-        var (code, program) = Switch(_backEditor, candidate.RootElement.GetProperty("module").GetString()!, candidate.RootElement.GetProperty("active").GetString(),
+        var (code, program) = Switch(editor, candidate.RootElement.GetProperty("module").GetString()!, candidate.RootElement.GetProperty("active").GetString(),
             candidate.RootElement.GetProperty("candidate").GetString()!, candidate.RootElement.GetProperty("reference").GetString()!);
-        return code == EditorLibrary.Ok ? found with { Checked = program } : found with { Checked = null, Refused = EditorWords.Refused(_library.LastError(_backEditor), ask.Author) };
+        return code == EditorLibrary.Ok ? found with { Checked = program, Completion = made } : found with { Checked = null, Refused = EditorWords.Refused(_library.LastError(editor), ask.Author) };
     }
 
     /// <summary>The library's explicit switch to a candidate: the program that the host gets.</summary>
@@ -1472,6 +1559,12 @@ public sealed class EditorPanel : IShellModule
             }
         }
         var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _says);
+        // A cell's run is told under its cell. What it asks of the program or of the filter goes the way of every script.
+        if (Cells?.See(run, result) == true && !(result.ValueKind == JsonValueKind.Object && run.GetProperty("status").GetString() == "completed"
+            && (result.GetProperty("customisation").ValueKind == JsonValueKind.Object || result.GetProperty("filter").ValueKind == JsonValueKind.Object)))
+        {
+            return;
+        }
         var ran = run.ValueKind == JsonValueKind.Object ? run.GetProperty("row").GetString()! : string.Empty;
         if (ran.Length > 0)
         {
@@ -1603,6 +1696,7 @@ public sealed class EditorPanel : IShellModule
     {
         if (_registered.In(Open))
         {
+            Cells?.Forget();
             _keyed = null;
             _active.Clear();
             _runs.Clear();
@@ -1681,6 +1775,7 @@ public sealed class EditorPanel : IShellModule
         {
             return;
         }
+        Cells?.Step();
         Pump();
         ComeBack(frame.Sequence);
     }
@@ -1827,6 +1922,7 @@ public sealed class EditorPanel : IShellModule
         ShellAdapters.Services.Edits(null);
         _checks?.End();
         _back?.End();
+        _cellChecks?.End();
         if (_code is { } code)
         {
             // The frame may stand on without the core: the text stays in view and takes nothing.
@@ -1836,6 +1932,11 @@ public sealed class EditorPanel : IShellModule
         {
             _library.Destroy(_editor);
             _editor = IntPtr.Zero;
+        }
+        if (_cellEditor != IntPtr.Zero)
+        {
+            _library.Destroy(_cellEditor);
+            _cellEditor = IntPtr.Zero;
         }
         if (_backEditor != IntPtr.Zero)
         {

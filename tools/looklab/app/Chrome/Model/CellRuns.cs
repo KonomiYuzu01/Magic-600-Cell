@@ -68,6 +68,8 @@ public sealed class CellSitting
     /// <summary>It grows when an import changes.</summary>
     public long Imports { get; private set; }
     internal event Action? Changed;
+    /// <summary>An import has another text by now, in whichever notebook it is used.</summary>
+    public void ImportsChanged() => ImportChanged();
     internal void ImportChanged()
     {
         Imports++;

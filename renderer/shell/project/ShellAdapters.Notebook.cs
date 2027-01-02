@@ -50,6 +50,7 @@ internal sealed partial class NotebookAdapter : INotebookAdapter, INotebookSeat
         if (_view is not { } view || _panel is not { } panel || ShellAdapters.Services.Now is not { } services) return;
         var field = _field = services.Notebooks;
         field.Reader = text => new NotebookReader(panel.Library, System.Text.Encoding.UTF8.GetBytes(text));
+        Runs(seat, panel, field);
         field.Changed += Told;
         field.Edited += ShellAdapters.Lifecycle.ScriptEdited;
         ShellAdapters.Services.Listed += Told;
@@ -76,6 +77,7 @@ internal sealed partial class NotebookAdapter : INotebookAdapter, INotebookSeat
     {
         if (_field is not { } field) return;
         _field = null;
+        RunsNoMore();
         field.Changed -= Told;
         field.Edited -= ShellAdapters.Lifecycle.ScriptEdited;
         field.Close();
