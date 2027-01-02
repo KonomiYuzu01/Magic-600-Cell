@@ -39,7 +39,7 @@ public static class ControlSlots
     private static IEnumerable<ControlSlot> Made()
     {
         const PartStates Hover = PartStates.Hover, Pressed = PartStates.Pressed, Chosen = PartStates.Chosen, Disabled = PartStates.Disabled, Focus = PartStates.Focus;
-        foreach ((string type, string element) in new[] { ("Button", "el.button"), (MainButton, "el.button.main"), ("ToolButton", "el.button.sign"), ("OptionButton", "el.choice"), ("MenuButton", "el.choice"), (MainTool, "el.button.main"), ("FieldValue", "el.number"), ("RadialButton", "el.radial"), ("TabButton", "bar.rooms"), ("BarFinder", "bar.finder"), ("BarChanges", "bar.changes") })
+        foreach ((string type, string element) in new[] { ("Button", "el.button"), (MainButton, "el.button.main"), ("ToolButton", "el.button.sign"), ("OptionButton", "el.choice"), ("MenuButton", "el.choice"), (MainTool, "el.button.main"), ("FieldValue", "el.number"), ("RadialButton", "el.radial"), ("TabButton", "bar.rooms"), ("BarFinder", "bar.finder"), ("BarChanges", "bar.changes"), ("ToolKey", "tools.key") })
         {
             foreach ((string name, PartStates states) in new[] { ("normal", PartStates.Rest), ("hover", Hover), ("pressed", Pressed), ("hover_pressed", Pressed | Hover), ("disabled", Disabled) }) yield return new(type, name, element, ControlPiece.Body, states);
             yield return new(type, "focus", element, ControlPiece.Ring, Focus);
@@ -71,7 +71,7 @@ public static class ControlSlots
             foreach ((string name, PartStates states) in new[] { ("selected", Chosen), ("selected_focus", Chosen | Focus), ("hovered", Hover), ("hovered_selected", Chosen | Hover), ("hovered_selected_focus", Chosen | Hover | Focus) }) yield return new(type, name, "el.row", ControlPiece.Body, states);
         }
         foreach ((string type, string element, PartStates states) in new[] { ("Chip", "el.chip", PartStates.Rest), ("Row", "el.row", PartStates.Rest), ("RowSelected", "el.row", Chosen), ("OverlayBox", "el.sheet", PartStates.Rest), ("EmptyState", "el.empty", PartStates.Rest),
-            ("KeyCap", "keys.key", PartStates.Rest), ("BarClock", "bar.clock", PartStates.Rest), ("PopupMenu", "el.menu", PartStates.Rest), ("PopupPanel", "el.menu", PartStates.Rest), ("TooltipPanel", "el.tip", PartStates.Rest), ("ScrollContainer", "el.form", PartStates.Rest), ("SeatDrawer", "window.drawer", PartStates.Rest) })
+            ("KeyCap", "keys.key", PartStates.Rest), ("BarClock", "bar.clock", PartStates.Rest), ("ViewMark", "window.mark", PartStates.Rest), ("BandGround", "band", PartStates.Rest), ("PopupMenu", "el.menu", PartStates.Rest), ("PopupPanel", "el.menu", PartStates.Rest), ("TooltipPanel", "el.tip", PartStates.Rest), ("ScrollContainer", "el.form", PartStates.Rest), ("SeatDrawer", "window.drawer", PartStates.Rest) })
             yield return new(type, "panel", element, ControlPiece.Body, states);
         yield return new("PopupMenu", "hover", "el.row", ControlPiece.Body, Chosen | Hover);
     }
@@ -280,7 +280,8 @@ public sealed class ControlRecipe
             case "el.scroll" when piece == ControlPiece.Grip:
                 int length = Math.Max(Math.Min(own.Height, tall ? h : w), (tall ? h : w) * 3 / 10), start = (int)Math.Round(((tall ? h : w) - length) * value); return tall ? new PaneRect(0, start, w, length) : new PaneRect(start, 0, length, h);
             case "el.switch" when piece == ControlPiece.Grip:
-                int bolt = Math.Min(own.Width, w / 2), rim = Math.Min(BakeEdges.Up(Scale), h / 4); return new PaneRect(value > .5 ? w - bolt - rim : rim, rim, bolt, h - 2 * rim);
+                int bolt = Math.Min(own.Width, w / 2), rim = Math.Min(BakeEdges.Up(Scale), h / 4), tip = Low(ControlPiece.Grip).ContainsKey("high") ? Math.Min(own.Height, h - 2 * rim) : h - 2 * rim; // As high as the style says, or as its well.
+                int clear = (h - tip) / 2; return new PaneRect(value > .5 ? w - bolt - clear : clear, clear, bolt, tip);
             case "el.progress" when piece == ControlPiece.Fill: return new PaneRect(0, 0, (int)Math.Round(w * value), h);
             // A line has no edge that a mark could follow: it is thicker under the pointer, and thicker still where it is held, also beyond a place that is as thin as itself.
             case "el.line": int line = Math.Min(Thick, tall ? w : h) + BakeEdges.Up(Scale * ((on & PartStates.Pressed) != 0 ? 4 : (on & PartStates.Hover) != 0 ? 2 : 0)); return tall ? new PaneRect((w - line) / 2, 0, line, h) : new PaneRect(0, (h - line) / 2, w, line);

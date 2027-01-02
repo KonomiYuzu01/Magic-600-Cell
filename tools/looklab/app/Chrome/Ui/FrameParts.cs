@@ -22,7 +22,7 @@ public sealed partial class ChromeFrame
     private void AddBand(Container window, Control centre, int line)
     {
         ChromeWidgets.Detach(band);
-        var ground = new PanelContainer { ThemeTypeVariation = "BarTop" }; ground.AddChild(band);
+        var ground = new PanelContainer { ThemeTypeVariation = "BandGround" }; ground.AddChild(band);
         bandPart = new FitScroll(ground, "StateBandScroll", line);
         var over = new Container { Name = "BandPlace", MouseFilter = MouseFilterEnum.Ignore }; window.AddChild(over); over.AddChild(bandPart);
         over.SortChildren += PlaceBand; ground.MinimumSizeChanged += PlaceBandAgain;

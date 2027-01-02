@@ -15,7 +15,7 @@ internal static partial class Program
         G1bEveryControlHasEachOfItsStates, G1bTheWordsAreReadInEveryState, G1bNoWordMovesInAState, G1bEveryKeyIsLargeEnough, G1bTheBarIsSaidOrPlains, G1bTheFieldSaysTheTipOfItsKey,
     }.Select(run => (run.Method.Name, run));
 
-    private static readonly string[] G1bLines = { "bar.rooms", "bar.clock", "bar.finder", "bar.changes", "keys.key" };
+    private static readonly string[] G1bLines = { "bar.rooms", "bar.clock", "bar.finder", "bar.changes", "keys.key", "tools.key", "band", "window.mark" };
     private static StyleLook G1bLook(bool high = false, double text = 1) => G1Styles(new()).Look(G1, G1Tokens(high: high, text: text));
     private static ControlRecipe G1bRecipe(StyleLook look, string element) => look.Form(element) is G1Nine { Recipe: var recipe } && recipe.Element == element && G1File["forms"]!.AsObject().ContainsKey(element) ? recipe : throw new Exception(element + " has no form of its own");
 

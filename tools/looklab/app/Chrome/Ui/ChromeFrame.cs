@@ -314,7 +314,7 @@ public sealed partial class ViewFrame : PanelContainer
     // The one mark control: a view frame's marks and a free pane's head (ADR-D03 C4) draw a mark with it.
     public static PanelContainer MarkChip(TokenSet tokens, bool labels, ViewMark mark)
     {
-        var chip = new PanelContainer { ThemeTypeVariation = "Chip", TooltipText = mark.Tooltip, MouseFilter = MouseFilterEnum.Pass };
+        var chip = new PanelContainer { ThemeTypeVariation = "ViewMark", TooltipText = mark.Tooltip, MouseFilter = MouseFilterEnum.Pass }; if (mark.Colour == "state.preview") ControlStates.Tell(chip, PartStates.Waiting);
         var row = new HBoxContainer(); chip.AddChild(row);
         Label glyph = ChromeWidgets.Text(mark.Glyph, "MicroLabel"); ChromeIcons.Apply(glyph, mark.Glyph, tokens.Px("icon.small")); glyph.AddThemeColorOverride("font_color", tokens.C(mark.Colour)); row.AddChild(glyph);
         if (labels) row.AddChild(ChromeWidgets.Text(mark.Words, "MicroLabel")); else chip.TooltipText = mark.Words + ": " + mark.Tooltip;

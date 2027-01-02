@@ -78,6 +78,9 @@ internal static class K2GraphiteLinesUi
             foreach (Control one in line) Check(Math.Abs(one.Size.Y - high) < .6f, $"{at}{one.Name} {Said(one)} is {one.Size.Y} high and not {high}"); float[] middles = line.Select(one => one.GetGlobalRect().GetCenter().Y).ToArray(); Check(middles.Max() - middles.Min() <= 1, $"{at}the keys stand in more than one line: {string.Join(' ', middles)}");
             Check(more.Visible && !core.Visible && !cell.Visible, at + "what is seldom needed stands in the bar"); Check(tools.GetNode<Control>(BarSays.FindButton) is var find && find.Size.X > 200, at + "the finder is no field");
             foreach (Control one in line.Where(one => one is Button)) Check(one.Size.X >= 24 * text - .5f, $"{at}{one.Name} is {one.Size.X} wide");
+            // Every tool of the column is in sight, and all are equally large.
+            Button[] ways = frame.FindChild("SeatTools", true, false).GetChildren().OfType<Button>().ToArray(); ScrollContainer column = (ScrollContainer)ways[0].GetParent().GetParent(); Rect2 sees = column.GetGlobalRect().Grow(.5f);
+            Check(ways.Length > 10 && ways.All(way => way.Size.IsEqualApprox(ways[0].Size) && sees.Encloses(way.GetGlobalRect())) && Math.Min(ways[0].Size.X, ways[0].Size.Y) >= 24 * text - .5f, $"{at}{ways.Length} tools of {ways[0].Size} are not all in sight in {column.Size}");
             // Behind one press stands everything that `plain` has, by the same words and in the same order of the keyboard.
             more.GrabFocus(); more.ButtonPressed = true; await Rest("more"); if (text == 1) { Same(words, Words(), "the words of the bar are others"); Same(order, Order(), "the keyboard goes another way"); await Shot("graphite-more"); }
             cell.GrabFocus(); more.ButtonPressed = false; await Rest("less"); Check(more.HasFocus() && !cell.Visible, at + "the focus is lost behind the last key"); more.ReleaseFocus();
