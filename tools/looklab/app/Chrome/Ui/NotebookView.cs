@@ -262,7 +262,7 @@ public sealed partial class NotebookView : VBoxContainer, IPartControl
         private void Enters(int again = 20) => Callable.From(() =>
         {
             if (!IsInstanceValid(this) || Page is not { Inside: true } page || page.Find(page.Chosen) is not { } cell) return;
-            TextEdit? field = cell.Kind == PageCellKind.Text ? words : of.live?.Code; if (field != null && field.IsVisibleInTree() && field.FocusMode != FocusModeEnum.None) { if (!field.HasFocus()) field.GrabFocus(); }
+            TextEdit? field = cell.Kind == PageCellKind.Text ? words : of.live?.Code; if (field != null && field.IsVisibleInTree() && field.FocusMode == FocusModeEnum.All) { if (!field.HasFocus()) field.GrabFocus(); }
             else if (again > 0 && IsInsideTree()) GetTree().Connect(SceneTree.SignalName.ProcessFrame, Callable.From(() => Enters(again - 1)), (uint)ConnectFlags.OneShot);
         }).CallDeferred();
 
