@@ -24,11 +24,13 @@ const ASSIGN: &str = "buffer.assign";
 const UNLOCK: &str = "protection.orbit.unlock";
 const LOCK: &str = "protection.orbit.set";
 const TARGET: &str = "target.current.set";
+const FRAME: &str = "target.frame.set";
 
 const ORBIT_RECORD: &str = "solving/orbit";
 const A_RECORD: &str = "solving/buffer/a";
 const B_RECORD: &str = "solving/buffer/b";
 const TARGET_RECORD: &str = "solving/target";
+const FRAME_RECORD: &str = "solving/frame";
 
 /// Positions of O33, by their numbers. None is one of the certified buffers 2712 and 175618.
 const O33: [i64; 4] = [115, 237, 364, 431];
@@ -432,7 +434,8 @@ fn the_buffers_change_places_in_one_action() {
     let after = seen(&f.layer);
     assert_eq!(seen(&f.reopened()), after);
     for change in [
-        (|tx| tx.records[0].value.as_mut().unwrap().payload = one("position", Value::Int(O33[2]))) as fn(&mut Transaction),
+        (|tx| tx.records[0].value.as_mut().unwrap().payload = one("position", Value::Int(O33[2])))
+            as fn(&mut Transaction),
         |tx| tx.records.truncate(1),
         |tx| tx.caller = Caller::Runtime { run: "job-1".into() },
         |tx| tx.confirm = true,
@@ -902,5 +905,229 @@ fn the_orbits_are_the_same_without_the_exact_model() {
         let read = f.layer.unfinished(n, None, PIECES).unwrap().positions;
         let read: Vec<_> = read.iter().map(|at| (at.position, at.occupant, at.issue)).collect();
         assert_eq!(read, unfinished(&f.layer, n), "O{n:02}");
+    }
+}
+
+// ----- the frame of the Target (W12.25) -----
+
+fn framed(position: i64, frame: &str) -> Value {
+    json::object([("position", Value::Int(position)), ("frame", text(frame))])
+}
+
+/// A piece that the letter 1 takes to another place, with that place.
+fn moved_by_one() -> (i64, i64) {
+    let mut f = fixture();
+    f.turn(&[1]);
+    let at = occupants(&f.layer);
+    let moved =
+        |(place, piece): (usize, &Option<i64>)| piece.filter(|piece| *piece != place as i64).map(|p| (p, place as i64));
+    at.iter().enumerate().find_map(moved).expect("a turn moves a piece")
+}
+
+impl Fixture {
+    /// What the window reads of the frame: its name, and whether the piece stands in it.
+    fn frame(&self) -> Option<(&'static str, Option<bool>)> {
+        frame_of(&self.layer)
+    }
+
+    fn orbit_of(&self, piece: i64) -> i64 {
+        model().1.model.orbit_id[piece as usize].into()
+    }
+}
+
+fn frame_of(layer: &CommandLayer) -> Option<(&'static str, Option<bool>)> {
+    layer.target_frame().unwrap().map(|frame| (frame.frame.name(), frame.stands))
+}
+
+/// Never: a Target has a frame that the solver did not set for it, a frame stays with another Target or another solve, or a
+/// step back leaves one that was not there. A turn of the puzzle does not take it away.
+#[test]
+fn a_frame_is_the_solvers_and_of_its_target_alone() {
+    let (piece, _) = moved_by_one();
+    let mut f = fixture();
+    let words = "Name a Target first.";
+    assert_eq!(f.layer.availability(FRAME).unwrap_err().detail, words);
+    f.refused(FRAME, framed(piece, "home"), code::NAMED_OBJECT_INVALID, words);
+    f.done(SWITCH, orbit(f.orbit_of(piece)));
+    f.done(TARGET, target(piece, piece));
+    assert_eq!(f.frame(), None, "nobody set one");
+
+    let digest = f.layer.snapshot().digest().to_owned();
+    f.done(FRAME, framed(piece, "home"));
+    assert_eq!(f.frame(), Some(("home", Some(true))));
+    assert_eq!(
+        (f.layer.snapshot().digest(), f.layer.protected().orbits().len()),
+        (&*digest, 0),
+        "it moves and locks nothing"
+    );
+    // The same pair named again before another turn is the same Target.
+    let other = (0..PIECES as i64).find(|&at| at != piece && f.orbit_of(at) == f.orbit_of(piece)).unwrap();
+    f.done(TARGET, target(other, other));
+    f.done(TARGET, target(piece, piece));
+    assert_eq!(f.frame(), Some(("home", Some(true))));
+    f.undo();
+    f.undo();
+    f.turn(&[1]);
+    assert_eq!(f.frame(), Some(("home", Some(false))), "the piece left");
+    f.turn(&[-1]);
+    assert_eq!(f.frame(), Some(("home", Some(true))));
+    f.undo();
+    assert_eq!(f.frame(), None);
+    f.redo();
+    assert_eq!(f.frame(), Some(("home", Some(true))));
+    assert_eq!(frame_of(&f.reopened()), f.frame());
+
+    // Another Target begins without one, and the step back brings the one of before.
+    f.done(TARGET, target(other, other));
+    assert_eq!(f.frame(), None, "the frame of another Target");
+    f.undo();
+    assert_eq!(f.frame(), Some(("home", Some(true))));
+    // The same piece named again at another turn is named anew.
+    f.turn(&[1]);
+    f.done(TARGET, target(piece, piece));
+    assert_eq!(f.frame(), None, "the frame of an earlier naming");
+    f.undo();
+    f.scramble();
+    assert_eq!(f.frame(), None, "the frame of another solve");
+    f.back();
+    assert_eq!(f.frame(), Some(("home", Some(false))));
+}
+
+/// Never: a captured frame is another one than that in which the piece stood at its destination when the solver pressed, or
+/// a piece that came there turned in another way passes for right.
+#[test]
+fn a_captured_frame_is_how_the_piece_stood() {
+    let (piece, place) = moved_by_one();
+    let mut f = fixture();
+    f.turn(&[1]);
+    f.done(SWITCH, orbit(f.orbit_of(piece)));
+    f.done(TARGET, target(piece, place));
+    let slots: Vec<Value> = {
+        let (labels, of) = (f.layer.snapshot().labels(), &model().1.model.slot_piece);
+        let homes = (0..of.len()).filter(|&slot| i64::from(of[slot]) == piece);
+        homes.map(|home| Value::Int(labels.iter().position(|&label| label as usize == home).unwrap() as i64)).collect()
+    };
+    f.done(FRAME, framed(place, "captured"));
+    let held = &f.layer.record(FRAME_RECORD).unwrap().payload;
+    assert_eq!(held.get("slots"), Some(&Value::Array(slots)), "where each sticker of the piece stands");
+    let at = f.layer.target_frame().unwrap().unwrap().state;
+    assert_eq!(at, f.layer.revision().state as i64);
+    assert_eq!(f.frame(), Some(("captured", Some(true))));
+    f.turn(&[-1]);
+    assert_eq!(f.frame(), Some(("captured", Some(false))));
+    f.turn(&[1]);
+    assert_eq!(f.frame(), Some(("captured", Some(true))));
+    assert_eq!(f.layer.target_frame().unwrap().unwrap().state, at, "the turn at which it was set");
+    assert_eq!(frame_of(&f.reopened()), f.frame());
+
+    // A piece in its place, turned there: it is at its destination in both, and in the frame of home in one alone.
+    let turned = (1..1_200).step_by(2).find_map(|letter| {
+        let mut f = fixture();
+        f.turn(&[letter]);
+        let at = occupants(&f.layer);
+        let wrong = f.layer.snapshot().labels().iter().enumerate().find(|(slot, label)| {
+            let place = model().1.model.slot_piece[*slot] as usize;
+            **label != *slot as i32 && at[place] == Some(place as i64) && model().1.model.orbit_id[place] >= 0
+        });
+        let piece = wrong.map(|(slot, _)| i64::from(model().1.model.slot_piece[slot]))?;
+        Some((f, piece))
+    });
+    let (mut f, piece) = turned.expect("a turn about a piece");
+    f.done(SWITCH, orbit(f.orbit_of(piece)));
+    f.done(TARGET, target(piece, piece));
+    f.done(FRAME, framed(piece, "home"));
+    assert_eq!(f.frame(), Some(("home", Some(false))), "in its place, and not as at home");
+    f.done(FRAME, framed(piece, "captured"));
+    assert_eq!(f.frame(), Some(("captured", Some(true))));
+}
+
+/// Never: a frame is set for what is not there, for a Target that was shown earlier, twice, or with Jumble on.
+#[test]
+fn a_frame_that_cannot_be_is_refused_in_words() {
+    let (piece, place) = moved_by_one();
+    let mut f = fixture();
+    f.done(SWITCH, orbit(f.orbit_of(piece)));
+    f.done(TARGET, target(piece, place));
+    let named = code::NAMED_OBJECT_INVALID;
+    f.refused(FRAME, framed(piece, "home"), named, "The Target is not there any more.");
+    let why = "This piece has another place than its home as its destination, so the turn at home is none there.";
+    f.refused(FRAME, framed(place, "home"), named, why);
+    let why = "The piece is not at its destination, so there is no turn of it there to keep.";
+    f.refused(FRAME, framed(place, "captured"), named, why);
+    f.turn(&[1]);
+    f.done(FRAME, framed(place, "captured"));
+    f.refused(FRAME, framed(place, "captured"), named, "The Target has this frame already.");
+    for frame in ["Home", "", "level", "r 12"] {
+        let status = f.call(FRAME, framed(place, frame)).status;
+        assert!(matches!(&status, Status::Refused(error) if error.code == code::ARGUMENT_FORM), "{frame}: {status:?}");
+    }
+    let words = "a name under `solving/frame` is reserved; only `target.frame.set` writes it";
+    let args = json::object([
+        ("payload", one("frame", text("home"))),
+        ("provenance", text("ok")),
+        ("record", text(FRAME_RECORD)),
+    ]);
+    f.refused(RECORD_ROW, args, code::ARGUMENT_FORM, words);
+
+    let before = (f.frame(), f.layer.store().log.len());
+    let epoch = f.layer.revision().epoch;
+    let args = framed(place, "captured");
+    let run = Invocation { command: "run/frame".into(), row: FRAME.into(), args, token: None, epoch, budget: None };
+    let status = f.layer.invoke(&Caller::Runtime { run: "stray".into() }, run).status;
+    assert!(!matches!(status, Status::Completed(_) | Status::Running(_)), "{status:?}");
+    assert_eq!((f.frame(), f.layer.store().log.len()), before, "a run set a frame");
+    let overlay = Overlay { module: "tools/own".into(), entry: "run".into() };
+    let refused = Table::h08().with_drafts().serve_row(FRAME, overlay).unwrap_err();
+    assert_eq!(refused.code, code::OVERLAY_ROW_CONFLICT);
+
+    let revision = f.layer.revision().to_json();
+    f.done(JUMBLE_ON_ROW, one("revision", revision));
+    assert_eq!(f.frame(), Some(("captured", None)), "what stands there is not known");
+    f.refused(
+        FRAME,
+        framed(place, "captured"),
+        code::RETAINED_TOOL_NEEDS_JUMBLE_OFF,
+        "the retained workflow needs Jumble off",
+    );
+    assert_eq!(frame_of(&f.reopened()), f.frame());
+}
+
+/// Never: a journal with a frame that no press of the solver wrote is believed. What an earlier build wrote there is none.
+#[test]
+fn a_journal_with_a_foreign_frame_is_refused() {
+    let (piece, place) = moved_by_one();
+    let mut f = fixture();
+    f.turn(&[1]);
+    f.done(SWITCH, orbit(f.orbit_of(piece)));
+    f.done(TARGET, target(piece, place));
+    f.done(FRAME, framed(place, "captured"));
+    f.undo();
+    f.reopened();
+    let at = f.layer.store().log.iter().position(|tx| tx.row == FRAME).unwrap();
+    let payload = |tx: &mut Transaction, name: &str, to: Value| {
+        let value = tx.records[0].value.as_mut().unwrap();
+        let Value::Object(mut fields) = value.payload.clone() else { panic!("an object") };
+        fields.insert(name.to_owned(), to);
+        value.payload = Value::Object(fields);
+    };
+    type Change<'a> = Box<dyn Fn(&mut Transaction) + 'a>;
+    let cases: Vec<(&str, Change)> = vec![
+        ("the frame of home for a place that is not", Box::new(|tx| payload(tx, "frame", text("home")))),
+        ("another turn", Box::new(|tx| payload(tx, "slots", Value::Array(vec![Value::Int(0)])))),
+        ("another Target", Box::new(|tx| payload(tx, "target", text("0")))),
+        ("another time", Box::new(|tx| payload(tx, "state", Value::Int(0)))),
+        ("more than a frame", Box::new(|tx| payload(tx, "right", Value::Bool(true)))),
+        ("a run set it", Box::new(|tx| tx.caller = Caller::Runtime { run: "job-1".into() })),
+        ("another row", Box::new(|tx| tx.row = "set.save".into())),
+        ("another maker", Box::new(|tx| tx.records[0].value.as_mut().unwrap().provenance = "a run".into())),
+        ("a record beside it", Box::new(|tx| tx.records.push(RecordWrite { name: "x".into(), value: None }))),
+        ("another result", Box::new(|tx| tx.result = Some("9".into()))),
+    ];
+    for (what, change) in cases {
+        let mut store = f.layer.store().clone();
+        change(&mut store.log[at]);
+        let opened = reopen(store);
+        let why = opened.recovery().unwrap_or_else(|| panic!("{what} is believed"));
+        assert_eq!(why.code, code::UNADMITTED_JOURNAL_ACTION, "{what}: {why:?}");
     }
 }

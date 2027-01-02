@@ -266,7 +266,7 @@
     "all|named_cap": {"value": "all"},
     "A|B": {"value": "A"},
     "BindingEdits": {"none": "only rows that are not in this build (KN5:input.row_not_built) take one, and nothing in it reads the form"},
-    "BlockRef": {"none": "only rows that are not in this build (KN5:input.row_not_built) take one, and nothing in it reads the form"},
+    "BlockRef": {"none": "came with the reference of a block (W12.25), and the player has no sample of it yet: it names a version of a block that stands"},
     "BlockRequirementRef": {"none": "only rows that are not in this build (KN5:input.row_not_built) take one, and nothing in it reads the form"},
     "body|complete": {"value": "body"},
     "BookmarkRef": {"none": "only rows that are not in this build (KN5:input.row_not_built) take one, and nothing in it reads the form"},
@@ -301,7 +301,7 @@
     "draft | source": {"value": "draft"},
     "EntryId": {"none": "only rows that are not in this build (KN5:input.row_not_built) take one, and nothing in it reads the form"},
     "ExactFamilyParameters": {"none": "only rows that are not in this build (KN5:input.row_not_built) take one, and nothing in it reads the form"},
-    "ExactFrameRef": {"none": "only rows that are not in this build (KN5:input.row_not_built) take one, and nothing in it reads the form"},
+    "ExactFrameRef": {"none": "came with the frame of the Target (W12.25), and the player has no sample of it yet: it needs a Target that stands"},
     "ExactRotationRef": {
       "value": {
         "menu": {

@@ -64,8 +64,8 @@ internal interface ILifecycleAdapter : IShellAdapter
     /// <summary>What the window exits with (<see cref="SessionLifecycle.ExitCode"/>).</summary>
     int ExitCode => 0;
 
-    /// <summary>Gives the lifecycle the open solve's texts: a switch asks about the unsaved ones and carries the answer out
-    /// through them. The part that holds the documents calls it when it is attached, and with null when it goes.</summary>
+    /// <summary>Gives the lifecycle the open solve's texts: a switch asks about the unsaved ones, and names in its request
+    /// those that the solver gives up. The part that holds the documents calls it when it is attached, and with null when it goes.</summary>
     void Texts(ISolveTexts? texts) { }
 
     /// <summary>The fixture file that the open practice copy was made from, or null while no copy is open.</summary>
@@ -239,6 +239,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         lifecycle.Changed = () => Switched(seat, lifecycle);
         lifecycle.ModeChanged += OnModeChanged;
         lifecycle.Listed = ShellAdapters.Solves.Folder;
+        lifecycle.Damaged = ShellAdapters.Solves.Whole;
         lifecycle.Mixer = new MixHost(seat, () => Mixes(seat, lifecycle));
         seat.Feed.Received += receipt => lifecycle.Mix?.Take(receipt);
         _sheet = new SolveQuestionSheet(() => seat.Frame.Tokens, Bodies, lifecycle.Choose);
@@ -268,6 +269,11 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             // The host's reason or its notice may name a folder of the solver's, which the shell's own line would take for a
             // development name (RowWords.Plain), so the adapter says it.
             Ended(seat, started);
+            // The solve that the start names is damaged.
+            if (started.End == SolveEnd.Asked)
+            {
+                Callable.From(() => Ask(seat, lifecycle)).CallDeferred();
+            }
         }
         _time?.Step(Now, seat.Waits(), seat.Busy());
     }
@@ -431,7 +437,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             _sheet?.Ask(question);
             return;
         }
-        ShellAdapters.Services.Asks(question, () => Answered(question, (SessionLifecycle.ConfirmWord, UserEvent.Click(SessionLifecycle.QuestionInput))),
+        ShellAdapters.Services.Asks(question, () => Answered(question, (question.Answers[0], UserEvent.Click(SessionLifecycle.QuestionInput))),
             () => Answered(question, (SessionLifecycle.CancelWord, null)));
     }
 
@@ -525,7 +531,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         _practises = null;
         switch (question.Asks)
         {
-            case SolveAsks.Row when word == SessionLifecycle.ConfirmWord:
+            case SolveAsks.Row when word == question.Answers[0]:
                 seat.Run(question.Row, SessionLifecycle.ConfirmArgument, pressed);
                 Practised(lifecycle, opened);
                 break;
@@ -558,6 +564,11 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
                 if (ReferenceEquals(lifecycle.Question, question))
                 {
                     lifecycle.Decline();
+                    // A start that stopped at a damaged solve has nothing open: the list stands where the question stood.
+                    if (question.Rescue is not null && !lifecycle.Open.IsOpen)
+                    {
+                        Callable.From(() => ShellAdapters.Solves.Show()).CallDeferred();
+                    }
                 }
                 break;
         }
@@ -720,8 +731,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             // The host is followed where this is called: SessionLifecycle.Stops goes on with its Follow().
         }
 
-        public (string? Answer, string? Why) Take(ulong job) =>
-            _library.LifecycleTake(_host, job) == HostLibrary.Ok ? (_library.Answer(_host), null)
+        public (string? Answer, string? Why) Take(ulong job, string? givesUp) =>
+            (givesUp == null ? _library.LifecycleTake(_host, job) : _library.Lifecycle(_host, SessionLifecycle.Taking(job, givesUp))) == HostLibrary.Ok ? (_library.Answer(_host), null)
             : _library.LastError(_host) is var why && why.StartsWith(ServiceAnswers.Busy, StringComparison.Ordinal) ? (null, null) : (null, why);
     }
 }

@@ -29,7 +29,7 @@ internal static partial class Program
 
     // One entry, as the host writes it.
     private static object K2SolvesEntry(string name, string? why = null, bool? practice = false, string? puzzle = "jumble-off", bool open = false, long? written = K2SolvesTime, long size = 52_400_000) =>
-        new { folder = K2SolvesRoot + name, written, size, practice = why == null ? practice : null, puzzle = why == null ? puzzle : null, open = why == null ? open : (bool?)null, why };
+        new { folder = K2SolvesRoot + name, written, size, practice = why == null ? practice : null, puzzle = why == null ? puzzle : null, open = why == null ? open : (bool?)null, why, @checked = why == null, whole = (object?)null };
 
     // The host's answer to what the list asks for now.
     private static string K2SolvesPage(SolveFolders list, int total, params object[] solves)
@@ -58,7 +58,7 @@ internal static partial class Program
         string[] said = all.Select((_, n) => K2SolvesWords(list, "bad" + n)).Select(words => words.Split(", ")[^1]).ToArray();
         Equal(said.Distinct().Count(), all.Length, "two reasons are the same words: " + string.Join(" | ", said));
         foreach (string words in said) Check(words.Contains(' ') && !words.Contains("bad", StringComparison.Ordinal), "a reason is not in plain words: " + words);
-        Check(list.Solves.All(solve => solve.Opens == (solve.Name == "good")), "a folder that is no solve can be pressed");
+        Check(list.Solves.All(solve => solve.Opens == (solve.Name == "good") && !solve.Rescues), "a folder that is no solve can be pressed");
         // A folder without a time, and a puzzle that a later host names, stop nothing.
         list = K2SolvesList(K2SolvesEntry("no time", written: null), K2SolvesEntry("new puzzle", puzzle: "a third"));
         Equal(K2SolvesWords(list, "no time"), "Standard, 50 MB, no time"); Equal(K2SolvesWords(list, "new puzzle"), "2026-12-24 10:00, 50 MB, new puzzle");
@@ -80,7 +80,7 @@ internal static partial class Program
         Equal(K2SolvesWords(list, "two"), "2026-12-24 10:00, Jumbling, 1 KB, two, open in another window"); Equal(K2SolvesWords(list, "two", K2SolvesRoot + "two"), "2026-12-24 10:00, Jumbling, 1 KB, two, open in this window");
         // A time is the solver's own clock.
         Equal(SolveFolders.Words(list.Solves[0], null, TimeZoneInfo.CreateCustomTimeZone("x", TimeSpan.FromHours(9), "x", "x")).Split(", ")[0], "2026-12-24 19:00");
-        Sequence(typeof(ListedSolve).GetProperties().Select(one => one.Name).Where(one => one != "EqualityContract").OrderBy(one => one, StringComparer.Ordinal), new[] { "Copy", "Folder", "InUse", "Name", "Opens", "Practice", "Puzzle", "Size", "Why", "Written" }, "an entry keeps something else");
+        Sequence(typeof(ListedSolve).GetProperties().Select(one => one.Name).Where(one => one != "EqualityContract").OrderBy(one => one, StringComparer.Ordinal), new[] { "Checked", "Copy", "Folder", "InUse", "Name", "Opens", "Practice", "Puzzle", "Rescues", "Size", "Whole", "Why", "Written" }, "an entry keeps something else");
         string shown = Repo("tools/looklab/app/Chrome/Model/SolveList.cs") + Repo("tools/looklab/app/Chrome/Ui/SolveListPanel.cs");
         foreach (Match words in Regex.Matches(shown.Replace("its creation was not finished", "").Replace("\"unfinished\"", ""), "\"([^\"]*)\"")) Check(!Regex.IsMatch(words.Value, "solved|finish|progress|turns|percent|%", RegexOptions.IgnoreCase), "the list says how far a solve is: " + words.Value);
     }

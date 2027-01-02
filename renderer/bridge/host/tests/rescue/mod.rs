@@ -247,6 +247,8 @@ pub fn a_rescue_needs_the_solvers_yes_to_the_steps_that_stay() {
     assert_eq!(run.send(resume_of(&solve.folder)), M6H_E_SESSION);
     let refused = run.error();
     assert!(refused.contains(&format!("step {kept}")) && refused.contains("2 steps"), "{refused}");
+    // By this code the window knows that a look at the solve is worth it (`Damage` in SessionLifecycle.cs).
+    assert!(refused.contains("KN5:unknown_outcome.read_only_recovery"), "{refused}");
     let look = run.request(json::object([("inspect", path(&solve.folder))]));
     assert_eq!(at(&look, "whole/steps"), &Value::Int(kept as i64));
     assert_eq!(at(&look, "whole/lost"), &Value::Int(2));
@@ -420,6 +422,11 @@ pub fn a_rescue_that_does_not_start_leaves_nothing_and_says_so() {
         solve.write(&journal);
         let reason = refused(asked());
         assert!(reason.contains(why), "{why}: {reason}");
+        // A look at it offers nothing either (W12.3): the window asks about a rescue wherever `whole` is there.
+        if why == "no step" {
+            let look = run.request(json::object([("inspect", path(&solve.folder))]));
+            assert_eq!(at(&look, "whole"), &Value::Null);
+        }
     }
 
     // A newer program's solve is not cut to what this one reads.
@@ -694,6 +701,36 @@ fn a_full_disk_is_named_by_a_rescue() {
         }
         assert_eq!(beside(&place), names, "write {from}");
     }
+}
+
+/// A question about a solve, which an opening found to be damaged, names the steps that are whole when it is asked: one whose
+/// object went since is none.
+#[test]
+fn a_question_names_no_step_whose_object_went_since() {
+    let tmp = Temp::new("rescue-object-went");
+    let run = Run::new();
+    let solve = Solve::new(&run, &tmp.0.join("solve"));
+    let objects = solve.folder.join("objects");
+    let names: Vec<String> =
+        fs::read_dir(&objects).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    let cited = |payload: &Vec<u8>| {
+        let record = String::from_utf8(payload.clone()).unwrap();
+        names.iter().find(|name| record.contains(&format!("{{\"object\":\"{name}\"}}"))).cloned()
+    };
+    // Behind the two first records, without which nothing is whole.
+    let object = scan(&solve.journal).payloads.iter().skip(2).find_map(cited).unwrap();
+    let all = solve.posts.len();
+    solve.write(&solve.damaged(solve.frame_of(all as u64), 30));
+    assert_eq!(run.send(resume_of(&solve.folder)), M6H_E_SESSION);
+    let asked = |request: Value| at(&run.request(request), "whole").canonical();
+    let inspected = || asked(json::object([("inspect", path(&solve.folder))]));
+    let question = || asked(json::object([("inspect", path(&solve.folder)), ("whole", Value::Bool(true))]));
+    let before = question();
+    assert_eq!(before, inspected());
+    fs::remove_file(objects.join(object)).unwrap();
+    let now = question();
+    assert_ne!(now, before);
+    assert_eq!(now, inspected());
 }
 
 /// The same as the window asks for it: made beside the open solve on the worker, and taken by a frame.

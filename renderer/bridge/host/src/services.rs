@@ -251,6 +251,28 @@ impl Services {
         self.documents.as_ref().map_or(0, |(_, documents)| documents.with(|store| store.unsaved()))
     }
 
+    /// The same without those that the solver agreed to lose, each as it is now, by an expectation ([`gives_up`]) of the
+    /// session `opening`.
+    pub(crate) fn unsaved_but(&self, opening: &str, agreed: &Value) -> usize {
+        let Some((_, documents)) = self.documents.as_ref() else { return 0 };
+        let now = documents.with(|store| store.unsaved_marks());
+        now.as_array().unwrap_or_default().iter().filter(|mark| !names(agreed, opening, mark)).count()
+    }
+
+    /// Closes in memory the documents whose unsaved changes the solver agreed to lose by this expectation of the session
+    /// `opening`, which ends now. Another one can be there since it was compared, for the keeper reads on its own thread
+    /// what did not read at the opening. Nobody was asked about that one: it stays, and the folder keeps what it has.
+    pub(crate) fn give_up(&self, opening: &str, agreed: &Value) {
+        let Some((_, documents)) = self.documents.as_ref() else { return };
+        documents.with(|store| {
+            let marks = store.unsaved_marks();
+            let given = marks.as_array().unwrap_or_default().iter().filter(|mark| names(agreed, opening, mark));
+            for id in given.filter_map(|mark| mark.get("document")?.as_str()) {
+                let _ = store.close(id, true);
+            }
+        });
+    }
+
     /// What became of the unsaved documents that the session's last exit kept in its log: `{"back", "kept", "unread"}`, the
     /// ids of those that are open again, the files in [`SAVES`] that keep what does not read, and null or why the log has
     /// not been read (`{"code", "message"}`): at the opening ([`accept`]) or after a save that did not know what it left
@@ -964,6 +986,17 @@ fn expectation(bytes: &str, need: Needs, row: &str) -> Result<Value, Failure> {
         }
     };
     valid.then_some(v).ok_or_else(invalid)
+}
+
+/// Whether the expectation `agreed` is of the session `opening` and names the document of `mark` as it is now.
+fn names(agreed: &Value, opening: &str, mark: &Value) -> bool {
+    agreed.get("opening").and_then(Value::as_str) == Some(opening)
+        && agreed.get("unsaved").and_then(Value::as_array).is_some_and(|named| named.contains(mark))
+}
+
+/// What a window says that the solver gives up with a switch of the solve: the form of an exit's expectation.
+pub(crate) fn gives_up(given: &Value) -> Result<Value, Failure> {
+    expectation(&given.canonical(), Needs::Unsaved, "")
 }
 
 /// The only comparison: what the expectation says of the documents, one or all that are unsaved, with the same said now.

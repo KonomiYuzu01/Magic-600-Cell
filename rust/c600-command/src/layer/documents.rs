@@ -41,7 +41,7 @@ use super::macro_notes::{self, MACRO_METADATA_ROW, NOTE_PREFIX};
 use super::{refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
 use crate::customisation::KeysInForce;
 use crate::documents::{
-    basis, in_a_folder, joined, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap,
+    basis, in_a_folder, joined, Along, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap,
     Made, Opened, Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, BRANCH_PATH_UNPROVED, CERTIFICATE_ROW,
     DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
     DOCUMENT_SAVE_ROW, EXIT_ROW, KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
@@ -581,10 +581,9 @@ impl<S: Store> CommandLayer<S> {
                 let format = LogFormat::named(text(args, "format"))
                     .ok_or_else(|| Error::new(code::ARGUMENT_FORM, "`format` is a LogFormat"))?;
                 let service = self.docs.service.as_mut().expect("checked above");
-                let r = match args.get("notebooks") {
-                    Some(Value::Bool(false)) => service.reserve_without_notebooks(format, dest)?,
-                    _ => service.reserve(format, dest)?,
-                };
+                let ticked = |name: &str| args.get(name) == Some(&Value::Bool(true));
+                let along = Along { notebooks: ticked("notebooks"), plan_notes: ticked("plan_notes") };
+                let r = service.reserve_along(format, dest, along)?;
                 (self.next_job(), r)
             } else {
                 (self.next_job(), Reserved::default())
