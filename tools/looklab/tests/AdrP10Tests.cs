@@ -22,6 +22,7 @@ internal static partial class Program
         (nameof(AdrP10RingsNeverUndoRightDragOrOverlapOpening), AdrP10RingsNeverUndoRightDragOrOverlapOpening),
         (nameof(AdrP10RingsHandFollowingSixPlanesAndHalfTurnCrossing), AdrP10RingsHandFollowingSixPlanesAndHalfTurnCrossing),
         (nameof(AdrP10RingsAxisAlignWithin1e9AndFocusedKeys), AdrP10RingsAxisAlignWithin1e9AndFocusedKeys),
+        (nameof(AdrP10RingsOfAPictureWithoutW), AdrP10RingsOfAPictureWithoutW),
     };
 
     // ----- 1 (P10.1, P10.5, P10.6): Global or Local never lose or dim a piece because of this pane -----
@@ -478,8 +479,8 @@ internal static partial class Program
         string ringsAdapter = Repo("renderer/shell/project/ShellAdapters.Rings.cs");
         Check(ringsAdapter.Contains("frame.RoundView(Parts.Global, _globalView, width);", StringComparison.Ordinal), "mounts rings round Global");
         Check(ringsAdapter.Contains("frame.RoundView(Parts.Local, _localView, width);", StringComparison.Ordinal), "mounts rings round Local");
-        Check(ringsAdapter.Contains("D02.ShellJumble.Camera.Q", StringComparison.Ordinal) && ringsAdapter.Contains("D02.ShellJumble.Camera.Dirty = true", StringComparison.Ordinal), "reads/writes live ShellCamera.Q and Dirty");
-        Check(ringsAdapter.Contains("D02.ShellLocal.Camera(D02.ShellJumble.Camera).Q", StringComparison.Ordinal), "Local rings follow active linked/unlinked camera");
+        Check(ringsAdapter.Contains("Turning(() => D02.ShellJumble.Camera, GlobalStill)", StringComparison.Ordinal) && ringsAdapter.Contains("now.Dirty = true;", StringComparison.Ordinal), "reads and writes the live camera and marks it");
+        Check(ringsAdapter.Contains("Turning(() => D02.ShellLocal.Camera(D02.ShellJumble.Camera), ", StringComparison.Ordinal), "Local rings follow active linked/unlinked camera");
 
         var tiny = new PaneRect(0, 0, RoundRoom.LeastWidth + 10, RoundRoom.LeastHeight + 10);
         Check(!RoundRoom.Stands(tiny.Width, tiny.Height, strip), "too small for strip");
@@ -599,6 +600,25 @@ internal static partial class Program
         Equal(dragRings.DraggingPlane, null, "drag ends cleanly");
         // Going across ±pi and back to the exact start angle returns Q to identity without any 2*pi jump!
         Check(P10MatrixClose(dragQ, P10Identity4(), 1e-12), "crossing half a turn and back is exact");
+    }
+
+    // A picture made of three axes (the Hopf rings, Local): the rings through w stand still and say why, the others turn x, y and z alone, and
+    // the eye stands on z.
+    private static void AdrP10RingsOfAPictureWithoutW()
+    {
+        double[] q = P10Identity4(); int marked = 0; string? still = "no turn through w";
+        var rings = new ViewRings(() => q, () => marked++, throughW => throughW ? still : null);
+        for (int p = 0; p < 6; p++)
+        {
+            double[] was = (double[])q.Clone(); int before = marked; bool w = ViewRings.CoordinatePlanes[p].B == 3;
+            rings.TurnPlane(p, 0.4 + p); Equal(rings.StillPlane(p), w ? still : null, "why ring " + p); Equal(marked - before, w ? 0 : 1, "marked by ring " + p);
+            Check(w == P10MatrixClose(q, was, 1e-12), $"ring {p} " + (w ? "turned" : "did not turn")); Check(Math.Abs(q[15] - 1) < 1e-12, "w left its place");
+        }
+        for (int axis = 0; axis < 3; axis++) { rings.AlignAxisToEye(axis); P10AssertSpecialOrthogonal(q, "axis " + axis); Check(Math.Abs(P10Column4(q, axis)[2] - 1) < 1e-9 && Math.Abs(q[15] - 1) < 1e-12, $"axis {axis} does not point at the eye"); }
+        ViewRings.RotatePlane(q, 0, 2, Math.PI); rings.AlignAxisToEye(2); Check(Math.Abs(P10Column4(q, 2)[2] - 1) < 1e-9, "z that points away stays so");
+        double[] last = (double[])q.Clone(); int all = marked; rings.AlignAxisToEye(3); Check(P10MatrixClose(q, last, 1e-12) && marked == all, "w turned something"); Equal(rings.Eye, 2, "the eye");
+        still = null; Equal(rings.Eye, 3, "the eye where the picture turns through w"); rings.AlignAxisToEye(0); Check(Math.Abs(P10Column4(q, 0)[3] - 1) < 1e-9, "x does not come to w");
+        string adapter = Repo("renderer/shell/project/ShellAdapters.Rings.cs"); Check(adapter.Contains("now.Chain().CopyTo(seen, 0)", StringComparison.Ordinal) && adapter.Contains("now.Spin[row * 4 + column] = seen[column * 4 + row];", StringComparison.Ordinal), "the rings turn what the picture does not use");
     }
 
     // ----- 8 (P10.23, P10.25): Axis alignment within 1e-9 (including antipode), Tab/Left/Right focus rules, digits pass through -----

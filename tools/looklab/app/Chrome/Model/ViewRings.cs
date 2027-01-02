@@ -48,8 +48,12 @@ public sealed class ViewRings
     private bool _hasLastAngle;
     private int _focusedRing;
 
-    public ViewRings(Func<double[]> getQ, Action markDirty)
+    // Why a ring or an axis turns nothing in the picture that stands now, or null: asked for those through w and for the others.
+    private readonly Func<bool, string?> _still;
+
+    public ViewRings(Func<double[]> getQ, Action markDirty, Func<bool, string?>? still = null)
     {
+        _still = still ?? (_ => null);
         _getQ = getQ ?? throw new ArgumentNullException(nameof(getQ));
         _markDirty = markDirty ?? throw new ArgumentNullException(nameof(markDirty));
     }
@@ -57,6 +61,10 @@ public sealed class ViewRings
     public ViewRings(double[] q, Action markDirty) : this(() => q, markDirty) { }
 
     public IReadOnlyList<RingPlane> Planes => CoordinatePlanes;
+    public string? StillPlane(int planeIndex) => _still(CoordinatePlanes[planeIndex].B == 3);
+    public string? StillAxis(int axis) => _still(axis == 3);
+    // The axis on which the eye stands: w where the picture turns through w, else z, which comes out of the screen.
+    public int Eye => _still(true) == null ? 3 : 2;
     public double[] Q => _getQ();
     public bool HasFocus { get; set; }
 
@@ -96,6 +104,7 @@ public sealed class ViewRings
     public void TurnPlane(int planeIndex, double screenRadians)
     {
         if (planeIndex < 0 || planeIndex >= CoordinatePlanes.Count || !double.IsFinite(screenRadians) || screenRadians == 0.0) return;
+        if (StillPlane(planeIndex) != null) return;
         RingPlane plane = CoordinatePlanes[planeIndex];
         RotatePlane(Q, plane.A, plane.B, plane.Sign * screenRadians);
         _markDirty();
@@ -143,17 +152,19 @@ public sealed class ViewRings
         _hasLastAngle = false;
     }
 
-    // P10.23: minimal SO(4) left-rotation on live Q bringing world axis (0..3) to the 4D eye (0, 0, 0, 1)
-    // within 1e-9 (including the exact antipodal case -e_3 -> +e_3). Leaves 3D Spin untouched.
+    // P10.23: the smallest left-rotation that brings an axis to the eye within 1e-9 (the axis that points away from it included):
+    // to +w where the picture turns through w, else to +z.
     public void AlignAxisToEye(int axis)
     {
         if (axis < 0 || axis > 3) throw new ArgumentOutOfRangeException(nameof(axis));
+        if (StillAxis(axis) != null) return;
         double[] q = Q;
-        double vx = q[axis], vy = q[4 + axis], vz = q[8 + axis], vw = q[12 + axis];
+        int e = Eye, z = 5 - e;
+        double vx = q[axis], vy = q[4 + axis], vz = q[z * 4 + axis], vw = q[e * 4 + axis];
         double sinLen = Math.Sqrt(vx * vx + vy * vy + vz * vz);
         if (sinLen < 1e-12)
         {
-            if (vw < 0.0) RotatePlane(q, 0, 3, Math.PI);
+            if (vw < 0.0) RotatePlane(q, 0, e, Math.PI);
             _markDirty();
             Safe.Raise(Changed);
             return;
@@ -163,15 +174,15 @@ public sealed class ViewRings
         double s = sinLen / norm, c = vw / norm;
         for (int col = 0; col < 4; col++)
         {
-            double a = ux * q[col] + uy * q[4 + col] + uz * q[8 + col];
-            double b = q[12 + col];
+            double a = ux * q[col] + uy * q[4 + col] + uz * q[z * 4 + col];
+            double b = q[e * 4 + col];
             double aNew = c * a - s * b;
             double bNew = s * a + c * b;
             double delta = aNew - a;
             q[col] += ux * delta;
             q[4 + col] += uy * delta;
-            q[8 + col] += uz * delta;
-            q[12 + col] = bNew;
+            q[z * 4 + col] += uz * delta;
+            q[e * 4 + col] = bNew;
         }
         _markDirty();
         Safe.Raise(Changed);

@@ -454,7 +454,7 @@
   "ExampleTile": "Moved",
   "Examples": "cells now shown tiles",
   "+ P10": "",
-  "RingsAdapter": "_globalRings _localRings _seat",
+  "RingsAdapter": "_drawn _globalRings _localRings _seat",
   "ThirdAdapter": "_localShape _pane",
   "ThirdPaneView": "_on",
   "ThirdPaneView.ChooserList": "Kept RowHigh _hover",

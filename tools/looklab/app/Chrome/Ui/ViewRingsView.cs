@@ -134,6 +134,8 @@ public sealed partial class ViewRingsView : Control
 
         // Only Left/Right (with optional Shift) belong to a focused ring; digits and all other keys pass through.
         public bool Keeps(string key) => key is "Left" or "Right" or "Shift+Left" or "Shift+Right";
+        private string? Still => _owner._rings.StillPlane(_index);
+        public override string _GetTooltip(Vector2 atPosition) => Still ?? TooltipText;
 
         public override void _Draw()
         {
@@ -142,7 +144,7 @@ public sealed partial class ViewRingsView : Control
             bool active = _dragging || _owner._rings.DraggingPlane == _index;
             var box = new Rect2(Vector2.Zero, Size);
             Color line = PartDress.Ink(StylePart, focused || active ? "accent.line" : _hover ? "line.strong" : "line.region");
-            Color text = PartDress.Ink(StylePart, focused || active || _hover ? "ink.primary" : "ink.secondary");
+            Color text = PartDress.Ink(StylePart, Still != null ? "ink.off" : focused || active || _hover ? "ink.primary" : "ink.secondary");
             int pad = Math.Max(1, _owner._tokens().Px("space.1"));
 
             if (active || _hover) DrawRect(box, PartDress.Ink(StylePart, "ground.control"));
@@ -235,6 +237,8 @@ public sealed partial class ViewRingsView : Control
         }
 
         public bool Keeps(string key) => key is "Enter" or "Kp Enter" or "Space";
+        private string? Still => _owner._rings.StillAxis(_axis.Index);
+        public override string _GetTooltip(Vector2 atPosition) => Still ?? TooltipText;
 
         public override void _Draw()
         {
@@ -242,7 +246,7 @@ public sealed partial class ViewRingsView : Control
             bool focused = HasFocus();
             var box = new Rect2(Vector2.Zero, Size);
             Color line = PartDress.Ink(StylePart, focused || _pressed ? "accent.line" : _hover ? "line.strong" : "line.region");
-            Color text = PartDress.Ink(StylePart, focused || _pressed || _hover ? "ink.primary" : "ink.secondary");
+            Color text = PartDress.Ink(StylePart, Still != null ? "ink.off" : focused || _pressed || _hover ? "ink.primary" : "ink.secondary");
             if (_pressed || _hover) DrawRect(box, PartDress.Ink(StylePart, _pressed ? "ground.raised" : "ground.control"));
             DrawRect(box.Grow(-0.5f), line, false, focused ? 1.5f : 1f);
 

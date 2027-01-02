@@ -81,7 +81,7 @@ internal static partial class Program
         // Whoever hears of the choice in the window arranges panes, and nothing else; the first one is the private record of a unit, and the last ends what a style plays.
         string[] heard = System.IO.Directory.GetFiles(System.IO.Path.Combine(Root, "renderer/shell/project"), "*.cs").Concat(System.IO.Directory.GetFiles(System.IO.Path.Combine(Lab, "app/Chrome"), "*.cs", System.IO.SearchOption.AllDirectories))
             .SelectMany(System.IO.File.ReadLines).Where(line => line.Contains("WorkspaceSelected +=", StringComparison.Ordinal)).Select(line => line.Trim()).ToArray();
-        Sequence(heard, new[] { "chrome.Frame.WorkspaceSelected += _ => Shown();", "frame.WorkspaceSelected += _ => show();", "frame.WorkspaceSelected += Left;" }, "what hears of a choice: " + string.Join(" | ", heard));
+        Sequence(heard, new[] { "chrome.Frame.WorkspaceSelected += _ => Shown();", "frame.WorkspaceSelected += _ => show();", "seat.Frame.WorkspaceSelected += OnWorkspaceSelected;", "frame.WorkspaceSelected += Left;" }, "what hears of a choice: " + string.Join(" | ", heard));
     }
 
     private static string K2FinishWords(K2RailHost host, int orbit) => OrbitMap.Words(K2RailCell(host, orbit), host.Rail);

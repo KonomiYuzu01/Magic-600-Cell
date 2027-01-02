@@ -134,7 +134,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     public LogImport Question { get; } = new();
     public ISolveTexts? Solve { get; private set; }
 
-    public bool Handles(string command, string? argument) => SessionServices.Handles(command);
+    public bool Handles(string command, string? argument) => SessionServices.Handles(command) && !ShellAdapters.Third.Handles(command, argument);
 
     // Beside the services' own rows the window brings Escape here while the question of an import stands. Escape closes that
     // question, once no overlay is open, and does nothing else then.
