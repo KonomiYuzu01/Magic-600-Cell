@@ -23,6 +23,7 @@ internal static partial class Program
         (nameof(K2RescueTheListSaysWhatIsWhole), K2RescueTheListSaysWhatIsWhole),
         (nameof(K2RescueOnlyTheYesToThisNumberMakesOne), K2RescueOnlyTheYesToThisNumberMakesOne),
         (nameof(K2RescueAnotherNumberIsAskedAgain), K2RescueAnotherNumberIsAskedAgain),
+        (nameof(K2RescueTheNumberIsReadBeforeItIsSaid), K2RescueTheNumberIsReadBeforeItIsSaid),
         (nameof(K2RescueCancelLosesNothing), K2RescueCancelLosesNothing),
         (nameof(K2RescueATextGoesWithTheLastYesAlone), K2RescueATextGoesWithTheLastYesAlone),
         (nameof(K2RescueWhatCameMeanwhileIsAskedAbout), K2RescueWhatCameMeanwhileIsAskedAbout),
@@ -53,7 +54,8 @@ internal static partial class Program
 
         public (bool Taken, string Answer, string Why) Lifecycle(string request)
         {
-            if (request != "{}") Asked.Add(request);
+            // A look changes nothing and is counted by itself (Looks).
+            if (request != "{}" && !request.StartsWith("{\"inspect\"", StringComparison.Ordinal)) Asked.Add(request);
             JsonElement root = JsonDocument.Parse(request).RootElement;
             if (root.TryGetProperty("inspect", out JsonElement folder))
             {
@@ -70,8 +72,8 @@ internal static partial class Program
             Equal(args.GetProperty("from").GetString(), K2RescueFolder);
             bool yes = args.TryGetProperty("confirm", out JsonElement confirm) && confirm.ValueKind == JsonValueKind.True;
             if (!yes || args.GetProperty("steps").GetInt64() != Steps) return (false, "", ServiceAnswers.Confirm + ": " + K2RescueSays(Steps, 2));
-            if (real.Unsaved?.Invoke() is > 0 and int unsaved) return (false, "", $"{ServiceAnswers.Confirm}: this session has unsaved documents ({unsaved}): save or close them first");
-            Made.Add(request); real.Opens(@"C:\solves\hurt-rescued", "r" + Made.Count);
+            if (real.Unsaved?.Invoke(root.TryGetProperty("gives_up", out JsonElement gives) ? gives : null) is > 0 and int unsaved) return (false, "", $"{ServiceAnswers.Confirm}: this session has unsaved documents ({unsaved}): save or close them first");
+            Made.Add(request); real.Goes?.Invoke(); real.Opens(@"C:\solves\hurt-rescued", "r" + Made.Count);
             string answer = real.Lifecycle("{}").Answer;
             return (true, answer[..^1] + ",\"rescued\":" + JsonSerializer.Serialize(new { steps = Steps, lost = 2, least = false, says = K2RescueSays(Steps, 2) + More, from = K2RescueFolder }) + "}", "");
         }
@@ -90,13 +92,13 @@ internal static partial class Program
         // An opening of the damaged solve has ended with its refusal, as the host says it, and stands at no moment. So has a rescue with another number.
         private bool Refuses => job?.Request is { } request && (!request.Contains(SessionLifecycle.RescueRow, StringComparison.Ordinal) || !request.Contains($"\"steps\":{Steps},", StringComparison.Ordinal));
 
-        public (string? Answer, string? Why) Take(ulong of)
+        public (string? Answer, string? Why) Take(ulong of, string? givesUp)
         {
             Equal(job?.Job, of, "a job that ended is taken");
             if (Ends is { } end) { (job, Ends) = (null, null); return (null, end); }
             if (Busy > 0) { Busy--; return (null, null); }
             string request = job!.Value.Request; int asked = Asked.Count;
-            var (taken, answer, why) = Lifecycle(request);
+            var (taken, answer, why) = Lifecycle(K2P2Host.With(request, givesUp));
             if (Asked.Count > asked) { Asked.RemoveAt(asked); Asked.Add(request); }
             if (taken || !why.Contains("unsaved documents", StringComparison.Ordinal)) job = null;
             return taken ? (answer, null) : (null, why);
@@ -296,6 +298,24 @@ internal static partial class Program
         // A host that opens at once, and not beside the frame, is asked only after the text was.
         (K2P2Window direct, K2RescueHost at, SessionLifecycle once) = K2RescueOpen(listed: null, beside: false); direct.Text("let a = 1;");
         Equal(K2RescuePress(once), new SolveCall(SolveEnd.Asked)); Equal((once.Question!.Texts.Count, direct.Closes, at.Sent(SessionLifecycle.Resume)), (1, 0, 0), "the solve is left before its text was asked about");
+    }
+
+    // The list may be older than the folder, and so may the question before this one: the number that is said is read right before.
+    private static void K2RescueTheNumberIsReadBeforeItIsSaid()
+    {
+        foreach (bool beside in new[] { true, false })
+        {
+            (_, K2RescueHost host, SessionLifecycle life) = K2RescueOpen(beside: beside); host.Steps = 4990; Equal(K2RescuePress(life), new SolveCall(SolveEnd.Asked)); K2RescueIsAsked(life, 4990);
+            (K2P2Window window, host, life) = K2RescueOpen(beside: beside); window.Text("let a = 1;"); Equal(K2RescuePress(life), new SolveCall(SolveEnd.Asked)); Check(life.Question!.Loses, "the text is not asked about first"); host.Steps = 4990;
+            Equal(K2RescueYes(life), new SolveCall(SolveEnd.Asked)); K2RescueIsAsked(life, 4990); SolveCall? call = K2RescueYes(life); if (beside) call = K2LastSteps(life, 60); Equal((call?.End, host.Made.Count, window.Closes), (SolveEnd.Switched, 1, 1), "the yes to the number that was said is not enough");
+            // It is not that damaged solve any more: no rescue is asked about, and the solve is opened as any other, which says what it is.
+            foreach (bool texts in new[] { false, true })
+            {
+                (window, host, life) = K2RescueOpen(beside: beside); if (texts) { window.Text("let a = 1;"); K2RescuePress(life); } (host.Whole, host.Opening) = (false, "KN4:busy.session_locked: the session is open elsewhere");
+                call = texts ? K2RescueYes(life) : K2RescuePress(life); if (beside) { Equal(call?.End, SolveEnd.Opens); call = K2LastSteps(life, 60); }
+                Equal((call?.End, life.Question, host.Sent(SessionLifecycle.Resume), host.Made.Count, window.Closes), (SolveEnd.Refused, null, 1, 0, 0), "a number is said of a solve that has none");
+            }
+        }
     }
 
     private static void K2RescueNothingElseIsCalledDamage()

@@ -4700,10 +4700,10 @@ class K2P2Lifecycle(unittest.TestCase):
         # behind the press of the question's own button. The rescue of a damaged solve has a request of its own (K2 W12.2), which
         # is sent from one place, behind the same press.
         self.assertEqual(self.model.count('"confirm", true'), 1 + 1)
-        rescue = self.model[self.model.index("private string Request(Rescue of)"):]
+        rescue = self.model[self.model.index("private string Request(Rescue of,"):]
         self.assertIn('json.WriteBoolean("confirm", true);', rescue[:rescue.index("});")])
         rescued = self.model[self.model.index("private SolveCall Rescued("):self.model.index("private SolveCall? Hurt(")]
-        self.assertEqual((self.model.count("Request(of)"), rescued.count("Request(of)")), (2, 2))
+        self.assertEqual((self.model.count("Request(of"), rescued.count("Request(of")), (2, 2))
         self.assertEqual(self.model.count(" Rescued("), 1 + 1)
         run = self.model[self.model.index("public SolveCall Run("):self.model.index("private SolveCall Asking(")]
         self.assertIn('if (given == ConfirmArgument) return asked is { Kind: "click", Input: QuestionInput } ? Confirmed(command, asked) : '
@@ -4715,17 +4715,16 @@ class K2P2Lifecycle(unittest.TestCase):
         self.assertEqual(self.model.count(" Confirmed("), 2)
         # A question that names unsaved texts has one such answer too, and what it gives up is given up behind the same press.
         confirmed = self.model[self.model.index("private SolveCall Confirmed("):self.model.index("private IReadOnlyList<string> Tells(")]
-        self.assertEqual(confirmed.count("Send("), 3)
-        self.assertEqual(self.model.count("Send("), 7)
+        self.assertEqual(confirmed.count("Send("), 1)
+        self.assertEqual(self.model.count("Send("), 5)
         self.assertEqual(confirmed.count(" Rescued("), 1)
         self.assertIn("return Send(Resume, folder, start: true);", self.model)
-        self.assertEqual(self.model.count(".Choose("), 1)
-        self.assertLess(confirmed.index("Closes(texts, asked)"), confirmed.rindex("Send(command, given, drops)"))
-        # For another solve the texts go at its take-over, by the press that the yes carries, and only those that it named.
-        self.assertIn("if (command == Resume && host != null) return Send(command, given, drops, yes: new Yes(texts, asked));", confirmed)
-        self.assertEqual(self.model.count("new Yes("), 2)
-        self.assertEqual(self.model.count("Closes("), 3)
-        self.assertIn("Closes(yes.Texts.Where(unsaved.Contains).ToArray(), yes.By)", self.model)
+        # No text is closed by the window: the yes goes with the request of the switch, and is made of that question's texts alone.
+        self.assertNotIn("file.document.close", self.model)
+        self.assertEqual(self.model.count("new Yes("), 1)
+        self.assertIn("Question.Texts.Count == 0 ? null : new Yes(Question.Texts)", confirmed)
+        self.assertEqual(self.model.count("GivesUp(json, yes);"), 2)
+        self.assertEqual(self.model.count("yes?.Gives"), 1)
         # Each of the two sheets makes the press's event where its own yes is pressed.
         self.assertEqual(self.adapter.count("UserEvent.Click("), 2)
         self.assertEqual(self.adapter.count("UserEvent.Click(SessionLifecycle.QuestionInput)"), 2)

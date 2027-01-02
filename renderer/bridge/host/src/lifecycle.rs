@@ -127,6 +127,9 @@ pub struct Lifecycle {
     /// The texts of the practice copy that is being taken over, until its session begins.
     texts: Option<Record>,
     notice: Option<(PathBuf, String)>,
+    /// The unsaved texts that the solver agreed to lose with the switch that is asked for now, as an exit expects them. They
+    /// go in [`install`], behind every write that can still refuse the switch, and with no other call than this one.
+    gives_up: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -209,19 +212,13 @@ impl Ready {
         Ok(())
     }
 
-    /// Whether the files of the solve still hold what was replayed.
-    fn still(&self) -> Result<(), Failure> {
+    /// What a replay beside the open solve leaves for the moment that it is taken over ([`Turns::settle_in`]). The files
+    /// must still hold what was replayed; the solve's lock kept every program away that asks for one.
+    fn settle(&mut self, shell: &ShellHost) -> Result<(), Failure> {
         self.pending.still().map_err(store_error)?;
         if seen(&self.place.folder, &self.place.menu) != self.seen {
             return Err(fail("the solve or its twist menu changed while it was being opened"));
         }
-        Ok(())
-    }
-
-    /// What a replay beside the open solve leaves for the moment that it is taken over ([`Turns::settle_in`]). The files
-    /// must still hold what was replayed; the solve's lock kept every program away that asks for one.
-    fn settle(&mut self, shell: &ShellHost) -> Result<(), Failure> {
-        self.still()?;
         let overlay = shell.overlay.as_ref().ok_or_else(|| fail("the customisation overlay is not installed"))?;
         let copy = self.place.practice.is_some();
         self.turns.settle_in(&self.place.folder, overlay, self.theirs.as_ref(), copy).map_err(fail)
@@ -844,6 +841,11 @@ fn drafts(shell: &mut ShellHost) -> Value {
 }
 
 fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
+    // Nothing can refuse the switch any more.
+    let agreed = shell.lifecycle.gives_up.take();
+    if let (Some(_), Some(turns)) = (agreed, shell.turns.as_mut()) {
+        turns.services().give_up();
+    }
     if shell.turns.is_some() {
         if row != "session.new" {
             pause(shell);
@@ -1645,11 +1647,6 @@ impl Asked {
         Ok(Some(Asked::Undo { row: row.to_owned(), args: args.clone(), place, origin }))
     }
 
-    /// Whether it makes a new solve of a damaged one.
-    fn rescues(&self) -> bool {
-        matches!(self, Asked::Rescue(_))
-    }
-
     /// Whether the open solve stays open.
     fn stays(&self) -> bool {
         matches!(self, Asked::Restore(_)) || matches!(self, Asked::Practice(plan) if !plan.open)
@@ -1837,8 +1834,14 @@ fn unsaved(shell: &mut ShellHost) -> Option<String> {
     (count > 0).then(|| format!("this session has unsaved documents ({count}): save or close them first"))
 }
 
-/// Refuses to end the open session, by its close or for another one, over its unsaved documents.
+/// Refuses to end the open session, by its close or for another one, over its unsaved documents. Those that the solver agreed
+/// to lose with the switch that is asked for stand in no way, and are all there as long as anything can still refuse it.
 pub(super) fn nothing_unsaved(shell: &mut ShellHost) -> Result<(), Failure> {
+    if let (Some(agreed), Some(turns)) = (&shell.lifecycle.gives_up, shell.turns.as_mut()) {
+        if turns.services().unsaved_but(&shell.opening, agreed) == 0 {
+            return Ok(());
+        }
+    }
     unsaved(shell).map_or(Ok(()), |why| Err(fail(format!("KN5:input.confirmation_required: {why}"))))
 }
 
@@ -2448,9 +2451,32 @@ fn respond(shell: &mut ShellHost, files: Option<&Value>, outcome: Option<RouteOu
     Ok(())
 }
 
-/// UTF-8 JSON `{row, args, files?}`, `{inspect: folder}` for a read-only journal prefix,
-/// or `{files?}` for the open solve. Read the response with `m6h_answer`. Its `copy` says whether the open solve is a
+/// What a request other than an inspection asks for.
+fn asked_for(shell: &mut ShellHost, value: &Value) -> Result<(), Failure> {
+    if let Some(job) = value.get("take") {
+        let job = job.as_i64().and_then(|job| u64::try_from(job).ok());
+        let job = job.filter(|_| value.as_object().is_some_and(|object| object.len() == 1));
+        return shell.take_opening(job.ok_or_else(|| invalid("expected only the number of an opening to take over"))?);
+    }
+    let (asked, files) = parts(value)?;
+    let outcome = match asked {
+        Some((row, args)) => Some(route_with_outcome(shell, row, args)?),
+        None => {
+            shell.drain_keys()?;
+            None
+        }
+    };
+    respond(shell, files, outcome)
+}
+
+/// UTF-8 JSON `{row, args, files?, gives_up?}`, `{take: job, gives_up?}`, which is [`m6h_lifecycle_take`],
+/// `{inspect: folder}` for a read-only journal prefix, or `{files?}` for the open solve. Read the response with `m6h_answer`. Its `copy` says whether the open solve is a
 /// practice copy, also one that was opened by itself; `practice` names the solve to go back to while one waits.
+///
+/// A row that leaves the open solve, and a taking over, is refused over its unsaved documents. `gives_up` says which of them
+/// the solver agreed to lose with it, as an exit expects them: `{"opening", "unsaved": [{"document", "number", "edit"}, ...]}`.
+/// They stand in no way then, as long as each is as it was shown; one that was saved or closed since may be named. They are
+/// open until nothing can refuse the switch any more, so a request that fails leaves the open solve with all of them.
 ///
 /// `session.practice` `{session, menu?, fixture?, open?, things?, confirm}` makes a practice copy in the new folder
 /// `session`: of the fixture file `fixture`, or, without one, of the open solve as it is at the call, by the solver's own
@@ -2499,7 +2525,7 @@ fn respond(shell: &mut ShellHost, files: Option<&Value>, outcome: Option<RouteOu
 pub unsafe extern "C" fn m6h_lifecycle(handle: *mut ShellHost, request: *const u8, len: usize) -> i32 {
     unsafe {
         with_host(handle, |shell| {
-            let value = json::parse(utf8(request, len, "session request")?.as_bytes())
+            let mut value = json::parse(utf8(request, len, "session request")?.as_bytes())
                 .ok()
                 .filter(|v| v.as_object().is_some())
                 .ok_or_else(|| invalid("expected a session request"))?;
@@ -2517,15 +2543,18 @@ pub unsafe extern "C" fn m6h_lifecycle(handle: *mut ShellHost, request: *const u
                 );
                 return Ok(());
             }
-            let (asked, files) = parts(&value)?;
-            let outcome = match asked {
-                Some((row, args)) => Some(route_with_outcome(shell, row, args)?),
-                None => {
-                    shell.drain_keys()?;
-                    None
-                }
+            let gives = match &mut value {
+                Value::Object(object) => object.remove("gives_up"),
+                _ => None,
             };
-            respond(shell, files, outcome)
+            if gives.is_some() && value.get("row").is_none() && value.get("take").is_none() {
+                return Err(invalid("gives_up requires a row or an opening to take over"));
+            }
+            shell.lifecycle.gives_up = gives.as_ref().map(crate::services::gives_up).transpose()?;
+            let done = asked_for(shell, &value);
+            // The yes is to this request and to no later one.
+            shell.lifecycle.gives_up = None;
+            done
         })
     }
 }
@@ -2594,8 +2623,7 @@ fn begin(shell: &mut ShellHost, row: &str, args: &Value, files: Option<Value>) -
 /// Switches to the solve of the opening `job`, whose job waits, and answers as [`m6h_lifecycle`] does for the request
 /// that began it, with the same codes and words ([`crate::m6h_answer`], [`crate::m6h_last_error`]). What the open solve
 /// must agree to is asked now. Unsaved documents refuse the call with `KN5:input.confirmation_required` and leave the
-/// opening waiting, as does a call before the solve stands (`KN7:busy.lane_full`). They are asked about last: a solve whose
-/// files changed is refused for that, and a rescue has its place by then. Every other refusal ends the opening
+/// opening waiting, as does a call before the solve stands (`KN7:busy.lane_full`). Every other refusal ends the opening
 /// and changes nothing else. An opening that has ended answers why, if it was the newest, and an unknown number
 /// [`M6H_E_INVALID_ARGUMENT`].
 ///

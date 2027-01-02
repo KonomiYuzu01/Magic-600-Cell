@@ -27,7 +27,7 @@ internal static partial class Program
         ("K2P2ARowSaysTheHostsReason", K2P2ARowSaysTheHostsReason),
         ("K2P2ACloseAsksAboutUnsavedTextFirst", K2P2ACloseAsksAboutUnsavedTextFirst),
         ("K2P2ASwitchAsksAboutUnsavedText", K2P2ASwitchAsksAboutUnsavedText),
-        ("K2P2AnAnswerIsCarriedOutTextByText", K2P2AnAnswerIsCarriedOutTextByText),
+        ("K2P2TheTextsGoWithTheSwitch", K2P2TheTextsGoWithTheSwitch),
         ("K2P2AnAnswerKeepsToItsOwnOpening", K2P2AnAnswerKeepsToItsOwnOpening),
         ("K2P2ARecoveryCopyBelongsToItsSolve", K2P2ARecoveryCopyBelongsToItsSolve),
         ("K2P2ACloseThatWasNotWholeIsTold", K2P2ACloseThatWasNotWholeIsTold),
@@ -72,11 +72,11 @@ internal static partial class Program
         public string? Folder, Session, Practice, Refuses, Notice, RefusesStatus;
         // The epoch is drawn anew at each opening and stays over a reset, which runs in the open session. Solved: the head is
         // solved already, so a reset moves nothing.
-        public ulong Revision = 7, Epoch = 1; public string Mode = SessionLifecycle.Standard; public bool Solved; public Func<int>? Unsaved;
+        public ulong Revision = 7, Epoch = 1; public string Mode = SessionLifecycle.Standard; public bool Solved; public Func<JsonElement?, int>? Unsaved; public Action? Goes;
         private readonly List<string> receipts = new();
         // The library and the handle that the window holds; Ended: they are gone, and no call may come. Before runs ahead of
         // a status, as the keys do that the host ends first.
-        public readonly object Library = new(); public readonly IntPtr Handle = 5; public bool Ended; public Action? Before;
+        public readonly object Library = new(); public readonly IntPtr Handle = 5; public bool Ended; public Action? Before, BeforeRow;
         public bool Is(object? library, IntPtr handle) => ReferenceEquals(library, Library) && handle == Handle;
         // The puzzle of each solve that was made here, which a later opening of its folder has again.
         public readonly Dictionary<string, string> Made = new();
@@ -93,6 +93,8 @@ internal static partial class Program
         // is what the host has installed then.
         public string Receipts() => $$"""{"version":1,"receipts":[{{string.Join(",", receipts)}}]}""";
         public void Says(string source = "invoke") => receipts.Add($$"""{"version":1,"sequence":{{receipts.Count + 1}},"source":"{{source}}","after":{{Now}}}""");
+        // A request with what the solver gives up, as a taking over has it (SessionLifecycle.Taking).
+        public static string With(string request, string? givesUp) => givesUp == null ? request : request[..^1] + ",\"gives_up\":" + givesUp + "}";
         // The host opens another solve without the window, as an undo of session.new does that a key asked for.
         public void Opens(string folder, string session) { (Folder, Session, Practice) = (folder, session, null); Epoch++; Revision++; Says("session"); }
 
@@ -105,14 +107,15 @@ internal static partial class Program
                 Equal(request, "{}", "a status asks for more"); Before?.Invoke();
                 return RefusesStatus is { } unread ? (false, "", unread) : (true, Status(), "");
             }
-            string row = named.GetString()!; JsonElement args = root.GetProperty("args"); Rows.Add(request);
+            string row = named.GetString()!; JsonElement args = root.GetProperty("args"); Rows.Add(request); BeforeRow?.Invoke(); BeforeRow = null;
             string[] allowed = Allowed(row);
             Check(allowed.Length > 1, "lifecycle.rs names no arguments of " + row);
             foreach (JsonProperty argument in args.EnumerateObject()) Check(allowed.Contains(argument.Name), row + " does not take " + argument.Name);
             if (row != "session.resume" && !(args.TryGetProperty("confirm", out JsonElement confirm) && confirm.ValueKind == JsonValueKind.True))
                 return (false, "", "KN5:input.confirmation_required: confirm the session action");
-            // K2 P3, lifecycle.rs nothing_unsaved: no row leaves a session that has unsaved documents.
-            if (row != "session.reset" && Unsaved?.Invoke() is > 0 and int unsaved) return (false, "", $"KN5:input.confirmation_required: this session has unsaved documents ({unsaved}): save or close them first");
+            // K2 P3, lifecycle.rs nothing_unsaved: no row leaves a session that has unsaved documents, but for those that the solver gives up with it.
+            JsonElement? gives = root.TryGetProperty("gives_up", out JsonElement named_) ? named_ : null; Equal(root.EnumerateObject().Count(), gives == null ? 2 : 3, "a request has more than the host takes");
+            if (row != "session.reset" && Unsaved?.Invoke(gives) is > 0 and int unsaved) return (false, "", $"KN5:input.confirmation_required: this session has unsaved documents ({unsaved}): save or close them first");
             if (Refuses is { } why) return (false, "", why);
             if (row == "session.reset") Equal(args.GetProperty("session").GetString(), Session, "the reset names another session");
             else if (row == "session.practice" && Practice != null)
@@ -129,7 +132,7 @@ internal static partial class Program
                 else if (row == "session.resume" && Made.TryGetValue(Folder!, out string? made)) Mode = made;
             }
             bool reset = row == "session.reset";
-            if (!reset) Epoch++;
+            if (!reset) { Goes?.Invoke(); Epoch++; }
             if (!reset || !Solved) Revision++;
             Says(reset ? "invoke" : "session");
             string more = Notice == null ? "" : ""","unfinished_step_dropped":true,"notice":"an unfinished step was dropped","recovery_folder":""" + JsonSerializer.Serialize(Notice);
@@ -157,10 +160,14 @@ internal static partial class Program
         public readonly K2P2Host Host; public readonly SessionLifecycle Life; public readonly K2P3Host Docs = new();
         public K2P2Window(string folder = @"C:\solves\one")
         {
-            (Host, Life) = K2P2Open(folder); Host.Unsaved = () => Docs.Docs.Values.Count(doc => doc.Dirty);
+            (Host, Life) = K2P2Open(folder); Host.Unsaved = gives => Docs.Docs.Count(doc => doc.Value.Dirty && !Names(gives, doc.Key, doc.Value)); Host.Goes = () => given += Docs.Docs.Values.Count(doc => doc.Dirty);
             Life.Texts = () => Docs.Solve; Life.Changed = () => { if (Life.Open.Session is { } now && now != Docs.Name && now != "s0") Docs.Switch(now); };
         }
-        public int Closes => Docs.Rows("file.document.close");
+        // The texts that went: by a row of their own, or with a switch of the solve, in the host's hand.
+        public int Closes => Docs.Rows("file.document.close") + given;
+        private int given;
+        private bool Names(JsonElement? gives, string id, K2P3Doc doc) => gives is { } yes && yes.GetProperty("opening").GetString() == Docs.Opening
+            && yes.GetProperty("unsaved").EnumerateArray().Any(one => one.GetProperty("document").GetString() == id && one.GetProperty("number").GetInt64() == doc.Number && one.GetProperty("edit").GetInt64() == doc.Edit);
         // A script without a file, whose text the session has.
         public string Text(string text) { Equal(Docs.Run("file.document.new", "script"), null); string id = Docs.Set.Active.Id; Docs.Put(id, text); return id; }
         // The same, then a, b and c with their files, each with one change that is not saved.
@@ -419,9 +426,9 @@ internal static partial class Program
         Begin(); Equal(window.Asks(SessionLifecycle.New, null).End, SolveEnd.Asked); Equal(life.Question!.Texts.Count, 0); window.Text("late"); Equal(window.Yes(SessionLifecycle.New), new SolveCall(SolveEnd.Asked)); Equal((life.Question!.Texts.Count, host.Rows.Count, window.Closes), (1, 0, 0)); Equal(window.Yes(SessionLifecycle.New), new SolveCall(SolveEnd.Switched)); Equal((host.Rows.Count, window.Closes), (1, 1));
         Begin(); docs.Opened("a.6cs", "old a"); docs.Writes("solves/a.6cs", "typed elsewhere"); Equal(window.Asks(SessionLifecycle.Resume, @"C:\solves\two"), new SolveCall(SolveEnd.Asked), "a text that the window has not heard of goes"); Sequence(window.Named, new[] { ("solves/a.6cs", (string?)"typed elsewhere") });
         Equal(window.Asks(SessionLifecycle.Reset, null).End, SolveEnd.Asked); Equal(life.Question!.Texts.Count, 0, "a reset asks about texts that stay"); Equal(window.Yes(SessionLifecycle.Reset).End, SolveEnd.Switched); Equal((window.Closes, docs.Texts), (0, "typed elsewhere"));
-        // A text that is another one by the time of the yes, or that is saved by then: nothing goes, and the solver sees what there is now.
+        // A text that is another one by the time of the yes: nothing goes, and the solver sees what there is now. One that is saved by then is not lost.
         Begin(); docs.Opened("clean.6cs", "clean"); string changed = window.Text("let a = 1;"); window.Asks(SessionLifecycle.New, SessionLifecycle.Standard); docs.Put(changed, "let a = 2;"); Equal(window.Yes(SessionLifecycle.New), new SolveCall(SolveEnd.Asked, SolveTexts.Stale)); Equal((host.Rows.Count, window.Closes), (0, 0), "a yes gives up a text that nobody was asked about"); Sequence(window.Named, new[] { (changed, (string?)"let a = 2;") });
-        docs.Elsewhere(("file.document.save_as", JsonSerializer.Serialize(new { document = changed, destination = "solves/kept.6cs" }))); Equal(window.Yes(SessionLifecycle.New), new SolveCall(SolveEnd.Refused, SolveTexts.Stale)); Equal((host.Rows.Count, window.Closes, docs.Texts), (0, 0, "clean|let a = 2;"));
+        docs.Elsewhere(("file.document.save_as", JsonSerializer.Serialize(new { document = changed, destination = "solves/kept.6cs" }))); Equal(window.Yes(SessionLifecycle.New), new SolveCall(SolveEnd.Switched)); Equal((host.Rows.Count, window.Closes, docs.Disk[Path.Combine(K2P3Folder, "kept.6cs")]), (1, 0, "let a = 2;"));
         // What the window cannot read the host counts for itself, and its reason is said.
         Begin(); window.Text("let a = 1;"); life.Texts = () => null; Equal(window.Asks(SessionLifecycle.Resume, @"C:\solves\two"), new SolveCall(SolveEnd.Refused, "this session has unsaved documents (1): save or close them first")); Equal(life.Open.Folder, @"C:\solves\one");
         // The window: a question that names texts is asked in the sheet of a close, and any other in the lifecycle's own.
@@ -436,9 +443,9 @@ internal static partial class Program
         Check(Regex.IsMatch(adapter, @"if \(ReferenceEquals\(lifecycle\.Question, question\)\)\s*\{\s*lifecycle\.Decline\(\);"), "leaving an earlier question ends the one that stands");
     }
 
-    // K2 P3 at the join: the yes goes to the owner of the texts one by one. The row goes on only when every text has gone. Else nothing
-    // is switched, the reason is said, and the next question is about the texts that are left.
-    private static void K2P2AnAnswerIsCarriedOutTextByText()
+    // The yes goes to the host with the row, and the texts go with the switch (K2 W12): none goes before, and whatever keeps the switch
+    // from being made leaves all of them, with the reason.
+    private static void K2P2TheTextsGoWithTheSwitch()
     {
         const string two = @"C:\solves\two";
         foreach (string row in new[] { SessionLifecycle.Resume, SessionLifecycle.New, SessionLifecycle.Practice })
@@ -446,16 +453,16 @@ internal static partial class Program
             string? argument = row == SessionLifecycle.New ? SessionLifecycle.Standard : two; K2P2Window window = null!; K2P2Host host = null!; SessionLifecycle life = null!; K2P3Host docs = null!; string[] ids = null!; string file = Path.Combine(K2P3Folder, "a.6cs");
             void Begin() { window = new K2P2Window(); (host, life, docs) = (window.Host, window.Life, window.Docs); ids = window.Four(); }
             string[] Asked() { Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); return life.Question!.Texts.Select(text => text.Id).ToArray(); }
-            string[] Closed() => docs.Sent.Where(sent => sent.StartsWith("file.document.close ", StringComparison.Ordinal)).Select(sent => JsonDocument.Parse(sent.Split(' ', 2)[1]).RootElement).Select(args => args.GetProperty("document").GetString() + (args.GetProperty("discard").GetBoolean() ? "" : " kept")).ToArray();
-            void Stays(string when, params string[] closed) { Equal((host.Rows.Count, life.Open.Folder), (0, @"C:\solves\one"), row + ": something is switched after " + when); Sequence(Closed(), closed, row + " after " + when); Equal(docs.Docs.Count, 4 - closed.Length); }
+            void Stays(string when, int rows = 0) { Equal((host.Rows.Count, life.Open.Folder), (rows, @"C:\solves\one"), row + ": something is switched after " + when); Equal((window.Closes, docs.Docs.Count, docs.Docs.Values.Count(doc => doc.Dirty)), (0, 4, 4), row + ": a text goes after " + when); }
 
-            // All go, in their order; no file is written; and then the row.
-            Begin(); Sequence(Asked().Order(StringComparer.Ordinal), ids.Order(StringComparer.Ordinal)); string[] order = life.Question!.Texts.Select(text => text.Id).ToArray(); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row); Sequence(Closed(), order); Equal((docs.Disk[file], docs.Rows("file.document.save"), host.Rows.Count), ("old a", 0, 1));
-            // Every one is checked before the first goes.
+            // All go with the row; no file is written, and no text is closed by a row of its own.
+            Begin(); Sequence(Asked().Order(StringComparer.Ordinal), ids.Order(StringComparer.Ordinal)); string[] order = life.Question!.Texts.Select(text => text.Id).ToArray(); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row); Equal((window.Closes, docs.Rows("file.document.close"), docs.Disk[file], docs.Rows("file.document.save"), host.Rows.Count), (4, 0, "old a", 0, 1));
+            Sequence(host.Last.GetProperty("gives_up").GetProperty("unsaved").EnumerateArray().Select(one => one.GetProperty("document").GetString()), ids.Order(StringComparer.Ordinal));
+            // One that changed: nothing is sent.
             Begin(); order = Asked(); docs.Put(order[^1], "newer"); Equal(window.Yes(row), new SolveCall(SolveEnd.Asked, SolveTexts.Stale), row); Stays("a text that changed"); Sequence(life.Question!.Texts.Select(text => text.Id), order); Equal(life.Question.Texts[^1].Text, "newer");
-            // One that does not go stops there: what went is gone, and the next yes is about the rest.
-            Begin(); order = Asked(); docs.After("invoke file.document.close", () => docs.Fail("invoke file.document.close", "KN5:busy.document: a job of it runs")); Equal(window.Yes(row), new SolveCall(SolveEnd.Asked, "a job of it runs"), row); Stays("a text that did not go", order[0]); Sequence(life.Question!.Texts.Select(text => text.Id), order.Skip(1));
-            Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row); Sequence(Closed(), order); Equal(host.Rows.Count, 1);
+            // The host cannot make the switch: the disk is full. Every text is there, and the solver can ask again.
+            Begin(); order = Asked(); host.Refuses = "KN4:resource_limit.disk_full: the disk is full"; Equal(window.Yes(row), new SolveCall(SolveEnd.Refused, "the disk is full"), row); Stays("a switch that failed", 1); host.Refuses = null;
+            Sequence(Asked(), order); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row); Equal((window.Closes, host.Rows.Count), (4, 2));
 
             // No unsaved text: nothing is asked about texts, and no document is closed (Resume and Practice open directly, B-42).
             Begin(); foreach (string id in order.Where(id => id.StartsWith("solves/", StringComparison.Ordinal))) Equal(docs.Run("file.document.save", id), null); Equal(docs.Run("file.document.close", order.Single(id => !id.StartsWith("solves/", StringComparison.Ordinal)) + ":discard"), null); docs.Sent.Clear();
@@ -464,19 +471,6 @@ internal static partial class Program
             // solver chose.
             window = new K2P2Window(); (host, life, docs) = (window.Host, window.Life, window.Docs); docs.Opened("a.6cs", "old a"); var box = new K2P3Box(docs); box.Type("typed", false); Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); Sequence(window.Named, new[] { ("solves/a.6cs", (string?)"typed") }); life.Decline();
             docs.NoEdit = "the text is too long"; box.Type("typed again", false); SolveCall waits = window.Asks(row, argument); Equal((waits.End, waits.Words, life.Question, host.Rows.Count), (SolveEnd.Refused, docs.Services.Field.Held(), null, 0), row + " leaves a text that the session did not take"); docs.NoEdit = null; docs.Services.Take(); Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched));
-
-            // A second press while the first is carried out: no other row begins.
-            Begin(); order = Asked(); int during = 0;
-            docs.After("invoke file.document.close", () =>
-            {
-                during++; foreach (string other in new[] { SessionLifecycle.New, SessionLifecycle.Resume, SessionLifecycle.Reset, SessionLifecycle.Practice, SessionLifecycle.Exit }) { Equal(life.Reason(other, two), SessionServices.BusyWords); Equal(life.Run(other, two, K2P2Press), new SolveCall(SolveEnd.Refused, SessionServices.BusyWords), other + " runs while the texts go"); }
-                Equal(window.Yes(row), new SolveCall(SolveEnd.Refused, SessionServices.BusyWords)); Equal(host.Rows.Count, 0, "the row is sent before every text has gone");
-            });
-            Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row); Equal((during, host.Rows.Count), (1, 1)); Sequence(Closed(), order, "a text is closed twice");
-            // An owner that fails stops the answer, and the window can ask again.
-            Begin(); order = Asked(); docs.After("invoke file.document.close", () => throw new InvalidOperationException("lost")); bool thrown = false;
-            try { window.Yes(row); } catch (InvalidOperationException) { thrown = true; }
-            Check(thrown && life.Reason(SessionLifecycle.Exit, null) == null, "a failed answer leaves the window waiting"); Equal(host.Rows.Count, 0); docs.Read(); Sequence(Asked(), order.Skip(1)); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row);
         }
     }
 
@@ -488,9 +482,9 @@ internal static partial class Program
         (K2P2Window, K2P3Host) Begin() { var made = new K2P2Window(); made.Docs.Opens("sb"); made.Docs.Read(); string there = made.Text("text of the other solve"); made.Docs.Switch("s0"); Equal(made.Text("let a = 1;"), there, "the two solves have no text of one name"); return (made, made.Docs); }
         // The key comes with the question: it is about no solve any more.
         (window, docs) = Begin(); window.Undo(); Equal(window.Asks(SessionLifecycle.Resume, two), new SolveCall(SolveEnd.Refused, SessionRows.OtherSession)); Equal((window.Life.Question, window.Life.Open.Folder, window.Host.Rows.Count), (null, @"C:\solves\before", 0));
-        // With the yes, before the first text goes and after it.
+        // With the yes, before the window looks at the solve and after that.
         (window, docs) = Begin(); Equal(window.Asks(SessionLifecycle.Resume, two).End, SolveEnd.Asked); window.Undo(); Equal(window.Yes(SessionLifecycle.Resume), new SolveCall(SolveEnd.Refused, SessionRows.OtherSession)); Equal((window.Host.Rows.Count, docs.Name, docs.Texts), (0, "sb", "text of the other solve"), "a yes for one solve gives up the text of another");
-        (window, docs) = Begin(); Equal(window.Asks(SessionLifecycle.Resume, two).End, SolveEnd.Asked); docs.After("invoke file.document.close", () => { window.Host.Opens(@"C:\solves\before", "sb"); docs.Opens("sb"); window.Life.Follows(window.Host.Receipts(), out _); }); Equal(window.Yes(SessionLifecycle.Resume), new SolveCall(SolveEnd.Refused, SessionRows.OtherSession)); Equal((window.Host.Rows.Count, docs.Texts), (0, "text of the other solve"), "the row runs in a solve that it was not asked for");
+        (window, docs) = Begin(); Equal(window.Asks(SessionLifecycle.Resume, two).End, SolveEnd.Asked); window.Host.BeforeRow = () => { window.Host.Opens(@"C:\solves\before", "sb"); docs.Opens("sb"); }; Equal(window.Yes(SessionLifecycle.Resume).End, SolveEnd.Refused); Equal((window.Life.Open.Folder, window.Closes, docs.Texts), (@"C:\solves\before", 0, "text of the other solve"), "the row runs in a solve that it was not asked for");
         // The same solve opened anew is another opening. What is unsaved there is asked about anew.
         (window, docs) = Begin(); window.Asks(SessionLifecycle.Resume, two); window.Host.Opens(@"C:\solves\one", "s0"); docs.Opens("s0"); docs.Read(); Check(window.Life.Follows(window.Host.Receipts(), out _), "a later opening passes for this one"); Equal(window.Yes(SessionLifecycle.Resume), new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed), "a yes for an earlier opening counts");
         Equal(docs.Texts, "let a = 1;"); Equal(window.Asks(SessionLifecycle.Resume, two).End, SolveEnd.Asked); Equal(window.Yes(SessionLifecycle.Resume), new SolveCall(SolveEnd.Switched));
@@ -833,9 +827,9 @@ internal static partial class Program
     // Read 2, P2-13: the last look before a row leaves the solve is at every unsaved text, also at one that came while the others went.
     private static void K2P2TheLastCheckCoversEveryText()
     {
-        var window = new K2P2Window(); K2P3Host docs = window.Docs; docs.Opened("a.6cs", "old a"); string id = window.Text("let a = 1;"); docs.After("invoke file.document.close", () => docs.Writes("solves/a.6cs", "newer a"));
-        window.Asks(SessionLifecycle.Resume, @"C:\solves\two"); Equal(window.Yes(SessionLifecycle.Resume), new SolveCall(SolveEnd.Asked), "the solve is left with a text that nobody was asked about"); Equal((window.Closes, window.Host.Rows.Count), (1, 0)); Sequence(window.Named, new[] { ("solves/a.6cs", (string?)"newer a") });
-        Equal(window.Yes(SessionLifecycle.Resume), new SolveCall(SolveEnd.Switched)); Equal((window.Closes, window.Host.Rows.Count), (2, 1)); Check(!docs.Docs.ContainsKey(id), "the first text is still there");
+        var window = new K2P2Window(); K2P3Host docs = window.Docs; docs.Opened("a.6cs", "old a"); string id = window.Text("let a = 1;"); window.Host.BeforeRow = () => docs.Writes("solves/a.6cs", "newer a");
+        window.Asks(SessionLifecycle.Resume, @"C:\solves\two"); Equal(window.Yes(SessionLifecycle.Resume).End, SolveEnd.Asked, "the solve is left with a text that nobody was asked about"); Equal((window.Closes, window.Host.Rows.Count), (0, 1)); Sequence(window.Named.Order(), new[] { ("solves/a.6cs", (string?)"newer a"), (id, "let a = 1;") }.Order());
+        Equal(window.Yes(SessionLifecycle.Resume), new SolveCall(SolveEnd.Switched)); Equal((window.Closes, window.Host.Rows.Count), (2, 2)); Check(!docs.Docs.ContainsKey(id), "the first text is still there");
         // One that comes between the last look and the row: the host counts it, and the solver is asked with its reason.
         window = new K2P2Window(); docs = window.Docs; docs.Opened("a.6cs", "old a"); window.Asks(SessionLifecycle.New, null); K2P3Host late = docs; bool came = false; window.Host.Before = () => { if (!came) { came = true; late.Writes("solves/a.6cs", "newer a"); } };
         Equal(window.Yes(SessionLifecycle.New), new SolveCall(SolveEnd.Asked, "this session has unsaved documents (1): save or close them first")); Sequence(window.Named, new[] { ("solves/a.6cs", (string?)"newer a") }); Equal(window.Life.Open.Folder, @"C:\solves\one"); Equal(window.Yes(SessionLifecycle.New), new SolveCall(SolveEnd.Switched));

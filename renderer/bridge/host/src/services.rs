@@ -250,6 +250,27 @@ impl Services {
         self.documents.as_ref().map_or(0, |(_, documents)| documents.with(|store| store.unsaved()))
     }
 
+    /// The same without those that the solver agreed to lose, each as it is now, by an expectation ([`gives_up`]) of the
+    /// session `opening`.
+    pub(crate) fn unsaved_but(&self, opening: &str, agreed: &Value) -> usize {
+        let Some((_, documents)) = self.documents.as_ref() else { return 0 };
+        let of = agreed.get("opening").and_then(Value::as_str) == Some(opening);
+        let named = agreed.get("unsaved").and_then(Value::as_array).filter(|_| of).unwrap_or_default();
+        let now = documents.with(|store| store.unsaved_marks());
+        now.as_array().unwrap_or_default().iter().filter(|mark| !named.contains(mark)).count()
+    }
+
+    /// Closes every document that has unsaved changes, in memory alone: the solver agreed to lose them, and the session ends.
+    pub(crate) fn give_up(&self) {
+        let Some((_, documents)) = self.documents.as_ref() else { return };
+        documents.with(|store| {
+            let marks = store.unsaved_marks();
+            for id in marks.as_array().unwrap_or_default().iter().filter_map(|mark| mark.get("document")?.as_str()) {
+                let _ = store.close(id, true);
+            }
+        });
+    }
+
     /// What became of the unsaved documents that the session's last exit kept in its log: `{"back", "kept", "unread"}`, the
     /// ids of those that are open again, the files in [`SAVES`] that keep what does not read, and null or why the log has
     /// not been read (`{"code", "message"}`): at the opening ([`accept`]) or after a save that did not know what it left
@@ -956,6 +977,11 @@ fn expectation(bytes: &str, need: Needs, row: &str) -> Result<Value, Failure> {
         }
     };
     valid.then_some(v).ok_or_else(invalid)
+}
+
+/// What a window says that the solver gives up with a switch of the solve: the form of an exit's expectation.
+pub(crate) fn gives_up(given: &Value) -> Result<Value, Failure> {
+    expectation(&given.canonical(), Needs::Unsaved, "")
 }
 
 /// The only comparison: what the expectation says of the documents, one or all that are unsaved, with the same said now.
