@@ -33,12 +33,13 @@
 //! freeze.
 
 use std::cmp::Ordering;
+use std::fmt;
 use std::sync::Arc;
 
 use c600_ir::{CostUnit, Goal, Level, Puzzle, ReachKind, Ty};
 use num_bigint::{BigInt, Sign};
 
-use crate::value::{int_size, take_children, text_bound, Record, Text, Value};
+use crate::value::{int_size, printed, take_children, text_bound, Inside, Record, Text, Value};
 
 /// The kind of a canonical ID (KN1.5, LG2.2; T1 draft).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -322,13 +323,24 @@ impl SumTy {
 
 /// A sum value (LG2.1; T1 draft): its type, its constructor and the constructor's payload values, with its logical size
 /// and an upper bound of its canonical encoding.
-#[derive(Debug)]
 pub struct Sum {
     ty: SumTy,
     ctor: Arc<Text>,
     payload: Vec<Value>,
     size: u128,
     bound: u128,
+    inside: Inside,
+}
+
+impl fmt::Debug for Sum {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        printed(f, |f| {
+            let Sum { ty, ctor, payload, size, bound, inside: _ } = self;
+            let mut sum = f.debug_struct("Sum");
+            sum.field("ty", ty).field("ctor", ctor).field("payload", payload).field("size", size);
+            sum.field("bound", bound).finish()
+        })
+    }
 }
 
 impl Sum {
@@ -347,7 +359,8 @@ impl Sum {
                 .fold(text_bound(&ctor).saturating_add(5), |s, v| s.saturating_add(v.bound()).saturating_add(1)),
             _ => 0,
         };
-        Sum { ty, ctor, payload, size, bound }
+        let inside = Inside::of(&payload);
+        Sum { ty, ctor, payload, size, bound, inside }
     }
 
     pub fn ty(&self) -> &SumTy {
@@ -369,6 +382,11 @@ impl Sum {
 
     pub(crate) fn bound(&self) -> u128 {
         self.bound
+    }
+
+    /// What its payloads are or hold.
+    pub(crate) fn inside(&self) -> Inside {
+        self.inside
     }
 
     /// The logical size of a sum value's header over these payloads: the variant tag and the sequence lengths.

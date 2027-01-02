@@ -24,6 +24,9 @@ internal interface IPieceAdapter : IShellAdapter
     /// <summary>The pieces of the pages, whose places the window asks for.</summary>
     IEnumerable<int> Followed { get; }
 
+    /// <summary>The layers as the part `locks` has read them, for the shelf of the groups, or null.</summary>
+    LockList? Locked { get; }
+
     /// <summary>What the views light up: the slots that the touched layers hold, and the whole orbits that are locked by themselves.</summary>
     (IReadOnlyList<int> Slots, IReadOnlyList<int> Orbits) Touched { get; }
 
@@ -61,6 +64,7 @@ internal sealed partial class PieceAdapter : IPieceAdapter
     public IPartControl? Pages(ChromeFrame frame) => _pages.Part(frame);
     public IPartControl? Locks(ChromeFrame frame) => _locks.Part(frame);
     public IEnumerable<int> Followed => _pages.Model?.Wanted ?? [];
+    public LockList? Locked => _locks.Model?.Known;
     public (IReadOnlyList<int> Slots, IReadOnlyList<int> Orbits) Touched => _locks.Model?.Lit ?? ([], []);
     public void Holds(IReadOnlyList<LockTouch> way) => _locks.Model?.Holds(way);
     public Func<Vector2, (uint X, uint Y, ulong? View)?>? At { set => _locks.At = value; }

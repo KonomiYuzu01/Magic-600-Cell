@@ -51,7 +51,7 @@ internal static partial class Program
             ("Rail", "OnRail(SolveRail.SwitchRow, () => _model?.Press(orbit));"), ("Rail", "ShellAdapters.Reveal(seat, row, () => _rail, _ => { }, ask);"),
             ("Preview", "ShellAdapters.Reveal(seat, command, () => ShellPreview.PartsOf(seat.Frame)?.Commit, frame => frame.ShowPart(Parts.Commit), () => preview.Execute(command, argument, asked));"),
             ("Strip", "ShellAdapters.Reveal(seat, command, () => _strip, ShellAdapters.OpenSteps, () => _model?.Search(SolveStrip.Way(argument)!));"),
-            ("Macros", "ShellAdapters.Reveal(seat, command, () => _panel, OpenPanel, () => _macros.Hold(command, argument, why =>"),
+            ("Macros", "ShellAdapters.Reveal(seat, command, () => _window?.Shelf, Open, () => macros.Hold(command, argument, why =>"),
             ("History", "ShellAdapters.Reveal(seat, SolveHistory.OpenRow, () => _list, OpenList, () => { if (_list is { } list) ShellAdapters.Focus(list.Keys); });"),
         }) Check(Repo(K2P4Shell + "ShellAdapters." + file + ".cs").Contains(row, StringComparison.Ordinal), file + " lacks " + row);
     }
@@ -136,7 +136,7 @@ internal static partial class Program
         // What is wrong with the row itself is said without opening anything: a phase that is none.
         macros.Step(host, seen: false, waits: false); Equal((macros.Opens(SolveMacros.PhaseRow, "Core"), macros.Opens(SolveMacros.OpenRow, null)), (false, false));
         string adapter = Repo(K2P4Shell + "ShellAdapters.Macros.cs"); Equal(Regex.Matches(adapter, @"\bCarry\(command, argument, asked\);").Count, 2, "where the row is carried out");
-        K2P4InOrder(adapter, "the row", "if (_macros.Opens(command, argument))", "if (why is null) Carry(command, argument, asked);", "else Say(seat, command, why);", "return;", "Carry(command, argument, asked);", "private void Carry(");
+        K2P4InOrder(adapter, "the row", "if (macros.Opens(command, argument))", "if (why is null) Carry(command, argument, asked);", "else Say(seat, command, why);", "return;", "Carry(command, argument, asked);", "private void Carry(");
     }
 
     // Never: a row goes over to another solve, or acts later in a Library that the solver closed again.
@@ -180,7 +180,7 @@ internal static partial class Program
     {
         var own = new Dictionary<string, string>
         {
-            ["SaveNameField"] = "a layout's name", ["LibraryFilter"] = "macros by name", ["MacrosFilter"] = "macros by name", ["MacroName"] = "a macro's name", ["RecordingName"] = "a recording's name",
+            ["SaveNameField"] = "a layout's name", ["LibraryFilter"] = "macros by name",
             ["PromoteField"] = "a macro's name", ["NameField"] = "a macro's name", ["PlaceName"] = "a mark's name", ["FocusLayerSaveName"] = "a filter's name", ["Search documents"] = "files by name", ["New name"] = "a macro's name",
         };
         var made = new List<string>(); int spins = 0, kept = 0;

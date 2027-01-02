@@ -213,7 +213,8 @@ internal static partial class Program
         foreach (string path in K2MacFiles) Check(!Regex.IsMatch(Repo(path), @"OrderBy|\.Sort\(|MaxBy|MinBy|\bRank|Recommend|Suggest"), path + " puts macros in an order");
     }
 
-    private static readonly string[] K2MacFiles = { "tools/looklab/app/Chrome/Model/SolveMacros.cs", "tools/looklab/app/Chrome/Ui/SolveMacrosPanel.cs", "renderer/shell/project/ShellAdapters.Macros.cs" };
+    private static readonly string[] K2MacFiles = { "tools/looklab/app/Chrome/Model/SolveMacros.cs", "tools/looklab/app/Chrome/Ui/ShelfView.cs", "renderer/shell/project/ShellAdapters.Macros.cs",
+        "tools/looklab/app/Chrome/Ui/ShelfTiles.cs", "tools/looklab/app/Chrome/Ui/ShelfPages.cs", "tools/looklab/app/Chrome/Ui/MacroWindow.cs", "tools/looklab/app/Chrome/Model/MacroDesk.cs" };
 
     // Never 3: a macro on the puzzle without a preview that the solver commits.
     private static void K2MacAPressIsAPreviewAtMost()
@@ -228,10 +229,12 @@ internal static partial class Program
             }
         Sequence(sent.Distinct().OrderBy(row => row, StringComparer.Ordinal), new[] { "macro.add", "macro.save", "macro.select", "operation.phase.edit", "operation.preview" }, "the rows of a press: " + string.Join(", ", sent.Distinct()));
         foreach (string row in sent) { Check(registry.Commands[row].Kind != "commit", row + " commits"); Check(!Presses.Commits(row), row + " is a commit's key"); }
-        // The program alone cannot send one that writes, and the panel takes no drop: a macro cannot be carried over to a cell here.
+        // The program alone cannot send one that writes, and nothing of the shelf takes a drop. A tile can be dragged, and where it is let go it is a step at the end or a preview.
         var feed = new SessionFeed(registry); feed.Take(new K2P1Session().Open()); var gate = new SessionGate(registry, feed, new K2P1Host());
         foreach (string row in new[] { "macro.add", "macro.save", "operation.phase.edit" }) Equal(gate.Send(row, "{}", null).Why, SessionGate.SolverOnly, row + " by nobody");
-        foreach (string path in K2MacFiles) Check(!Regex.IsMatch(Repo(path), @"_DropData|_GetDragData|SetDragForwarding|operation\.execute|commit"""), path + " takes a drop or commits");
+        foreach (string path in K2MacFiles) Check(!Regex.IsMatch(Repo(path), @"_DropData|SetDragForwarding|operation\.execute|commit"""), path + " takes a drop or commits");
+        string steps = Repo("tools/looklab/app/Chrome/Ui/StepsRowView.cs"); Check(steps.Contains("private void Let(Variant data) { if (Takes(data)) Said(Drops!(data.AsString(), UserEvent.Click(\"steps\"))); }", StringComparison.Ordinal) && Repo(K2MacFiles[2]).Contains("public string? Drop(string tile, UserEvent by) => Model?.Lifted(tile) is { } macro ? Add(macro, by)", StringComparison.Ordinal), "a tile that is let go over the steps does more than to be added");
+        SolveMacros shelf = K2MacOpen(host); K2MacFrames(shelf, host); Equal((shelf.Lifted("macro:1:cycle")?.Name, shelf.Lifted("macro:2:cycle"), shelf.Lifted("cycle")), ((string?)"cycle", null, null), "a tile of before is added");
     }
 
     // Never 4: a macro of another solve in the list.
@@ -369,8 +372,8 @@ internal static partial class Program
         // The solver turns on while they search: the page after a turn begins again, and that is no failure.
         macros.SetFilter("m3"); for (int i = 0; i < 40; i++) { macros.Take(host.Turn()); K2MacFrames(macros, host, 3); } Equal(macros.List.Untold, null, "a search fails for the solver's turns"); K2MacFrames(macros, host, 120); Equal(macros.Rows.Count, 1000);
         // As many rows are built as fit, whatever the library's size.
-        Check(VirtualRows.Range(5000, 40, 90000, 800).Count <= 25, "rows out of sight are built"); string panel = Repo(K2MacFiles[1]);
-        Check(panel.Contains("VirtualRows.Range(macros.Rows.Count,", StringComparison.Ordinal) && Regex.Matches(panel, @"MacroRow\(").Count == 2 && panel.Contains("for (int i = built.First; i < built.First + built.Count; i++) List.AddChild(MacroRow(t, rows[i]));", StringComparison.Ordinal), "the panel builds other rows than those in view");
+        Check(VirtualRows.Range(5000, 40, 90000, 800).Count <= 25, "rows out of sight are built"); string tiles = Repo(K2MacFiles[3]);
+        Check(tiles.Contains("Item item = items[i]; if (item.Box.End.Y < from || item.Box.Position.Y > to) continue;", StringComparison.Ordinal) && !Regex.IsMatch(tiles[tiles.IndexOf("private void Lay()", StringComparison.Ordinal)..tiles.IndexOf("public override void _Draw()", StringComparison.Ordinal)], @"AddChild\("), "the shelf draws other tiles than those in view, or has a control for each");
     }
 
     private static void K2MacTheDraftAndItsPreview()
@@ -426,8 +429,9 @@ internal static partial class Program
     {
         K2MacHost host = K2MacHolds(("a", 1, 2), ("b", 1, 3)); host.Chosen = ("a", 1); SolveMacros macros = K2MacOpen(host); Equal((macros.ChosenRow, macros.ChosenWhy), ("macro:1:a", (string?)null));
         host.Chosen = ("b", 1); macros.Take(host.Receipt()); Equal((macros.ChosenRow, macros.ChosenWhy), (null, SolveMacros.Again), "Enter adds the macro that was chosen before"); K2MacFrames(macros, host); Equal(macros.ChosenRow, "macro:1:b");
-        macros.SetFilter("a"); Equal((macros.ChosenRow, macros.ChosenWhy), (null, SolveMacros.NeedsMacro)); string panel = Repo(K2MacFiles[1]);
-        Check(panel.Contains("else macros.Refuse(macros.ChosenWhy ?? SolveMacros.NeedsMacro);", StringComparison.Ordinal), "Enter says another reason");
+        macros.SetFilter("a"); Equal((macros.ChosenRow, macros.ChosenWhy), (null, SolveMacros.NeedsMacro)); string shelf = Repo(K2MacFiles[1]);
+        // Enter on the shelf is for the tile that stands under the keys, and says it where there is none.
+        Check(shelf.Contains("case \"Enter\" or \"Kp Enter\": Put(desk.Shelf.At, by); break;", StringComparison.Ordinal) && shelf.Contains("kept = tile == null ? SolveMacroWords.NoneChosen : window.Add(tile.Macro, by);", StringComparison.Ordinal), "Enter says another reason");
     }
 
     // The read, f: a dock so low that the list has less than one row.
@@ -435,8 +439,9 @@ internal static partial class Program
     {
         foreach ((double offset, int row, double view, double to) in new[] { (0d, 3, 100d, 60d), (500, 3, 100, 120), (100, 3, 100, 100), (0, 3, 10, 120), (500, 3, 10, 120), (0, 0, 0, 0), (90, 2, 0, 80) })
             Equal(VirtualRows.Into(offset, row, 40, view), to, FormattableString.Invariant($"row {row} from {offset} in a list of {view}"));
-        string panel = Repo(K2MacFiles[1]); Check(!panel.Contains("Math.Clamp(", StringComparison.Ordinal) && panel.Contains("VirtualRows.Into(scroll.ScrollVertical, at, tall, scroll.Size.Y)", StringComparison.Ordinal), "the panel has a place of its own for a row");
-        Check(panel.Contains("scroll.CustomMinimumSize = new Vector2(0, tall);", StringComparison.Ordinal), "a low dock leaves no row of the list");
+        // The tiles stand under the heads of their orbits, so what is brought in sight is the tile with its head, also when the room under it grows.
+        string tiles = Repo(K2MacFiles[3]); Check(tiles.Contains("Scroll.Resized += () => { QueueRedraw(); Callable.From(Into).CallDeferred(); };", StringComparison.Ordinal) && tiles.Contains("now.Box.Position.Y - High(Face(TextRole.Label))", StringComparison.Ordinal), "the chosen tile goes out of sight as the page below it opens");
+        Check(Repo(K2MacFiles[1]).Contains("Math.Min(below.GetCombinedMinimumSize().Y, most)", StringComparison.Ordinal), "a page leaves no room for the tiles");
     }
 
     // The read, i: the question and its button are for the name that stands in the field.
@@ -445,7 +450,7 @@ internal static partial class Program
         K2MacHost host = K2MacHolds(("cycle", 7, 4)); host.Draft["Core"].Add((null, 0, new[] { 3, -7 })); SolveMacros macros = K2MacNaming(host); macros.Press(LibraryModel.SaveRow, macros.Asked!.Argument("cycle")); MacroNaming asked = macros.Asked!;
         foreach ((string typed, string yes, string argument) in new[] { ("cycle", "Save next version", "phase:Core:7:cycle"), (" cycle ", "Save next version", "phase:Core:7:cycle"), ("cycles", "Save", "phase:Core:0:cycles"), ("", "Save", "phase:Core:0:") })
             Equal((asked.For(typed).Yes, asked.For(typed).Text.Contains("cycle", StringComparison.Ordinal), asked.Argument(typed)), (yes, yes != "Save", argument), "the question for the name " + typed);
-        string panel = Repo(K2MacFiles[1]); Check(panel.Contains("NameField.TextChanged += _ => Ask();", StringComparison.Ordinal) && panel.Contains("macros.Asked?.For(NameField.Text)", StringComparison.Ordinal), "the panel does not follow the field");
+        string shelf = Repo(K2MacFiles[1]); Check(shelf.Contains("naming.Field.TextChanged += _ => Mark();", StringComparison.Ordinal) && shelf.Contains("MacroNaming shown = ask.For(naming.Text);", StringComparison.Ordinal), "the shelf does not follow the field");
     }
 
     // The read, b: a search whose rest cannot be read is not read any more.
@@ -463,9 +468,9 @@ internal static partial class Program
             ("macro.save", null, true), ("macro.compose", null, false), ("macro.replace", "cycle", false), ("operation.execute", null, false), ("macro.base.open", null, true) }) Equal(SolveMacros.Handles(row, argument), own, row + " " + argument);
         CommandRegistry registry = LabRegistry(); foreach (string row in new[] { SolveMacros.OpenRow, SolveMacros.SelectRow, SolveMacros.AddRow, SolveMacros.PhaseRow, SolveMacros.EmptyRow, LibraryModel.SaveRow, PreviewWords.BuildRow }) Check(registry.Commands.ContainsKey(row), "no row " + row);
         string adapter = Repo(K2MacFiles[2]), chrome = Repo("renderer/shell/project/ShellChrome.cs"), adapters = Repo("renderer/shell/project/ShellAdapters.cs");
-        Equal(Regex.Matches(adapter, @"_macros\.(Step|Press)\(").Count, 2, "another place reads or presses"); Equal(Regex.Matches(adapter, @"seat\.Send\(").Count, 1, "another place sends"); Check(adapter.Contains("_seat?.Run(row, argument, UserEvent.Click(\"library\"))", StringComparison.Ordinal), "the dock has a way of its own");
-        Check(adapter.IndexOf("seat.Prepare()", StringComparison.Ordinal) is > 0 and var prepared && prepared < adapter.IndexOf("_macros.Press(", StringComparison.Ordinal), "a press goes before the keys on their way");
+        Equal((Regex.Matches(adapter, @"macros\.Press\(").Count, Regex.Matches(adapter, @"window\.Step\(").Count, Regex.Matches(adapter, @"(desk|Desk|macros|Model)!?\.Step\(").Count), (1, 1, 0), "another place reads or presses"); Equal(Regex.Matches(adapter, @"seat\.Send\(").Count, 2, "another place sends than the rows of the table and those of the desk"); Check(adapter.Contains("public void Run(string row, string? argument, UserEvent by) => _seat?.Run(row, argument, by);", StringComparison.Ordinal), "the shelf has a way of its own");
+        Check(adapter.IndexOf("seat.Prepare()", StringComparison.Ordinal) is > 0 and var prepared && prepared < adapter.IndexOf("macros.Press(", StringComparison.Ordinal), "a press goes before the keys on their way");
         Check(Regex.IsMatch(adapter, @"library\.SolveRead\(seat\.Host, request, present\);\s*return seat\.Follow\(\) \? request\.Failed\(SessionRows\.OtherSession\) : answer;"), "the window uses an answer before it follows the host");
-        Check(adapters.Contains("new IShellAdapter[] { History, Preview, Steps, Draft, Macros, ", StringComparison.Ordinal), "the library's rows go to another package"); Check(chrome.Contains("panel.Id == \"library\" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)", StringComparison.Ordinal), "the program's Library is not the solve's");
+        Check(adapters.Contains("new IShellAdapter[] { History, Preview, Steps, Draft, Macros, ", StringComparison.Ordinal), "the library's rows go to another package"); Check(!chrome.Contains("Macros.Dock", StringComparison.Ordinal) && Repo("renderer/shell/project/ShellParts.cs").Contains("new(Parts.Shelf, chrome => ShellAdapters.Macros.Shelf(chrome.Frame, chrome.Registry)", StringComparison.Ordinal), "the program's shelf is not the solve's");
     }
 }

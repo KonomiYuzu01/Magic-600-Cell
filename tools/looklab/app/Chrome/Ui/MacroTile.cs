@@ -26,11 +26,14 @@ public sealed partial class MacroTile : Control
         foreach (string record in records.Take(Most)) if (of?.Invoke(record) is { } macro) line.AddChild(new MacroTile(macro.Tile, t, macro.Name));
     }
 
-    public override void _Draw()
+    public override void _Draw() => Paint(this, tile, new Rect2(Vector2.Zero, Vector2.One * Math.Min(Size.X, Size.Y)), tokens);
+
+    // The same picture in a control that draws many.
+    public static void Paint(CanvasItem on, SolveMacroTile? tile, Rect2 box, TokenSet tokens)
     {
-        float scale = Math.Min(Size.X, Size.Y) / MacroTiles.Box;
-        Vector2[][] cells = MacroTiles.Cells.Select(cell => cell.Corners.Select(at => new Vector2(at.X, at.Y) * scale).ToArray()).ToArray();
-        for (int i = 0; i < cells.Length; i++) if (MacroTiles.Lit(tile, i)) DrawColoredPolygon(cells[i], tokens.C(MacroTiles.Token(tile!.Colour)));
-        foreach (Vector2[] cell in cells) DrawPolyline(cell.Append(cell[0]).ToArray(), tokens.C("text.secondary"), Math.Max(1, 1.8f * scale), true);
+        float scale = box.Size.X / MacroTiles.Box;
+        Vector2[][] cells = MacroTiles.Cells.Select(cell => cell.Corners.Select(at => box.Position + new Vector2(at.X, at.Y) * scale).ToArray()).ToArray();
+        for (int i = 0; i < cells.Length; i++) if (MacroTiles.Lit(tile, i)) on.DrawColoredPolygon(cells[i], tokens.C(MacroTiles.Token(tile!.Colour)));
+        foreach (Vector2[] cell in cells) on.DrawPolyline(cell.Append(cell[0]).ToArray(), tokens.C("text.secondary"), Math.Max(1, 1.8f * scale), true);
     }
 }

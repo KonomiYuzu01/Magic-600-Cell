@@ -20,6 +20,8 @@ CHECKS = (
     ("p2-held", r"LOOKLAB_P2_HELD_PASS looked=[1-9]\d{2}"),
     # P3: the time line and the list of the history, by pointer and by keys, at two sizes (app/Live/P3TreeUi.cs).
     ("p3-tree", r"LOOKLAB_P3_PASS looked=[1-9]\d{2}"),
+    # P6: the shelf of the macros and its pages, by a pointer and by keys; nothing is chosen before a press (app/Live/P6MacrosUi.cs).
+    ("p6-macros", r"LOOKLAB_P6_MACROS_PASS looked=[1-9]\d{2}"),
     # P1: the steps stand in the tab that the layouts open, and the ring takes its turns by Enter (app/Live/AdrP1Ui.cs).
     ("p1-steps", r"LOOKLAB_P1_STEPS_PASS looked=[1-9]\d"),
 )
@@ -57,6 +59,7 @@ FAULTS = (
     ("k0-life", "k0-life-keys"),
     ("p5-locks", "p5-locks-unasked"),
     ("p2-held", "p2-held-over"),
+    ("p6-macros", "p6-macros-unasked"),
     ("p1-steps", "p1-steps-drawer"),
 )
 

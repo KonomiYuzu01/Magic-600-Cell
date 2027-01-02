@@ -161,7 +161,7 @@ public sealed partial class TimeLine : Control, IPartControl
         {
             if (!PartStyles.Stands || Size.X < 20 || Size.Y < 10) return;
             Shape.Follow(); float u = Shape.Unit, y = Shape.LineAt; var (font, size) = Face(); string? chosen = Tree.Chosen;
-            if (Tree.Present == null) { DrawString(font, new Vector2(Shape.Edge, y), Tree.Note ?? "", HorizontalAlignment.Left, Size.X - 2 * Shape.Edge, size, Ink(PartCell.Dim)); return; }
+            if (Tree.Present == null) { DrawString(font, new Vector2(Shape.Edge, y), NumberKeeper.Words(this, font, size, Tree.Note ?? "", Shape.Edge, Size.X - 2 * Shape.Edge), HorizontalAlignment.Left, Size.X - 2 * Shape.Edge, size, Ink(PartCell.Dim)); return; }
             Color early = Ink("time.early"), late = Ink("time.late"), side = Ink("branch.line"), goalInk = Ink("goal.segment"), pick = Ink("mark.selected"), hover = Ink("mark.hovered"); bool stale = Tree.Stale; if (stale) early = late = Ink(PartCell.Old);
             float X(double place) => Math.Clamp(Shape.X(place), -20, Size.X + 20);
 
@@ -202,7 +202,7 @@ public sealed partial class TimeLine : Control, IPartControl
             foreach (var (x, count, first) in TreeShape.Cuts(Shape.Lanes))
             {
                 float row = Shape.SidesTop + Shape.RowHigh / 2; DrawLine(new Vector2(x, y + 2 * u), new Vector2(x, row), side, 1.3f * u); DrawLine(new Vector2(x, row), new Vector2(x + 4 * u, row), side, 1.3f * u);
-                string more = "+" + count; DrawString(font, new Vector2(x + 5 * u, row + size * .35f), more, HorizontalAlignment.Left, -1, size, side);
+                string more = "+" + count; DrawString(font, new Vector2(x + 5 * u, row + size * .35f), NumberKeeper.Words(this, font, size, more, x + 5 * u, Size.X - x - 5 * u), HorizontalAlignment.Left, -1, size, side);
             }
 
             // The marked stretches: a bracket at each end, open to the other one, and a thin line between them below the steps.

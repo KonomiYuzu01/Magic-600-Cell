@@ -46,6 +46,10 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
     private IReadOnlyList<ModuleLine> Samples =>
         OwnModules.Samples(ShellAdapters.Editor.Examples, _seat?.Feed.Last?.Moment is { Mode: SolveCrossing.JumbleOn });
 
+    /// <summary>The list as it was read last, for the shelf of the tools, and the question for it.</summary>
+    public ModuleList? List => _desk?.List;
+    public void Look() => _desk?.Look();
+
     public void Step(ulong adopted) => _desk?.Step();
     public void Detach() => (_seat, _desk, _sheet) = (null, null, null);
 

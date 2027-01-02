@@ -24,6 +24,8 @@ public sealed partial class HistoryList : VBoxContainer, IPartControl
     private IReadOnlyList<TreeDeed> offered = []; private IReadOnlyList<PartCell> said = []; private string? noted, headed;
     private bool on, due = true, filled; private Control? takes;
 
+    // Whether this turn of the open step is in sight, and the rows that are, for a check of the part.
+    public bool Shows(int turn) => rows.Shown.Any(row => row.Turn == turn); public string Seen => string.Join(" ", rows.Shown.Select(row => row.Row ?? "turn " + row.Turn));
     // The macro of a record as the library shows it, for the tile of the one that made the chosen step.
     public Func<string, SolveMacro?>? MacroOf { get; set; }
     private string[] tiles = [];
@@ -180,6 +182,7 @@ public sealed partial class HistoryList : VBoxContainer, IPartControl
         private long All => Steps ? Tree.Count + Open.Turns : keys.Count;
         private long First0 { get { if (!Steps) return listed; long top = (long)Tree.Top; var (row, turns) = Open; return row < 0 || top < row ? top : top == row ? row + Math.Min(inner, turns) : top + turns; } }
 
+        public IEnumerable<(string? Row, int Turn)> Shown => lines.Select(line => (line.Row?.Key, line.Turn));
         public void Top0() { listed = 0; if (of.bar.Value != First0) of.bar.SetValueNoSignal(First0); }
         public void First() { Fill(); if (lines.FirstOrDefault(line => line.Row != null) is { Row: { } row }) Tree.Choose(row.Key); }
 
@@ -204,6 +207,7 @@ public sealed partial class HistoryList : VBoxContainer, IPartControl
                 var (open, turns) = Open; int top = (int)Math.Min((long)Tree.Top, Math.Max(0, Tree.Count - 1));
                 foreach (TreeRow row in Tree.Range(top, fit))
                 {
+                    if (lines.Count >= fit) break;
                     lines.Add(new(row, 0)); if (top++ != open) continue;
                     for (int i = (int)Math.Min(top - 1 == (int)Tree.Top ? inner : 0, turns); i < turns && lines.Count < fit; i++) lines.Add(new(null, i + 1));
                 }
@@ -251,8 +255,8 @@ public sealed partial class HistoryList : VBoxContainer, IPartControl
         private void Turn(int number, Rect2 box, float baseAt, Font font, int size)
         {
             bool ringed = false, chosen = turn == number; Ground(box, chosen, under == TurnKey(number), chosen && HasFocus(), RowGround.Form != null, ref ringed); float left = Inset + 2 * (size + Gap); IReadOnlyList<int>? turns = Hand.OpenTurns;
-            if (turns == null || turns.Count == 0) { DrawString(font, new Vector2(left, baseAt), turns == null ? SolveHistoryWords.Reading : Hand.TurnsUntold ?? "it has no turns", HorizontalAlignment.Left, Size.X - left, size, Ink(PartCell.Pending)); return; }
-            DrawString(font, new Vector2(left, baseAt), turns[number - 1].ToString("+0;-0", CultureInfo.InvariantCulture), HorizontalAlignment.Left, -1, size, Ink(PartCell.Plain)); var (small, smaller) = Face(TextRole.Hint); string place = $"turn {number} of {turns.Count}"; float wide = Wide(small, smaller, place);
+            if (turns == null || turns.Count == 0) { DrawString(font, new Vector2(left, baseAt), NumberKeeper.Words(this, font, size, turns == null ? SolveHistoryWords.Reading : Hand.TurnsUntold ?? "it has no turns", left, Size.X - left), HorizontalAlignment.Left, Size.X - left, size, Ink(PartCell.Pending)); return; }
+            DrawString(font, new Vector2(left, baseAt), NumberKeeper.Words(this, font, size, turns[number - 1].ToString("+0;-0", CultureInfo.InvariantCulture), left, Size.X - left), HorizontalAlignment.Left, -1, size, Ink(PartCell.Plain)); var (small, smaller) = Face(TextRole.Hint); string place = $"turn {number} of {turns.Count}"; float wide = Wide(small, smaller, place);
             if (Size.X - Inset - wide > left + size * 4) DrawString(small, new Vector2(Size.X - Inset - wide, baseAt), place, HorizontalAlignment.Left, -1, smaller, Ink(PartCell.Dim));
         }
 
@@ -264,7 +268,7 @@ public sealed partial class HistoryList : VBoxContainer, IPartControl
         private void Sign(string icon, float x, float y, float high, int size, string ink)
         {
             if (Signs.Draw(this, new Vector2(x, y + (high - size) / 2), icon, size, Ink(ink), PartStates.Rest, true)) return;
-            var (font, _) = Face(TextRole.Value); DrawString(font, new Vector2(x, y + (high - font.GetHeight(size)) / 2 + font.GetAscent(size)), ChromeIcons.Fallback(icon), HorizontalAlignment.Left, -1, size, Ink(ink));
+            var (font, _) = Face(TextRole.Value); DrawString(font, new Vector2(x, y + (high - font.GetHeight(size)) / 2 + font.GetAscent(size)), NumberKeeper.Words(this, font, size, ChromeIcons.Fallback(icon), x, Size.X - x), HorizontalAlignment.Left, -1, size, Ink(ink));
         }
         private static float Wide(Font font, int size, string words) => Mathf.Ceil(font.GetStringSize(words, HorizontalAlignment.Left, -1, size).X);
 
@@ -345,7 +349,8 @@ public sealed partial class HistoryList : VBoxContainer, IPartControl
         {
             long at; if (!Steps) at = keys.ToList().IndexOf(Tree.Chosen ?? ""); else { at = Tree.Chosen == null ? -1 : Tree.RowOf(Tree.Chosen); var (row, turns) = Open; if (row >= 0) at = at > row ? at + turns : at == row && turn > 0 ? row + turn : at; }
             if (at < 0) { Fill(); return; }
-            long first = First0; int fit = Fit; if (at < first) To(at); else if (at >= first + fit) To(at - fit + 1); else Fill();
+            // The row of the open step stays above its turns, so the turn at the top of the sight is the one behind it.
+            long first = First0; int fit = Fit; if (at < first || at == first && turn > 0) To(turn > 0 ? at - 1 : at); else if (at >= first + fit) To(at - fit + 1); else Fill();
         }
     }
 }

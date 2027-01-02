@@ -26,7 +26,7 @@ public sealed partial class RecordView : ScrollContainer
         // It wraps and is not clipped: a label that does both has a height of one pixel (U-8).
         head = ChromeWidgets.Text("", "AccentLabel"); (head.AutowrapMode, head.MouseFilter) = (TextServer.AutowrapMode.WordSmart, MouseFilterEnum.Pass); column.AddChild(head);
         there = ChromeWidgets.Tool("Go here", "Goes to the step that finished it. Asks first"); there.Name = "RecordGoHere"; there.SizeFlagsHorizontal = SizeFlags.ShrinkBegin; there.Pressed += () => { if (model.Shown?.FinishedOn is { } on) go(on.Entry); }; column.AddChild(there);
-        counts = line("MicroLabel"); column.AddChild(macros); ends = line("MicroLabel"); column.AddChild(orbits); title = line("MicroLabel"); column.AddChild(field); why = line("MicroLabel");
+        counts = ChromeWidgets.Text("", "MicroLabel"); (counts.AutowrapMode, counts.MouseFilter) = (TextServer.AutowrapMode.WordSmart, MouseFilterEnum.Pass); column.AddChild(counts); column.AddChild(macros); ends = line("MicroLabel"); column.AddChild(orbits); title = line("MicroLabel"); column.AddChild(field); why = line("MicroLabel");
         var row = new HFlowContainer(); column.AddChild(row); column.AddChild(loose);
         Button press(string text, string tip, Action pressed, bool toggle = false) { Button made = ChromeWidgets.Tool(text, tip, toggle); made.Pressed += pressed; row.AddChild(made); return made; }
         save = ChromeWidgets.Tool("Save", "Save these words with the record"); save.Pressed += model.Save; row.AddChild(save);

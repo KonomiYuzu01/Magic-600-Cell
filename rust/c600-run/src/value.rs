@@ -2,9 +2,12 @@
 //!
 //! A value that holds heap data shares it through an `Arc`, so a borrow or an alias copies a reference and never the
 //! payload; the meter still charges an alias in full (DET.57). Records and closures drop their contents with an explicit
-//! stack, and equality walks one, so a deep value cannot overflow the host stack.
+//! stack, and equality walks one, so a deep value cannot overflow the host stack. What a container answers about all that it
+//! holds ([`Inside`], its size and its bound) is added up when it is built, and its debug form ends at [`PRINT_DEPTH`].
 
+use std::cell::Cell;
 use std::cmp::Ordering;
+use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use c600_ir::{CostUnit, EndTest, EndTestOutcome, Field, Puzzle};
@@ -162,12 +165,62 @@ impl Generator {
     }
 }
 
+/// What a value is or holds at any depth, for [`Value::holds_end_test`] and [`Value::holds_unequal`]. A container keeps it
+/// as it keeps its size, so the answer needs no walk.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Inside {
+    end_test: bool,
+    unequal: bool,
+}
+
+impl Inside {
+    pub(crate) fn of<'a>(parts: impl IntoIterator<Item = &'a Value>) -> Inside {
+        parts.into_iter().fold(Inside::default(), |all, part| all.and(part.inside()))
+    }
+
+    fn and(self, other: Inside) -> Inside {
+        Inside { end_test: self.end_test || other.end_test, unequal: self.unequal || other.unequal }
+    }
+}
+
+/// How many containers inside one another a debug form writes out. It goes down the native stack, and a deeper one is `..`.
+const PRINT_DEPTH: usize = 64;
+
+/// Writes the debug form of a container by `print`, or `..` when it lies deeper than [`PRINT_DEPTH`].
+pub(crate) fn printed(
+    f: &mut fmt::Formatter<'_>,
+    print: impl FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result,
+) -> fmt::Result {
+    thread_local!(static DEPTH: Cell<usize> = const { Cell::new(0) });
+    struct Level;
+    impl Drop for Level {
+        fn drop(&mut self) {
+            DEPTH.set(DEPTH.get() - 1);
+        }
+    }
+    if DEPTH.get() == PRINT_DEPTH {
+        return f.write_str("..");
+    }
+    DEPTH.set(DEPTH.get() + 1);
+    let _level = Level;
+    print(f)
+}
+
 /// A list: its elements in order, its logical size and an upper bound of its canonical encoding (LP2 draft).
-#[derive(Debug)]
 pub struct List {
     items: Vec<Value>,
     size: u128,
     bound: u128,
+    inside: Inside,
+}
+
+impl fmt::Debug for List {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        printed(f, |f| {
+            let List { items, size, bound, inside: _ } = self;
+            f.debug_struct("List").field("items", items).field("size", size).field("bound", bound).finish()
+        })
+    }
 }
 
 impl List {
@@ -176,7 +229,8 @@ impl List {
     pub fn new(items: Vec<Value>) -> List {
         let size = List::size_of(&items);
         let bound = items.iter().fold(2u128, |s, v| s.saturating_add(v.bound()).saturating_add(1));
-        List { items, size, bound }
+        let inside = Inside::of(&items);
+        List { items, size, bound, inside }
     }
 
     /// The logical size of a list, set or map over these items, before it is built.
@@ -194,6 +248,7 @@ impl List {
     pub fn push(&mut self, value: Value) {
         self.size = self.size.saturating_add(value.size()).saturating_add(if value.is_sequence() { 8 } else { 0 });
         self.bound = self.bound.saturating_add(value.bound()).saturating_add(1);
+        self.inside = self.inside.and(value.inside());
         self.items.push(value);
     }
 
@@ -807,11 +862,20 @@ impl Quad {
 }
 
 /// A record: its fields in IR order, its logical size and an upper bound of its canonical encoding.
-#[derive(Debug)]
 pub struct Record {
     fields: Vec<(Arc<Text>, Value)>,
     size: u128,
     bound: u128,
+    inside: Inside,
+}
+
+impl fmt::Debug for Record {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        printed(f, |f| {
+            let Record { fields, size, bound, inside: _ } = self;
+            f.debug_struct("Record").field("fields", fields).field("size", size).field("bound", bound).finish()
+        })
+    }
 }
 
 impl Record {
@@ -822,7 +886,8 @@ impl Record {
         let bound = fields
             .iter()
             .fold(2u128, |s, (k, v)| s.saturating_add(text_bound(k)).saturating_add(v.bound()).saturating_add(2));
-        Record { fields, size, bound }
+        let inside = Inside::of(fields.iter().map(|(_, v)| v));
+        Record { fields, size, bound, inside }
     }
 
     pub fn fields(&self) -> &[(Arc<Text>, Value)] {
@@ -840,11 +905,19 @@ impl Record {
 }
 
 /// A closure: its code and its captured values in declaration order.
-#[derive(Debug)]
 pub struct Closure {
     pub code: usize,
     captures: Vec<Value>,
     size: u128,
+}
+
+impl fmt::Debug for Closure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        printed(f, |f| {
+            let Closure { code, captures, size } = self;
+            f.debug_struct("Closure").field("code", code).field("captures", captures).field("size", size).finish()
+        })
+    }
 }
 
 impl Closure {
@@ -1069,13 +1142,7 @@ impl Value {
     /// at any depth (LB3.2; LP2 draft). A verdict is matched on its outcomes only (LG2.9); the run refuses an equality
     /// that the checker could not see, behind a type variable.
     pub fn holds_end_test(&self) -> bool {
-        match self {
-            Value::EndTest(..) => true,
-            Value::Record(r) => r.fields().iter().any(|(_, v)| v.holds_end_test()),
-            Value::List(l) | Value::Set(l) | Value::Map(l) => l.items().iter().any(Value::holds_end_test),
-            Value::Sum(s) => s.payload().iter().any(Value::holds_end_test),
-            _ => false,
-        }
+        self.inside().end_test
     }
 
     /// Whether the value is or holds, in a record field or a collection's element, key or value, a value that has no
@@ -1083,13 +1150,20 @@ impl Value {
     /// other than a pose's. The run refuses an equality, a set element or a map key that the checker could not see,
     /// behind a type variable.
     pub fn holds_unequal(&self) -> bool {
+        self.inside().unequal
+    }
+
+    /// What the value is or holds, read from what its containers keep.
+    fn inside(&self) -> Inside {
         match self {
+            Value::EndTest(..) => Inside { end_test: true, unequal: false },
             // A rotation request is opaque (T3 draft): no equality and no key, as the checker's rule says.
-            Value::Sum(_) | Value::Holds(_) | Value::RotationRequest(_) => true,
-            Value::Handle(h) => h.key().is_none(),
-            Value::Record(r) => r.fields().iter().any(|(_, v)| v.holds_unequal()),
-            Value::List(l) | Value::Set(l) | Value::Map(l) => l.items().iter().any(Value::holds_unequal),
-            _ => false,
+            Value::Holds(_) | Value::RotationRequest(_) => Inside { end_test: false, unequal: true },
+            Value::Sum(s) => Inside { unequal: true, ..s.inside() },
+            Value::Handle(h) => Inside { end_test: false, unequal: h.key().is_none() },
+            Value::Record(r) => r.inside,
+            Value::List(l) | Value::Set(l) | Value::Map(l) => l.inside,
+            _ => Inside::default(),
         }
     }
 
