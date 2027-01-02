@@ -459,7 +459,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
             Button copy = ChromeWidgets.Tool(RunLeft.Word, RunLeft.Help); copy.Name = "CopyResult"; copy.Pressed += () => copies!(left); line.AddChild(copy);
             if (saves != null && left.IsWord)
             {
-                Button save = ChromeWidgets.Tool("Save to Library", "Save this word as a macro in the Library"); save.Name = "SaveResult"; save.Pressed += () => saves(left); line.AddChild(save);
+                Button save = ChromeWidgets.Tool("Save to the shelf", "Save this word as a macro on the shelf"); save.Name = "SaveResult"; save.Pressed += () => saves(left); line.AddChild(save);
             }
         }
         return line;
