@@ -95,8 +95,10 @@ public sealed partial class PartLines : Control, IKeepsKeys
     // ----- the look -----
 
     private Color Ink(string role) => PartDress.Ink(part, role);
-    private (Font Font, int Size) Face(TextRole role) => PartDress.Face(part, role, tokens());
-    private (int Inset, int Gap) Room { get { Metrics of = PartStyles.Now.Of(part); return (of.Inset, of.Gap); } }
+    // The words over a group may be smaller than a heading, where the style's lists say so.
+    private (Font Font, int Size) Face(TextRole role) => role == TextRole.Heading && RowGround.Head is { } small ? (PartDress.Face(part, TextRole.Label, tokens()).Font, small) : PartDress.Face(part, role, tokens());
+    private (int Inset, int Gap) Room { get { Metrics of = PartStyles.Now.Of(part); return (Math.Max(of.Inset, RowGround.Form?.Margins?.Left ?? 0), of.Gap); } }
+    private static bool Heads(PartLine row) => row.Cells.Count > 0 && row.Cells[0].Type == TextRole.Heading;
     private float Wide(PartCell one)
     {
         var (font, size) = Face(one.Type);
@@ -120,15 +122,18 @@ public sealed partial class PartLines : Control, IKeepsKeys
         return placed;
     }
 
-    private float High(PartLine row)
+    // With the room round its words, and never lower than the style has a row. Over a group stands the cut from the one before it.
+    private float High(PartLine row) => Math.Max(WordsHigh(row) + 2 * Room.Gap, RowGround.Least) + (RowGround.Form != null && Heads(row) ? Room.Gap : 0);
+
+    private float WordsHigh(PartLine row)
     {
-        var (_, gap) = Room; float high = 0;
+        float high = 0;
         foreach (var (one, _, wide) in Cells(row, Size.X))
         {
             var (font, size) = Face(one.Type);
             high = Math.Max(high, row.Wraps && one.Text.Length > 0 && wide > 1 ? font.GetMultilineStringSize(one.Text, HorizontalAlignment.Left, wide, size).Y : font.GetHeight(size));
         }
-        return Mathf.Ceil(high) + 2 * gap;
+        return Mathf.Ceil(high);
     }
 
     private void Lay()
@@ -150,21 +155,30 @@ public sealed partial class PartLines : Control, IKeepsKeys
     public override void _Draw()
     {
         if (!PartStyles.Stands) return;
-        float from = Scroll.ScrollVertical, to = from + Scroll.Size.Y; var (_, gap) = Room;
+        float from = Scroll.ScrollVertical, to = from + Scroll.Size.Y; var (inset, gap) = Room; bool styled = RowGround.Form != null, ringed = false;
         for (int i = 0; i < Math.Min(at.Length, shown.Count); i++)
         {
             var (top, high) = at[i]; if (top + high < from || top > to) continue;
             PartLine row = shown[i]; bool chosen = row.Key == Chosen, keys = chosen && HasFocus();
-            if (chosen || row.Stop && row.Key == under) DrawRect(new Rect2(1, top + 1, Size.X - 2, high - 2), Ink(chosen ? "mark.selected" : "mark.hovered"), false, 1);
+            bool hovers = row.Stop && row.Key == under; float words = styled ? WordsHigh(row) : high - 2 * gap, at0 = styled ? top + Mathf.Round((high - words) / 2) : top + gap;
+            if (styled)
+            {
+                if (Heads(row)) { at0 = top + high - gap - words; if (i > 0) RowGround.Cut(this, inset, Size.X - inset, top + gap); }
+                bool rings = keys && Act < 0; ringed |= keys; RowGround.Draw(this, new Rect2(0, top, Size.X, high), (chosen ? PartStates.Chosen : 0) | (hovers ? PartStates.Hover : 0) | (rings ? PartStates.Focus : 0));
+            }
+            else if (chosen || hovers) DrawRect(new Rect2(1, top + 1, Size.X - 2, high - 2), Ink(chosen ? "mark.selected" : "mark.hovered"), false, 1);
+            float ascent = styled ? row.Cells.Where(one => one.Text.Length > 0).Select(one => Face(one.Type)).Select(face => face.Font.GetAscent(face.Size)).DefaultIfEmpty().Max() : 0;
             int act = 0;
             foreach (var (one, x, wide) in Cells(row, Size.X).OrderBy(cell => cell.X))
             {
-                DrawCell(row, one, new Rect2(x, top + gap, wide, high - 2 * gap), one.Act != null && !row.Gone && row.Key == under && cell == one.Act);
+                // The words of one line stand on one line, whatever their sizes.
+                float down = styled && one.Text.Length > 0 && Face(one.Type) is var face ? ascent - face.Font.GetAscent(face.Size) : 0;
+                DrawCell(row, one, new Rect2(x, at0 + down, wide, words), one.Act != null && !row.Gone && row.Key == under && cell == one.Act);
                 if (one.Act != null && keys && act++ == Act) DrawRect(new Rect2(x - 2, top + 2, wide + 4, high - 4), Ink("accent.line"), false, 1);
             }
         }
-        // The style has no role for the focus: the accent is the nearest.
-        if (HasFocus()) DrawRect(new Rect2(0, from, Size.X, Math.Max(1, Math.Min(Size.Y, Scroll.Size.Y))), Ink("accent.line"), false, 1);
+        // The style has no role for the focus: the accent is the nearest. A row of the style's own form has the ring itself.
+        if (HasFocus() && !ringed) DrawRect(new Rect2(0, from, Size.X, Math.Max(1, Math.Min(Size.Y, Scroll.Size.Y))), Ink("accent.line"), false, 1);
     }
 
     private void DrawCell(PartLine row, PartCell one, Rect2 box, bool hovered)

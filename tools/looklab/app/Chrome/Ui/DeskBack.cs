@@ -24,6 +24,6 @@ public sealed class DeskChange
 // takes back a name or a role for a step.
 public sealed partial class DeskBack : Button
 {
-    public DeskBack() { (Name, Text, ThemeTypeVariation, FocusMode) = ("StepsBack", "Back", "ToolButton", FocusModeEnum.All); Show(false, null); }
+    public DeskBack() { (Name, Text, ThemeTypeVariation, FocusMode) = ("StepsBack", "Back", ControlSlots.SmallKey, FocusModeEnum.All); Show(false, null); }
     public void Show(bool can, string? change) { Disabled = !can; TooltipText = !can ? StepsModel.NoBack : change == null ? "Take back the last change" : "Take back: " + change; }
 }

@@ -12,7 +12,7 @@ public sealed partial class OwnedButton : Button, IOwnKeys
     {
         // One of a list that is made anew has no name of its own, and the engine refuses an empty one.
         if (name.Length > 0) Name = name;
-        Text = text; TooltipText = tooltip; ToggleMode = toggle; ThemeTypeVariation = "ToolButton"; FocusMode = FocusModeEnum.All;
+        Text = text; TooltipText = tooltip; ToggleMode = toggle; ThemeTypeVariation = ControlSlots.SmallKey; FocusMode = FocusModeEnum.All;
     }
 }
 

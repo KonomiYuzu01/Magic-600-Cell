@@ -35,6 +35,8 @@ public interface IControlForm : IDrawnForm
     int? Letters => null;
     bool Heavy => false;
     bool NamesBeside => false;
+    // How wide the name at the left of a row is, where the style sets the row in one line.
+    int? Beside => null;
     // The ink of the words in these states, or null for `today`, the one that the theme has.
     Rgb? Words(PartStates states, Rgb today);
     // The body looks different with the focus, beside the line over it.
@@ -62,6 +64,7 @@ public sealed class ControlForm : IControlForm
     public int? Letters => recipe.Letters;
     public bool Heavy => recipe.Heavy;
     public bool NamesBeside => recipe.NamesBeside;
+    public int? Beside => recipe.Beside;
     public Rgb? Words(PartStates states, Rgb today) => recipe.Words(states, today);
     public PartSize SizeOf(ControlPiece piece) => recipe.SizeOf(piece);
     public bool FocusInBody => recipe.FocusInBody;
@@ -214,10 +217,20 @@ public static class ControlStates
     internal static string Element(CanvasItem? on, ControlSlot slot)
     {
         // A tool whose name begins at the left and takes a whole line is a row of a list, and no key.
+        // So is a sign in a row: it lies bare on the row, and has a ground of its own only under the pointer, held or on. What has a word in a row stays a key.
+        if (slot.Type == ControlSlots.SmallKey && on is Button { Text.Length: < 2 } sign && InRow(sign)) return "el.row";
         if (slot.Element == "el.button.sign") return on is Button { Alignment: HorizontalAlignment.Left } line && ((line.SizeFlagsHorizontal & Control.SizeFlags.Expand) != 0 || line.GetParent() is VBoxContainer) ? "el.row" : slot.Element;
         if (slot.Element != "el.sheet" || on is not Node node) return slot.Element;
         if (node.Name == NoticeCard.Name) return "el.notice";
         return node.GetParent() switch { CommandPalette => "el.finder", ContextMenuOverlay => "el.menu", ShortcutSheet => "el.shortcuts", ChromeOverlay sheet when sheet.GetType().Name.Contains("Question", StringComparison.Ordinal) => "el.question", _ => slot.Element };
+    }
+
+    // What a line of the console says of itself (FeedbackPanel).
+    private const string ConsoleLine = "console";
+    private static bool InRow(Node sign)
+    {
+        Node? at = sign.GetParent(); for (int i = 0; i < 3 && at != null; i++, at = at.GetParent()) if (at is PanelContainer plate) return plate.ThemeTypeVariation.ToString() is "Row" or "RowSelected"; else if (at.HasMeta(ConsoleLine)) return true;
+        return false;
     }
 
     // The pages of captions and values. A list that scrolls and is none has no ground of its own.

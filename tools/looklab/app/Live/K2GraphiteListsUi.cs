@@ -1,0 +1,98 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Godot;
+using Magic600.Chrome;
+
+namespace LookLab.App.Live;
+
+// G1c of the styles, the half that needs a window: what is a list, a sheet or a page in `graphite`, with the real parts and rows of a host, beside the same parts in
+// `plain`. What must never happen: a word or a stop of the keyboard that another style takes away or moves to another place, a row lower than a finger needs, a word
+// that is cut, a control that is made anew because only the choice changed, and a picture that is drawn at rest.
+internal static class K2GraphiteListsUi
+{
+    public const string Mode = "k2-graphite-lists";
+    private const string Id = "graphite";
+
+    // The roles of an open solve as the strip has them: one named with a short fact, one with a long one, one not named, one that cannot be.
+    private sealed class Strip : IStripSource, IStripRoles, IStripNext
+    {
+        public event Action? Changed;
+        public void Turn() => Changed?.Invoke();
+        public IReadOnlyList<StripCell> Cells() => new[] { new StripCell("target", "Target", "O33.C22.ab", "", "set"), new StripCell("wanted", "Wanted", "O33.C7.dq", "at O33.C600.abc", "set"), new StripCell("buffer_a", "Buffer A", "not named", "", "unset"), new StripCell("buffer_b", "Buffer B", "O33.C600.abd", "holds O33.C118.abe", "invalid") };
+        public IReadOnlyList<TupleProblem> Problems() => Array.Empty<TupleProblem>();
+        public string? Pressed => "wanted";
+        IStripRoles? IStripSource.Roles => this; IStripNext? IStripSource.Bookmark => this;
+        public void Use(string slot) { } public void TypeName(string slot, string name) { } public void Swap() { } public void Clear() { }
+        public NameChoices Names(string slot, string typed) => new(Array.Empty<string>(), 0);
+        public bool KeepsNext => true; public StripNext? Next => null; public string NextWords => "none kept"; public PressQuestion? Question => null;
+        public void KeepNext() { } public void ActivateNext() { } public void AnswerNext(bool yes) { } public void ClearNext() { }
+    }
+
+    public static async Task Run(Node host, string root, string scratch, string fault)
+    {
+        string folder = Path.Combine(scratch, Mode), design = Path.Combine(root, "tools/looklab/data/design"); if (Directory.Exists(folder)) Directory.Delete(folder, true); Directory.CreateDirectory(folder); SceneTree tree = host.GetTree(); bool card = RenderingServer.GetRenderingDevice() != null;
+        void Check(bool good, string what) { if (!good) throw new Exception((fault.Length > 0 ? fault : Mode) + ": " + what); }
+        async Task Frames(int count) { for (int i = 0; i < count; i++) await host.ToSignal(tree, SceneTree.SignalName.ProcessFrame); }
+        async Task Rest(string what) { await Frames(6); for (int i = 0; Baker.Now.IsProcessing(); i++) { Check(i < 2000, what + ": the baker does not come to rest"); await Frames(1); } await Frames(6); }
+        if (card) { GD.Print("LOOKLAB_GRAPHICS " + JsonSerializer.Serialize(new { driver = RenderingServer.GetCurrentRenderingDriverName(), display = DisplayServer.GetName(), adapter = RenderingServer.GetVideoAdapterName() })); DisplayServer.WindowSetVsyncMode(DisplayServer.VSyncMode.Disabled); }
+        Node place = host; SubViewport? port = null; if (card) { port = new SubViewport { Size = new Vector2I(1920, 1080), RenderTargetUpdateMode = SubViewport.UpdateMode.Always, GuiEmbedSubwindows = true }; host.AddChild(port); place = port; } else tree.Root.Size = new Vector2I(1920, 1080);
+        var session = new LiveSession(root, folder); place.AddChild(session); if (session.FindChild("SampleTaskClock", true, false) is Godot.Timer runs) runs.Stop(); await Frames(60); ChromeFrame frame = session.Frame; var said = new List<string>(); Safe.Reset();
+        DesignSystem system = DesignSystem.Load(Path.Combine(design, "system.json")); MotionTable motions = MotionTable.Parse(File.ReadAllText(Path.Combine(design, "motion.json")), system);
+        ThemeFamily[] themes = Directory.GetFiles(Path.Combine(design, "themes"), "*.json").OrderBy(path => path, StringComparer.Ordinal).Select(path => ThemeFamily.Load(path, system)).ToArray();
+        TokenSet Tokens(double text = 1, string? density = null) => new(system, themes.First(one => one.Id == Id), density ?? system.ShippedDensity, text, null, null, false);
+        var styles = new StyleResolver(design, system, themes, motions) { Report = said.Add }; Controls.Into(styles); PartStyles.Plain = (tokens, _) => styles.Look(PlainStyle.Id, tokens); Baker.Folder = Path.Combine(design, "styles/materials"); frame.PlansOf = style => PlanSet.Load(Path.Combine(design, "styles", style.Name, "plans.json"));
+        var on = new StyleOn(styles, said.Add); Viewport eye = place as Viewport ?? tree.Root;
+        async Task Shot(string name) { if (!card) return; await host.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw); using Image image = eye.GetTexture().GetImage(); image.SavePng(Path.Combine(folder, name + ".png")); }
+
+        // The parts on two grounds, a well and the block, each as wide as its seat in the room Solve is.
+        var board = new Control { Name = "Board", MouseFilter = Control.MouseFilterEnum.Stop }; var block = new ColorRect { MouseFilter = Control.MouseFilterEnum.Ignore }; board.AddChild(block); var wells = new List<ColorRect>(); var all = new List<Control>();
+        Control Well(Control part) { var well = new ColorRect { ClipContents = true }; board.AddChild(well); wells.Add(well); well.AddChild(part); all.Add(part); return well; }
+        var roles = new Strip(); RelationStrip? strip = null; var column = new VBoxContainer { Name = "StepsColumn" }; column.AddChild(strip = new RelationStrip(roles, () => frame.Tokens, _ => 0)); var model = new StepsModel(new AdrP1Ui.Closed()); var steps = new StepsRowView(model, () => frame.Tokens, () => (false, null)); column.AddChild(steps);
+        var solve = new P5LocksUi.Solve(); LockLayers locks = solve.Locks = new LockLayers(solve); PiecePages pages = solve.Pages = new PiecePages(solve, new PieceSight(_ => null, _ => false, slot => slot)); var panel = new LocksPanel(locks, () => frame.Tokens, () => pages.Meant().What, () => pages.Group); var page = new PiecePageView(pages, () => frame.Tokens, (_, _) => { }, (_, _) => { });
+        var reader = new K2HistoryUi.Reader(root); CommandReceipt receipt = reader.Receipt(); var history = new SolveHistory(); history.Take(receipt); history.Step(reader, false); var past = new SolveHistoryPanel(history, () => frame.Tokens, row => row switch { "protection.orbit.set" => "Protect orbit", "macro.save" => "Save macro", _ => null });
+        Well(column); Well(panel); Well(page); Well(past); frame.AddChild(board); panel.Shown(true); page.Shown(true); steps.Shown(true);
+        void Lay() { Vector2 size = eye.GetVisibleRect().Size; double scale = frame.Tokens.DisplayScale; board.Size = size; block.Size = size; block.Color = ChromeBody.Engine(PartStyles.Now.Ink(Parts.Bar, "ground.body")); float wide = (size.X - 60) / 4; for (int i = 0; i < wells.Count; i++) { (wells[i].Position, wells[i].Size, wells[i].Color) = (new Vector2(12 + i * (wide + 12), 12), new Vector2(wide, size.Y - 24), ChromeBody.Engine(PartStyles.Now.Ink(Parts.Steps, "ground.read"))); (all[i].Position, all[i].Size) = (new Vector2(10, 10), wells[i].Size - new Vector2(20, 20)); } }
+        async Task Wear(string id, TokenSet tokens) { frame.ApplyTokens(tokens, true); if (on.Id == id) on.Follow(tokens); else Check(on.Put(id, tokens), id + " is refused: " + string.Join("; ", said)); strip!.Recolour(); past.Refresh(); await Frames(2); Lay(); await Rest(id); Lay(); await Rest(id); Check(Safe.Log.All(one => !card && one.Contains("material", StringComparison.Ordinal)), id + ": " + string.Join("; ", Safe.Log)); }
+        var step = new P5LocksUi.Each(() => { panel.Step(); locks.Step(true, false); pages.Step(true, false); }); board.AddChild(step); await Wear(PlainStyle.Id, Tokens());
+        foreach (string name in new[] { "Ring", "Layer 3 around C22" }) solve.Layers.Add(new P5LocksUi.Kept(solve.Layers.Count + 1) { Name = name, On = name == "Ring" });
+        solve.Tell(); pages.Choose(7, null); await Frames(3); locks.ProtectPiece(7); await Rest("filled");
+
+        // What somebody hears of the parts, and where the keyboard stops, in its order. Of a list whose rows are made as they come into sight, as many as fit: they are not counted.
+        IEnumerable<Control> Whole() => all.SelectMany(part => part.FindChildren("*", nameof(Control), true, false).OfType<Control>()).Where(one => one.IsVisibleInTree()); IEnumerable<Control> Firm() => Whole().Where(one => !past.List.IsAncestorOf(one));
+        string[] Words() => Firm().SelectMany(one => one switch { Button button => new[] { "key " + (button.Text.Length > 0 ? button.Text : button.TooltipText) }, Label { Text.Length: > 0 } label => label.Text.Split(" \u00b7 "), LineEdit field => new[] { "field " + field.PlaceholderText }, PartLines rows => new[] { "rows " + rows.Name }, _ => Array.Empty<string>() }).Where(one => one.Length > 0).ToArray();
+        string[] Order() => Firm().Where(one => one.FocusMode == Control.FocusModeEnum.All).Select(one => one.GetClass() + " " + (one is Button button ? button.Text.Length > 0 ? button.Text : button.TooltipText : one.Name.ToString().StartsWith('@') ? "" : one.Name)).ToArray();
+        void Same(string[] was, string[] now, string what) => Check(was.Order(StringComparer.Ordinal).SequenceEqual(now.Order(StringComparer.Ordinal)), $"{what}: {string.Join(" | ", now.Except(was).Take(6))} for {string.Join(" | ", was.Except(now).Take(6))}");
+        // A word is cut where its label gives it less room than it takes and no tip says it whole.
+        IEnumerable<string> Cut() => Whole().Select(one => one switch
+        {
+            Label { AutowrapMode: TextServer.AutowrapMode.Off, Text.Length: > 0 } label when label.GetThemeFont("font").GetStringSize(label.Text, HorizontalAlignment.Left, -1, label.GetThemeFontSize("font_size")).X > label.Size.X + 1 && !label.TooltipText.Contains(label.Text, StringComparison.Ordinal) => label.Text,
+            Label label when label.GetParent() is Control { ClipContents: true } holder && label.GetMinimumSize().X > holder.Size.X + 1 => label.Text,
+            Button { Text.Length: > 0, ClipText: false } button when button.GetGlobalRect().End.X > button.GetParent<Control>().GetGlobalRect().End.X + 1 => button.Text, _ => "",
+        }).Where(one => one.Length > 0);
+
+        string[] words = Words(), order = Order(); Check(words.Length > 25 && order.Length > 10, $"the fixture: {words.Length} words, {order.Length} stops"); await Shot("plain"); int drawn = 0; var rowsOf = (PartLines)panel.FindChild("LocksRows", true, false); var stepsOf = (PartLines)page.FindChild("PieceRows", true, false);
+        foreach ((string density, double least, double text, Vector2I size) in new[] { (system.Densities[0], 24.0, 1.25, new Vector2I(1920, 1080)), (system.Densities[0], 24.0, 1.0, new Vector2I(1280, 720)), (system.Densities[1], 28.0, 1.0, new Vector2I(1920, 1080)) })
+        {
+            string at = $"at {size}, {density}, {text}: "; if (port != null) port.Size = size; else tree.Root.Size = size; await Wear(Id, Tokens(text, density)); locks.Step(true, false); await Frames(2);
+            Same(words, Words(), at + "other words"); Check(order.SequenceEqual(Order()), at + "the keyboard goes another way: " + string.Join(", ", Order().Except(order)));
+            await Shot($"graphite-{size.X}-{density}"); string[] cut = Cut().Distinct().ToArray(); Check(cut.Length == 0, at + "cut: " + string.Join(" | ", cut.Take(8)));
+            // No row is lower than the page says, and the keys within the rows are lower than they are.
+            foreach (string key in new[] { "lock/1", "lock/2" }) Check(rowsOf.Of(key) is { } row && row.Size.Y >= Math.Round(least * text) - .5, $"{at}the row {key} is {rowsOf.Of(key)?.Size.Y} high and not {least * text}");
+            foreach (Control row in strip!.FindChildren("Strip_*", "", true, false).OfType<Control>()) Check(row.Size.Y >= least * text, $"{at}{row.Name} is {row.Size.Y} high");
+            foreach (string key in new[] { "RoleSwap", "RoleClear", "NextKeep", "StepsLast", "StepsBack" }) { var button = (Button)column.FindChild(key, true, false); Check(button.Size.Y <= 26 * text + .5 && button.Size.Y >= 22 * text, $"{at}the key {key} is {button.Size.Y} high"); }
+        }
+
+        // The choice goes through the rows, and nothing is made anew for it; then nothing is drawn.
+        if (port != null) port.Size = new Vector2I(1920, 1080); else tree.Root.Size = new Vector2I(1920, 1080); await Wear(Id, Tokens(1.25)); ulong[] had = Whole().Select(one => one.GetInstanceId()).ToArray(); rowsOf.GrabFocus(); rowsOf.Choose("lock/2"); await Rest("chosen"); await Shot("graphite-chosen");
+        stepsOf.GrabFocus(); stepsOf.Choose(stepsOf.Row?.Key ?? PieceRows.Of(pages, pages.Front)[^3].Key); roles.Turn(); await Rest("turned"); Check(had.SequenceEqual(Whole().Select(one => one.GetInstanceId())), "a choice makes controls anew");
+        void count() => drawn++; Control[] still = Whole().ToArray(); foreach (Control one in still) one.Draw += count; await Frames(120); foreach (Control one in still) one.Draw -= count; Check(drawn == 0 && !Baker.Now.IsProcessing(), drawn + " drawings at rest");
+        await Shot("graphite-page");
+
+        await Wear(PlainStyle.Id, Tokens()); await Shot("plain-back"); Same(words, Words(), "the words after the way back"); Check(order.SequenceEqual(Order()), "the order after the way back"); Check(said.Count == 0, "said: " + string.Join("; ", said));
+        GD.Print($"LOOKLAB_K2_GRAPHITE_LISTS {words.Length} words, {order.Length} stops"); GD.Print("LOOKLAB_K2_GRAPHITE_LISTS_PASS"); session.QueueFree(); await Frames(3);
+    }
+}

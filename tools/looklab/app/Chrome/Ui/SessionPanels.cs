@@ -33,14 +33,14 @@ internal static class SessionWidgets
 
     public static Button Tool(string icon, string tooltip, TokenSet tokens, Action pressed, string? text = null)
     {
-        Button button = ChromeWidgets.Tool("", tooltip);
+        Button button = ChromeWidgets.Tool("", tooltip, false, ControlSlots.SmallKey);
         ChromeIcons.Apply(button, icon, tokens.Px("icon.small"));
         if (text != null) ChromeIcons.Instead(button, text);
         button.Pressed += pressed;
         return button;
     }
 
-    public static Button FaceTool(string command, string tooltip, TokenSet tokens, Action pressed, string? place = null, string? text = null, string variation = "ToolButton", bool toggle = false, bool textSize = false)
+    public static Button FaceTool(string command, string tooltip, TokenSet tokens, Action pressed, string? place = null, string? text = null, string variation = ControlSlots.SmallKey, bool toggle = false, bool textSize = false)
     {
         Button button = ChromeWidgets.Tool("", tooltip, toggle, variation);
         ChromeIcons.Apply(button, command, tokens, tokens.Px("icon.small"), place, textSize);
@@ -60,7 +60,7 @@ internal static class SessionWidgets
     public static Button FaceToolAt(string command, string place, string tooltip, TokenSet tokens, Action pressed) =>
         FaceTool(command, tooltip, tokens, pressed, place);
 
-    public static Button RowTool(string command, string tooltip, TokenSet tokens, Action<string, string?> send, string? argument = null, string? place = null, string? text = null, string variation = "ToolButton", bool toggle = false, bool textSize = false) =>
+    public static Button RowTool(string command, string tooltip, TokenSet tokens, Action<string, string?> send, string? argument = null, string? place = null, string? text = null, string variation = ControlSlots.SmallKey, bool toggle = false, bool textSize = false) =>
         FaceTool(command, tooltip, tokens, () => send(command, argument), place, text, variation, toggle, textSize);
 
     // ADR-D03 A1: a control whose row the host cannot carry out now is off, with the host's reason (RowGate).
