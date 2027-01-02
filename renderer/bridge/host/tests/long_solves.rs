@@ -359,11 +359,11 @@ fn a_look_at_a_damaged_solve_does_not_grow_with_it() {
     });
     // The numbers in the sentence have more digits.
     alike("a look at a damaged solve", short, long, 1);
-    // An earlier step is damaged now, and the look says so. A full inspection says the same.
-    let folder = tmp.0.join(SHORT.to_string());
+    // In the solve that was looked at last an earlier step is damaged now, and the look says so. A full inspection says the same.
+    let folder = tmp.0.join(LONG.to_string());
     damage(&folder, 3_000);
     let steps = look(&folder).0.unwrap();
-    assert!(steps < SHORT as i64 - 1, "the look is of an earlier journal: {steps}");
+    assert!(steps < LONG as i64 - 1, "the look is of an earlier journal: {steps}");
     let asked = json::object([("inspect", path(&folder))]).canonical();
     run.ok(unsafe { m6h_lifecycle(run.0, asked.as_ptr(), asked.len()) });
     assert_eq!(run.answer().get("whole").unwrap().get("steps"), Some(&Value::Int(steps)));
