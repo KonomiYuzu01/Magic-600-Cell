@@ -14,6 +14,7 @@ internal static partial class Program
         S5dWhatNobodyOpenedIsNotInFront, S5dEachToolHasItsSign, S5dTheLinesHaveWhatTheyNeed,
         S5dALookThatIsOnlySeenChangesNothing, S5dPlainAddsWhatOpenedThere, S5dAnActInAnotherLookCounts, S5dARoomAndJumbleHaveTheirOwn, S5dFocusModeIsNoStay,
         S5dADraggedBorderStandsWhereItWas, S5dNoDragMakesAFault, S5dTheSizesAreKeptInTheSettings,
+        S5dASignSaysItsWords,
     }.Select(run => (run.Method.Name, run));
 
     private static IEnumerable<(string Style, PlanSet Plans)> S5dLooks() => K0Styles().Prepend((PlainStyle.Id, K0PlainPlans()));
@@ -323,5 +324,13 @@ internal static partial class Program
         var again = new SideSizes(); new Magic600.Shell.OwnSettings(folder.Path) { Sides = again }.Lay(SettingsLook()); Equal(new S5dWindow(look, again).Lay().Borders, less, "the next start reads the file");
         // A file of somebody's own may say anything.
         var odd = new SideSizes(); foreach (var (one, i) in window.Sizes.Kept().Select((one, i) => (one, i))) odd.Lay(one.Path, i == 0 ? SideSizes.Widest : 1); var strange = new S5dWindow(look, odd).Lay(); Equal(strange.Places.Faults().Count, 0); foreach (Place view in strange.Places.Views) Check(view.At.Width >= 210 && view.At.Height >= 249, "a view has " + view.At);
+    }
+
+    // ----- the smaller findings of the read -----
+
+    // A number beside a sign is heard with it, and with its words where it has no drawing.
+    private static void S5dASignSaysItsWords()
+    {
+        Equal(SignSays.Beside(true, "Error", "3"), "Error 3"); Equal(SignSays.Beside(false, "Error", "3"), "", "its words say it");
     }
 }
