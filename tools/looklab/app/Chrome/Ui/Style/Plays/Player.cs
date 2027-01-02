@@ -61,14 +61,14 @@ public sealed class PlayedCue
     private double Way(double share) => share <= 0 ? 0 : share >= 1 ? 1 : MotionTable.Ease(curve, share);
 }
 
-public sealed class Player
+public sealed partial class Player
 {
     private sealed class Seat { public string Part = ""; public IPlayed? Who; public readonly List<PlayedCue> Cues = new(); public int Room; public bool On, Moved; }
     private sealed class Share { public Seat Seat = null!; public readonly List<PlayedCue> Cues = new(); public bool Over; }
     // A play from its event on. Start is on the clock, End is counted from it, both in milliseconds.
     private sealed class Run
     {
-        public Play Play = Chrome.Play.None; public SolveEvent? Of; public double Start, End; public bool Begun, Reward; public readonly List<Share> Shares = new(); public readonly HashSet<PlayCue> Has = new(ReferenceEqualityComparer.Instance);
+        public Play Play = Chrome.Play.None; public SolveEvent? Of; public double Start, End; public bool Begun, Reward; public readonly List<Share> Shares = new(); public readonly HashSet<PlayCue> Has = new(ReferenceEqualityComparer.Instance); public PlayTimes.Mark? Mark;
     }
 
     private const string Key = "control.press";
@@ -86,10 +86,13 @@ public sealed class Player
     // Which of the earned moments have their play. A piece and a block have it only the first time, which the settings know (S7.8).
     public Func<SolveEvent, bool> Allows { get; set; } = of => of.Kind is not (SolveKind.PiecePlaced or SolveKind.BlockJoined);
     public Action<string> Report { get; init; } = Safe.Report;
+    // Counts the pictures of the plays, where somebody measures them (S7.12). A play then runs to the end of its last cue, whoever draws it; no part sees a difference.
+    public PlayTimes? Times { get; set; }
     // Whether anything plays or waits for its turn. Woke tells when that changes: without it nobody asks for a frame.
-    public bool Runs => runs.Count > 0;
+    public bool Runs => runs.Count > 0 || glides.Count > 0;
     public event Action<bool>? Woke;
 
+    public IEnumerable<string> Who => seats.Select(seat => seat.Part);
     public void Attach(string part, IPlayed who) { if (!seats.Any(seat => seat.Part == part && ReferenceEquals(seat.Who, who))) seats.Add(new Seat { Part = part, Who = who }); }
     public void Detach(IPlayed who) { foreach (Seat seat in seats.Where(seat => ReferenceEquals(seat.Who, who)).ToArray()) Leaves(seat); Settle(); }
 
@@ -105,7 +108,7 @@ public sealed class Player
         if (IsAct(of.Kind))
         {
             // The next act ends what runs. What the same receipt told a moment before stays: a job that is done and the turn that it made.
-            Cut(of.Receipt); act = Begin(style().Play(of), of, of.Kind, now);
+            Cut(of.Receipt); Play play = style().Play(of); act = Begin(play, of, of.Kind, now); Marks(play, of, true, now);
         }
         else if (PlayFile.Moments.Contains(of.Kind)) Earned(of, now);
         else
@@ -113,7 +116,7 @@ public sealed class Player
             // A new preview is the next thing that the solver looks at. One that goes, or is out of date after a turn, ends nothing.
             if (of.Kind == SolveKind.PreviewShown) Cut(null);
             for (int i = runs.Count - 1; i >= 0; i--) if (runs[i].Of is { } had && had.Kind == of.Kind) End(runs[i]);
-            Begin(style().Play(of), of, of.Kind, now);
+            Play one = style().Play(of); Begin(one, of, of.Kind, now); Marks(one, of, true, now);
         }
         Settle();
     }
@@ -123,17 +126,17 @@ public sealed class Player
         Run? after = act is { Of: { } did } && did.Revision == of.Revision ? act : null;
         if (after != null)
         {
-            double end = after.End; Add(after, of, of.Kind, false); Goes(after, now);
+            double end = after.End; Add(after, of, of.Kind, false); Goes(after, now); Marks(after.Play, of, false, now);
             foreach (Run one in runs) if (one.Reward && !one.Begun && one.Of!.Revision == of.Revision) one.Start += after.End - end;
         }
         if (!Allows(of)) return; int rank = Rank(of.Kind); Play play = style().Play(of); if (play.Cues.Count == 0) return;
         foreach (Run one in runs) if (one.Reward && one.Of!.Revision == of.Revision && Rank(one.Of.Kind) > rank) return;
         for (int i = runs.Count - 1; i >= 0; i--) if (runs[i] is { Reward: true } had && had.Of!.Revision == of.Revision && Rank(had.Of.Kind) < rank) End(had);
-        double start = Math.Max(now, after == null ? now : after.Start + after.End) + (play.After is { } rest ? style().Move(rest).Ms : 0); Begin(play, of, of.Kind, start, true);
+        double start = Math.Max(now, after == null ? now : after.Start + after.End) + (play.After is { } rest ? style().Move(rest).Ms : 0); Begin(play, of, of.Kind, start, true); Marks(play, of, true, now);
     }
 
     // The picture that stands at the end, now: another room, another style, another solve, or whoever wants it.
-    public void Cut() { Cut(null); Settle(); }
+    public void Cut() { Cut(null); EndGlides(); Settle(); }
     private void Cut(CommandReceipt? but)
     {
         for (int i = runs.Count - 1; i >= 0; i--) if (but == null || !ReferenceEquals(runs[i].Of?.Receipt, but)) End(runs[i]);
@@ -159,9 +162,9 @@ public sealed class Player
 
     private Run Begin(Play play, SolveEvent? of, SolveKind? kind, double start, bool reward = false)
     {
-        var run = new Run { Play = play, Of = of, Start = start, Reward = reward }; Add(run, of, kind, true); Goes(run, Now); return run;
+        var run = new Run { Play = play, Of = of, Start = start, Reward = reward, Mark = Times?.Begins(play.Name, style().Name, of) }; Add(run, of, kind, true); Goes(run, Now); return run;
     }
-    private void Goes(Run run, double now) { if (run.Shares.Count == 0) return; if (!runs.Contains(run)) runs.Add(run); Step(run, now); if (run.Shares.TrueForAll(share => share.Over)) runs.Remove(run); }
+    private void Goes(Run run, double now) { if (run.Shares.Count == 0 && (run.Mark == null || run.Has.Count == 0)) return; if (!runs.Contains(run)) runs.Add(run); if (!Step(run, now)) runs.Remove(run); }
 
     // The cues that an event brings: those for it, and at the beginning those for every one. Points, moves and lists are ready from here on.
     private void Add(Run run, SolveEvent? of, SolveKind? kind, bool first)
@@ -196,11 +199,11 @@ public sealed class Player
     {
         double now = Now;
         for (int i = runs.Count - 1; i >= 0; i--) if (!Step(runs[i], now)) runs.RemoveAt(i);
-        Settle();
+        StepGlides(now); Settle();
     }
 
     // Puts a play where the clock is; false when it has ended.
-    private static bool Step(Run run, double now)
+    private bool Step(Run run, double now)
     {
         double at = now - run.Start; if (!run.Begun && at < 0) return true; bool goes = false;
         for (int i = 0; i < run.Shares.Count; i++)
@@ -214,10 +217,13 @@ public sealed class Player
             }
             if (over) Ends(share); else goes = true;
         }
-        run.Begun = true; return goes;
+        run.Begun = true; if (run.Mark is { } mark) { goes = at < run.End; Times?.Draws(mark, at, run.Shares.Count, goes ? PlayPicture.Runs : PlayPicture.Ends); } return goes;
     }
     private static void Ends(Share share) { share.Over = true; for (int j = 0; j < share.Cues.Count; j++) { share.Cues[j].Over = true; share.Cues[j].Share = 1; } share.Seat.Moved = true; }
-    private void End(Run run) { if (run.Begun) { foreach (Share share in run.Shares) if (!share.Over) Ends(share); } else foreach (Share share in run.Shares) share.Seat.Room -= share.Cues.Count; runs.Remove(run); }
+    private void End(Run run)
+    {
+        if (run.Begun) { foreach (Share share in run.Shares) if (!share.Over) Ends(share); if (run.Mark is { } mark) Times?.Draws(mark, Now - run.Start, run.Shares.Count, PlayPicture.Cut); } else foreach (Share share in run.Shares) share.Seat.Room -= share.Cues.Count; runs.Remove(run);
+    }
 
     // Tells each part once what is new for it, after everything stands: a part may ask for something else meanwhile.
     private void Settle()
@@ -242,7 +248,7 @@ public sealed class Player
     }
     private void Leaves(Seat seat)
     {
-        seat.Who = null; seat.Cues.Clear(); seats.Remove(seat); foreach (Run run in runs) run.Shares.RemoveAll(share => share.Seat == seat); runs.RemoveAll(run => run.Shares.Count == 0);
+        seat.Who = null; seat.Cues.Clear(); seats.Remove(seat); foreach (Run run in runs) run.Shares.RemoveAll(share => share.Seat == seat); runs.RemoveAll(run => run.Shares.Count == 0 && run.Mark == null);
     }
 }
 

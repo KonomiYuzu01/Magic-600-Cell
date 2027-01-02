@@ -59,11 +59,18 @@ internal static class ShellParts
         // The pace of the window, the plays of a style and the parts that come all hear of the solve here.
         // The program's own settings have brought it where they are kept, with what came before this start (OwnSettings.Parts).
         chrome.Frame.Needs ??= new Needs();
+        // S7.12: `-- --play-times <file>` writes when each picture of a play was shown.
+        Safe.Raise(() => { if (PlayTimes.Asked(OS.GetCmdlineUserArgs()) is { } file) chrome.Frame.CountPlays(file); });
+        // S7.8: a moment has its scene while the switch of its occasion is on, and of the pieces and the blocks the first of the solve alone.
+        var firsts = new Firsts();
+        static bool Marks(string occasion) => D03.RowsA.Look is not { } look || !GodotObject.IsInstanceValid(look) || look.Look.Marks(occasion);
+        chrome.Frame.Plays.Allows = of => Rewards.Occasion(of.Kind) is { } occasion && Marks(occasion) && firsts.Has(of);
         // Another solve begins a stream of its own, and what played in the one before it stands at its end.
         ShellAdapters.Lifecycle.Events.Begins(events =>
         {
             if (GodotObject.IsInstanceValid(chrome.Frame)) chrome.Frame.CutPlays();
-            events.Happened += batch => { if (GodotObject.IsInstanceValid(chrome.Frame)) foreach (SolveEvent one in batch) chrome.Frame.Happened(one); };
+            firsts = new Firsts();
+            events.Happened += batch => { if (GodotObject.IsInstanceValid(chrome.Frame)) foreach (SolveEvent one in batch) { firsts.Hear(one, events.Facts); chrome.Frame.Happened(one); } };
         });
     }
 }

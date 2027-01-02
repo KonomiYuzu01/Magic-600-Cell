@@ -87,6 +87,8 @@
   "Shell.Switched > FiltersAdapter.Forget > FiltersAdapter.Redraw > ShellFilter.Refresh": "ShellFilter: _drawn"
  },
  "follows": {
+  "ChromeFrame.ChangedPlaces": "places",
+  "Firsts": "firsts told",
   "+ places": "",
   "ControlFile": "written",
   "ControlSight": "all boxes canvas parts screen waiting window windows",
@@ -293,6 +295,8 @@
   "ViewsAdapter": "_line _picked _wish"
  },
  "window": {
+  "ChromeFrame.MoveGround": "now",
+  "PlayTimes": "before closed last lines lost noted others pictures shown swept turns writing",
   "+ places": "",
   "ControlFile": "Count looked",
   "ControlSight": "own",
@@ -340,7 +344,7 @@
   "+ P11": "",
   "+ P12": "",
   "+ P13": "",
-  "Appearance": "CheckList Density DisplayScale EdgeSigns FaceStep HighContrast LeftOut OtherCharacter PieceButtons ReducedMotion Rewards SceneLook SystemScale Theme knobs overrides unmarked",
+  "Appearance": "CheckList Density DisplayScale EdgeSigns FaceStep HighContrast LeftOut OtherCharacter PieceButtons ReducedMotion Rewards SceneLook SystemScale Theme full knobs overrides unmarked",
   "AppearancePanel": "Look StartTheme marks",
   "BakeBook": "Baked Budget bare beside clock frame held laying learnt left pictured pictures told",
   "BakeHold": "Flat Gone Now Old Wish",
@@ -348,7 +352,7 @@
   "BakeText": "Never",
   "Baked": "gone told",
   "BakedBox": "bare common holds told unnamed waits",
-  "ChromeFrame.PlayClock": "awake",
+  "ChromeFrame.PlayClock": "awake pace pressed since stood times",
   "ControlBox": "Slot",
   "ControlForm": "ahead boxes live",
   "ControlMark": "SideNames",
@@ -378,7 +382,7 @@
   "ChromeBody": "Commands",
   "ChromeErrors": "FileNames leaving listener",
   "ChromeFonts": "Roots",
-  "ChromeFrame": "BesideViews FullTextShown HostKeysOverOverlays LocalDrawn OpenGround OverlayCommands Places PressMarks ResetRow Said TextFocusKeepsKeys Tokens Workspace Workspaces alertTip alerts arranged arrived astray away badges baseline brought broughtLast builtFor came changes choice comes dirty dockPanels dockTabs dragFrom drawer entered enters furnished jumbling keeps keyEnded keys labels laidRoom lastKey leads leadsTo lines listed localLayout localOpeningShown looks marksShown message messageWarns middles motions named naming needs noticeAsked noticeCut noticeLeft noticeRests openDocks opened openings opens ownChoice paneDrags paneGroups paneLeast paneMarksQueued paneMarksShown paneTitles panes plans player pointer previews railNames rails railsNamed round safeLook seatedAs second settles shown shut stands store surfaces third typedAt typedName unfoldedNumbers unlabelled unlaid wrote",
+  "ChromeFrame": "BesideViews FullTextShown HostKeysOverOverlays LocalDrawn OpenGround OverlayCommands Places PressMarks ResetRow Said TextFocusKeepsKeys Tokens Workspace Workspaces alertTip alerts arranged arrived astray away badges baseline brought broughtLast builtFor came changes choice comes dirty dockPanels dockTabs dragFrom drawer entered enters furnished jumbling keeps keyEnded keys labels laidFor laidRoom laidSeats lastKey leads leadsTo lines listed localLayout localOpeningShown looks marksShown message messageWarns middles motions named naming needs noticeAsked noticeCut noticeLeft noticeRests openDocks opened openings opens ownChoice paneDrags paneGroups paneLeast paneMarksQueued paneMarksShown paneTitles panes plans player pointer previews railNames rails railsNamed round safeLook seatedAs second settles shown shut stands store surfaces third typedAt typedName unfoldedNumbers unlabelled unlaid wrote",
   "ChromeIcons": "EmptySize Faces Set",
   "ChromeOverlay": "Motions",
   "ChromeSettings": "values",
@@ -548,7 +552,7 @@
   "PlainStyle": "missing",
   "PlanChoice": "Plan Stands by failed said",
   "PlanSet": "made",
-  "Player": "awake lost seats",
+  "Player": "Even Times awake glides lost seats",
   "Player.Seat": "Moved On Part Room Who",
   "PointerAt": "own",
   "PointerGate": "From",
@@ -772,6 +776,8 @@
   "WordPlayback": "Done Opened Twist"
  },
  "value": {
+  "WindowMove": "Curve From Hurries Length Mark Move Opens Start Told Waits Way",
+  "PlayTimes.Mark": "At Of Picture Play Style Told Turn",
   "SignPress.Fit": "from to",
   "+ P1": "",
   "+ P2": "",
@@ -815,7 +821,7 @@
   "PartForms.Made": "outside",
   "PlanSet.Layout": "band drawers edges places",
   "PlayedCue": "Fresh Least Over Share curve",
-  "Player.Run": "Begun End Has Of Play Reward Shares Start",
+  "Player.Run": "Begun End Has Mark Of Play Reward Shares Start",
   "Player.Share": "Cues Over Seat",
   "PoseStyle": "rows",
   "Readout": "Lamp",

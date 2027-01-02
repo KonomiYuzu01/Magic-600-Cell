@@ -60,6 +60,12 @@ internal static class K2BenchUi
         }
         static PartSize Grown(IReadOnlyList<PartSize> sizes, Step step) { PartSize to = sizes[Math.Min(1, sizes.Count - 1)]; return step.Size == 1 ? to : new PartSize((int)(sizes[0].Width + (to.Width - sizes[0].Width) * step.Grown), (int)(sizes[0].Height + (to.Height - sizes[0].Height) * step.Grown)); }
 
+        if (asks.Plays != null)
+        {
+            styles = new StyleResolver(design, system, themes, motions) { Open = K2PlaysUi.Open(design) }; Controls.Into(styles); if (styles.Why(asks.Style) is { } why) throw new FormatException($"the style {asks.Style} cannot be used: {why}"); family = asks.Theme != null ? family : themes.First(theme => theme.Id == asks.Style.Split('-')[0] || asks.Style == PlainStyle.Id);
+            await K2PlaysUi.Run(host, root, scratch, asks, styles.Look(asks.Style, new TokenSet(system, family, system.Densities[0], 1, null, null, false), true), card, Check); Check(Safe.Failures == 0 || !card, "the bench heard: " + string.Join(" | ", Safe.Log.Take(3))); GD.Print($"LOOKLAB_K2_BENCH_PASS plays style={asks.Style} card={(card ? "real" : "none")}"); return;
+        }
+
         if (!card)
         {
             int pages = 0, cells = 0, moved = 0;
