@@ -16,6 +16,7 @@ internal static partial class Program
     {
         GB1TheDearestMaterialIsLaidToo, GB1ABoxBakedLateIsTold, GB1TheLightSharesTheBudget, GB1NoFrameIsHeldByLight, GB1EveryLayerGetsTheSameLight, GB1ABodyIsSeenWhereItsOutlineLies, GB1ABodyHasNoHole, GB1EveryFaceHasItsWay,
         GB1AnOutlineOfAnyFormIsFilled, GB1TheLampsFillTheirPlace, GB1ALampSeesTheWholeSet, GB1AStateIsNumbersOnly, GB1TheSameSetIsLitOnce, GB1OnlySquaresThatHoldSomethingStay, GB1TooMuchIsSaid, GB1WithoutLightTheOutlinesStand, GB1ACornerHasItsSize, GB1TheLiveMaterialReads,
+        GB1ABuildEndingWhenGoneQueuesNoJob, GB1TheLightHasItsOwnLimit, GB1PaneRedrawsWhenCleared, GB1CornerUploadCatchesAndWaits, GB1CloseWaitsForDeviceWork,
     }.Select(run => (run.Method.Name, run));
 
     private static void GB1TheDearestMaterialIsLaidToo()
@@ -199,5 +200,112 @@ internal static partial class Program
         // The places that the shader has for parts, shifts and the rest are as many as the model lets through.
         int size(string name) => int.Parse(Regex.Match(text, $@"uniform vec4 {name}\[(\d+)\]").Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture); Equal(size("part_come"), LitSet.MostParts); Equal(size("part_glow"), LitSet.MostParts); Equal(size("shift_box"), LitState.MostShifts); Equal(size("shift_by"), LitState.MostShifts); Equal(size("give_box"), LitState.MostGives); Equal(size("give_gone"), LitState.MostGives); Equal(size("open_at"), LitSet.MostOpenings);
         Refuse(() => BakeText.Live("none", file), "there is no material none"); Refuse(() => BakeText.Live("../bodies", file), "no name of a material"); Refuse(() => BakeText.Live("x", name => name == "x.gdshader" ? "shader_type spatial;" : null), "no canvas_item");
+    }
+
+    private static string GB1Method(string text, string header)
+    {
+        int start = text.IndexOf(header, StringComparison.Ordinal); Check(start >= 0, "missing " + header);
+        int open = text.IndexOf('{', start), depth = 0;
+        for (int i = open; i < text.Length; i++) { if (text[i] == '{') depth++; else if (text[i] == '}' && --depth == 0) return text[open..(i + 1)]; }
+        throw new Exception("unclosed " + header);
+    }
+
+    private static void GB1ABuildEndingWhenGoneQueuesNoJob()
+    {
+        // LightBaker depends on Godot, so verify Start's completion and fault callbacks directly from source.
+        string start = GB1Method(Repo("tools/looklab/app/Chrome/Ui/Style/Materials/LightBaker.cs"), "private void Start(LitHold hold)");
+        int done = start.IndexOf("waiting--; hold.Building = false;", StringComparison.Ordinal); Check(done >= 0, "Start completion missing waiting--");
+        string after = start[done..]; int gone = after.IndexOf("if (Gone != null)", StringComparison.Ordinal), turn = after.IndexOf("if (hold.Turn != turn)", StringComparison.Ordinal), addJob = after.IndexOf("jobs.Add(picture)", StringComparison.Ordinal);
+        Check(gone > 0 && gone < turn && gone < addJob, "completion callback must check Gone != null before checking hold.Turn or queuing a job");
+        string branch = GB1Method(after[gone..], "if (Gone != null)");
+        Check(branch.Contains("hold.Lay(", StringComparison.Ordinal) && branch.Contains("hold.Tell();", StringComparison.Ordinal) && branch.Contains("return;", StringComparison.Ordinal) && !branch.Contains("jobs.Add", StringComparison.Ordinal) && !branch.Contains("Start(hold)", StringComparison.Ordinal), "Gone branch must lay, tell, and return without queuing or restarting");
+        int caught = start.IndexOf("catch (Exception ex)", StringComparison.Ordinal); Check(caught >= 0, "Start missing catch callback");
+        string catchBody = GB1Method(start[caught..], "came.Enqueue(() =>");
+        int catchGone = catchBody.IndexOf("Gone != null", StringComparison.Ordinal), catchStart = catchBody.IndexOf("Start(hold);", StringComparison.Ordinal);
+        Check(catchGone >= 0 && catchGone < catchStart, "catch callback must check Gone != null before restarting Start(hold)");
+    }
+
+    private sealed record GB1Pic(string Name, long Bytes, bool Seen, long Touched);
+
+    private static void GB1TheLightHasItsOwnLimit()
+    {
+        // Cap sits inside the style's 96 MB budget (BakeBook.Full) with room left for BakeBook's pictures and graphite-bold's 67 MB.
+        Check(LitBudget.Full > 67L << 20 && LitBudget.Full < BakeBook.Full, $"LitBudget.Full={LitBudget.Full}");
+        var a = new GB1Pic("a", 30L << 20, false, 1); var b = new GB1Pic("b", 30L << 20, false, 2); var c = new GB1Pic("c", 20L << 20, true, 0); var d = new GB1Pic("d", 0, false, 0);
+        // Under limit: nothing evicted.
+        Equal(LitBudget.Evict(new[] { a, b }, one => one.Bytes, one => one.Seen, one => one.Touched).Count, 0, "under cap");
+        // Over limit: oldest unseen picture goes first (never seen, never 0-byte, never keep); stops once total <= cap.
+        Sequence(LitBudget.Evict(new[] { c, d, b, a }, one => one.Bytes, one => one.Seen, one => one.Touched).Select(one => one.Name), new[] { "a" }, "oldest unseen");
+        Sequence(LitBudget.Evict(new[] { c, d, b, a }, one => one.Bytes, one => one.Seen, one => one.Touched, a).Select(one => one.Name), new[] { "b" }, "keep skipped");
+        // Only seen pictures over cap: none evicted.
+        var s1 = new GB1Pic("s1", 50L << 20, true, 1); var s2 = new GB1Pic("s2", 50L << 20, true, 2);
+        Equal(LitBudget.Evict(new[] { s1, s2 }, one => one.Bytes, one => one.Seen, one => one.Touched).Count, 0, "seen never evicted");
+        // LightBaker wires LitBudget.Evict into Count_, calls Count_(this) from Put, and passes IsVisibleInTree to LitHold.
+        string light = Repo("tools/looklab/app/Chrome/Ui/Style/Materials/LightBaker.cs");
+        string count = GB1Method(light, "internal void Count_(LitPicture? keep)");
+        Check(count.Contains("LitBudget.Evict(", StringComparison.Ordinal) && count.Contains("Baker.Now.Book.Beside = Bytes;", StringComparison.Ordinal) && count.Contains("one.Free(this);", StringComparison.Ordinal) && count.Contains("user.Tell();", StringComparison.Ordinal), "Count_ must evict via LitBudget, free pictures, tell users, and update Beside");
+        string put = GB1Method(light, "public Rid Put(");
+        Check(put.Contains("baker.Count_(this);", StringComparison.Ordinal), "LitPicture.Put must enforce the cap");
+        Check(light.Contains("IsVisibleInTree()", StringComparison.Ordinal) && light.Contains("baker.Seen(hold)", StringComparison.Ordinal), "LitView must report visibility to LightBaker");
+    }
+
+    private static void GB1PaneRedrawsWhenCleared()
+    {
+        // LitPane depends on Godot, so verify Fill(null) and LitPane._Draw directly from source.
+        string light = Repo("tools/looklab/app/Chrome/Ui/Style/Materials/LightBaker.cs");
+        string pane = light[light.IndexOf("public sealed partial class LitPane", StringComparison.Ordinal)..];
+        string fill = GB1Method(pane, "internal void Fill(LitPicture? other)");
+        int guard = fill.IndexOf("if (picture == null || material == null)", StringComparison.Ordinal); Check(guard >= 0, "Fill missing null guard");
+        int end = fill.IndexOf("return;", guard, StringComparison.Ordinal); Check(end > guard, "Fill null guard missing return");
+        Check(fill[guard..end].Contains("QueueRedraw();", StringComparison.Ordinal), "Fill(null) must call QueueRedraw() before returning so extra panes drop freed textures");
+        string draw = GB1Method(pane, "public override void _Draw()");
+        Check(draw.Contains("if (material == null || picture == null) return;", StringComparison.Ordinal), "LitPane._Draw must skip drawing when picture is null");
+    }
+
+    private static void GB1CornerUploadCatchesAndWaits()
+    {
+        // LitPicture.Load depends on Godot, so verify waiting tracking, buffer check, and exception handling directly from source.
+        string light = Repo("tools/looklab/app/Chrome/Ui/Style/Materials/LightBaker.cs");
+        string load = GB1Method(light, "public void Load(RenderingDevice card, LightBaker baker)");
+        int task = load.IndexOf("Task.Run(", StringComparison.Ordinal); Check(task >= 0, "Load missing Task.Run");
+        int wait = load.IndexOf("baker.Wait();", StringComparison.Ordinal); Check(wait >= 0 && wait < task, "Load must increment waiting before Task.Run");
+        Check(load.Contains("try", StringComparison.Ordinal) && load.Contains("catch (Exception ex)", StringComparison.Ordinal), "Load must catch exceptions on its background thread");
+        Check(load.Contains("!buffer.IsValid", StringComparison.Ordinal), "Load must check buffer.IsValid before installing corners");
+        int caught = load.IndexOf("catch (Exception ex)", load.IndexOf("Task.Run(", StringComparison.Ordinal), StringComparison.Ordinal); Check(caught >= 0, "Load missing background catch");
+        // Find the last catch block (the Task.Run catch).
+        int lastCatch = load.LastIndexOf("catch (Exception ex)", StringComparison.Ordinal);
+        string catchBody = GB1Method(load[lastCatch..], "baker.Later(() =>");
+        Check(catchBody.Contains("baker.Done();", StringComparison.Ordinal), "Load catch must decrement waiting");
+        Check(catchBody.Contains("baker.Stop(", StringComparison.Ordinal), "Load catch must stop the baker cleanly");
+        int firstLater = load.IndexOf("baker.Later(() =>", task, StringComparison.Ordinal); Check(firstLater >= 0, "Load missing completion callback");
+        string doneBody = GB1Method(load[firstLater..], "baker.Later(() =>");
+        Check(doneBody.Contains("baker.Done();", StringComparison.Ordinal), "Load completion must decrement waiting");
+        Check(doneBody.Contains("catch (Exception ex)", StringComparison.Ordinal) && doneBody.Contains("baker.Stop(", StringComparison.Ordinal), "Load completion must catch LitMachine.Corners errors and stop the baker");
+        Check(catchBody.Contains("!baker.Closed", StringComparison.Ordinal), "Load catch must skip Stop when already closed");
+        string waitMethod = GB1Method(light, "internal void Wait()");
+        Check(waitMethod.Contains("waiting++;", StringComparison.Ordinal) && waitMethod.Contains("Rise();", StringComparison.Ordinal), "Wait must increment waiting and wake the baker");
+        int doneAt = light.IndexOf("internal void Done()", StringComparison.Ordinal); Check(doneAt >= 0, "missing Done()");
+        int doneEnd = light.IndexOfAny(new[] { ';', '}' }, doneAt); Check(doneEnd > doneAt && light[doneAt..(doneEnd + 1)].Contains("waiting--;", StringComparison.Ordinal), "Done must decrement waiting");
+    }
+
+    private static void GB1CloseWaitsForDeviceWork()
+    {
+        // LightBaker depends on Godot, so verify Close waits for making and all tracked background tasks and drains came.
+        string light = Repo("tools/looklab/app/Chrome/Ui/Style/Materials/LightBaker.cs");
+        string close = GB1Method(light, "private void Close()");
+        int setClosed = close.IndexOf("closed = true;", StringComparison.Ordinal), sleep = close.IndexOf("Sleep();", StringComparison.Ordinal);
+        int waitAll = close.IndexOf("Task.WaitAll(all, 10000)", StringComparison.Ordinal), leaves = close.IndexOf("if (!rests)", StringComparison.Ordinal);
+        int freePics = close.IndexOf("one.Free(this);", StringComparison.Ordinal), drainCame = close.IndexOf("came.TryDequeue(", StringComparison.Ordinal);
+        int freeRoom = close.IndexOf("room.Free();", StringComparison.Ordinal), freeMachine = close.IndexOf("machine.Free();", StringComparison.Ordinal), drainBin = close.IndexOf("bin.TryDequeue(", StringComparison.Ordinal);
+        Check(setClosed > 0 && sleep > setClosed && waitAll > sleep && close.Contains("running.Append(making)", StringComparison.Ordinal), "Close must set closed and sleep first, then wait for making and all tracked tasks");
+        Check(leaves > waitAll && freePics > leaves && drainCame > freePics && freeRoom > drainCame && freeMachine > drainCame && drainBin > freeMachine, "Close must free pictures, drain came, free room and machine, and drain bin in order");
+        string start = GB1Method(light, "private void Start(LitHold hold)");
+        Check(start.Contains("Track(Task.Run(", StringComparison.Ordinal), "Start must track its background build task");
+        string load = GB1Method(light, "public void Load(RenderingDevice card, LightBaker baker)");
+        Check(load.Contains("baker.Track(Task.Run(", StringComparison.Ordinal), "Load must track its corner upload task");
+        Check(load.Contains("if (gone || baker.Closed)", StringComparison.Ordinal), "Load must skip VertexBufferCreate when already gone or closed");
+        string process = GB1Method(light, "public override void _Process(double delta)");
+        Check(process.Contains("running.RemoveAll(", StringComparison.Ordinal), "_Process must prune completed tasks from running");
+        Check(light.Contains("volatile bool closed", StringComparison.Ordinal) && light.Contains("volatile bool gone", StringComparison.Ordinal), "closed and gone must be volatile for background threads");
     }
 }

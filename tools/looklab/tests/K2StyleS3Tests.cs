@@ -13,6 +13,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> K2StyleS3Tests() => new Action[]
     {
         S3EveryPartIsShownInEveryState, S3NoCellCoversAnother, S3TheDrawingStandsBeside, S3EveryPartHasADrawing, S3ASlowFrameIsSeen, S3OnePixelIsSeen, S3TheBenchReadsWhatItIsAsked, S3BothHostsReadPlainFromItsFile,
+        S3TheBenchCardIncludesBakerAndNamesMedianLongest,
     }.Select(run => (run.Method.Name, run));
 
     private static readonly Lazy<BenchParts> S3Parts = new(() => BenchParts.Read(Repo("docs/progress/1.0/k2-style-parts.json")));
@@ -104,5 +105,19 @@ internal static partial class Program
         Func<TokenSet, MotionTable?, IPartStyle> was = PartStyles.Plain;
         try { StyleResolver styles = S1Styles(); PartStyles.Plain = (tokens, _) => styles.Look(PlainStyle.Id, tokens); TokenSet on = SettingsLook().Resolve(); IPartStyle plain = PartStyles.Plain(on, null); Check(PartStyles.IsPlain(plain) && plain is StyleLook && ReferenceEquals(plain, PartStyles.Plain(on, null)), "plain is another look each time"); }
         finally { PartStyles.Plain = was; }
+    }
+
+    private static void S3TheBenchCardIncludesBakerAndNamesMedianLongest()
+    {
+        // Confirm BenchTimes.OwnLongest is the max of per-step medians, not the real longest across runs.
+        var spiked = new BenchTimes();
+        for (int i = 0; i < 5; i++) spiked.Add(i == 0 ? new[] { 1.0, 25.0 } : new[] { 1.0, 1.0 });
+        Equal((spiked.OwnLongest, spiked.Longest), (1.0, 25.0), "OwnLongest vs Longest");
+        // K2BenchUi depends on Godot, so verify its GPU measurement and report labels directly from source.
+        string bench = Repo("tools/looklab/app/Live/K2BenchUi.cs");
+        Check(bench.Contains("bakedNow = book.Pace.Spent, bakeMs = Math.Max(0, bakedNow - bakedSeen);", StringComparison.Ordinal) && bench.Contains("cards[i] = cardNow + bakeMs;", StringComparison.Ordinal), "Film must add baker GPU time to cards[i]");
+        Check(bench.Contains("cardMost = Math.Max(cardMost, Math.Max(top, Math.Max(0, book.Pace.Spent - bakedEnd)));", StringComparison.Ordinal) && bench.Contains("crowdCard = Math.Max(crowdCard, Math.Max(top, Math.Max(0, book.Pace.Spent - bakedEnd)));", StringComparison.Ordinal), "cardMost and crowdCard must fold trailing baker GPU time after Rest");
+        Check(!bench.Contains(@"\tits own longest ms\t", StringComparison.Ordinal) && bench.Contains(@"\tits own median longest ms\t", StringComparison.Ordinal), "TSV header must not call OwnLongest 'its own longest ms'");
+        Check(bench.Contains("(real longest {F(worst.Longest)} ms)", StringComparison.Ordinal) && bench.Contains("(real longest {F(together.Longest)} ms)", StringComparison.Ordinal), "report must print the real longest beside the median of five runs");
     }
 }

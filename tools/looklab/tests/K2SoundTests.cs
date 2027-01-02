@@ -14,6 +14,7 @@ internal static partial class Program
         ("SOUND3WrittenLineResetsAfterFourSecondsOfRest", SOUND3WrittenLineResetsAfterFourSecondsOfRest),
         ("SOUND3RandomNeverRepeatsTwiceRunning", SOUND3RandomNeverRepeatsTwiceRunning),
         ("SOUND3CommitFollowsLastPreviewModulo", SOUND3CommitFollowsLastPreviewModulo),
+        ("SOUND3APreviewIsForgottenOnceCommittedOrDropped", SOUND3APreviewIsForgottenOnceCommittedOrDropped),
         ("SOUND5FrequentSoundsAttenuateAndFloor", SOUND5FrequentSoundsAttenuateAndFloor),
         ("SOUND5FrequentPitchWandersWithinFourTenthsPercent", SOUND5FrequentPitchWandersWithinFourTenthsPercent),
         ("SOUND5TurnTailFadeAndCallOptions", SOUND5TurnTailFadeAndCallOptions),
@@ -163,6 +164,22 @@ internal static partial class Program
             int p = modSet.Choose("preview")!.Variant;
             Equal(modSet.Choose("commit")!.Variant, p % 2, "commit did not follow preview modulo 2");
         }
+    }
+
+    // A commit closes what the preview left open: the next commits without a preview are random again and never the same twice running.
+    // A preview that is dropped leaves nothing open either.
+    private static void SOUND3APreviewIsForgottenOnceCommittedOrDropped()
+    {
+        (SoundSet set, _) = MakeSoundSet(SampleSoundsJson(previewVariants: 5), random: () => 0.0);
+        int p = set.Choose("preview")!.Variant;
+        Equal(set.Choose("commit")!.Variant, p % 2, "the commit after a preview does not follow it");
+        int[] after = Enumerable.Range(0, 4).Select(_ => set.Choose("commit")!.Variant).ToArray();
+        Check(after.Zip(after.Skip(1)).All(two => two.First != two.Second) && after[0] != p % 2, $"commits without a preview still sound like the committed one: {string.Join(",", after)} after {p % 2}");
+
+        (SoundSet dropped, _) = MakeSoundSet(SampleSoundsJson(previewVariants: 5), random: () => 0.0);
+        int c = dropped.Choose("commit")!.Variant; int q = dropped.Choose("preview")!.Variant; dropped.Choose("drop");
+        int[] next = Enumerable.Range(0, 3).Select(_ => dropped.Choose("commit")!.Variant).ToArray();
+        Check(next.Zip(next.Skip(1)).All(two => two.First != two.Second) && next[0] != c, $"commits after a dropped preview sound like it: {string.Join(",", next)} after {c}, preview {q}");
     }
 
     // take, turn, stop, settle and grow each sound at max(.3, .88^n) of their level, n in the last 2.5 seconds.
