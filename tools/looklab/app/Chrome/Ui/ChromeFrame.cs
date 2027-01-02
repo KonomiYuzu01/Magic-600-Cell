@@ -1184,10 +1184,10 @@ public sealed partial class ChromeFrame : Control
 
     public override void _Input(InputEvent input)
     {
-        if (input is InputEventMouse mouse) { pointer = GetCanvasTransform().AffineInverse() * mouse.Position; if (input is InputEventMouseButton button) { lastKey = false; if (!button.Pressed) LookAtKeys(); else if (button.ButtonIndex is MouseButton.Left or MouseButton.Right) { BandByKey(false); ClickedBack(button); } } }
+        if (input is InputEventMouse mouse) { pointer = GetCanvasTransform().AffineInverse() * mouse.Position; if (input is InputEventMouseButton button) { lastKey = false; if (!button.Pressed) LookAtKeys(); else if (button.ButtonIndex is MouseButton.Left or MouseButton.Right) { BandByKey(false); ToolsByKey(false); ClickedBack(button); } } }
         else if (input is InputEventKey { Pressed: true } key)
         {
-            lastKey = true; BandByKey(true);
+            lastKey = true; BandByKey(true); ToolsByKey(true);
             // F2 of run 1: the engine spends an Escape on a tooltip that is up. Gone before that, it leaves the key to what is open.
             if (key.Keycode == Key.Escape) TipWatch.Clear(this); if (key.Keycode == Key.Escape) LeftField();
         }
@@ -1415,6 +1415,8 @@ public sealed partial class ChromeFrame : Control
         tracks.AddChild(clip);
         var row = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; clip.AddChild(row);
         row.AddChild(new Control { CustomMinimumSize = new Vector2(Tokens.Px("space.3"), 0) });
+        // First in the bar, so that no window is too small for it.
+        if (Menu() is { } parts) row.AddChild(parts);
         row.AddChild(ChromeWidgets.Text("600", "AccentLabel"));
         row.AddChild(new VSeparator());
         foreach (string id in Workspaces.Order)

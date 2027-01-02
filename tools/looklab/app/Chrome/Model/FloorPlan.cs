@@ -433,6 +433,8 @@ public sealed class PlanSet
         { (this.set, this.fit, this.text, this.style, this.stands) = (set, fit, text, style, stands); PlanLeaf[] views = fit.Tree.Leaves().Where(leaf => leaf.Seat == Seats.Views).ToArray(); overViews = views.Length > 0; beside = views.FirstOrDefault(Free(fit.Tree).Contains) ?? views.FirstOrDefault() ?? fit.Tree.Leaves().FirstOrDefault(leaf => leaf.Seat == Seats.Page); }
 
         private int Px(double size) => (int)Math.Floor(size * text);
+        // The gap between neighbours in so many pixels: less where there is less, so that no place begins behind the end of its seat.
+        private int Between(int span, int gaps = 1) => Math.Min(Px(Gap), Math.Max(0, span) / gaps);
         private bool Over(PlanNode node) => overViews && node is PlanLeaf { Seat: Seats.Band, Shape: not BandRow };
         private PartSize Least(PlanNode node) { PartSize size = set.Least(node, fit.Shapes, stands, fit.Further); return new(Px(size.Width), Px(size.Height)); }
 
@@ -447,7 +449,7 @@ public sealed class PlanSet
             var box = (PlanBox)node;
             PlanShare[] here = box.Of.Where(one => !Over(one.Node) && Least(one.Node) != default).ToArray();
             foreach (PlanShare one in box.Of.Except(here)) Away(one.Node);
-            int gap = Px(Gap), length = (box.Row ? at.Width : at.Height) - gap * Math.Max(0, here.Length - 1), from = box.Row ? at.X : at.Y;
+            int span = box.Row ? at.Width : at.Height, gap = here.Length < 2 ? 0 : Between(span, here.Length - 1), length = span - gap * Math.Max(0, here.Length - 1), from = box.Row ? at.X : at.Y;
             int[] sizes = ByShares(length, here.Select(one => one.Share).ToArray(), here.Select(one => Least(one.Node) is var least && box.Row ? least.Width : least.Height).ToArray());
             for (int i = 0; i < here.Length; i++)
             {
@@ -474,14 +476,14 @@ public sealed class PlanSet
             if (shape == Beside)
             {
                 // The third view opens in the place of the views, which then stand one over the other, or of a room's work.
-                int half = (at.Width - Px(Gap)) / 2;
-                third(at with { X = at.X + half + Px(Gap), Width = at.Width - half - Px(Gap) });
+                int gap = Between(at.Width), half = (at.Width - gap) / 2;
+                third(at with { X = at.X + half + gap, Width = at.Width - half - gap });
                 at = at with { Width = half };
             }
             else if (fit.Further is { Third: var opens } further && ReferenceEquals(leaf, further.Leaf))
             {
                 // Or where the plan says, and the views keep their form.
-                PartSize own = set.Size(leaf.Seat, shape) ?? default, view = set.Size(Seats.Third, "view") ?? default; bool beside = opens.Beside, left = opens.Side == PlanThird.Left; int gap = Px(Gap);
+                PartSize own = set.Size(leaf.Seat, shape) ?? default, view = set.Size(Seats.Third, "view") ?? default; bool beside = opens.Beside, left = opens.Side == PlanThird.Left; int gap = Between(beside ? at.Width : at.Height);
                 int its = ByShares((beside ? at.Width : at.Height) - gap, new[] { 100 - opens.Share, opens.Share }, beside ? new[] { Px(own.Width), Px(view.Width) } : new[] { Px(own.Height), Px(view.Height) })[1];
                 if (beside) { third(at with { X = left ? at.X : at.Right - its, Width = its }); at = at with { X = left ? at.X + its + gap : at.X, Width = at.Width - its - gap }; }
                 else { third(at with { Y = at.Bottom - its, Height = its }); at = at with { Height = at.Height - its - gap }; }
@@ -489,9 +491,9 @@ public sealed class PlanSet
             if (leaf.Seat is not (Seats.Views or Seats.Corner) || shown.Length != 2) { places.Add(new Place(seat, shape, at, shown, z, mount, on) { Together = leaf.Together }); return; }
             // Two views have an opening each.
             bool side = leaf.Seat == Seats.Corner ? at.Width >= at.Height : shape == "row";
-            int length = (side ? at.Width : at.Height) - Px(Gap), first = length / 2;
+            int apart = Between(side ? at.Width : at.Height), length = (side ? at.Width : at.Height) - apart, first = length / 2;
             places.Add(new Place(seat, shape, side ? at with { Width = first } : at with { Height = first }, new[] { shown[0] }, z, mount, on));
-            places.Add(new Place(seat, shape, side ? at with { X = at.X + first + Px(Gap), Width = length - first } : at with { Y = at.Y + first + Px(Gap), Height = length - first }, new[] { shown[1] }, z, mount, on));
+            places.Add(new Place(seat, shape, side ? at with { X = at.X + first + apart, Width = length - first } : at with { Y = at.Y + first + apart, Height = length - first }, new[] { shown[1] }, z, mount, on));
         }
 
         private void Mounted(PlanOn node, PaneRect at, int z, string? on, string? mount)
@@ -533,7 +535,7 @@ public sealed class PlanSet
             if (band is { } state && places.Where(place => place.Seat.Id == Seats.Views).ToArray() is { Length: > 0 } views)
             {
                 int left = views.Min(view => view.At.X), top = views.Min(view => view.At.Y), right = views.Max(view => view.At.Right);
-                places.Add(new Place(new Seat(Seats.Band, SeatKind.Edge), state.Shape, new PaneRect(left, top, right - left, Px(set.Size(Seats.Band, state.Shape)?.Height ?? 0)), state.Parts, 1 + places.Max(place => place.Z), state.Mount, null));
+                places.Add(new Place(new Seat(Seats.Band, SeatKind.Edge), state.Shape, new PaneRect(left, top, right - left, Math.Min(Px(set.Size(Seats.Band, state.Shape)?.Height ?? 0), Math.Max(0, views.Max(view => view.At.Bottom) - top))), state.Parts, 1 + places.Max(place => place.Z), state.Mount, null));
             }
             return new Places(window, places.OrderBy(place => place.Z).ToArray(), drawers.Select(leaf => new Place(new Seat(leaf.Seat, SeatKind.Drawer), fit.Shapes.GetValueOrDefault(leaf.Seat, leaf.Shape), default, leaf.Parts, 0, null, null) { Together = leaf.Together }).ToArray(), style) { Text = text, Alone = fit.Alone };
         }
@@ -603,6 +605,7 @@ public sealed class Places
 
     // Where the drawer of a seat lies while it is open: at the edge that the seat belongs to, over what stands there, with the size that its part
     // would like (`wants`, at text size 1) as far as the window has it. It never covers the bar, the keys or the band.
+    private const int ToolsWide = 240;
     public PaneRect DrawerAt(string seat, PartSize wants)
     {
         int top = All.Where(place => place.Seat.Id == Seats.Bar && place.At.Y <= Window.Y).Select(place => place.At.Bottom).DefaultIfEmpty(Window.Y).Max(), low = All.Where(place => place.Seat.Id == Seats.Keys && place.At.Bottom >= Window.Bottom).Select(place => place.At.Y).DefaultIfEmpty(Window.Bottom).Min();
@@ -610,6 +613,8 @@ public sealed class Places
         return seat switch
         {
             Seats.Lookup => new PaneRect(Window.X, top, width, high),
+            // The tools under the button that opens them, as wide as their names.
+            Seats.Tools => new PaneRect(Window.X, top, Math.Min((int)Math.Ceiling(Math.Max(wants.Width, ToolsWide) * Text), wide), high),
             Seats.Under or Seats.Third or Seats.Corner => new PaneRect(Window.X, low - height, wide, height),
             Seats.Page or Seats.Views => new PaneRect(Window.X + (wide - width) / 2, top, width, high),
             Seats.Over => new PaneRect(Window.X, top, wide, height),
@@ -631,6 +636,7 @@ public sealed class Places
                 bool free = view.On == place.Seat.Id && place.Parts.Count > 0 && style.Form(place.Parts[0]).Room(size).Any(room => hole.X >= room.X && hole.Y >= room.Y && hole.Right <= room.Right && hole.Bottom <= room.Bottom);
                 if (!free) wrong.Add($"{Name(place)} covers {Name(view)}");
             }
+        foreach (Place place in All) if (place.At.Width < 0 || place.At.Height < 0) wrong.Add($"{Name(place)} is less than nothing: {place.At.Width} by {place.At.Height}");
         foreach (Place place in All) if (place.At.X < Window.X || place.At.Y < Window.Y || place.At.Right > Window.Right || place.At.Bottom > Window.Bottom) wrong.Add($"{Name(place)} lies outside the window");
         return wrong;
     }
