@@ -81,6 +81,16 @@ internal static partial class K2PlaysUi
             }
             if (times != null) GD.Print("LOOKLAB_K2_BENCH times: " + times.Path);
             GD.Print("LOOKLAB_K2_BENCH the window's own moves: " + string.Join(", ", await WindowMovesRun()));
+            GD.Print("LOOKLAB_K2_BENCH without movements: " + await MarksRun());
+
+            // Without movements (S7.7): each place that an act names has its edge for a second, and the rail says where its cells are (S7.8).
+            async Task<string> MarksRun()
+            {
+                Control marked = (Control)frame.FindChild("ChangedPlaces", true, false); Func<bool> still = frame.Plays.Still; frame.SelectWorkspace(frame.Workspaces.Order.First(id => Rooms.Of(id) == Room.Solve)); await Frames(3); frame.ShowPart(Parts.Rail); await Frames(3); frame.CutPlays(); Rect2? cell = frame.PlaceRect(Parts.Rail, "cell.n"), third = frame.PlaceRect(Parts.Rail, "cell.3");
+                if (frame.FindChildren("*", "", true, false).OfType<OrbitRail>().FirstOrDefault(rail => rail.IsVisibleInTree()) is { } rail) { Rect2 all = rail.GetGlobalRect(); check(cell is { } a && third is { } b && a.Size.X > 0 && a.Size.X < all.Size.X / 8 && all.Grow(1).Encloses(a) && all.Grow(1).Encloses(b), $"the rail does not know its cells: {cell}, {third} in {all}"); }
+                try { frame.Plays.Still = () => true; var clockOf = Stopwatch.StartNew(); Act(new[] { SolveKind.Committed, SolveKind.PiecePlaced }); await Frames(2); check(marked.Visible, "nothing is marked without movements, of " + string.Join(", ", PartStyles.Now.Play(Event(SolveKind.Committed, 0)).Cues.Select(cue => $"{cue.Part}.{cue.Point} {(frame.PlaceRect(cue.Part, cue.Point) == null ? "is not there" : "is there")}").Distinct())); while (marked.Visible && clockOf.ElapsedMilliseconds < 5000) await Frames(1); double stood = clockOf.Elapsed.TotalSeconds; check(!marked.Visible && stood is > .95 and < 1.3, $"the marks stand for {stood:0.00} s"); while (frame.Plays.Runs && clockOf.ElapsedMilliseconds < 9000) await Frames(1); await Frames(2); check(!frame.PlaysAwake, "the marks ask for frames"); return FormattableString.Invariant($"the places stand marked for {stood:0.00} s; the rail's cell is at {(cell is { } at ? at.ToString() : "none")}"); }
+                finally { frame.Plays.Still = still; }
+            }
 
             // A drawer and a tab in the real frame (S7.9): each moves, stands open before its move has ended, turns round from where it is, and is over with the next press.
             async Task<List<string>> WindowMovesRun()

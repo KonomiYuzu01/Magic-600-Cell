@@ -106,13 +106,15 @@ internal static partial class Program
     {
         Appearance look = SettingsLook(); foreach (var (occasion, _) in Occasions.Each) { Check(look.Marks(occasion), occasion + " is hidden by itself"); look.SetMark(occasion, false); Check(!look.Marks(occasion) && look.Rewards, occasion); }
         // Whoever reads a switch draws. Nothing that records, counts or lists a completion knows of one.
-        string[] draws = { "Appearance.cs", "Settings.cs", "Gallery.cs", "AppearancePanel.cs", "LearnPane.cs", "SessionPanels.cs", "ShellChrome.cs", "OwnSettings.cs", "ShellAdapters.Record.cs" };
+        // Movements.cs says which switch a moment has, and ShellParts.cs asks it whether the moment's scene plays (S7.8), and nothing else.
+        string[] draws = { "Movements.cs", "ShellParts.cs", "Appearance.cs", "Settings.cs", "Gallery.cs", "AppearancePanel.cs", "LearnPane.cs", "SessionPanels.cs", "ShellChrome.cs", "OwnSettings.cs", "ShellAdapters.Record.cs" };
         string[] read = new[] { SettingsWindow, "tools/looklab/app/Chrome/" }.SelectMany(at => Directory.GetFiles(Path.Combine(Root, at), "*.cs", SearchOption.AllDirectories)).Where(file => !Regex.IsMatch(file, @"[\\/](obj|bin|\.godot)[\\/]"))
             .Where(file => Regex.IsMatch(File.ReadAllText(file), @"\bRewards\b|\bMarkOn\(|\bMarks\(Occasions?\b|\blook\.Marks\b")).Select(file => Path.GetFileName(file)).Distinct().OrderBy(name => name, StringComparer.Ordinal).ToArray();
         Sequence(read, draws.OrderBy(name => name, StringComparer.Ordinal), "who reads a switch of a mark: " + string.Join(", ", read));
         // The history's mark is its orbit's, and with it off the entry and the mark's place stay (D03B9UndoWithdrawsTheCompletion has the entries).
         string chrome = Repo(SettingsWindow + "ShellChrome.cs"), panel = Read("app/Chrome/Ui/SessionPanels.cs"), learn = Read("app/Chrome/Ui/LearnPane.cs");
         Check(chrome.Contains("history.Rewards = look.Marks(Occasions.Orbit);", StringComparison.Ordinal) && chrome.Contains("learnPane.Marks = look.Marks;", StringComparison.Ordinal), "a switch of one occasion reaches no drawing");
+        string parts = Repo(SettingsWindow + "ShellParts.cs"); Equal((Regex.Matches(parts, @"(?<!static bool )\bMarks\(").Count, Regex.Matches(parts, @"Plays\.Allows = of => [^;]*\bMarks\(occasion\)[^;]*;").Count), (2, 1), "a switch of a mark decides more than whether a scene plays");
         Check(panel.Contains("if (!drawn) return moment;", StringComparison.Ordinal) && learn.Contains("reward.Visible = line != null;", StringComparison.Ordinal), "a mark that is off has no place");
         Sequence(LearnLadder.RewardSlots.Select(Occasions.Of), new[] { Occasions.Insertion, Occasions.Block, Occasions.Whole }, "the occasions of the Learn pane's places");
     }
