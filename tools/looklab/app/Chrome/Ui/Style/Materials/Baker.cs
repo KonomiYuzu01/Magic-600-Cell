@@ -297,11 +297,12 @@ public sealed class Baked : IDisposable
 // flat ink, so nothing is drawn or laid out again when they are there. Dispose it when the theme is built anew.
 public sealed partial class BakedBox : StyleBox
 {
-    // Places smaller than the two edges have pictures of their own; so many of them are kept, beside those for all common sizes, which every
-    // key on screen may be showing and which never go.
+    // Places smaller than the two edges have pictures of their own; so many unseen ones are kept, beside those for all common sizes and any that
+    // a visible control drew, which never go.
     private const int Most = 24;
+    private sealed class Entry { public Entry(string key, BakeHold hold) { Key = key; Hold = hold; } public readonly string Key; public readonly BakeHold Hold; public readonly HashSet<ulong> Users = new(); }
     private readonly HashSet<string> common = new(StringComparer.Ordinal);
-    private readonly Func<double, double, BakeForm>[] forms; private readonly List<(string Key, BakeHold Hold)> holds = new(); private readonly Baker baker;
+    private readonly Func<double, double, BakeForm>[] forms; private readonly List<Entry> holds = new(); private readonly Baker baker;
 
     public BakedBox(params Func<double, double, BakeForm>[] forms)
     {
@@ -310,21 +311,40 @@ public sealed partial class BakedBox : StyleBox
         foreach (var form in forms) { BakeWish wish = form(1000, 1000).Wish; common.Add(wish.Key()); Place(wish); }
     }
 
-    private BakeHold Place(BakeWish wish)
+    private static bool Seen(Entry entry)
     {
-        string key = wish.Key(); int at = holds.FindIndex(one => one.Key == key); (string Key, BakeHold Hold) use = at >= 0 ? holds[at] : (key, Hold());
-        if (at >= 0) holds.RemoveAt(at); else if (holds.Count >= Most + common.Count && holds.FindIndex(one => !common.Contains(one.Key)) is >= 0 and var first) { holds[first].Hold.Dispose(); holds.RemoveAt(first); }
+        bool seen = false;
+        entry.Users.RemoveWhere(id =>
+        {
+            if (InstanceFromId(id) is not CanvasItem item || !IsInstanceValid(item)) return true;
+            if (item.IsVisibleInTree()) seen = true;
+            return false;
+        });
+        return seen;
+    }
+
+    private BakeHold Place(BakeWish wish, CanvasItem? on = null)
+    {
+        string key = wish.Key(); int at = holds.FindIndex(one => one.Key == key);
+        Entry use;
+        if (at >= 0) { use = holds[at]; holds.RemoveAt(at); }
+        else
+        {
+            while (holds.Count >= Most + common.Count && holds.FindIndex(one => !common.Contains(one.Key) && !Seen(one)) is >= 0 and var first) { holds[first].Hold.Dispose(); holds.RemoveAt(first); }
+            use = new Entry(key, Hold());
+        }
+        if (on != null) use.Users.Add(on.GetInstanceId());
         holds.Add(use); use.Hold.Place(wish); return use.Hold;
     }
 
     // Who is drawn again when a picture changes its worth: where it found no room and was drawn in flat ink by hand, and where its material turns
-    // out to be none. Only they are told; a word from the box itself would go through the theme and lay out the whole window again. The box gives
-    // that word only for somebody that it cannot name. The hold knows the box weakly, so that one which is dropped is still collected.
-    private readonly HashSet<ulong> waits = new(); private bool bare, unnamed, told;
+    // out to be none. Only they are told; a word from the box itself would go through the theme and lay out the whole window again. The hold knows
+    // the box weakly, so that one which is dropped is still collected.
+    private readonly HashSet<ulong> waits = new(); private bool bare, told;
     private BakeHold Hold() { BakeHold hold = baker.Book.Hold(); var box = new WeakReference<BakedBox>(this); hold.Changed += () => { if (box.TryGetTarget(out BakedBox? one)) one.Late(hold); }; return hold; }
     private void Late(BakeHold hold)
     {
-        if (!bare && hold.Now?.Stage != BakeStage.Failed) { if (holds.All(one => one.Hold.Now is not { Stage: BakeStage.Waiting or BakeStage.Laying })) { waits.Clear(); unnamed = false; } return; }
+        if (!bare && hold.Now?.Stage != BakeStage.Failed) { if (holds.All(one => one.Hold.Now is not { Stage: BakeStage.Waiting or BakeStage.Laying })) waits.Clear(); return; }
         if (told) return;
         told = true; Callable.From(Tell).CallDeferred();
     }
@@ -332,9 +352,8 @@ public sealed partial class BakedBox : StyleBox
     private void Tell()
     {
         told = false; if (!IsInstanceValid(this)) return;
-        ulong[] all = waits.ToArray(); bool word = unnamed; waits.Clear(); bare = unnamed = false;
+        ulong[] all = waits.ToArray(); waits.Clear(); bare = false;
         foreach (ulong one in all) if (InstanceFromId(one) is CanvasItem item) item.QueueRedraw();
-        if (word) EmitChanged();
     }
 
     public override void _Draw(Rid toCanvasItem, Rect2 rect) => Show(toCanvasItem, rect, GetCurrentItemDrawn());
@@ -347,11 +366,11 @@ public sealed partial class BakedBox : StyleBox
         foreach (var form in forms)
         {
             var (wish, grown) = form(rect.Size.X, rect.Size.Y); if (wish.Width <= 0 || wish.Height <= 0) continue;
-            var at = new Rect2(rect.Position - new Vector2(grown.Left, grown.Top), rect.Size + new Vector2(grown.Left + grown.Right, grown.Top + grown.Bottom)); BakeHold hold = Place(wish); BakeStage? stage = hold.Now?.Stage;
+            var at = new Rect2(rect.Position - new Vector2(grown.Left, grown.Top), rect.Size + new Vector2(grown.Left + grown.Right, grown.Top + grown.Bottom)); BakeHold hold = Place(wish, on); BakeStage? stage = hold.Now?.Stage;
             if (hold.Now is { Placed: true } picture) baker.Show(to, picture, at, cover); else { bare |= stage != BakeStage.Failed; Baker.Flat(to, wish, at, cover); }
             good &= stage != BakeStage.Failed; waiting |= stage is null or BakeStage.Waiting or BakeStage.Laying;
         }
-        if (waiting) { if (on != null) waits.Add(on.GetInstanceId()); else unnamed = true; }
+        if (waiting && on != null) waits.Add(on.GetInstanceId());
         return good;
     }
 
@@ -365,5 +384,5 @@ public sealed partial class BakedBox : StyleBox
         return rect;
     }
 
-    protected override void Dispose(bool disposing) { foreach (var (_, hold) in holds) { if (disposing) hold.Dispose(); else baker.Later(hold); } holds.Clear(); base.Dispose(disposing); }
+    protected override void Dispose(bool disposing) { foreach (Entry one in holds) { if (disposing) one.Hold.Dispose(); else baker.Later(one.Hold); } holds.Clear(); base.Dispose(disposing); }
 }

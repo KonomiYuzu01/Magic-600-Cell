@@ -40,26 +40,36 @@ public sealed class GraphiteBar : IBarForm
         public Laid(GraphiteBar by, BarParts bar)
         {
             (this.by, this.bar, tokens, tools) = (by, bar, bar.Frame.Tokens, bar.Frame.BarTools); scale = (float)tokens.DisplayScale; high = MathF.Round((float)by.says.High * scale);
-            var was = (tools.SizeFlagsVertical, tools.CustomMinimumSize); back[tools] = () => { (tools.SizeFlagsVertical, tools.CustomMinimumSize) = was; tools.RemoveThemeConstantOverride("separation"); };
-            (tools.SizeFlagsVertical, tools.CustomMinimumSize) = (Control.SizeFlags.ShrinkCenter, new Vector2(0, high)); tools.AddThemeConstantOverride("separation", tokens.Px("space.4")); bar.Tracks.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter; bar.Row.SizeFlagsVertical = bar.Right.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
-            rooms = bar.Row.GetChildren().OfType<Button>().Where(tab => tab.HasMeta("workspace")).ToArray<Control>(); name = bar.Row.GetChildren().OfType<Label>().FirstOrDefault(); if (name != null) name.ThemeTypeVariation = "TitleLabel";
-            foreach (Control one in bar.Row.GetChildren().OfType<Control>())
+            Control? apart = null;
+            try
             {
-                if (one is VSeparator) one.Visible = false; else one.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
-                if (one is Button or LineEdit) one.CustomMinimumSize = new Vector2(one.CustomMinimumSize.X, high);
+                var was = (tools.SizeFlagsVertical, tools.CustomMinimumSize); back[tools] = () => { (tools.SizeFlagsVertical, tools.CustomMinimumSize) = was; tools.RemoveThemeConstantOverride("separation"); };
+                (tools.SizeFlagsVertical, tools.CustomMinimumSize) = (Control.SizeFlags.ShrinkCenter, new Vector2(0, high)); tools.AddThemeConstantOverride("separation", tokens.Px("space.4")); bar.Tracks.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter; bar.Row.SizeFlagsVertical = bar.Right.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
+                rooms = bar.Row.GetChildren().OfType<Button>().Where(tab => tab.HasMeta("workspace")).ToArray<Control>(); name = bar.Row.GetChildren().OfType<Label>().FirstOrDefault(); if (name != null) name.ThemeTypeVariation = "TitleLabel";
+                foreach (Control one in bar.Row.GetChildren().OfType<Control>())
+                {
+                    if (one is VSeparator) one.Visible = false; else one.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+                    if (one is Button or LineEdit) one.CustomMinimumSize = new Vector2(one.CustomMinimumSize.X, high);
+                }
+                foreach (Button room in rooms) { string said = Said(room), words = IconMark.Of(room)?.Word ?? said; ChromeIcons.Bare(room); room.Text = words; if (words != said) room.AccessibilityName = said; }
+                bar.Row.Draw += PaintRooms; bar.Row.SortChildren += bar.Row.QueueRedraw;
+                more = ChromeWidgets.Tool(BarSays.MoreWord, "", true); more.Name = BarSays.MoreName; more.FocusMode = Control.FocusModeEnum.All; more.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter; more.CustomMinimumSize = new Vector2(0, high);
+                more.SetPressedNoSignal(tools.GetMeta(Open, false).AsBool()); more.Toggled += on => { tools.SetMeta(Open, on); Fold(); }; bar.Right.AddChild(more); bar.Right.MoveChild(more, tools.GetIndex() + 1);
+                // What is said in the free room of the bar ends before the first tool.
+                apart = new Control { CustomMinimumSize = new Vector2(tokens.Px("space.3"), 0), MouseFilter = Control.MouseFilterEnum.Ignore }; bar.Right.AddChild(apart); bar.Right.MoveChild(apart, 0);
+                tools.ChildOrderChanged += Queue; bar.Frame.Recoloured += Queue; bar.Frame.Redressed += Queue; bar.Tracks.Resized += Align; bar.Right.MinimumSizeChanged += Align; bar.Row.MinimumSizeChanged += Align;
+                Dress(); Queue();
             }
-            foreach (Button room in rooms) { string said = Said(room), words = IconMark.Of(room)?.Word ?? said; ChromeIcons.Bare(room); room.Text = words; if (words != said) room.AccessibilityName = said; }
-            bar.Row.Draw += PaintRooms; bar.Row.SortChildren += bar.Row.QueueRedraw;
-            more = ChromeWidgets.Tool(BarSays.MoreWord, "", true); more.Name = BarSays.MoreName; more.FocusMode = Control.FocusModeEnum.All; more.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter; more.CustomMinimumSize = new Vector2(0, high);
-            more.SetPressedNoSignal(tools.GetMeta(Open, false).AsBool()); more.Toggled += on => { tools.SetMeta(Open, on); Fold(); }; bar.Right.AddChild(more); bar.Right.MoveChild(more, tools.GetIndex() + 1);
-            // What is said in the free room of the bar ends before the first tool.
-            var apart = new Control { CustomMinimumSize = new Vector2(tokens.Px("space.3"), 0), MouseFilter = Control.MouseFilterEnum.Ignore }; bar.Right.AddChild(apart); bar.Right.MoveChild(apart, 0);
-            tools.ChildOrderChanged += Queue; bar.Frame.Recoloured += Queue; bar.Frame.Redressed += Queue; bar.Tracks.Resized += Align; bar.Right.MinimumSizeChanged += Align; bar.Row.MinimumSizeChanged += Align;
-            Dress(); Queue();
+            catch
+            {
+                // What it did is taken back, as at the end of the bar, and what it added to the bar goes; then the fault goes on to the caller.
+                Dispose(); foreach (Control? added in new Control?[] { more, apart }) if (added != null && GodotObject.IsInstanceValid(added)) { added.GetParent()?.RemoveChild(added); added.QueueFree(); }
+                throw;
+            }
         }
 
         private static string Said(Button button) => button.AccessibilityName.Length > 0 ? button.AccessibilityName : button.Text;
-        private void PaintRooms() => by.Tray(bar.Row, rooms, scale);
+        private void PaintRooms() { if (!gone) by.Tray(bar.Row, rooms, scale); }
 
         // The host adds its tools one by one and writes on them again after a rebuild: they are dressed once, when it is done.
         private void Queue() { if (queued || works || gone) return; queued = true; Callable.From(() => { queued = false; if (!gone && GodotObject.IsInstanceValid(bar.Bar)) Safe.Raise(Dress); }).CallDeferred(); }

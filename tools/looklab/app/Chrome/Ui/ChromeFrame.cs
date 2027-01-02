@@ -1267,7 +1267,8 @@ public sealed partial class ChromeFrame : Control
             catch (Exception error)
             {
                 // A style is never a reason for a window without its parts.
-                PutPlansAway(error); LeaveSeats(); DetachParts(); FreeSpent();
+                // What stands in every bar outlives the one that the plan made, and the plain window takes it.
+                PutPlansAway(error); ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health); LeaveSeats(); DetachParts(); FreeSpent();
                 if (root != null) { RemoveChild(root); root.QueueFree(); root = null; }
             }
         if (plans == null) Laps.Step("Arranged");
@@ -1301,6 +1302,7 @@ public sealed partial class ChromeFrame : Control
         AddChild(window); MoveChild(window, 0); window.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         if (OpenGround) window.AddChild(new GroundMask(this));
         var column = (VBoxContainer)Tight(new VBoxContainer()); window.AddChild(column); window.AddChild(PictureLayer());
+        if (focus) BarBack();
         if (focus) noticeCard.AddChild(Notice); else
         {
             Control bar = TopBar(); column.AddChild(Of(Parts.Bar, bar)!);
@@ -1418,7 +1420,7 @@ public sealed partial class ChromeFrame : Control
 
     // What the style on screen made of the bar. It is taken back before the next bar is made, so that what stands in every bar stands as `plain` has it.
     private IDisposable? barLaid; private IPartForm? barBy;
-    private static IPartForm? BarForm => PartStyles.Stands && !PartStyles.IsPlain(PartStyles.Now) ? PartStyles.Now.Form(Parts.Bar) as IBarForm : null;
+    private IPartForm? BarForm => PartStyles.Stands && !PartStyles.IsPlain(PartStyles.Now) && BarLays.By(PartStyles.Now, unlaid) is { } style ? style.Form(Parts.Bar) as IBarForm : null;
 
     // What the bar was made for: all that is said in it but the room whose tab is pressed. While that is the same the bar stands over a layout, with what the
     // style laid in it, and no text of it is shaped again.
@@ -1446,10 +1448,13 @@ public sealed partial class ChromeFrame : Control
     private void BarSeated() { if (barStays && barLaid != null && barTracks is { } tracks && IsInstanceValid(tracks)) tracks.EmitSignal(Control.SignalName.Resized); }
     private void SayLayoutLine() { if (layoutLine != null && IsInstanceValid(layoutLine) && (LayoutLine ?? "") is var words && layoutLine.Text != words) { layoutLine.Text = words; layoutLine.TooltipText = words; layoutLine.Visible = words.Length > 0; } }
 
+    // What the style laid in the bar is taken back wherever the bar goes: before the next bar, in Focus, when the seats are left and when the frame leaves the tree.
+    private void BarBack() { if (barLaid is { } laid) { barLaid = null; Safe.Raise(laid.Dispose); } }
+
     private Control TopBar()
     {
         ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health);
-        if (barLaid is { } laid) { barLaid = null; Safe.Raise(laid.Dispose); }
+        BarBack();
         var bar = new PanelContainer { Name = "TopBar", ThemeTypeVariation = "BarTop", CustomMinimumSize = new Vector2(0, Tokens.Px("bar.height")) };
         topBar = bar;
         // One line while it holds the whole bar, else two: the layouts, and below them the readouts and tools (BarFit). Only what is
@@ -2022,6 +2027,8 @@ public sealed partial class ChromeFrame : Control
     public override void _ExitTree()
     {
         GetViewport().GuiFocusChanged -= FocusMoved; PartStyles.Changed -= StyleChanged; below.Take(null); above.Take(null); if (safeLook) PartStyles.Guard(null);
+        // The bar is made and laid anew when the frame comes back.
+        BarBack(); barFor.Goes(); dirty = true;
         // Contents belong to their host; release them before the frame is freed.
         foreach (DockPanel panel in dockPanels) ChromeWidgets.Detach(panel.Content);
         foreach (Pane pane in panes.Values) ChromeWidgets.Detach(pane.Content);

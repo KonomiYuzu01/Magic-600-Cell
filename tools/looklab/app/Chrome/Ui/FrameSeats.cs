@@ -564,7 +564,7 @@ public sealed partial class ChromeFrame
         string? text = Model.FocusMode || Written() is not { } writes ? null : Standing().FirstOrDefault(one => one.Id == writes).Stored;
         // What each room had open is known for the next style.
         Store.Leaves(Seating); grips.Clear();
-        foreach (SeatBox box in boxes.Values) box.Hold(null, Array.Empty<(string, Control)>()); EmptySeats(); viewsFor.Goes(); barFor.Goes();
+        foreach (SeatBox box in boxes.Values) box.Hold(null, Array.Empty<(string, Control)>()); EmptySeats(); viewsFor.Goes(); barFor.Goes(); BarBack();
         foreach (string part in mounts.Keys.ToArray()) Unmount(part);
         foreach (Control? made in new[] { Global, Local, topBar }) Spend(made); shut.Clear(); openings = Array.Empty<PaneRect>(); third = null; comes = null;
         ChromeWidgets.Detach(below); ChromeWidgets.Detach(above); boxes.Clear(); seats = null; Places = null; laidSet = null; BesideViews = Array.Empty<PaneRect>(); opened.Clear(); settles = 0; enters = false; opens = null;
