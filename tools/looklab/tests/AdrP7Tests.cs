@@ -17,7 +17,7 @@ internal static partial class Program
         AdrP7EachCellKeepsItsPlace, AdrP7WhatHasNoRoomIsKeptAndShown, AdrP7TheChosenCell, AdrP7OnlyTheSolversEditStartsACell, AdrP7WhatIsNotKnownToReadWaitsForRun,
         AdrP7ThePausePauses, AdrP7ALateResultFindsNoOtherCell, AdrP7AResultIsOldAfterATurnAndAfterAnEdit, AdrP7AFailedRunLeavesTheOldResult, AdrP7RunFromHereIsOneAfterAnother,
         AdrP7WhatEndsTheQueue, AdrP7APressIsNeverLost, AdrP7TheSettingIsKept, AdrP7NoStepChangesTheFileUnseen, AdrP7AReopenedNotebookKnowsItsOldResults, AdrP7ALateWordOfTheCheckerIsNone,
-        AdrP7AChangedImportMakesItsResultsOld, AdrP7ARunBelongsToItsStep, AdrP7AfterStopNothingLands, AdrP7ARefusedEditEndsTheRun,
+        AdrP7AChangedImportMakesItsResultsOld, AdrP7ARunBelongsToItsStep, AdrP7AfterStopNothingLands, AdrP7ARefusedEditEndsTheRun, AdrP7AClosedPageTakesNoText,
     }.Select(test => (test.Method.Name, test)));
 
     // ----- what stands in -----
@@ -499,5 +499,10 @@ internal static partial class Program
         Check(page.Type("s0", "fn a and more", 1) != null, "it had room"); Equal(host.Stops.LastOrDefault()?.Id, run.Id, "the run of the text before goes on"); Check(!page.Runs.Of("s0").Runs, "it looks as if it went on");
         // Also where the solver takes the edit back before the run ends.
         P7Good(page.Type("s0", "fn a", 2)); Check(!page.Runs.Ended(P7End(run)) && page.Find("s0")!.Result == null && page.Runs.Of("s0").Why == null, "the result of the text before landed"); P7Ran(page, host, "s0");
+    }
+
+    private static void AdrP7AClosedPageTakesNoText()
+    {
+        var (page, reader, host, _) = P7Open("a"); page.Dispose(); int edits = reader.Edits; foreach (string text in new[] { "ab", "a" }) Equal(page.Type("s0", text, 0)?.Why, NotebookPage.Closed, "a closed page took a text"); Equal((page.Shown("s0"), page.Held.Count, reader.Edits, host.Starts.Count), ("a", 0, edits, 0), "it keeps a text that nobody saves");
     }
 }

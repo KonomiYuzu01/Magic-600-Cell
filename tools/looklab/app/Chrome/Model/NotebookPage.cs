@@ -179,6 +179,8 @@ public sealed class NotebookPage : IDisposable
     public NotebookProblem? Type(string id, string text, double at, bool back = false)
     {
         if (Problem != null) return Problem;
+        // Nobody saves what a closed page would hold.
+        if (closed) return new NotebookProblem(null, 1, Closed);
         if (Find(id) is not { HasText: true } cell) return Gone();
         text = Whole(text);
         bool again = held.ContainsKey(id);
@@ -189,7 +191,7 @@ public sealed class NotebookPage : IDisposable
             (int start, int end, string put) = Difference(cell.Text, text);
             why = Make(new { @do = "text", cell = id, start, end, text = put, joins = stay == id });
         }
-        if (why != null) held[id] = text; else { held.Remove(id); if (!closed) stay = id; }
+        if (why != null) held[id] = text; else { held.Remove(id); stay = id; }
         if (back) Runs.Changed(id); else Runs.Typed(id, at);
         Changed?.Invoke();
         return why;
