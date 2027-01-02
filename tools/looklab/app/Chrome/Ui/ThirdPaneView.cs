@@ -100,9 +100,13 @@ public sealed partial class ThirdPaneView : VBoxContainer, IPartControl, IDrawnP
     public bool Home() => true;
     public void Shown(bool now) { _on = now; if (_on && _due) Refresh(); }
 
-    public void Take()
+    // The window lays a part that it opens a step later, so the list is offered the keys until it is seen.
+    public void Take() => Take(20);
+    private void Take(int again)
     {
-        if (IsInstanceValid(_list) && _list.IsVisibleInTree()) _list.GrabFocus();
+        if (!IsInstanceValid(this) || !IsInstanceValid(_list)) return;
+        if (_list.IsVisibleInTree()) _list.GrabFocus();
+        else if (again > 0 && Engine.GetMainLoop() is SceneTree tree) tree.CreateTimer(.02).Timeout += () => Take(again - 1);
     }
 
     public PaneRect? StageRect()

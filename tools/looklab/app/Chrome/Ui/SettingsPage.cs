@@ -57,6 +57,7 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
     private readonly SplitContainer split = new() { Name = "SettingsSplit", SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private float line = 24;
     private bool narrow;
+    private readonly BoxContainer head;
     // What the page scrolls in: the page itself is never narrower than its widest row.
     private ScrollContainer? room;
 
@@ -64,7 +65,7 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
     private void Lays()
     {
         float wide = room is { } seen && IsInstanceValid(seen) ? seen.Size.X : Size.X;
-        bool was = narrow; narrow = wide > 0 && wide < line * 16; split.Vertical = narrow;
+        bool was = narrow; narrow = wide > 0 && wide < line * 16; split.Vertical = head.Vertical = narrow;
         areaScroll.CustomMinimumSize = narrow ? new Vector2(0, line * 5) : new Vector2(line * 5, 0);
         areaScroll.SizeFlagsVertical = narrow ? SizeFlags.Fill : SizeFlags.ExpandFill;
         if (was != narrow && on) Callable.From(Refresh).CallDeferred();
@@ -84,7 +85,7 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
         SizeFlagsVertical = SizeFlags.ExpandFill;
         HelpTopics.Mark(this, "settings");
 
-        var head = new HBoxContainer { Name = "SettingsHead" };
+        head = new BoxContainer { Name = "SettingsHead" };
         titleLabel = ChromeWidgets.Text("Settings", "HeadingLabel");
         titleLabel.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         head.AddChild(titleLabel);
