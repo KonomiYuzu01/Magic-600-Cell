@@ -634,7 +634,7 @@ internal static partial class Program
                     {
                         case 0 or 1 when host.Undo.Count > 0: host.Back(1 + random.Next(Math.Min(8, host.Undo.Count))); break;
                         case 2 when host.Redo.Count > 0: host.Forward(1 + random.Next(host.Redo.Count)); break;
-                        case 3 when host.Undo.Count > 0 && host.Undo[^1] == host.At.Step && host.Entries[host.Undo[^1]] is { Letters: > 1, Class: "word", Origin: "typed" }: host.Partial(random.Next((int)host.Entries[host.Undo[^1]].Letters)); break;
+                        case 3 when host.Undo.Count > 0 && host.Undo[^1] == host.At.Step && host.Entries[host.Undo[^1]] is { Letters: > 1, Class: "word", Origin: "typed" }: host.Partial(random.Next(3) == 0 ? 0 : random.Next((int)host.Entries[host.Undo[^1]].Letters)); break;
                         case 4: host.Begin("goal " + act); break;
                         case 5 when host.Goals.Any(goal => goal.To == null): host.End(); break;
                         case 6: host.Commit(1, random.Next(2) == 0 ? "jumble_on" : "jumble_off"); break;
@@ -1104,6 +1104,10 @@ internal static partial class Program
         host.Does(() => host.Partial(5)); host.Settle(); Equal(tree.CountsOf(tree.Goals[0]), "2 steps, 9 turns \u00b7 2 steps, 7 turns on line 0");
         // The step back is undone, and a line is opened there: the step has all its turns again, and the step back stands on the older line.
         host = P3Open(solve => { solve.Begin("ring"); solve.Commit(2); solve.Commit(7); solve.Partial(3); }); tree = host.Tree!; Equal(tree.CountsOf(tree.Goals[0]), "2 steps, 5 turns"); host.Does(() => host.Back()); host.Does(() => host.Opens(3)); host.Settle(); Equal(tree.CountsOf(tree.Goals[0]), "2 steps, 9 turns \u00b7 1 step, 3 turns on line 0");
+        // A step back to none of its turns, which is undone: the step has all of them, also where the host counts none on that line.
+        host = P3Open(solve => { solve.Begin("ring"); solve.Commit(7); solve.Partial(0); }); tree = host.Tree!; host.Does(() => host.Back()); host.Does(() => host.Opens(2)); host.Settle(); Equal(tree.CountsOf(tree.Goals[0]), "1 step, 7 turns"); host.Does(() => host.Commit(4)); host.Settle(); Equal(tree.CountsOf(tree.Goals[0]), "2 steps, 11 turns");
+        // While the newest rows are not read, the older line is not said to be all.
+        host = P3Open(solve => { solve.Begin("ring"); for (int i = 0; i < 3; i++) solve.Commit(4); }); tree = host.Tree!; host.Does(() => host.Back(3)); host.Does(() => host.Commit(5)); host.Frames(1); Equal(tree.CountsOf(tree.Goals[0]), "", "what is beside the way stands for all"); host.Settle(); Equal(tree.CountsOf(tree.Goals[0]), "1 step, 5 turns \u00b7 3 steps, 12 turns on line 0");
         // While the rows that decide it are not read, nothing is said of them.
         host = new P3Host(); host.Begin("ring"); for (int i = 0; i < 300; i++) host.Commit(); host.Back(280); for (int i = 0; i < 300; i++) host.Commit(); host.Tree = tree = new SolveTree(host); host.Tell(); host.Frames(2); Equal(tree.CountsOf(tree.Goals[0]), "", "a part is counted as the whole"); host.Settle(); Equal(tree.CountsOf(tree.Goals[0]), "320 steps, 320 turns \u00b7 280 steps, 280 turns on line 0");
         host = new P3Host(); host.Begin("ring"); for (int i = 0; i < 300; i++) host.Commit(); host.Back(280); for (int i = 0; i < 200; i++) host.Commit(); host.Back(100); for (int i = 0; i < 300; i++) host.Commit(); host.Tree = tree = new SolveTree(host); host.Tell(); host.Frames(4); tree.Toggle("goal/1"); Equal(P3Row(tree, "goal/1").Detail, "1 line in it");
@@ -1121,6 +1125,15 @@ internal static partial class Program
         tree.OpenLine(200); Equal((string.Join(",", host.Said), tree.Question), ("", null)); Equal(P3Sent(host), """session.branch.open {"at":200}"""); host.Settle(); Check(Act(tree, 200), "where the solver stands");
         // The first thing on the line was a step back inside a step that is not read, and it was undone: they are at that step and not before it.
         host = Fresh(solve => { solve.Commit(3); solve.Commit(5); for (int i = 0; i < 900; i++) solve.Commit(); solve.Back(900); solve.Opens(2); solve.Partial(2); solve.Back(); }, 2); tree = host.Tree!; Check(!Act(tree, 1), "the step before the one where the solver stands"); host.Settle(); Check(Act(tree, 2), "where the solver stands: " + tree.Here);
+        // The line leaves before that step already, by the lines that are read, and the step back itself is not read yet.
+        foreach (int frames in new[] { 0, 1 })
+        {
+            host = P3Open(solve => { solve.Commit(3); solve.Commit(5); solve.Opens(2); }); tree = host.Tree!; host.Does(() => host.Partial(2)); host.Does(() => host.Back()); host.Frames(frames); Check(!Act(tree, 1), "the step before the one where the solver stands, until the history is read");
+            tree.OpenLine(1); Equal(host.Sent.Count, 0, "it goes back and nobody asked"); Equal(tree.Question?.Words, "Open a line at step 1? It goes back 1 step, 5 turns.");
+        }
+        // The list was drawn after the receipt and before the next reading, as in each frame.
+        host = P3Open(solve => { solve.Commit(3); solve.Commit(5); solve.Commit(2); }); tree = host.Tree!; host.Does(() => host.Opens(2)); P3Rows(tree); tree.OpenLine(2); Equal((string.Join(",", host.Said), tree.Question?.Words), ("", null), "it is asked where the solver stands already"); Equal(P3Sent(host), """session.branch.open {"at":2}""");
+        host = P3Open(solve => { solve.Commit(3); solve.Commit(5); solve.Back(); }); tree = host.Tree!; host.Does(() => host.Commit(4)); P3Rows(tree); long stands = host.At.Step; tree.OpenLine(stands); Equal((string.Join(",", host.Said), tree.Question?.Words), ("", null), "where the solver stands is refused"); P3Sent(host);
         // A step that opened a line by a turn is one, whether its row is read or not.
         host = Fresh(solve => { for (int i = 0; i < 5; i++) solve.Commit(); solve.Back(3); solve.Commit(); solve.Commit(); }, 2); Check(Act(host.Tree!, 10), "a step is not known");
     }

@@ -460,7 +460,8 @@ internal sealed class TreeWays
     // Steps: those of the line that are not on the way.
     internal sealed record Fork(TreeLine Line, int Depth, int At, StepLine Steps) { public string Key => Line.Key; }
 
-    private readonly (StepRows Rows, int Edition, long Head, bool Down, TreePage? Page, long? Shown, bool All) from;
+    // Due: the newest rows are still to come.
+    private readonly (StepRows Rows, int Edition, long Head, bool Due, bool Down, TreePage? Page, long? Shown, bool All) from;
     private readonly List<Fork> forks = new();
     private readonly Dictionary<long, int> forkOf = new();
     private readonly (int Low, int High)[] reach;
@@ -488,9 +489,9 @@ internal sealed class TreeWays
     // while the rows that say which of the two it is are not read.
     public long? Stand { get; }
 
-    public static TreeWays Of(TreeWays? had, SolveSteps steps, TreePage? page, long? shown, bool all) => (steps.Rows, steps.Rows.Edition, steps.Head, steps.Down, page, shown, all) is var from && had != null && had.from.Equals(from) ? had : new(from);
+    public static TreeWays Of(TreeWays? had, SolveSteps steps, TreePage? page, long? shown, bool all) => (steps.Rows, steps.Rows.Edition, steps.Head, steps.Due, steps.Down, page, shown, all) is var from && had != null && had.from.Equals(from) ? had : new(from);
 
-    private TreeWays((StepRows Rows, int Edition, long Head, bool Down, TreePage? Page, long? Shown, bool All) from)
+    private TreeWays((StepRows Rows, int Edition, long Head, bool Due, bool Down, TreePage? Page, long? Shown, bool All) from)
     {
         this.from = from; Goals = from.Page?.Goals.ToArray() ?? []; Meets = from.Head; reach = new (int, int)[Goals.Length];
         if (from.Page is { } page && page.Line(from.Shown) is { } line)
@@ -517,12 +518,13 @@ internal sealed class TreeWays
     public int? PlaceOf(long step) => Way.PlaceOf(step) is >= 0 and var at ? at : null;
     public long StepAt(int place) => Way[place].Entry;
 
-    // What a goal has on the way, and on each line beside it. The engine counts by line. Where the way leaves a line inside the goal, it does not say
-    // what is on which side, and the rows do; null while those are not read down to the goal's first step.
+    // What a goal has on the way, and on each line beside it. On the way the rows are counted. The engine counts by line, so where the way leaves a line
+    // inside the goal it does not say what is on which side; and of a step that a step back took the place of, it has only that one. Its numbers stand till
+    // the rows are read, the newest and down to the goal's first step, and where they do not say it either: null.
     public ((long Steps, long Turns) Here, IReadOnlyList<(long Line, long Steps, long Turns)> Beside)? CountOf(TreeGoal goal)
     {
         bool Parts(TreeSpan on) => passes.TryGetValue(on.Line, out long upto) && on.Last > upto;
-        bool parts = goal.On.Any(Parts); if (parts && !Whole && !(Rows.Count > 0 && Rows[Rows.Count - 1].Entry <= goal.From + 1)) return null;
+        bool read = !from.Due && (Whole || Rows.Count > 0 && Rows[Rows.Count - 1].Entry <= goal.From + 1); if (!read && goal.On.Any(Parts)) return null;
         (long Steps, long Turns) here = (0, 0); var beside = new List<(long, long, long)>();
         foreach (TreeSpan on in goal.On)
         {
@@ -530,7 +532,7 @@ internal sealed class TreeWays
             here = (here.Steps + on.Steps, here.Turns + on.Turns);
             if (Parts(on) && Rows.Beside(on.Line) is var own && own.Reach(goal) is var (low, high) && own.Counted(low, high) is { Steps: > 0 } rest) beside.Add((on.Line, rest.Steps, rest.Turns));
         }
-        if (parts) { (int low, int high) = Way.Reach(goal); here = Way.Counted(low, high); }
+        if (read) { (int low, int high) = Way.Reach(goal); here = Way.Counted(low, high); }
         return (here, beside);
     }
 
@@ -585,6 +587,8 @@ internal sealed class TreeWays
             if (at < 0) return Rows.Count > 0 && step < Rows[0].Entry && (Down || step > Rows[Rows.Count - 1].Entry) ? step : null;
             if (!SolveSteps.Moves(Rows[at])) return step;
             SolveEntry? first = Way.From(step) is > 0 and var above && Way[above - 1].Line == step ? Way[above - 1] : Rows.Beside(step) is { Count: > 0 } own ? own[own.Count - 1] : null;
+            // The first thing on the line may be among the rows that are still to come.
+            if (first == null && from.Due) return null;
             if (first?.Partial is not { Entry: var inside } || inside >= step) { step = left.Step; continue; }
             while (++at < Rows.Count && Rows[at].Entry >= inside && StepLine.Made(Rows[at]) != inside) { }
             if (at == Rows.Count && !Down) return null;
@@ -821,6 +825,8 @@ public sealed class SolveTree
         bool other;
         if (plan.Wants) { other = plan.Step(host, at); if (present == at && plan is { Wants: false, Shown: { } page }) reading = page.Reading; }
         else { other = steps.Step(host, at, reading); if (present == at) reading = steps.Reading ?? reading; }
+        // What was drawn since the receipt is of the older one.
+        if (other) Hold();
         if (other && seeks is { } step && present == at) Reveal(step);
         return other;
     }
@@ -919,9 +925,9 @@ public sealed class SolveTree
     // What a goal has on the way that is shown, and then on each other line by its name, since a count is of its line.
     public string CountsOf(TreeGoal goal)
     {
-        if (goal.On.Count == 0) return goal.Open ? TreeWords.NoStepYet : TreeWords.NoStep;
         // While the rows that decide it are not read, a part is not said to be all.
         if (Ways.CountOf(goal) is not var (here, other)) return "";
+        if (here.Steps == 0 && other.Count == 0) return goal.Open ? TreeWords.NoStepYet : TreeWords.NoStep;
         return string.Join(" \u00b7 ", (here.Steps == 0 ? [] : new[] { TreeWords.Counted(here.Steps, here.Turns) })
             .Concat(other.Select(on => TreeWords.Counted(on.Steps, on.Turns) + " on " + (plan.Shown?.Line(on.Line)?.Called ?? TreeWords.Line(on.Line)))));
     }
