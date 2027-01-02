@@ -126,7 +126,8 @@ jobs:
     if: needs.plan.outputs.mode == 'full'
     name: LookLab Godot lane (headless)
     runs-on: windows-2025
-    timeout-minutes: 60
+    # The lane was 28 min old on 2 January 2027 when its longest walks were still to come, and then again with their planted faults.
+    timeout-minutes: 100
     env:
       # The environment tools/ci/run_headless.py gives each check on the shards.
       PYTHONDONTWRITEBYTECODE: "1"

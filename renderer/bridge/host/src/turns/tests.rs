@@ -82,7 +82,8 @@ fn only_the_texts_that_were_named_are_given_up() {
     let stays = marks();
     let stays: Vec<_> = stays.as_array().unwrap().iter().map(|mark| mark.get("document").unwrap().clone()).collect();
     assert_eq!(stays, [text("untitled-2")], "a text that nobody named goes");
-    drop(turns);
+    // Windows removes no folder while the texts' files are open, and this is one more hand on them.
+    drop((turns, documents));
     std::fs::remove_dir_all(folder).unwrap();
 }
 

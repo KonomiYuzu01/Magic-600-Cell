@@ -25,6 +25,8 @@ internal static partial class P6MacrosUi
         public async Task Frames(int count) { for (int i = 0; i < count; i++) await host.ToSignal(Tree, SceneTree.SignalName.ProcessFrame); }
         public async Task Rest() { await Frames(4); await host.ToSignal(Tree.CreateTimer(.3), SceneTreeTimer.SignalName.Timeout); await Frames(4); }
         // Until nothing is read any more.
+        // As long as a question stands before a yes counts.
+        public async Task Deliberate() { await host.ToSignal(Tree.CreateTimer(SolveMacros.Deliberate / 1000.0 + .1), SceneTreeTimer.SignalName.Timeout); await Frames(4); }
         public async Task Read(Func<bool>? until = null) { for (int n = 0; n < 240 && !(until?.Invoke() ?? Desk.Macros.List.Whole); n++) await Frames(1); await Frames(4); }
         public async Task Shot(string name) { GD.Print($"{Time.GetTicksMsec()} {Engine.GetProcessFrames()} {Tree.Root.Size} {name}"); if (!card) return; await Frames(3); await host.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw); using Image image = Port.GetTexture().GetImage(); image.SavePng(Path.Combine(folder, $"{At}-{name}.png")); }
         public void Move(Vector2 to, MouseButtonMask held = 0, Vector2 by = default) { Port.WarpMouse(to); Port.PushInput(new InputEventMouseMotion { Position = to, GlobalPosition = to, ButtonMask = held, Relative = by }, true); }
@@ -97,7 +99,9 @@ internal static partial class P6MacrosUi
     private static async Task Make(Bench b)
     {
         void Check(bool good, string what) => b.Check(good, $"{b.At}: {what}"); P6Solve solve = b.Solve; ShelfView shelf = b.Shelf;
-        await Pick(b, "corner swap"); await Page(b, ShelfView.Page.Keep); b.Whole(shelf, "keep"); Check(Words(shelf).Contains(MacroDesk.NoCopy.TrimEnd('.'), StringComparison.Ordinal), "nothing says that there is no copy: " + Words(shelf)); await b.Shot("40-keep");
+        await Pick(b, "corner swap"); await Page(b, ShelfView.Page.Keep); b.Whole(shelf, "keep");
+        // The copy that the hand previewed last is still offered (P6.19); without the hand's part before this one there is none.
+        string offered = b.Desk.Kept is { } kept ? $"{kept.Macro.Name} under rotation {kept.Rotation}" : MacroDesk.NoCopy.TrimEnd('.'); Check(Words(shelf).Contains(offered, StringComparison.Ordinal), $"the page does not say \"{offered}\": " + Words(shelf)); await b.Shot("40-keep");
         int had = solve.Library.Count; await Reach(b, "KeepInverse"); await b.Read(() => solve.Library.Count == had + 1 && !b.Desk.Keeps.Runs); Check(solve.Library.ContainsKey("corner swap inverse 2") && b.Desk.Shelf.At?.Macro.Name == "corner swap inverse 2", $"the inverse is kept as {solve.Library.Count - had} macros, chosen is {b.Desk.Shelf.At?.Macro.Name}"); await b.Shot("41-kept-inverse");
         await Pick(b, "corner swap"); var field = b.Seen("KeepWordText"); Check(field != null, "no field for the reference word"); if (field != null) { ((ScrollContainer)shelf.FindChild("ShelfLower", true, false)).EnsureControlVisible(field); await b.Frames(2); await b.Click(field.GetGlobalRect().GetCenter()); } await b.Type("word[+5, -8]"); await b.Frames(4);
         Check(Words(shelf).Contains("26 turns", StringComparison.Ordinal), "the copy after a word does not say its 26 turns: " + Words(shelf)); await b.Shot("42-after-word"); had = solve.Library.Count; await b.Press(Key.Enter); await b.Read(() => solve.Library.Count == had + 1 && !b.Desk.Keeps.Runs); Check(solve.Library.Count == had + 1, "Enter in the field keeps nothing: " + b.Desk.Why);
@@ -107,7 +111,7 @@ internal static partial class P6MacrosUi
         solve.Sent.Clear(); await Reach(b, "CombineAround"); Check(solve.Sent.Count(one => one.StartsWith("macro.compose", StringComparison.Ordinal)) == 1, "the combination sent " + string.Join(", ", solve.Sent)); await b.Shot("44-combined");
         // What stands in the row is asked for first, and Stay leaves it.
         solve.RowTurns = 6; solve.Workspace++; solve.Tell(); await b.Read(() => b.Desk.Macros.Draft.Stands); solve.Sent.Clear(); await Reach(b, "CombineRow"); Check(b.Desk.Asked != null && solve.Sent.Count == 0 && Words(shelf).Contains("has 6 turns", StringComparison.Ordinal), "what stands in the steps goes without a question: " + Words(shelf)); b.Whole(shelf, "the question of a combination"); await b.Shot("45-combine-question");
-        await Reach(b, "CombineStay"); Check(b.Desk.Asked == null && solve.Sent.Count == 0, "Stay did something"); await Reach(b, "CombineRow"); await b.Rest(); await b.Rest(); await Reach(b, "CombineYes"); Check(solve.Sent.Count(one => one.StartsWith("macro.compose", StringComparison.Ordinal)) == 1, $"the yes sent {string.Join(", ", solve.Sent)}: {b.Desk.Why}"); solve.RowTurns = 0; solve.Workspace++; solve.Tell(); await b.Read();
+        await Reach(b, "CombineStay"); Check(b.Desk.Asked == null && solve.Sent.Count == 0, "Stay did something"); await Reach(b, "CombineRow"); await b.Deliberate(); await Reach(b, "CombineYes"); Check(solve.Sent.Count(one => one.StartsWith("macro.compose", StringComparison.Ordinal)) == 1, $"the yes sent {string.Join(", ", solve.Sent)}: {b.Desk.Why}"); solve.RowTurns = 0; solve.Workspace++; solve.Tell(); await b.Read();
         foreach (string record in b.Desk.Macros.Marked.ToArray()) b.Desk.Macros.ToggleMark(record);
     }
 

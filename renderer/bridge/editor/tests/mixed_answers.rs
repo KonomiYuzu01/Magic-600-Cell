@@ -99,6 +99,11 @@ impl<'a> Play<'a> {
                             });
                             text(&format!("{key} {number}"))
                         }
+                        // How far the preview is when the window looks depends on the machine.
+                        ("computing", Value::Object(mut computing)) => {
+                            computing.insert("done".to_owned(), Value::Int(0));
+                            Value::Object(computing)
+                        }
                         ("result", Value::Object(mut result)) => {
                             result.insert("digest".to_owned(), text("one digest"));
                             Value::Object(result)

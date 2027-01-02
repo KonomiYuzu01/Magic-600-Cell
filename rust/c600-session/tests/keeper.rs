@@ -791,6 +791,14 @@ fn case_4_a_text_that_was_thrown_away_gets_no_other_documents_file() {
     }
 }
 
+/// Whether the written places give a document the file with this end. By its parts: between them Windows has
+/// a backslash, which JSON doubles.
+fn names_a_file(places: &str, end: &str) -> bool {
+    let places = json::parse(places.as_bytes()).unwrap();
+    let documents = places.get("documents").unwrap().as_object().unwrap();
+    documents.iter().any(|(_, path)| Path::new(path.as_str().unwrap()).ends_with(end))
+}
+
 /// A "Save as" while the keeper's thread writes the places of the one before: it is written down too, at once.
 #[test]
 fn case_4_a_save_as_during_the_writing_of_the_places_is_written_too() {
@@ -826,13 +834,12 @@ fn case_4_a_save_as_during_the_writing_of_the_places_is_written_too() {
     solve.docs.clone().save_as(&id, &format!("{}/mine.6cs", folders[0])).unwrap();
     until("the second save", || !ARMED.load(Ordering::SeqCst) && third.join("mine.6cs").exists());
     let places = || fs::read_to_string(solve.dir.join("saves/places.json")).unwrap();
-    let path = third.join("mine.6cs");
-    let named = || json::parse(places().as_bytes()).unwrap().get("documents").unwrap().canonical();
+    let named = || names_a_file(&places(), "third/mine.6cs");
     let begun = Instant::now();
-    while !named().contains(path.to_str().unwrap()) && begun.elapsed() < 5_000 * MS {
+    while !named() && begun.elapsed() < 5_000 * MS {
         std::thread::sleep(5 * MS);
     }
-    assert!(named().contains(path.to_str().unwrap()), "{}", places());
+    assert!(named(), "{}", places());
 }
 
 /// A save wrote what the keeper could not: its trouble is over, and it says so.
@@ -1074,7 +1081,7 @@ fn case_4_a_folder_with_the_name_of_a_lost_one_is_not_the_one_in_the_log() {
         keeping.keep(&docs, &never).unwrap();
         on_durable_step(None);
         let places = fs::read_to_string(tmp.at("third").join("saves/places.json")).unwrap();
-        assert!(places.contains("y/own"), "{places}");
+        assert!(names_a_file(&places, "y/own/mine.6cs"), "{places}");
         let has = all_saved_after(&tmp.at("third"), &own);
         assert_eq!(has, [if known { "typed in x" } else { "saved" }, "saved"], "the folder is known: {known}");
     }

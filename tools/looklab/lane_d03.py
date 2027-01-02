@@ -35,8 +35,15 @@ CHECKS = (
 # none, and its other widths found a field that stayed empty (31 December 2026).
 FACES = ("k2-numbers", "k2-names")
 # The limit of a run is for one that hangs. This one walks every room in every kind of plan and waits for the window to rest after
-# each step, about 80 times for a style: with the styles it takes some minutes, and more on GitHub's machines.
-LONG = {"k0-seats": 600}
+# each step, about 80 times for a style: with the styles it takes some minutes, and more on GitHub's machines. The others take
+# 100, 49 and 68 s on a desk PC, and GitHub's machines need longer: too near to 120 s, or over it.
+LONG = {"k0-seats": 600, "k0-over": 600, "k0-life": 600, "p6-macros": 600}
+
+
+def limit(mode):
+    return {"timeout": LONG[mode]} if mode in LONG else {}
+
+
 # ADR-D03.16 (C14): the Look Lab check of the history outline runs inside the d03-ui mode (track C) and prints its
 # result once: the History entries it saw and the pieces the selected entry's outline marked, which is at least one.
 ALSO = {
@@ -76,7 +83,7 @@ FAULTS = (
 def run(godot, stage, temporary, env, common, godot_run, failure):
     packaged = False
     for mode, pattern in CHECKS:
-        result = godot_run(godot, stage, temporary, env, ["--headless", *common, mode], **({"timeout": LONG[mode]} if mode in LONG else {}))
+        result = godot_run(godot, stage, temporary, env, ["--headless", *common, mode], **limit(mode))
         packaged = packaged or "LOOKLAB_K2_FACES packaged=1" in result.stdout.splitlines()
         if sum(re.fullmatch(pattern, line) is not None for line in result.stdout.splitlines()) != 1:
             raise failure("D03 result missing, repeated or wrong counts: " + mode)
@@ -89,6 +96,6 @@ def run(godot, stage, temporary, env, common, godot_run, failure):
             if sum(re.fullmatch(pattern, line) is not None for line in result.stdout.splitlines()) != 1:
                 raise failure("D03 result missing, repeated or wrong counts in the system's faces: " + mode)
     for mode, fault in FAULTS:
-        godot_run(godot, stage, temporary, env, ["--headless", *common, mode, fault], expected_failure=fault)
+        godot_run(godot, stage, temporary, env, ["--headless", *common, mode, fault], expected_failure=fault, **limit(mode))
         print("looklab D03: injected fault rejected: " + fault, flush=True)
     print(f"looklab D03: {len(CHECKS) + sum(len(also) for also in ALSO.values())} headless checks and {len(FAULTS)} injected faults passed", flush=True)

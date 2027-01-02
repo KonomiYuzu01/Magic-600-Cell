@@ -77,11 +77,14 @@ namespace LookLab.App.Live
             {
                 if (!part.IsVisibleInTree()) { Check(false, what + ": it is not seen"); return; }
                 Rect2 all = part.GetGlobalRect().Grow(1); Check(new Rect2(Vector2.Zero, port.GetVisibleRect().Size).Grow(1).Encloses(part.GetGlobalRect()), $"{what}: it stands at {part.GetGlobalRect()}, outside of the window");
+                // A part that scrolls up and down itself, as the record does, shows by scrolling what stands below its lower edge; beside it nothing may stand.
+                bool tall = part is ScrollContainer { VerticalScrollMode: not ScrollContainer.ScrollMode.Disabled };
                 var buttons = part.FindChildren("*", nameof(Godot.Button), true, false).OfType<Button>().Where(one => one.IsVisibleInTree() && one.GetParent() is not ScrollBar).ToArray();
                 foreach (Button one in buttons)
                 {
                     Check((one.Text.Length > 0 || one.AccessibilityName.Length > 0) && (one.Text.Length > 0 || one.TooltipText.Length > 0), $"{what}: {one.Name} has no name or no tip"); bool scrolls = false; for (Node? up = one.GetParent(); up != null && up != part; up = up.GetParent()) scrolls |= up is ScrollContainer;
-                    if (!scrolls) Check(all.Encloses(one.GetGlobalRect()), $"{what}: {one.Name} at {one.GetGlobalRect()} is cut off by {part.GetGlobalRect()}");
+                    Rect2 here = one.GetGlobalRect(), seen = tall ? new Rect2(all.Position.X, here.Position.Y, all.Size.X, here.Size.Y).Grow(.5f) : all;
+                    if (!scrolls) Check(seen.Encloses(here), $"{what}: {one.Name} at {one.GetGlobalRect()} is cut off by {part.GetGlobalRect()}");
                     Check(one.Size.X + .5f >= one.GetCombinedMinimumSize().X, $"{what}: the words of {one.Name} are cut off");
                 }
                 for (int i = 0; i < buttons.Length; i++) for (int k = i + 1; k < buttons.Length; k++) Check(!buttons[i].GetGlobalRect().Grow(-1).Intersects(buttons[k].GetGlobalRect().Grow(-1)), $"{what}: {buttons[i].Name} lies on {buttons[k].Name}");
