@@ -8,6 +8,7 @@
     <ProjectReference Include="../core/LookLab.Core.csproj" />
     <Compile Include="../app/Platform/PresetFiles.cs" Link="PresetFiles.cs" />
     <Compile Include="../app/Chrome/Model/**/*.cs" LinkBase="Chrome" />
+    <Compile Include="../app/Chrome/Ui/Style/Plays/Player.cs" Link="Player.cs" />
     <Compile Include="../app/ShaderSource.cs" Link="ShaderSource.cs" />
     <Compile Include="../app/LL3/ModeModel.cs" Link="LL3ModeModel.cs" />
     <Compile Include="../app/LL3/CaptureEncoding.cs" Link="LL3CaptureEncoding.cs" />

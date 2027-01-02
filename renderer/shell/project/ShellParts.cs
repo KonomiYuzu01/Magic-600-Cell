@@ -59,6 +59,11 @@ internal static class ShellParts
         // The pace of the window, the plays of a style and the parts that come all hear of the solve here.
         // The program's own settings have brought it where they are kept, with what came before this start (OwnSettings.Parts).
         chrome.Frame.Needs ??= new Needs();
-        ShellAdapters.Lifecycle.Events.Begins(events => events.Happened += batch => { if (GodotObject.IsInstanceValid(chrome.Frame)) foreach (SolveEvent one in batch) chrome.Frame.Happened(one); });
+        // Another solve begins a stream of its own, and what played in the one before it stands at its end.
+        ShellAdapters.Lifecycle.Events.Begins(events =>
+        {
+            if (GodotObject.IsInstanceValid(chrome.Frame)) chrome.Frame.CutPlays();
+            events.Happened += batch => { if (GodotObject.IsInstanceValid(chrome.Frame)) foreach (SolveEvent one in batch) chrome.Frame.Happened(one); };
+        });
     }
 }

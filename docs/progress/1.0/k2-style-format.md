@@ -108,12 +108,47 @@ at 1920x1080 and 1280x720 every plan stands whole. At 960x600 Solve takes the st
 - **Calm and full.** While solving, a commit plays its shortest form: the key, the new mark on the time line, the orbit's level. The full form runs in the showing scene and, if the user wants, for finished orbits. A new sticker material appears only in the showing scene.
 - **A play listens to the one stream of events** (`M/SolveEvents.cs`): Committed starts it; PiecePlaced, BlockJoined, OrbitFinished, ColoursRestored and Solved join it; Redone, TurnedBack and Jumped have a play of their own; Refused has its own. K0's new kinds
   (ShadowShown, ShadowKept, GoalNamed, BranchOpened, BranchTaken, BranchDropped, LayerTouched) start moves only. The press itself moves the key and nothing else, because the engine commits before anything is played.
-- **A play is data:** a list of cues, each with a time after Committed, a part, a named point, a move and a length. The burst ends by 0.9 s and all is at rest by 1.4 s. The next Committed cuts a play to its end, so quick commits never queue. Words and numbers are right from the first frame.
+- **A play is data:** a list of cues, each with a time after Committed, a part, a named point, a move and a length. Particles end by 0.9 s and all is at rest by 1.4 s. The next Committed cuts a play to its end, so quick commits never queue. Words and numbers are right from the first frame, and only the picture of a counter turns.
 - **Reward scenes:** first piece, first block, orbit, colours home, whole solve: five for each style, each a scene of its own that knows only the places and points it is given. It lies in the layers, takes no press, and the next act ends it.
 - **Reduced motion** shows the end of each move at once and marks the changed place for one second. A play then has no particles and no wave.
 
-**Named points.** K0's: `dial` cap, place.0 to 59, grip; `timeline` now, step, goal, fork, handle; `steps` step.0 to 4 and out, `steps.bracket` start, end, loose (the steps of a longer row count on); `commit` in, out; `shelf.tile` body, turn, socket. Added: `stops` hub, grip, stop, out; `rail` cell.0 to 34; `global` and `local` centre, edge, piece;
-`tools` tool.0 to 10; `source` line.live; `console` line.last; `el.mount` in, out, title. A layer finds everything by such points: it knows no place in the window.
+**Named points.** K0's: `dial` cap, place.0 to 59, grip; `timeline` now, step, goal, fork, handle; `steps` step.0 to 6 and out, `steps.bracket` start, end, loose; `commit` in, out; `shelf.tile` body, turn, socket. Added: `stops` hub, grip, stop, out; `rail` cell.0 to 34; `global` and `local` centre, edge, piece;
+`tools` tool.0 to 11; `source` line.live; `console` line.last; `el.mount` in, out, title. A layer finds everything by such points: it knows no place in the window.
+
+### The file of a play
+
+One file for each scene, `styles/<id>/scenes/<name>.json`, in every style the same eight: `commit`, `back`, `refused`, `reward-piece`, `reward-block`, `reward-orbit`, `reward-solve` and `stage`.
+`M/Style/PlayFile.cs` reads it and `tools/design/check_plays.py` checks it without a build; both take it whole or refuse it whole. A play that is refused is said once, and the play of the style that is fallen back to runs in its place, at last that of `plain`.
+
+```json
+{ "format": "magic600-style-play", "version": 1,
+  "calm": [ {"at": 0, "part": "commit", "point": "in", "move": "control.press", "ms": 60, "for": []} ],
+  "full": [ {"at": 300, "part": "rail", "point": "cell.n", "move": "reward.mark", "ms": 860, "for": ["PiecePlaced", "BlockJoined"], "spread": {"step": 160, "order": "order", "cap": 5}} ] }
+```
+
+| Field of a cue | Meaning |
+| --- | --- |
+| `at`, `ms` | when it begins after the event, and how long it lasts, in milliseconds by the clock. With reduced motion the calm cues stand at their end at once, without particles |
+| `part`, `point` | the place, by its name. `cell.n` is the cell that the event is about. No part that is a word or a number, and not `el.mount` title; the counter of `steps.facts` alone may turn, below |
+| `move` | one of the 48 moves: its ease and its form without motion. A swing or a bounce belongs to the form, since no ease goes beyond its end |
+| `for` | only with one of these events; empty: always |
+| `to` | part and point where it goes, for what travels |
+| `spread` | several things begin one after the other: `step` ms apart, in the `order` left, right, in, out, stalk-to-tip or order (as they came); from the `cap`-th on together. All end within `ms` |
+| `repeat` | the move runs `count` times, `step` ms apart (without it evenly), within `ms`. A cue has a spread or a repeat, not both |
+| `burst` | particles and spray. A light that passes (`light.pass`) is none |
+| `step` | 1 or 2, in `reward-solve` alone: the second step begins when the first has ended, and `at` counts from there |
+
+`after`, beside `calm` and `full`, names a move whose time passes first: `solve.still` before the end of a solve.
+
+- **Limits.** At most 40 cues. A play ends by 1,400, its particles by 900. A reward ends by 2,400, each step of `reward-solve` has its own 2,400, and `reward-orbit` in full ends by 5,000. The puzzle's own growing and going back (`part.grow` at `piece` of Global or Local) runs in the core and has up to 5,000.
+  `stage`, the change into the showing scene, is a change of room and no play: only `room.change`, up to 1,900, and no event starts it.
+- **A counter** turns its picture from the old number to the new one: a cue on `steps.facts` with `strip.change`, in `commit` alone, for at most 300. Its value is the new one from the first frame, for the walk and for every reader; no number in between is ever shown;
+  another act while it turns, or waits to, sets the newest number at once; with reduced motion it does not turn. `TurningCount` in `Player.cs` keeps this for the part. Every other word and number stands still.
+- **What an event starts** stands in `plays` of `style.json`: `"Committed": "scenes/commit.json"`, or one move alone: `"LockSet": {"part": "locks", "point": "layer.0", "move": "lock.set"}`. The three events of a preview start one move and never a play, and only what was earned starts a reward.
+  A style without a `style.json` keeps its `moves.json` and `plays.json` beside its scenes until that file takes them in and they go.
+- **The player** (`U/Style/Plays/Player.cs`). Committed, Redone, TurnedBack, Jumped and Refused end what runs and start their play. PiecePlaced and BlockJoined of the same revision bring their cues into it. A reward begins when that play has ended, and an action has one reward: the greatest that it earned.
+  Every other event starts its one move beside what runs. A new preview, another room, style or solve, and a press on a part that plays put everything at its end in the same frame. Nothing queues.
+- **A part that plays** is `IPlayed`: it is told its cues when they begin, when to draw again and when it is at rest, and it reads the share of each cue while it draws. Who has no cue is told nothing, and while nothing plays no frame is asked for.
 
 ## 5. Wanted changes of K0
 

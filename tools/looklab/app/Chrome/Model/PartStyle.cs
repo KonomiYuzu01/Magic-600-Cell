@@ -86,8 +86,25 @@ public sealed record Metrics(PartSize Least, PartSize Wants, int Inset, int Gap,
 public sealed record Move(string Name, int Ms, IReadOnlyList<double> Ease, string Still);
 
 // A play: what happens in the layers after an event. Each cue has its time after the event, a part, a named point, a move and a length.
-public sealed record PlayCue(int At, string Part, string Point, string Move, int Ms);
-public sealed record Play(string Name, IReadOnlyList<PlayCue> Cues) { public static readonly Play None = new("", Array.Empty<PlayCue>()); }
+public sealed record PlayCue(int At, string Part, string Point, string Move, int Ms)
+{
+    // Only with one of these events; with none named, always.
+    public IReadOnlyList<SolveKind> For { get; init; } = Array.Empty<SolveKind>();
+    // The end of a solve has two steps, the second after the first; At counts from the start of its own.
+    public int Step { get; init; } = 1;
+    // Where it goes, for what travels from one place to another.
+    public PlayPlace? To { get; init; }
+    public PlaySpread? Spread { get; init; }
+    public PlayRepeat? Repeat { get; init; }
+    // Particles and spray.
+    public bool Burst { get; init; }
+}
+public sealed record Play(string Name, IReadOnlyList<PlayCue> Cues)
+{
+    public static readonly Play None = new("", Array.Empty<PlayCue>());
+    // A move whose time passes before it begins.
+    public string? After { get; init; }
+}
 
 public interface IPartStyle
 {

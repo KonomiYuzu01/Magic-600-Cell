@@ -1,0 +1,15 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "after": "solve.still",
+  "calm": [
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "orbit.complete", "ms": 320, "for": ["ColoursRestored"]},
+    {"at": 0, "part": "finish", "point": "centre", "move": "reward.mark", "ms": 180, "for": ["Solved"]}
+  ],
+  "full": [
+    {"at": 0, "part": "rail", "point": "cell.34", "move": "solve.light", "ms": 2400, "for": ["ColoursRestored", "Solved"], "spread": {"step": 60, "order": "stalk-to-tip"}},
+    {"at": 1200, "part": "window", "point": "centre", "move": "light.pass", "ms": 1200, "for": ["ColoursRestored", "Solved"]},
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "lock.set", "ms": 180, "for": ["Solved"], "step": 2},
+    {"at": 180, "part": "finish", "point": "centre", "move": "mount.open", "ms": 300, "for": ["Solved"], "step": 2}
+  ]
+}

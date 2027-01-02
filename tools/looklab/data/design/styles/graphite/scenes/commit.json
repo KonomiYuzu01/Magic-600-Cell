@@ -1,0 +1,21 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "commit", "point": "in", "move": "control.press", "ms": 60, "for": []},
+    {"at": 0, "part": "commit", "point": "out", "move": "play.run", "ms": 60, "for": []},
+    {"at": 60, "part": "timeline", "point": "now", "move": "reward.mark", "ms": 160, "for": []},
+    {"at": 120, "part": "rail", "point": "cell.n", "move": "reward.mark", "ms": 280, "for": ["PiecePlaced", "BlockJoined"]},
+    {"at": 120, "part": "steps.facts", "point": "centre", "move": "strip.change", "ms": 160, "for": []},
+    {"at": 240, "part": "commit", "point": "in", "move": "control.press", "ms": 160, "for": []}
+  ],
+  "full": [
+    {"at": 0, "part": "commit", "point": "in", "move": "control.press", "ms": 90, "for": []},
+    {"at": 0, "part": "commit", "point": "out", "move": "play.run", "ms": 300, "for": [], "spread": {"step": 5, "order": "left"}},
+    {"at": 120, "part": "timeline", "point": "now", "move": "part.grow", "ms": 150, "for": []},
+    {"at": 200, "part": "timeline", "point": "now", "move": "reward.mark", "ms": 220, "for": []},
+    {"at": 300, "part": "rail", "point": "cell.n", "move": "reward.mark", "ms": 860, "for": ["PiecePlaced", "BlockJoined"], "spread": {"step": 160, "order": "order", "cap": 5}},
+    {"at": 520, "part": "steps.facts", "point": "centre", "move": "strip.change", "ms": 260, "for": []},
+    {"at": 700, "part": "commit", "point": "in", "move": "control.press", "ms": 200, "for": []}
+  ]
+}

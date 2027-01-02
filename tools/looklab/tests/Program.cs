@@ -626,6 +626,7 @@ internal static partial class Program
         tests.AddRange(K2StyleS1Tests());
         tests.AddRange(K2StyleS2Tests()); tests.AddRange(K2StyleS3Tests()); tests.AddRange(K2StyleGB1Tests()); tests.AddRange(K2StyleS4Tests()); tests.AddRange(K2StyleS5Tests());
         tests.AddRange(K2StyleS2Tests()); tests.AddRange(K2StyleS3Tests()); tests.AddRange(K2StyleGB1Tests()); tests.AddRange(K2StyleS4Tests()); tests.AddRange(K2StyleS6Tests());
+        tests.AddRange(K2StyleS2Tests()); tests.AddRange(K2StyleS3Tests()); tests.AddRange(K2StyleGB1Tests()); tests.AddRange(K2StyleS4Tests()); tests.AddRange(K2StyleS5Tests()); tests.AddRange(K2StyleS7Tests());
         tests.AddRange(PlacesTests());
         tests.AddRange(WindowTests());
         int passed = 0, failed = 0, skipped = 0, all = tests.Count;

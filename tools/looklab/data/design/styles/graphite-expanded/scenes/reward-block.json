@@ -1,0 +1,12 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "local", "point": "piece", "move": "reward.mark", "ms": 0, "for": []}
+  ],
+  "full": [
+    {"at": 0, "part": "local", "point": "piece", "move": "part.grow", "ms": 726, "for": [], "repeat": {"count": 6, "step": 121}},
+    {"at": 0, "part": "local", "point": "centre", "move": "reward.mark", "ms": 1000, "for": []},
+    {"at": 400, "part": "el.notice", "point": "centre", "move": "dock.open", "ms": 2000, "for": []}
+  ]
+}

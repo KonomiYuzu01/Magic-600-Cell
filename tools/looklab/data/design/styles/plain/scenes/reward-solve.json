@@ -1,0 +1,13 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "after": "solve.still",
+  "calm": [
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "reward.mark", "ms": 180, "for": ["ColoursRestored"]},
+    {"at": 0, "part": "finish", "point": "centre", "move": "reward.mark", "ms": 180, "for": ["Solved"]}
+  ],
+  "full": [
+    {"at": 0, "part": "rail", "point": "cell.n", "move": "reward.mark", "ms": 180, "for": ["ColoursRestored"]},
+    {"at": 0, "part": "finish", "point": "centre", "move": "reward.mark", "ms": 180, "for": ["Solved"]}
+  ]
+}

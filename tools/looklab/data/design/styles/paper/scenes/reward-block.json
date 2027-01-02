@@ -1,0 +1,12 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "timeline", "point": "now", "move": "reward.mark", "ms": 180, "for": []}
+  ],
+  "full": [
+    {"at": 0, "part": "local", "point": "piece", "move": "part.grow", "ms": 150, "for": []},
+    {"at": 150, "part": "local", "point": "piece", "move": "part.grow", "ms": 2500, "for": []},
+    {"at": 150, "part": "timeline", "point": "now", "move": "reward.mark", "ms": 180, "for": []}
+  ]
+}
