@@ -4,11 +4,12 @@ What the builder in the cloud has done of [DUET.md](DUET.md). It stands on `duet
 
 ## Go on from here
 
-State of 1 January 2027, 23:20 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
+State of 1 January 2027, 23:35 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
 
 1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`.
-2. Seven pieces are joined in `duet/joined`: the first five, which the integrator has taken into `claude/k2-round` too, `w3-marks` and `p6-desk`. `claude/k2-round` is merged in up to `d1477add` (1 January, 22:35 Pacific). `p11-kept` and `w12-host` are built and wait for a last repair or its reading ("In work" below). Merge it in again at the start of each day.
-3. **In work:** `p11-kept` and `w12-host` in repair, `p6-compare` being finished, `p2-held` being built; see "In work" below. **Before the next piece of the queue come two branches of repairs**, `duet/repair-boundary` and `duet/repair-saves` (DUET.md, "Repairs that come before the next piece"); nobody has begun them yet. Then `w4-copy` and on, in the order of DUET.md, then its second queue, the controls of the windows.
+0. **For the integrator, before anything else:** `claude/k2-round` took in `duet/p11-kept` at 22:57 Pacific, before it was ready here. That state still has a fault by which a line for tomorrow can go to another solve: a letter typed after a reset of the session, before the page has read the new solve's line, is held for the line of the solve before, and closing writes over it there without a question. No window makes that page yet. Its builder repairs it on the branch, and the join here brings it.
+2. Eight pieces are joined in `duet/joined`: the first five, which the integrator has taken into `claude/k2-round` too, `w3-marks`, `p6-desk` and `p6-compare`. `claude/k2-round` is merged in up to `d1477add` (1 January, 22:35 Pacific). `p11-kept` and `w12-host` are built and wait for a last repair or its reading ("In work" below). Merge it in again at the start of each day.
+3. **In work:** `p11-kept` and `w12-host` in repair, `p2-held` built and waiting for its join; see "In work" below. **Before the next piece of the queue come two branches of repairs**, `duet/repair-boundary` and `duet/repair-saves` (DUET.md, "Repairs that come before the next piece"); both are begun, and the fifth line of the second waits for `w12-host`. Then `w4-copy` and on, in the order of DUET.md, then its second queue, the controls of the windows.
 4. Left from the joined pieces, each with its place below: what the window still needs, and what is marked open.
 
 Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
@@ -52,9 +53,17 @@ What the builders say of their branches; the joining task has pushed them as the
 | Piece | Branch | So far |
 | --- | --- | --- |
 | `p11-kept` | `duet/p11-kept`, `7ff49dab`, on `84dad278` | built, **not joined**. The fourth reading (of `569500a1`) found the earlier ways to lose the stored line for tomorrow repaired, and one small thing left: a letter typed after a reset of the session and before the next reading holds the line of the solve before. Back with its builder |
-| `p6-compare` | `duet/p6-compare`, `8d6e6b33`, on `4ac96c31` | the engine and the host's computing are committed and read; the repairs were read once more: nothing blocks, two points for the list of stage 3. Its builder has not said that it is finished |
 | `w12-host` | `duet/w12-host`, `b160d0f8`, on `19361cf6` | the host halves of W12.7 and W12.25 and W12.1 to W12.3 without the window are committed and read; the reading of the repairs found a rare way in which an unsaved text is closed and the rescue is then refused; its builder has repaired it (`b160d0f8`), which is not read yet. A trial join at `0925ccc6`: three counts and a list conflict, and its `layer/reference.rs` becomes `layer/block_reference.rs`, because `p6-compare` has a file of that name; seven test programs of the command layer and the session ran there, green but for the list of files in `kn5`, which has the new name since |
-| `p2-held` | nothing pushed yet | begun at 21:36 Pacific |
+| `p2-held` | `duet/p2-held`, `c41e3ab9`, on `2589e6cd` | built and read three times; its join comes after `w12-host` |
+
+### `p6-compare`: joined (branch `duet/p6-compare`, 8d6e6b33)
+
+- Done: the engine's and the host's halves of P6.22 to P6.25: comparing two macros, a check against a reference, the kept reference word, and the certificate of a check.
+- Ran on its branch, by its builder: the 15 crates that depend on the command layer, 2,966 passed and 3 red (two by root's rights; `keeper` once under full load, three times green alone); all 58 programs of the host at some time, red only as the base.
+- Ran at the join (`c786cd4f`, over `64a001f7`): `c600-command` whole, 1,220 passed and 1 red; `c600-kernel` and `c600-session` whole, in a trial join over `874af8f5`, red only the two of `k2_store`; 2638 window tests, the same 12 red; the shell compiles; `renew.py` made the language inventory anew; the quick Python suites green. The one red, `a_stop_is_heard_inside_one_word_of_100_000_turns` of `replay_film`, holds a silence against a measured time (63 ms against 59 ms) and ran while other tests did; alone it passed three times. Not run at this join: the host's tests, which follow with `w12-host`.
+- Read by a fresh reader, and the repairs once more: nothing blocks.
+- Open: (1) a second question of the same kind marks the older, still right answer as out of date, a false alarm that came with a repair; (2) a reference typed first and then given with the same turns by a program is kept without the program's name; (3) after undo and redo the check of a variant gives the source macro with its old version, and using it is refused.
+- The window still needs: controls for compare, check, reference and certificate; `reference.word` and the three new results read; the reference of a practice copy known; the lines of `Instead.cs` that still point elsewhere.
 
 ### `p6-desk`: joined (branch `duet/p6-desk`, bfa57cbf)
 
