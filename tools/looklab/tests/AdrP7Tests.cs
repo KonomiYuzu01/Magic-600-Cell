@@ -59,7 +59,8 @@ internal static partial class Program
                     var (from, to) = what == "back" ? (back, again) : (again, back);
                     if (from.Count == 0) throw new No(null, 1, what == "back" ? "there is no step back" : "there is no step forward");
                     List<JsonObject> step = from[^1]; from.RemoveAt(from.Count - 1); var other = new List<JsonObject>();
-                    foreach (JsonObject one in step) other.Insert(0, Make(one, changed));
+                    // What was typed in one stay is one change of its cell, which is told once.
+                    foreach (JsonObject one in step) { changed.Clear(); other.Insert(0, Make(one, changed)); }
                     to.Add(other); joins = null;
                 }
                 else if (what == "result") Make(of, changed);
