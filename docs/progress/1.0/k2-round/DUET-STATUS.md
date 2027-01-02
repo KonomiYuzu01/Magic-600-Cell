@@ -35,12 +35,47 @@ For the integrator: `tools/looklab/tests/Program.cs` adds the tests of S2, S3, G
 
 ## Pieces
 
-| Piece | Branch | Commit | State |
-| --- | --- | --- | --- |
-| `p6-last-buffer` | `duet/p6-last-buffer` | none yet | started |
-| `small-engine` | `duet/small-engine` | none yet | started |
-| `p3-tree` | `duet/p3-tree` | none yet | started |
-| `p7-notebook` | `duet/p7-notebook` | none yet | started |
+Joined means: read by somebody who did not write it, merged into `duet/joined`, and the tests named under "After the joins" ran there. None of them was seen in the real window. `state.tsv` is not written here: the integrator writes it when a piece was tried in the window.
+
+### `p7-notebook`: joined (branch `duet/p7-notebook`, 7ee61aaa)
+
+- Done: P7.13, P7.14, P7.15, P7.26, P7.28, P7.29; of P7.30 the model and the setting. Not done: P7.30's visible half (the Pause switch and the finder's row).
+- Ran on its branch: the window tests, 2512 of 2524, the 12 of the base red; the reader's 10 Rust tests; the C# binding against the real library; the shell compiles against Godot.NET.Sdk 4.7.2.
+- Read by a fresh reader: 6 findings, all repaired with a test each, and the repairs read again.
+- The window still needs: the editor library's version number (still 5, with six new exports); an owner that makes and disposes `NotebookPage`; an `ICellHost`; `Turned` on each change of the solve, `Tick` per frame, `ChecksGone` when an import changes, `Checked` with the Imports number of the same page. `m6h_program_result` does not name the step and state that a run read, and `m6h_set_program` does not say whether an entry only reads: both are needed.
+- Open: after a restart only text, step and state decide whether a result is fresh, because the file keeps no revision, so a lock made since is not seen. One step back after 3,001 keystrokes in one stay in a cell of 200 kB took 5.5 s in the debug library.
+
+### `p3-tree`: joined (branch `duet/p3-tree`, 73694311)
+
+- Done: P3.1, P3.2, P3.3; the model halves of P3.10, P3.11, P3.12; P3.26 as `SolveTree.Open` and `Knows`.
+- Ran on its branch: the window tests, 2529 of 2541, the 12 of the base red; 45 tests of the host's readings; of `c600-command` branches, goals and stretches; the shell compiles. Each test seen red once but `P3TheHostTellsWhatTheEngineTells`, which tests only the port.
+- Read by a fresh reader: 1 blocker and 9 smaller, repaired, and the repairs read again. Not read: the last small repair (a refused distance is asked once) and two guard tests brought up to date.
+- The window still needs: the time line and the list (nothing draws the tree; `TreeSeen` and `GoalSeen` in `HistoryAdapter` are to be set); the keys G, F2, Shift+G, Delete; `ShellPreview.Goal`, which does not exist yet (P2.19).
+- Open: the undo question over acts that changed lines gives the turns of the way and the count of acts, not the turns of the acts. `P3Host` does not port a partial undo out of a scramble, nor the limit of a page in bytes. The places on the time line are provisional until `Placed`. **For the integrator:** P3.23 calls an import one more step, but the engine begins a new solve there.
+
+### `small-engine`: joined (branch `duet/small-engine`, e8097384)
+
+- Done: P3.27, P7.12 (a real fault, repaired), P7.43.
+- Ran on its branch: `c600-command`, `c600-session` and the editor crate whole; 15 parts of the host's tests; `test_language_scans`. Red there and on its base: 1 of the host's `services`, 3 of `solves`; 2 that need Windows; 3 on permissions, as root. Not run there: the other parts of the host, the window tests.
+- Read by a fresh reader from the code alone: nothing blocks; two sentences repaired.
+- The window still needs: P3.28 to show `finished_on`; `ServiceAnswers.cs` to read the line and cell of a compile problem; P7.39 for the words of the consent sheet.
+- To know: while the solver stands back on the finished trial line itself, `finished_on` is null, by the package's words. P7.43 also refuses the marks place, stop and end, since a piece's number names them, and links in xy and table drawings; the older test that an imported drawing of a piece on the puzzle is shown was changed to that decision. P9 writes `own_views.rs` too.
+
+### Not joined yet
+
+| Piece | Branch | State |
+| --- | --- | --- |
+| `p6-last-buffer` | `duet/p6-last-buffer` | being finished |
+| `p4-plan` | `duet/p4-plan` | being finished |
+
+### After the joins
+
+On Linux, each join after the one before, on `claude/k2-round` up to `001744d3`:
+
+- The window tests: 2468 with `p7-notebook`, 2507 with `p3-tree`, 2507 with `small-engine`; each time 12 failed, the same 12 as in the base. (The base had 2504 because some ran three times.)
+- `tests/test_renderer_shell.py`: 2 errors after each join, `D02Launch.test_a_d02_launch_shows_without_activation_and_records_no_private_path` and `K2P2Lifecycle.test_a_solver_s_start_brings_no_session`; the builders of `p7-notebook` saw both without the piece too.
+- `python tools/ci/renew.py`: up to date. `--answers`, which needs cargo, did not run yet.
+- The Rust tests of the changed crates in the joined tree: still to run.
 
 ## Findings in the day's change on `claude/k2-round`
 
