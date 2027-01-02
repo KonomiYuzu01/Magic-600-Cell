@@ -974,6 +974,8 @@ internal static partial class Program
         // What the solver chose meanwhile stays, whatever they looked for before. And a reading that failed is tried again at the next moment.
         host.Tree = tree = new SolveTree(host); host.Tell(); host.Frames(2); tree.Reveal(2); tree.Choose(999); host.Settle(); Equal(tree.Chosen, "step/999");
         var deaf = new P3Deaf(host); SolveTree late = new(deaf); host.Tree = late; host.Tell(); host.Frames(8); Equal(late.Note == null, false); deaf.Hears = true; host.Does(() => host.Workspace++); host.Settle(); Equal((late.Note, late.Total), (null, 1000)); host.Tree = tree; host.Tell(); host.Settle();
+        // A step of which the host does not say how far it is is asked for once, and again by a press.
+        tree.Choose(99_999); host.Frames(1); reads = host.Reads; host.Frames(20); Equal(host.Reads, reads, "a refusal is asked for in each frame"); tree.Go(99_999); Equal((P3Said(host), host.Reads), (TreeWords.NoStepOf, reads + 1)); tree.Choose(null);
         // Out of sight and while a turn moves nothing is read.
         host.Does(() => host.Commit()); reads = host.Reads; host.Frames(5, false); tree.Step(true, true); Equal(host.Reads, reads); Equal(tree.Stale, true); Equal(tree.Note, SolveRail.EarlierState);
         // The reading fails: no rows that look like a history, and the reason.

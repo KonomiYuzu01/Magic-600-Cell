@@ -525,7 +525,8 @@ internal static partial class Program
     {
         string adapter = Repo("renderer/shell/project/ShellAdapters.History.cs"), panel = Repo("tools/looklab/app/Chrome/Ui/SolveHistoryPanel.cs");
         Check(SolveHistory.Handles(K2HistReturn, null) && SolveHistory.Handles(K2HistMark, null) && SolveHistory.Handles(K2HistMark, "x"), "a row of the marks without its owner");
-        Equal(Regex.Matches(adapter, @"_history\.Go\(seat\.Prepare\)").Count, 1, "the return that waits is sent at one place"); Equal(Regex.Matches(adapter, @"seat\.Send\(").Count, 1, "a second way to the session");
+        Equal(Regex.Matches(adapter, @"_history\.Go\(seat\.Prepare\)").Count, 1, "the return that waits is sent at one place"); // Once for the presses of the panel, and once for those of the solve's tree (P3), by the same gate.
+        Equal(Regex.Matches(adapter, @"seat\.Send\(").Count, 2, "a third way to the session");
         // Its words are on the screen before the call: the panel shows them where the question stood.
         Check(panel.Contains("if (history.Going is { } going) said.AddChild(Line(going, \"AccentLabel\"));", StringComparison.Ordinal), "the words of a long return have no place");
         Check(!Regex.IsMatch(panel, "[Rr]emove|[Dd]elete"), "a row removes a mark");

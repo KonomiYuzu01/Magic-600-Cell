@@ -667,8 +667,7 @@ public sealed class SolveTree
     {
         if (ways.TryGetValue(step, out var known)) return known;
         SolveAnswer<TreeWay> told = host.Read(TreeRequests.Way(step), at);
-        if (present == at && told is SolveTold<TreeWay>) ways[step] = told;
-        return told;
+        return present == at ? ways[step] = told : told;
     }
 
     // ----- what is shown -----
@@ -973,6 +972,8 @@ public sealed class SolveTree
     // The way as the engine counts it, where the solver can go it. Otherwise why not was said, and the locks that hold it light up.
     private TreeWay? Possible(string row, long step)
     {
+        // A press asks again where the host did not say before.
+        if (ways.TryGetValue(step, out var before) && before is SolveUntold<TreeWay>) ways.Remove(step);
         SolveMoment at = present!; SolveAnswer<TreeWay> told = Way(step, at);
         if (present != at) { No(row, SolveRail.Moved); return null; }
         if (told is not SolveTold<TreeWay> { Value: var way }) { No(row, ((SolveUntold<TreeWay>)told).Reason.Why); return null; }
