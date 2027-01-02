@@ -226,6 +226,9 @@ internal sealed class SessionLifecycle
     public const string RescueRow = "session.rescue", DamagedTitle = "The solve is damaged", RescueWord = "Make a new solve";
     public const string StaysDamaged = "the damaged solve stays as it is", LastDamaged = "The last solve did not open: it is damaged";
     /// <summary>The words of a mix: its stop, and the one button of a mix that ended before it was whole.</summary>
+    /// <summary>The two rows that can go back over the start of a new solve, and so leave it for the earlier one (W12.4). The host refuses
+    /// them until the solver says yes to just that (lifecycle.rs, leaving).</summary>
+    public const string Undo = SessionRows.Undo, Roll = "session.rollback", LeaveTitle = "Leave this solve?", LeaveWord = "Leave this solve";
     public const string StopWord = "Stop", MixWord = "Mix it", ClearWord = "Empty the steps";
     /// <summary>The argument of session.practice that opens the last copy once more. Without one it makes a new copy.</summary>
     public const string AgainArgument = "again";
@@ -388,6 +391,36 @@ internal sealed class SessionLifecycle
     }
 
     private (bool Taken, string Answer, string Why) Ask(string request) => host?.Lifecycle(request) ?? (false, "", SessionRows.NoSession);
+
+    public static bool Crosses(string row) => row is Undo or Roll;
+
+    /// <summary>The one question of an undo that would leave the solve, for the key, the button, the finder and the time line alike: the host's
+    /// own sentence, what would be lost, and the two answers. <paramref name="why"/>: the host's refusal. <paramref name="row"/> and <paramref
+    /// name="args"/>: the row that it refused, or null of a key, which names none. Null where the refusal is no such question, or the
+    /// open solve is another one since: the refusal is then all that there is to say.</summary>
+    public SolveCall? Leaves(string why, string? row = null, string? args = null)
+    {
+        if (!why.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal) || row != null && !Crosses(row)) return null;
+        (bool taken, string answer, _) = Ask("{}");
+        if (!taken) return null;
+        using JsonDocument document = JsonDocument.Parse(answer);
+        string? folder = OpenSolve.Text(document.RootElement, "undo_leaves_to"), hint = null;
+        if (row is null or Undo)
+        {
+            // The step that the key was for is the newest one still, or there is nothing to ask any more.
+            if (folder == null || !document.RootElement.TryGetProperty("mechanical", out JsonElement moves) || !moves.TryGetProperty("undo", out JsonElement undo) || undo.ValueKind != JsonValueKind.Object) return null;
+            hint = undo.GetRawText();
+        }
+        else if (args != null)
+        {
+            using JsonDocument given = JsonDocument.Parse(args);
+            if (given.RootElement.TryGetProperty("hint", out JsonElement named)) hint = named.GetRawText();
+        }
+        if (hint == null) return null;
+        crosses = (row ?? Undo, hint, Plain(why), folder);
+        return Leaving(crosses.Row, folder, Array.Empty<Loss>()) ?? Asking(crosses.Row, folder, Array.Empty<HeldDocument>());
+    }
+    private (string Row, string Hint, string Words, string? Folder) crosses;
 
     public static bool Handles(string command) => command is New or Resume or Reset or Practice or Exit;
 
@@ -694,7 +727,7 @@ internal sealed class SessionLifecycle
     {
         questioned = command == New ? PuzzleOf(given) ?? Standard : given;
         IReadOnlyList<Loss> drops = later || command == Reset ? Array.Empty<Loss>() : Drops().ToArray();
-        Question = new SolveQuestion(SolveAsks.Row, command, Label(command), Tells(command, given, drops), new[] { ConfirmWord, CancelWord }) { Texts = texts, Drops = drops, Puzzle = command == New && texts.Count == 0 ? questioned : null };
+        Question = new SolveQuestion(SolveAsks.Row, command, Crosses(command) ? LeaveTitle : Label(command), Tells(command, given, drops), new[] { Crosses(command) ? LeaveWord : ConfirmWord, CancelWord }) { Texts = texts, Drops = drops, Puzzle = command == New && texts.Count == 0 ? questioned : null };
         return new SolveCall(SolveEnd.Asked);
     }
 
@@ -733,6 +766,7 @@ internal sealed class SessionLifecycle
             Open.IsOpen ? "The open solve stays as it is. " + Reopens : "" }.Where(line => line.Length > 0).ToArray(),
         Practice => new[] { Open.Practice ? "Leave the practice copy and return to the solve." : given! },
         Resume => new[] { given! },
+        Undo or Roll => new[] { crosses.Words },
         _ => Array.Empty<string>(),
     }).Concat(Loss.Lines(drops)).ToArray();
 
@@ -942,6 +976,13 @@ internal sealed class SessionLifecycle
             if (job != 0) { Opens((job, SolveFolders.Short(SolveFolders.NameOf(given!))), given, agreed, yes: yes); return new SolveCall(SolveEnd.Opens); }
             if (cannot != null) return Fails(command, given, of, cannot, agreed, yes: yes);
         }
+        // So is the earlier solve, which an undo over the start of this one goes back to.
+        if (Crosses(command) && host is { } beside)
+        {
+            (ulong job, _, string? cannot) = beside.Begin(Request(command, given, yes: yes));
+            if (job != 0) { Opens((job, given == null ? "the earlier solve" : SolveFolders.Short(SolveFolders.NameOf(given))), given ?? "", agreed, yes: yes); return new SolveCall(SolveEnd.Opens); }
+            if (cannot != null) return Fails(command, given, of, cannot, agreed, yes: yes);
+        }
         (bool taken, string answer, string why) = Ask(Request(command, given, yes: yes));
         if (!taken) return Fails(command, given, of, why, agreed, yes: yes);
         if (command == Practice) practised = given;
@@ -955,7 +996,8 @@ internal sealed class SessionLifecycle
         Follow();
         if (command == Resume && given != null && Open.Opening == of && Hurt(given, () => rescue?.From ?? Listed?.Invoke(given) ?? given, why, agreed, rescue, yes) is { } hurt) return hurt;
         // The host counts the unsaved texts for itself (lifecycle.rs, nothing_unsaved), and may have one that nobody was asked about.
-        return Open.Opening == of && why.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal) ? Anew(command, given, why, agreed, yes) : new SolveCall(SolveEnd.Refused, Plain(why));
+        // A second refusal of the way back is shown and not asked again.
+        return Open.Opening == of && !Crosses(command) && why.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal) ? Anew(command, given, why, agreed, yes) : new SolveCall(SolveEnd.Refused, Plain(why));
     }
 
     // What is said once the whole steps of a damaged solve stand in a new one: its name, and what the host's sentence has more than the
@@ -984,6 +1026,7 @@ internal sealed class SessionLifecycle
         json.WriteStartObject("args");
         switch (command)
         {
+            case Undo or Roll: json.WritePropertyName("hint"); json.WriteRawValue(crosses.Hint); break;
             case New: json.WriteString("puzzle", PuzzleOf(given) ?? Standard); break;
             // Only a plain start names no folder. The question and the Console know a solve of the list by its name alone.
             case Resume when given == null: json.WriteBoolean("last", true); break;
@@ -993,7 +1036,7 @@ internal sealed class SessionLifecycle
             case Practice when Open.Practice: json.WriteString("session", Open.PracticeOf); json.WriteString("fixture", Open.PracticeFixture); break;
             case Practice: json.WriteString("session", PracticeFolder(Open.Folder!)); json.WriteString("fixture", given); break;
         }
-        if (menu != null && command != Reset) json.WriteString("menu", menu);
+        if (menu != null && command != Reset && !Crosses(command)) json.WriteString("menu", menu);
         if (command != Resume) json.WriteBoolean("confirm", true);
         json.WriteEndObject();
         GivesUp(json, yes);

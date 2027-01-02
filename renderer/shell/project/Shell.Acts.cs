@@ -80,6 +80,8 @@ public partial class Shell
     // and why an undo does not come: over the start of the solve it would leave the solve, which the key alone cannot agree to.
     private void Refused(string of, string why, bool echo, bool row = false)
     {
+        // Over the start of the solve the key cannot agree, and the solver can (W12.4, P3.9).
+        if (!echo && ShellAdapters.Lifecycle.Leaves(why)) return;
         if (row || why != Told(why))
         {
             if (!echo) _chrome?.Frame.Say(ServiceAnswers.Plain(why), true);

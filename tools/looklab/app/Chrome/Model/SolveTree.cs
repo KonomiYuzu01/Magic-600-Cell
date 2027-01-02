@@ -1182,10 +1182,13 @@ public sealed class SolveTree
     // A row that is about no step of the tree, such as the recorder's. The keys on their way come first.
     public bool Run(string row, string args) => Settled(row) && Send(row, args);
 
-    private bool Send(string row, string args, bool confirms = false)
+    // agreed: the same row with the yes to the locks, for a way to the start. It goes without that yes first: over the start the host would take it for a
+    // yes to leaving the solve as well, which is a question of its own (P3.9). Where only the locks ask, the solver has answered already.
+    private bool Send(string row, string args, bool confirms = false, string? agreed = null)
     {
         string? opening = present?.Opening; asked = null;
         SentCall sent = host.Send(row, args, confirms); string? not = SolveHistory.NotRun(sent);
+        if (agreed != null && present?.Opening == opening && sent.Receipt is { Outcome: CommandOutcome.Refused, Code: "KN5:input.confirmation_required" }) return Send(row, agreed, true);
         // A receipt says its own refusal.
         if (not != null && sent.Receipt is null) host.Say(row, not);
         if (present?.Opening != opening) return false;
@@ -1242,9 +1245,10 @@ public sealed class SolveTree
         // The engine would do another number of steps than the words say.
         if (count != own.Back + own.Forward) { steps.Doubt(); No(RollRow, SolveRail.Moved); return; }
         string more = (plain ? "" : TreeWords.Acts(own)) + way.Jumbles + Unsure(far) + (told.Confirm ? TreeWords.LetsGo : "");
+        string bare = args; bool start = told.Confirm && step == Ways.Start;
         if (told.Confirm) { JsonObject with = JsonNode.Parse(args)!.AsObject(); with["confirm"] = true; args = with.ToJsonString(); }
-        if (goal == null) Ask(RollRow, true, $"Go {way.Words}?{more}", TreeWords.Go, TreeWords.Stay, () => Send(RollRow, args, told.Confirm));
-        else Ask(RollRow, true, $"Undo \u201c{goal.Name}\u201d? It goes {way.Words}.{more}", "Undo goal", "Keep it", () => Send(RollRow, args, told.Confirm));
+        if (goal == null) Ask(RollRow, true, $"Go {way.Words}?{more}", TreeWords.Go, TreeWords.Stay, () => { if (start) Send(RollRow, bare, false, args); else Send(RollRow, args, told.Confirm); });
+        else Ask(RollRow, true, $"Undo \u201c{goal.Name}\u201d? It goes {way.Words}.{more}", "Undo goal", "Keep it", () => { if (start) Send(RollRow, bare, false, args); else Send(RollRow, args, told.Confirm); });
     }
 
     // ----- goals -----
