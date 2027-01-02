@@ -973,7 +973,7 @@ impl Counter<'_> {
     fn count(&mut self, entry: (usize, usize)) -> u64 {
         let mut pending = vec![(entry, 0, false)];
         while let Some((of, depth, called)) = pending.pop() {
-            if self.memo.contains_key(&(of.0, of.1, depth)) {
+            if self.memo.contains_key(&(of.0, of.1, self.kept(depth))) {
                 continue;
             }
             if called {
@@ -983,7 +983,7 @@ impl Counter<'_> {
             } else {
                 pending.push((of, depth, true));
                 let calls = self.calls(of);
-                pending.extend(calls.into_iter().rev().map(|(to, loops)| (to, self.kept(depth + loops), false)));
+                pending.extend(calls.into_iter().rev().map(|(to, loops)| (to, depth.saturating_add(loops), false)));
             }
         }
         self.function(entry.0, entry.1)
@@ -1051,7 +1051,18 @@ impl Counter<'_> {
     fn expr(&mut self, e: &Expr) -> u64 {
         match e {
             Expr::Lit(_) | Expr::Var(_) => 0,
-            Expr::Let { value, body, .. } => self.at(0, value).saturating_add(self.at(1, body)),
+            // A chain of lets in a loop, as in the structural walk.
+            Expr::Let { .. } => {
+                let (depth, mut node, mut n) = (self.path.len(), e, 0u64);
+                while let Expr::Let { value, body, .. } = node {
+                    n = n.saturating_add(self.at(0, value));
+                    self.path.push(1);
+                    node = body;
+                }
+                n = n.saturating_add(self.expr(node));
+                self.path.truncate(depth);
+                n
+            }
             Expr::DisplayIf { cond, then, els } => {
                 let w = self.weight("display_if", 1);
                 let c = self.at(0, cond);

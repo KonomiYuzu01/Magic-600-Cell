@@ -495,12 +495,20 @@ fn a_helper_is_refused_at_the_depth_of_any_of_its_calls() {
     let called = |v: Expr| call("inner", vec![v]);
     let inside = || repeat(nat(2), var("x"), "b", f32(), called(var("b")));
     let twice = || repeat(nat(2), var("x"), "c", f32(), repeat(nat(2), var("c"), "d", f32(), called(var("d"))));
-    for body in [add(called(var("x")), twice()), add(twice(), inside()), add(inside(), add(called(var("x")), twice()))]
-    {
+    for (body, first) in [
+        (add(called(var("x")), twice()), 1),
+        (add(twice(), inside()), 3),
+        (add(inside(), add(called(var("x")), twice())), 2),
+    ] {
         let mut module = vertex(body);
         module.functions.push(inner());
         let p = program(vec![module]);
         assert_eq!(admission_codes(&p, "v", "main", &limits()), vec![violation("inner", "root")]);
+        // The refusal says how deep the first call lies that is too deep, not where the count stopped telling them apart.
+        let none = StageLimits { max_loop_depth: 0, ..limits() };
+        let notes = admit_stage(&p, "v", "main", &none).unwrap().diagnostics;
+        let inner = notes.iter().find(|d| d.function == "inner").expect("refused");
+        assert!(inner.note.contains(&format!("loops nest {first} deep")), "{}", inner.note);
         let three = StageLimits { max_loop_depth: 3, ..limits() };
         assert_eq!(admission_codes(&p, "v", "main", &three), vec![]);
     }
@@ -515,6 +523,9 @@ fn a_long_stage_is_checked_on_a_small_stack() {
         let lines = (0..LONG).fold(var("x"), |body, _| let_("x", add(var("x"), var("x")), body));
         let lines = program(vec![vertex(lines)]);
         assert_eq!(findings(&lines), vec![]);
+        // The lines are counted too. A stage that is refused is not copied, which would go down the stack.
+        let refused = admit_stage(&lines, "v", "main", &limits()).unwrap();
+        assert!(refused.diagnostics[0].note.contains("count 2000 "), "{:?}", refused.diagnostics);
         // The text itself is taken apart by the native stack, which is not what is tested here.
         std::mem::forget(lines);
 

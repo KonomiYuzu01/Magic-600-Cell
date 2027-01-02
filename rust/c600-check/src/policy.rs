@@ -608,8 +608,8 @@ pub fn admit_on(
         refuse(NOT_GRANTED, format!("read row `{row}` is not attributed by the base-tier walk (OV-5, BND.21, BND.57)"));
     }
     // A callable known only by its type names no row. The walk reads the body of every callable that the program writes,
-    // wherever it travels, so what stays unnamed is one from outside: a job's argument may name any function of the program,
-    // also one that the walk never reached. It is refused as a row that the base tier does not list (BND.21: fail closed).
+    // wherever it travels, so what stays unnamed is one from outside. It is refused as a row that the base tier does not
+    // list (BND.21: fail closed). A run takes no callable as an argument today, and this does not lean on that.
     if summary.rows.contains(&Row::Unknown) && reached.given_callable {
         refuse(
             NOT_GRANTED,
