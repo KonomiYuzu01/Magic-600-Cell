@@ -54,6 +54,7 @@ namespace Magic600.Shell.D02
         private bool leaves;
         private PairView global = PairView.Global(null, null, null, null), local = PairView.Local(null, null, null, null);
         private readonly List<Control> marks = new();
+        private readonly MarkedViews marked = new();
         private string[] digests = Array.Empty<string>();
         private int shownId;
         // What the host was told to draw last: of which preview, how many turns, and how much of the next.
@@ -86,6 +87,8 @@ namespace Magic600.Shell.D02
         internal static bool InViews => active is { } current && current.pair.Sight is { Mark: not PairMark.None, Flags: not PairFlags.State };
         /// <summary>The views have the puzzle as it stands, and not a preview, so that a turn alone is drawn over it.</summary>
         internal static bool StateInViews => active is not { } current || current.pair.Sight.Flags == PairFlags.State;
+        /// <summary>The views show the pieces where the preview has them, and not where the state does.</summary>
+        internal static bool AfterInViews => active is { } current && current.pair.Sight.Flags == PairFlags.After;
         /// <summary>What the preview moves: all of it, or the one cycle that the solver marked in the list.</summary>
         internal static byte[]? MovingAt(ulong revision) =>
             active is { } current && !current.pair.Aside && current.Model.Pending is { Status: PreviewStatus.Ready } pending &&
@@ -456,6 +459,7 @@ namespace Magic600.Shell.D02
             parts.Hand.Goal = Goal;
             parts.Step(stands());
             if (!keys) Draw();
+            if (marked.Anew(frame.Global, frame.Local)) Dress();
         }
 
         // The turn that the views are to have. Nothing moves here by itself: between two stops the hand is (PreviewPair.Phase).
@@ -566,6 +570,7 @@ namespace Magic600.Shell.D02
             foreach (var mark in marks)
                 if (GodotObject.IsInstanceValid(mark)) { ChromeWidgets.Detach(mark); mark.QueueFree(); }
             marks.Clear();
+            marked.Marked(frame.Global, frame.Local);
             frame.States.Say(Special.Unread, StateBand.Unread(pair.Unread, NotReadMark.Text, NotRead, NotReadMark.Colour), () => frame.RunRow(CancelRow));
             PairMark said = pair.Sight.Mark;
             if (said == PairMark.None || !PartStyles.Stands) return;

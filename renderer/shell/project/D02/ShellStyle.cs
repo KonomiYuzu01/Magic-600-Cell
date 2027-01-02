@@ -248,7 +248,7 @@ public static class ShellStyle
         var lines = stateStyle ? _lines : null;
         var cut = stateStyle ? _cut : null;
         var preview = ShellPreview.MovingAt(revision);
-        bool markedPreview = ShellPreview.InViews;
+        bool markedPreview = ShellPreview.InViews, elsewhere = ShellPreview.AfterInViews;
         var global = stateStyle ? _global : default;
         var local = stateStyle ? _local : default;
         var filter = Picture(revision);
@@ -265,7 +265,8 @@ public static class ShellStyle
             for (var piece = 0; piece < PieceCount; piece++)
             {
                 var ink = JumbleStyle.Ink(lines?[piece] > 0, cut?[piece] == true, preview?[piece] > 0, markedPreview);
-                var height = heights?[piece] ?? 0;
+                // The heights are of the state: a piece that the preview has elsewhere has none that is known.
+                byte height = elsewhere && preview?[piece] > 0 ? (byte)0 : heights?[piece] ?? 0;
                 bool outside = global.Outside?[piece] == true;
                 (styleOutline[piece], styleFill[piece]) = JumbleStyle.Encode(outline[piece], height, heights != null, ink,
                     outside, local.Outside?[piece] == true);

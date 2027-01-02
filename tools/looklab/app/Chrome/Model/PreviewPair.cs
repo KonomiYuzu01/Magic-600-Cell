@@ -32,6 +32,18 @@ public enum PairPicks { State, Place, Piece }
 /// number of changes of the row of steps.</summary>
 public readonly record struct PairStand(string Opening, ulong Revision, ulong Edition);
 
+/// <summary>Which two views have the mark. Another room, another style or a part that opens makes the views anew, without
+/// what stood on them, though nothing of the preview has changed.</summary>
+public sealed class MarkedViews
+{
+    private object? _global, _local;
+
+    /// <summary>These two are to be marked now: one of them is not the one that was marked last.</summary>
+    public bool Anew(object? global, object? local) => !ReferenceEquals(global, _global) || !ReferenceEquals(local, _local);
+
+    public void Marked(object? global, object? local) => (_global, _local) = (global, local);
+}
+
 /// <summary>One view of the pair, or the corner picture that stands for it. Hidden: how many moved pieces its filter leaves out. Part: a slice or
 /// a cap crops it.</summary>
 public readonly record struct PairView(string Name, long Hidden = 0, bool Part = false)

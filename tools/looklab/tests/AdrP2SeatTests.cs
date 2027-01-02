@@ -25,6 +25,7 @@ internal static partial class Program
         ("AdrP2FTheShadowIsToldOnceAndKeptOnce", AdrP2FTheShadowIsToldOnceAndKeptOnce),
         ("AdrP2FAViewWithItsDefaultsBarsNoCommit", AdrP2FAViewWithItsDefaultsBarsNoCommit),
         ("AdrP2FALooseTurnIsNotMadeOverAnotherPreview", AdrP2FALooseTurnIsNotMadeOverAnotherPreview),
+        ("AdrP2FViewsThatAreMadeAnewGetTheMark", AdrP2FViewsThatAreMadeAnewGetTheMark),
         ("AdrP2FAKeyTurnsTheCapThatIsShown", AdrP2FAKeyTurnsTheCapThatIsShown),
         ("AdrP2FATurningKeyWaitsForTheClickBeforeIt", AdrP2FATurningKeyWaitsForTheClickBeforeIt),
     };
@@ -244,6 +245,21 @@ internal static partial class Program
             pair.Follow(pair.Now with { Row = row.Row }, host.Result); Equal(pair.Wish, PairFlags.After);
         }
         var own = new AdrP2Row(); own.Fill(2); own.Frames(4); PreviewPair its = own.Host.Pair; its.Follow(its.Now with { Row = own.Row with { Led = true } }, own.Host.Result); Equal((its.Wish, its.Aside), (PairFlags.After, false), "the kept steps leave the views");
+    }
+
+    // Never: a preview stands in a view without its mark. In the program the mark went with each change of the room.
+    private static void AdrP2FViewsThatAreMadeAnewGetTheMark()
+    {
+        var views = new MarkedViews();
+        object global = new(), local = new(), other = new();
+        Check(views.Anew(global, local), "views that nobody marked");
+        views.Marked(global, local);
+        Check(!views.Anew(global, local), "the same two views are not dressed again in each step");
+        Check(views.Anew(other, local), "another room has a new Global");
+        Check(views.Anew(global, other), "a part that opens makes Local anew");
+        Check(views.Anew(global, null), "Local is hidden");
+        views.Marked(global, null);
+        Check(views.Anew(global, local), "Local comes back");
     }
 
     private static void AdrP2FAKeyTurnsTheCapThatIsShown()
