@@ -12,19 +12,20 @@ public sealed partial class RecordView : ScrollContainer
     private const int Tiles = 3, Lines = 4;
     private readonly RecordModel model; private readonly ChromeFrame frame; private readonly Func<string, SolveMacro?> macro;
     private readonly Label head, counts, ends, title, why; private readonly HFlowContainer macros = new(), orbits = new(), loose = new();
-    private readonly TextEdit field = new() { Name = "RecordWords", WrapMode = TextEdit.LineWrappingMode.Boundary }; private readonly Button save, file, words; private readonly Button? window;
+    private readonly TextEdit field = new() { Name = "RecordWords", WrapMode = TextEdit.LineWrappingMode.Boundary }; private readonly Button save, file, words, there; private readonly Button? window;
     // What the numbers and the tiles were made for.
     private (SolveRecord? Record, TokenSet? Tokens) made;
     private (SolveRecord? Record, TokenSet? Tokens, RecordPlace[]? Places) madeLoose;
 
     // open: opens the window; null in the window itself.
-    public RecordView(RecordModel model, ChromeFrame frame, Func<string, SolveMacro?> macro, Action export, Action? open)
+    public RecordView(RecordModel model, ChromeFrame frame, Func<string, SolveMacro?> macro, Action export, Action? open, Action<long> go)
     {
         (this.model, this.frame, this.macro, Name, HorizontalScrollMode) = (model, frame, macro, "RecordView", ScrollMode.Disabled);
         var column = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; AddChild(column);
         Label line(string look) { Label made = ChromeWidgets.Text("", look, true); column.AddChild(made); return made; }
         // It wraps and is not clipped: a label that does both has a height of one pixel (U-8).
         head = ChromeWidgets.Text("", "AccentLabel"); (head.AutowrapMode, head.MouseFilter) = (TextServer.AutowrapMode.WordSmart, MouseFilterEnum.Pass); column.AddChild(head);
+        there = ChromeWidgets.Tool("Go here", "Goes to the step that finished it. Asks first"); there.Name = "RecordGoHere"; there.SizeFlagsHorizontal = SizeFlags.ShrinkBegin; there.Pressed += () => { if (model.Shown?.FinishedOn is { } on) go(on.Entry); }; column.AddChild(there);
         counts = line("MicroLabel"); column.AddChild(macros); ends = line("MicroLabel"); column.AddChild(orbits); title = line("MicroLabel"); column.AddChild(field); why = line("MicroLabel");
         var row = new HFlowContainer(); column.AddChild(row); column.AddChild(loose);
         Button press(string text, string tip, Action pressed, bool toggle = false) { Button made = ChromeWidgets.Tool(text, tip, toggle); made.Pressed += pressed; row.AddChild(made); return made; }
@@ -47,7 +48,7 @@ public sealed partial class RecordView : ScrollContainer
         if (!IsInstanceValid(this) || IsQueuedForDeletion()) return;
         SolveRecord? r = model.Shown; TokenSet t = frame.Tokens; TimeZoneInfo zone = TimeZoneInfo.Local;
         if (made != (r, t)) { made = (r, t); Make(r, t, zone); }
-        head.Text = head.TooltipText = model.Head; counts.Text = r == null ? "" : RecordText.Counts(r); ends.Text = r == null ? "" : RecordText.Ends(r);
+        there.Visible = model.Now && r is { Whole: false, FinishedOn: not null }; head.Text = head.TooltipText = model.Head; counts.Text = r == null ? "" : RecordText.Counts(r); ends.Text = r == null ? "" : RecordText.Ends(r);
         foreach (Button one in orbits.GetChildren().OfType<Button>()) one.SetPressedNoSignal(one.HasMeta("entry") && model.Place == new RecordPlace(r!.Solve, one.GetMeta("entry").AsInt64()));
         RecordPlace[] places = model.Loose as RecordPlace[] ?? model.Loose.ToArray();
         if (madeLoose.Record != r || madeLoose.Tokens != t || madeLoose.Places == null || !madeLoose.Places.SequenceEqual(places)) { madeLoose = (r, t, places); MakeLoose(r, places, zone); }

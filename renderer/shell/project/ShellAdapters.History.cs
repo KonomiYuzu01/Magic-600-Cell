@@ -24,6 +24,9 @@ internal interface IHistoryAdapter : IShellAdapter, ISolveReader
 
     /// <summary>To the step of this number, as "Go here" in the list does: its question stands there first.</summary>
     void GoTo(long step);
+
+    /// <summary>The step at which a line of the solve leaves another one, where the tree is read, or null.</summary>
+    long? Leaves(long line);
 }
 
 internal static partial class ShellAdapters

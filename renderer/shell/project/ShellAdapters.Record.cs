@@ -40,7 +40,7 @@ internal sealed class RecordAdapter : IRecordAdapter, IRecordHost
     private RecordPanel? _panel;
     private RecordView? _view;
 
-    public RecordAdapter() => _model = new RecordModel(this);
+    public RecordAdapter() => _model = new RecordModel(this) { Leaves = line => ShellAdapters.History.Leaves(line) };
 
     public string? Missing => null;
     public bool Rewards { private get; set; } = true;
@@ -72,7 +72,7 @@ internal sealed class RecordAdapter : IRecordAdapter, IRecordHost
         if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero) return;
         var motions = MotionTable.Parse(File.ReadAllText(Path.Combine(ShellChrome.DesignFolder()!, "motion.json")), seat.Frame.Tokens.System);
         double time(string id) => motions.Seconds(id, seat.Frame.Tokens.System, false);
-        RecordView view(Action? open) => new(_model, seat.Frame, ShellAdapters.Macros.Macro, Export, open);
+        RecordView view(Action? open) => new(_model, seat.Frame, ShellAdapters.Macros.Macro, Export, open, ShellAdapters.History.GoTo);
         _seat = seat;
         _window = new RecordWindow(time(RecordWindow.StillMotion), time(RecordWindow.LightMotion));
         seat.Frame.SetContent(Pane, _view = view(_window.Ask));

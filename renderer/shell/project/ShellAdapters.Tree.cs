@@ -120,6 +120,7 @@ internal sealed partial class HistoryAdapter
     private static bool OfTree(string command) => command is SolveTree.BeginRow or SolveTree.NameRow or SolveTree.EndRow or SolveTree.OpenRow or SolveTree.SelectRow or SolveTree.LineNameRow or SolveTree.TakeRow or SolveTree.DropRow
         or SolveTree.StretchRow or "view.journal.delta" or "history.dock.mode";
 
+    public long? Leaves(long line) => Tree?.LineFor(SolveTree.LineKey(line))?.Leaves?.Step;
     public void GoTo(long step)
     {
         if (_seat is not { } seat || Tree is not { } tree) return;
