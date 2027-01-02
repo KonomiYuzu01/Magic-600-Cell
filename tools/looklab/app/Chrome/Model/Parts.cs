@@ -148,12 +148,14 @@ public static class Parts
         ["library"] = Shelf, ["history"] = History, ["history.sample"] = History, ["slot.1"] = ScriptPanel, ["appearance"] = Settings, ["tuning"] = Settings, ["tokens"] = Settings,
         ["cards"] = Piece, ["problems"] = Problems, ["console"] = Console, ["tasks"] = Tasks, ["jumble.cap_map"] = CapMap,
         ["editor"] = Notebook, ["research"] = Claim, ["reference"] = Help, ["orbits"] = Map, ["record"] = Finish, ["steps"] = Steps,
-        ["preview"] = Further, ["history.view"] = Further, ["OwnView"] = Further,
+        ["history.view"] = Further, ["OwnView"] = Further,
     };
-    // Places that were empty, with what the window called them. No part takes them over.
+    // Places that were empty, with what the window called them. No part takes them over. A preview stands in the two views now (ADR-D01.10), and its pane is
+    // the sample's alone.
     public static readonly IReadOnlyDictionary<string, string> Gone = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["scripts"] = "Scripts", ["inspector"] = "Inspector", ["slot.2"] = "Script panel 2", ["tune"] = "Tune", ["canvas"] = "Canvas", ["scriptview"] = "Script view", ["greybox"] = "Greybox",
+        ["preview"] = "Preview",
     };
     // The part of an old name, or of a part's own id; null for a place that is gone, for a document and for a program's own panel.
     public static string? OfStored(string name) => Before.TryGetValue(name, out string? part) ? part : Knows(name) ? name : null;

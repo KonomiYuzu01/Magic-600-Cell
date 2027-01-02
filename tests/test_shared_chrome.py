@@ -259,7 +259,7 @@ class MotionUses(unittest.TestCase):
         palette = text(ui / "CommandPalette.cs")
         self.assertIn("bool opening = !Visible;", palette)
         # The player of the plays has the one clock of the window (S7.9): an overlay asks it, and has no clock of its own.
-        self.assertIn("MotionUses.DockOpen, true, one => Modulate", palette)
+        self.assertIn('Glide("over." + Name, MotionUses.DockOpen, true, one => { Modulate = Modulate with', palette)
         self.assertNotRegex(palette, r"CreateTween\(|Tween(Method|Property)\(")
         strip = text(ui / "SolvingSurface.cs")
         self.assertIn("Demo.LastChanged.Contains(cell.Slot)", strip)

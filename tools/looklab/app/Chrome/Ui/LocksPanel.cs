@@ -224,7 +224,7 @@ public sealed partial class LocksPanel : VBoxContainer, IPartControl
 internal sealed partial class AnswerButton : Button, IOwnKeys
 {
     private readonly Action leave;
-    public AnswerButton(string name, string words, Action press, Action leave) { (Name, Text, ThemeTypeVariation, FocusMode, this.leave) = (name, words, "ToolButton", FocusModeEnum.All, leave); Pressed += press; }
+    public AnswerButton(string name, string words, Action press, Action leave) { (Name, Text, ThemeTypeVariation, FocusMode, this.leave) = (name, words, ControlSlots.SmallKey, FocusModeEnum.All, leave); Pressed += press; }
 
     public override void _GuiInput(InputEvent @event)
     {

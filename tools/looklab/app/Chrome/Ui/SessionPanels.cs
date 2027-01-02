@@ -33,14 +33,14 @@ internal static class SessionWidgets
 
     public static Button Tool(string icon, string tooltip, TokenSet tokens, Action pressed, string? text = null)
     {
-        Button button = ChromeWidgets.Tool("", tooltip);
+        Button button = ChromeWidgets.Tool("", tooltip, false, ControlSlots.SmallKey);
         ChromeIcons.Apply(button, icon, tokens.Px("icon.small"));
         if (text != null) ChromeIcons.Instead(button, text);
         button.Pressed += pressed;
         return button;
     }
 
-    public static Button FaceTool(string command, string tooltip, TokenSet tokens, Action pressed, string? place = null, string? text = null, string variation = "ToolButton", bool toggle = false, bool textSize = false)
+    public static Button FaceTool(string command, string tooltip, TokenSet tokens, Action pressed, string? place = null, string? text = null, string variation = ControlSlots.SmallKey, bool toggle = false, bool textSize = false)
     {
         Button button = ChromeWidgets.Tool("", tooltip, toggle, variation);
         ChromeIcons.Apply(button, command, tokens, tokens.Px("icon.small"), place, textSize);
@@ -60,7 +60,7 @@ internal static class SessionWidgets
     public static Button FaceToolAt(string command, string place, string tooltip, TokenSet tokens, Action pressed) =>
         FaceTool(command, tooltip, tokens, pressed, place);
 
-    public static Button RowTool(string command, string tooltip, TokenSet tokens, Action<string, string?> send, string? argument = null, string? place = null, string? text = null, string variation = "ToolButton", bool toggle = false, bool textSize = false) =>
+    public static Button RowTool(string command, string tooltip, TokenSet tokens, Action<string, string?> send, string? argument = null, string? place = null, string? text = null, string variation = ControlSlots.SmallKey, bool toggle = false, bool textSize = false) =>
         FaceTool(command, tooltip, tokens, () => send(command, argument), place, text, variation, toggle, textSize);
 
     // ADR-D03 A1: a control whose row the host cannot carry out now is off, with the host's reason (RowGate).
@@ -150,8 +150,6 @@ public sealed partial class CommitBar : PanelContainer
     public bool ShowCheck { get; set; }
     public Func<(CheckMode Mode, CheckResult Net, CheckResult Strict)>? Check { get; set; }
     public Button? CheckChip { get; private set; }
-    // K2 gap package 15: what a check said of the draft, or null where there is none. A preview has a verdict of its own instead.
-    public Func<(string Text, string Tip, string Colour)?>? DraftMark { get; set; }
     public event Action<string, string?>? Command;
     // Inline parameters (ADR-D01.11): the numbers of the staged statement, edited in place. The host rebuilds the
     // preview when one changes; the bar never does.
@@ -316,15 +314,6 @@ public sealed partial class CommitBar : PanelContainer
         {
             row.AddChild(SessionWidgets.Chip(Model.Working == null ? "no preview" : shownMark.Text, t.C(shownMark.Colour)));
             if (Model.Working != null) row.AddChild(StopWork(t));
-            else if (DraftMark?.Invoke() is { } mark)
-            {
-                Button draft = ChromeWidgets.Tool(mark.Text, mark.Tip); draft.Name = "DraftMark";
-                // The mark keeps its words where a check cannot be asked for: the reason follows them.
-                if (RowGate.Tip(Unavailable, SolveDraft.CheckRow, null) is { } off) { draft.Disabled = true; draft.TooltipText += '\n' + off; }
-                foreach (string part in new[] { "font_color", "font_disabled_color" }) draft.AddThemeColorOverride(part, t.C(mark.Colour));
-                draft.Pressed += () => Send(SolveDraft.CheckRow);
-                row.AddChild(draft);
-            }
             row.AddChild(refusal);
             if (LastCommit != null)
             {

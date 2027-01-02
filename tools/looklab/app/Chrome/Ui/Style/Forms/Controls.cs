@@ -35,6 +35,13 @@ public interface IControlForm : IDrawnForm
     int? Letters => null;
     bool Heavy => false;
     bool NamesBeside => false;
+    // How wide the name at the left of a row is, where the style sets the row in one line.
+    int? Beside => null;
+    (double Apart, double Radius)? Holes => null;
+    // Of a sheet: how dark what lies under it is, or null as in plain, and how far it comes down when it opens.
+    double? Veil => null;
+    bool TintsPart => false;
+    int Falls => 0;
     // The ink of the words in these states, or null for `today`, the one that the theme has.
     Rgb? Words(PartStates states, Rgb today);
     // The body looks different with the focus, beside the line over it.
@@ -62,6 +69,11 @@ public sealed class ControlForm : IControlForm
     public int? Letters => recipe.Letters;
     public bool Heavy => recipe.Heavy;
     public bool NamesBeside => recipe.NamesBeside;
+    public int? Beside => recipe.Beside;
+    public (double Apart, double Radius)? Holes => recipe.Holes;
+    public double? Veil => recipe.Veil;
+    public bool TintsPart => recipe.TintsPart;
+    public int Falls => recipe.Falls;
     public Rgb? Words(PartStates states, Rgb today) => recipe.Words(states, today);
     public PartSize SizeOf(ControlPiece piece) => recipe.SizeOf(piece);
     public bool FocusInBody => recipe.FocusInBody;
@@ -81,13 +93,16 @@ public sealed class ControlForm : IControlForm
         if (at.Size.X < 1 || at.Size.Y < 1) return;
         // The line of the focus goes around what is too thin to hold it.
         if (piece == ControlPiece.Ring) at = at.GrowIndividual(Thin(at.Size.X), Thin(at.Size.Y), Thin(at.Size.X), Thin(at.Size.Y));
-        if (recipe.Holes is { } row && piece is ControlPiece.Body or ControlPiece.Fill) Row(item, at, piece, states, on, cover, row);
+        if (recipe.Element == "el.progress" && recipe.Holes is { } row && piece is ControlPiece.Body or ControlPiece.Fill) Row(item, at, piece, states, on, cover, row);
         One(item, at, piece, states, on, cover); Ahead(piece, on);
         // The bolt of a switch: at the right where it is on, at the left where it is off, and none where nobody knows.
         if (piece != ControlPiece.Plate || (states & PartStates.Waiting) != 0) return;
         bool right = (states & (PartStates.Chosen | PartStates.Locked)) != 0; PaneRect bolt = recipe.Place(ControlPiece.Grip, new PartSize((int)at.Size.X, (int)at.Size.Y), right ? 1 : 0);
         if (bolt.Width > 0 && bolt.Height > 0) One(item, new Rect2(at.Position + new Vector2(bolt.X, bolt.Y), bolt.Width, bolt.Height), ControlPiece.Grip, states, on, cover);
     }
+
+    // One hole with nothing in it: dark, with the light on its lower edge.
+    internal static void Hole(Rid item, Vector2 at, float radius, Color tone) { RenderingServer.CanvasItemAddCircle(item, at + new Vector2(.15f, .25f) * radius, radius, new Color(1, 1, 1, .26f), true); RenderingServer.CanvasItemAddCircle(item, at, radius, tone, true); }
 
     // The holes of a progress, each with the light on its lower edge, and the pins in those that are done.
     private void Row(Rid item, Rect2 at, ControlPiece piece, PartStates states, CanvasItem? on, float cover, (double Apart, double Radius) row)
@@ -214,10 +229,20 @@ public static class ControlStates
     internal static string Element(CanvasItem? on, ControlSlot slot)
     {
         // A tool whose name begins at the left and takes a whole line is a row of a list, and no key.
+        // So is a sign in a row: it lies bare on the row, and has a ground of its own only under the pointer, held or on. What has a word in a row stays a key.
+        if (slot.Type == ControlSlots.SmallKey && on is Button { Text.Length: < 2 } sign && InRow(sign)) return "el.row";
         if (slot.Element == "el.button.sign") return on is Button { Alignment: HorizontalAlignment.Left } line && ((line.SizeFlagsHorizontal & Control.SizeFlags.Expand) != 0 || line.GetParent() is VBoxContainer) ? "el.row" : slot.Element;
         if (slot.Element != "el.sheet" || on is not Node node) return slot.Element;
         if (node.Name == NoticeCard.Name) return "el.notice";
         return node.GetParent() switch { CommandPalette => "el.finder", ContextMenuOverlay => "el.menu", ShortcutSheet => "el.shortcuts", ChromeOverlay sheet when sheet.GetType().Name.Contains("Question", StringComparison.Ordinal) => "el.question", _ => slot.Element };
+    }
+
+    // What a line of the console says of itself (FeedbackPanel).
+    private const string ConsoleLine = "console";
+    private static bool InRow(Node sign)
+    {
+        Node? at = sign.GetParent(); for (int i = 0; i < 3 && at != null; i++, at = at.GetParent()) if (at is PanelContainer plate) return plate.ThemeTypeVariation.ToString() is "Row" or "RowSelected"; else if (at.HasMeta(ConsoleLine)) return true;
+        return false;
     }
 
     // The pages of captions and values. A list that scrolls and is none has no ground of its own.
@@ -327,7 +352,10 @@ internal static class ControlWear
                 }
             // The ground that a text draws under its words would lie over the box.
             if (slot.Element == "el.text" && slot.Piece == ControlPiece.Body) theme.SetColor("background_color", slot.Type, Colors.Transparent);
-            if (slot.Piece == ControlPiece.Body && Inks(slot) is { } name && form.Words(slot.States, Today(theme, slot.Type, name)) is { } ink) { if (!theme.HasColor(name, slot.Type)) added.Add((Kind.Ink, slot.Type, name)); theme.SetColor(name, slot.Type, new Color((float)ink.R, (float)ink.G, (float)ink.B)); }
+            if (slot.Piece == ControlPiece.Body && Inks(slot) is { } name && form.Words(slot.States, Today(theme, slot.Type, name)) is { } ink)
+                // A button that has the keyboard has its words in a colour of their own, and no slot says that one: they are those at rest, on the same ground.
+                foreach (string one in name == "font_color" && slot.Name == "normal" && !slot.Type.EndsWith("Edit", StringComparison.Ordinal) ? new[] { name, "font_focus_color" } : new[] { name })
+                { if (!theme.HasColor(one, slot.Type)) added.Add((Kind.Ink, slot.Type, one)); theme.SetColor(one, slot.Type, new Color((float)ink.R, (float)ink.G, (float)ink.B)); }
         }
         flat = before; return (theme, added);
     }

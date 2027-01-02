@@ -26,8 +26,9 @@ G8's held deutan matrix is not the matrix the shell sent the core (D02-17; G8 ru
 A failing row is recorded as it is and goes to the owner; it is never tuned away (docs/progress/1.0/adr-d02-gate-results.md).
 
 ADR-D03's gate rows run the same way and against the same bars: D11 (the build framework's GS row 11: the full chrome,
-two views and the preview view), D24 (section 12.6 row 24: the full chrome, the preview view and four panes) and D13
-(row 13: the pan drawn on a view zoomed to 16 times). Such a run is also invalid when its dumps do not show the row's
+two views and the preview), D24 (section 12.6 row 24) and D13 (row 13: the pan drawn on a view zoomed to 16 times). Since
+K2 P2-F a preview is drawn in Global and Local themselves, so D11 and D24 draw two panes: After in both, and Before in
+both. Row 24 asks for four panes; that part stays open until the third view is there. Such a run is also invalid when its dumps do not show the row's
 workload: Global's camera turning in the motion, the preview ready on its side, or the pan's steps with no turn and
 the zoom held (d03_problems).
 
@@ -121,20 +122,18 @@ ROWS = {
 }
 # ADR-D03's gate rows on this method (docs/progress/1.0/adr-d03-build-framework.md: section 2's GS row 11 and section
 # 12.6's rows 24 and 13; ADR-D03 section 9 owes the four-pane row). The full chrome is the --d02 flag every row runs
-# with (framework F4). "d03": the framework row. "preview" (ADR-D01.10, ADR-D03.17): the side of the preview view's
-# stage the script sets (preview.side.*) after it stages repair row 2 at cap 150 (jumble.repair.focus, then the digit),
-# which the last dump must show, the preview ready and its pane open; on two views the side "After" adds one pane and
-# "Both" two, the core's four (SA2_PANES_MAX). "turns": Global's camera turns during the motion (left drags in Global,
-# as gate-g5s.json's; the preview panes draw Global's view). "pan" (ADR-D03.13, .14): the motion is a Ctrl+left drag
+# with (framework F4). "d03": the framework row. "preview" (ADR-D01.10, ADR-D03.17; K2 P2-F): the end of the preview that
+# the script sets (preview.side.*) after it stages repair row 2 at cap 150 (jumble.repair.focus, then the digit), which
+# the last dump must show, the preview ready and drawn in both views, which are the row's two panes. "turns": Global's
+# camera turns during the motion (left drags in Global, as gate-g5s.json's). "pan" (ADR-D03.13, .14): the motion is a Ctrl+left drag
 # pan in Global, zoomed to "zoom" times its opening, and the camera does not turn.
 ROWS.update({
-    "D11": {"sitting": "D03", "state": "wj-ia-300", "panes": 3, "sweeps": False, "d03": "GS 11", "preview": "After",
+    "D11": {"sitting": "D03", "state": "wj-ia-300", "panes": 2, "sweeps": False, "d03": "GS 11", "preview": "After",
             "turns": True,
-            "views": "the full chrome, two views and the preview view (its After side), Global's camera turning"},
-    "D24": {"sitting": "D03", "state": "wj-ia-300", "panes": 4, "sweeps": False, "d03": "12.6 row 24", "preview": "Both",
+            "views": "the full chrome and two views that draw the preview's After, Global's camera turning"},
+    "D24": {"sitting": "D03", "state": "wj-ia-300", "panes": 2, "sweeps": False, "d03": "12.6 row 24", "preview": "Before",
             "turns": True,
-            "views": "the full chrome, two views and the preview view's Before and After: four panes, Global's camera "
-                     "turning"},
+            "views": "the full chrome and two views that draw the preview's Before, Global's camera turning"},
     "D13": {"sitting": "D03", "state": "wj-ia-300", "panes": 2, "sweeps": False, "d03": "12.6 row 13", "pan": True,
             "zoom": 16.0,
             "views": "the full chrome and two views, Global zoomed to 16 times and panned by Ctrl+left drags"},
@@ -387,7 +386,7 @@ def pan_steps(dump: dict):
 def d03_problems(dumps: list[dict], row: str, spec: dict | None = None) -> list[str]:
     """ADR-D03's gate rows: why the run did not hold the row's workload (empty when it did, or for a row that is not
     ADR-D03's). A row with "turns": Global's camera turned during the motion. A row with "preview": the last dump shows
-    the preview staged, ready and in its open pane, its stage on the row's side. A row with "pan": the pan took steps
+    the preview staged, ready and drawn in the views, at the row's end of it. A row with "pan": the pan took steps
     during the motion, the camera did not turn, and Global's zoom at the last dump is the row's. `spec` as in
     tint_problems."""
     spec = spec or ROWS[row]
@@ -404,8 +403,8 @@ def d03_problems(dumps: list[dict], row: str, spec: dict | None = None) -> list[
         preview = dumps[-1].get("preview") if isinstance(dumps[-1].get("preview"), dict) else {}
         shown = (preview.get("pane") is True, bool(preview.get("id")), preview.get("status"), preview.get("side"))
         if shown != (True, True, "ready", side):
-            problems.append(f"the last dump shows no ready preview in the open preview view on its {side} side "
-                            f"(pane {shown[0]}, staged {shown[1]}, status {shown[2]!r}, side {shown[3]!r})")
+            problems.append(f"the last dump shows no ready preview in the views on its {side} side "
+                            f"(drawn {shown[0]}, staged {shown[1]}, status {shown[2]!r}, side {shown[3]!r})")
     if spec.get("pan"):
         panned = motion_change(dumps, pan_steps)
         if not (panned or 0) > 0:

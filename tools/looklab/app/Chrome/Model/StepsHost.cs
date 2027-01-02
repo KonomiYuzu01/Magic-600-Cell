@@ -538,7 +538,8 @@ public sealed class StepsModel : IStepsHost
             if (making == null) return Refusal ?? Stopped;
         }
         string? wait = picture is not { Stood: true, Id: { } id } ? HostPreview.NotShown : HostPreview.Refusal(host.Preview(), id);
-        if (wait != null && PreviewWords.Settles(wait) && want.Left > 0) { making = want with { Left = want.Left - 1 }; return null; }
+        // The seconds run from the picture on: what the session still works out takes as long as it takes.
+        if (wait != null && PreviewWords.Settles(wait) && want.Left > 0) { if (picture is not { Job: not null }) making = want with { Left = want.Left - 1 }; return null; }
         making = null;
         string? why = wait ?? (picture!.Word is not { } word ? NotShown : want.Literal != null && word.Literal != want.Literal ? Other : word.Refusal);
         if (why == null && want is { First: { } first, Said: false } && !Jumbled)

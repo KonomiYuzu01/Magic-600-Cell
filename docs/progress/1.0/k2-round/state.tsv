@@ -64,3 +64,31 @@ SOUND.4	bfecbc664	compared with the list of this package, number by number
 SOUND.5	bfecbc664	levels, pitch and tail are calculated and tested; not heard yet
 GRAPHITE.4	e02b273be	keys, wells, switch and progress in the real program and the lab; not yet: octagon, lock sign left of the words, two keys of el.number, slider stops, walking lamps
 GRAPHITE.5	e02b273be	bar, line of keys, band and ring; not yet: bar.solve (no control for it), timeline.past, exits at the far right, drawers in the line of keys
+P3.1	47574c290	model with its tests, on Windows too; no control shows it yet
+P3.2	47574c290	model with its tests, on Windows too; no control shows it yet
+P3.3	47574c290	model with its tests, on Windows too; no control shows it yet
+P4.1	47574c290	model with its tests, on Windows too; no control shows it yet
+P4.2	47574c290	model with its tests, on Windows too; no control shows it yet
+P4.3	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.13	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.14	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.15	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.26	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.28	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.29	47574c290	model with its tests, on Windows too; no control shows it yet
+P3.27	47574c290	engine and host tests on Windows and Linux; its window comes later
+P6.26	47574c290	engine and host tests on Windows and Linux; its window comes later
+P7.12	47574c290	engine and host tests on Windows and Linux; its window comes later
+P7.43	47574c290	engine and host tests on Windows and Linux; its window comes later
+GRAPHITE.6	2c741aefe	rows, lamps, small keys and wells in the real program; not yet: table heads, tabular figures, 2,000 rows measured
+GRAPHITE.7	2c741aefe	finder, question, menu, settings, shortcuts in the real program; not yet: the start sheet with three ways
+GRAPHITE.8	2c741aefe	margin, console and the page of a piece in the real program; not yet: notebook cuts and results, tabs, lookup, find
+GRAPHITE.9	2c741aefe	one coloured part and the lamp of a tool in the real program; not yet: the signs of handover, day, own settings, map page
+P2.23	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.25	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.31	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.32	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.33	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.36	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.37	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080
+P2.40	03b1f9425	in the program, tests seen red; the walk of a preview with two steps, its stops, another room and the commit went in graphite at 1920x1080

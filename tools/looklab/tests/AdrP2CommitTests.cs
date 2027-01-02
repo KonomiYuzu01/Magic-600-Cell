@@ -157,7 +157,7 @@ internal static partial class Program
         Equal(hand.Look!.Pieces.Count, 3); Check(part.Words.Contains("Target 364 364 \u2192 16128", StringComparison.Ordinal) && part.Words.Contains("Buffer A 115 stays at 115", StringComparison.Ordinal) && part.Words.Contains("Chosen 512 512 \u2192 off the lattice", StringComparison.Ordinal), part.Words);
         Equal(part.Row("locks").Cells[^1], new PartCell("Locked orbits that it moves: O06", PartCell.Warning)); Check(part.Words.Contains("1,200 \u2192 1,192 of 1,200 home", StringComparison.Ordinal), "the counts are missing: " + part.Words);
         // Another piece is chosen, or a turn is made: read once more. The list of another preview never stands for this one.
-        part.Chosen = 9; part.Step(4); Equal(part.Looks.Count, 2); part.Host.Hold(5); part.Step(3); Equal((hand.Opens, hand.Look), (false, null)); part.Told = false; hand.Toggle(); part.Step(3); Equal((part.Looks[^1], hand.Look), (part.Host.Pending, null)); Check(part.Words.Contains(CommitLook.NotTold, StringComparison.Ordinal) && !part.Words.Contains("home", StringComparison.Ordinal), "counts of nobody: " + part.Words);
+        part.Chosen = 9; part.Step(4); Equal(part.Looks.Count, 2); part.Host.Hold(5); part.Step(3); Equal((hand.Opens, hand.Look), (false, null)); part.Told = false; hand.Toggle(); part.Step(PreviewPair.Tries + 3); Equal((part.Looks[^1], hand.Look), (part.Host.Pending, null)); Check(part.Words.Contains(CommitLook.NotTold, StringComparison.Ordinal) && !part.Words.Contains("home", StringComparison.Ordinal), "counts of nobody: " + part.Words);
         part.Host.Gone(); part.Step(2); Equal(hand.Rows.Count, 0, "rows of a preview that is gone");
     }
 

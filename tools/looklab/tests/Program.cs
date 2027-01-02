@@ -295,7 +295,6 @@ internal static partial class Program
             ("D02PreviewFollowsOnlyTheStagedWord", D02PreviewFollowsOnlyTheStagedWord),
             ("D02PreviewScrubCancelAndCommitRefusals", D02PreviewScrubCancelAndCommitRefusals),
             ("D02PreviewComparisonUsesFourPanes", D02PreviewComparisonUsesFourPanes),
-            ("D02PreviewOverlayRowIsDraft", D02PreviewOverlayRowIsDraft),
             ("D02A1RepairCommitsAsOneTransaction", D02A1RepairCommitsAsOneTransaction),
             ("D02A1WitnessComesFromThePickedTuple", D02A1WitnessComesFromThePickedTuple),
             ("D02A1SecondPickReplacesThePendingRepair", D02A1SecondPickReplacesThePendingRepair),
@@ -643,6 +642,7 @@ internal static partial class Program
         tests.AddRange(K2StyleG1Tests());
         tests.AddRange(K2StyleS7bTests());
         tests.AddRange(K2StyleG1bTests());
+        tests.AddRange(K2StyleG1cTests());
         tests.AddRange(PlacesTests());
         tests.AddRange(WindowTests());
         // A list that is added twice runs twice: a join of two lines does that without a word.

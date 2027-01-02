@@ -855,7 +855,7 @@ internal static partial class Program
     // Named loss 1: a turn that was not seen first. The ways of the window to a turn are read in its source, where each goes to the steps.
     private static void P1OneWay()
     {
-        K2P4InOrder(Repo(K2P4Shell + "Shell.cs"), "a turning key", "private void SendTurn(", "if (!key.Second && ShellAdapters.Steps.Takes && D02.ShellTurn.ItemOf(chord) is { } item)", "if (!key.Echo) AsPress(qpc, () => ShellAdapters.Steps.Key(chord, (int)item));", "return;", "library.KeyPost(");
+        K2P4InOrder(Repo(K2P4Shell + "Shell.cs"), "a turning key", "private void SendTurn(", "if (!key.Second && ShellAdapters.Steps.Takes && D02.ShellTurn.ItemOf(chord) is { } item)", "if (!key.Echo) AsPress(qpc, () => ShellAdapters.Steps.Key(chord, (int)item, key.OfClick));", "return;", "library.KeyPost(");
         K2P4InOrder(Repo(K2P4Shell + "ShellChrome.cs"), "a held seat's key", "own.Turn is { Revision: null } first && ShellAdapters.Steps.Takes) ShellAdapters.Steps.Turn(", "ShellAdapters.CrossingTurn.CommitMenuTurn(");
         K2P4InOrder(Repo(K2P4Shell + "ShellChrome.cs"), "Enter and the plus", "StepKeys.Of(Routes.Place(), echo, false, _liveSeats.Active,", "if (StepKey(name, key.Echo) is { } ofSteps)", "_ownKey?.Invoke(key, name, ofSteps);");
         K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Crossing.cs"), "the radial of a held cap, and the record's Again", "if (ShellAdapters.Steps.Takes) ShellAdapters.Steps.Put(cap, item, asked); else CommitMenuTurn(", "ShellAdapters.Steps.Put(done.Letters[0].Cap, done.Letters[0].Item, asked);");

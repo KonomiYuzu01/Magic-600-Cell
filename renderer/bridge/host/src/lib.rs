@@ -110,7 +110,7 @@ use c600_kernel::{Kernel, LoadError, Snapshot};
 use c600_render::abi::{
     piece_style_valid, Sa2Pane, Sa2RoleStyle, Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle,
     StickerColours, PANES_MAX, PIECES, SLICE_OFF, SLOTS, STATUS_WORDS, STICKER_CLASSES, STYLE_CHANNEL_STATUS,
-    STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED, STYLE_SLOTS, TARGET_SURFACE, VIEW_PAN_MAX,
+    STYLE_SLOTS, TARGET_SURFACE, VIEW_PAN_MAX,
 };
 use c600_render::backend::PickTicket;
 use c600_render::{DisplayTime, PaneSpec, RenderBackend};
@@ -367,7 +367,8 @@ pub struct M6hPick {
     /// The sticker's piece; [`M6H_NONE`] without a hit.
     pub piece: u32,
     /// The slot the sticker occupies at that revision; [`M6H_NONE`] without a hit or for a piece off the lattice,
-    /// which has no slot (none is invented).
+    /// which has no slot (none is invented). In a pane of the state after a preview it is the slot where that picture
+    /// has the sticker, and [`M6H_NONE`] partway through a letter, in a repair and once the preview is another one.
     pub slot: u32,
     /// 1 when the piece's pose is on the lattice.
     pub lattice: u32,
@@ -557,8 +558,9 @@ pub struct ShellHost {
     beside: BTreeMap<ViewId, Beside>,
     /// ADR-D02 B18b: the pane table, by pane index ([`m6h_set_pane`]); empty for one-view frames.
     panes: [Option<Pane>; M6H_PANES_MAX as usize],
-    /// The style slots that leave pieces out, by a slice or by hiding some ([`m6h_set_view_style`]).
-    leaving_out: [bool; STYLE_SLOTS as usize],
+    /// The style slots that draw a slice of the puzzle ([`m6h_set_view_style`]). A filter that hides pieces cuts nothing:
+    /// the window tells how many of them a preview moves, and the solver goes on working with it.
+    sliced: [bool; STYLE_SLOTS as usize],
     /// The views whose focus leaves out the stickers far from its pole ([`m6h_set_view_focus`]).
     cropped: BTreeSet<ViewId>,
     /// The last frame submitted, which a held frame names.
@@ -567,8 +569,8 @@ pub struct ShellHost {
     last_seats: ((u32, u32), Vec<Sa2Pane>),
     /// Reference rectangles of the last submission, independent of subsequent pane edits and holds.
     last_references: Vec<Sa2Pane>,
-    /// ADR-D02 B17: each live pick's ticket and the engine revision its frame drew.
-    picks: BTreeMap<u64, u64>,
+    /// ADR-D02 B17: each live pick's ticket, the engine revision its frame drew and what that frame had of a preview.
+    picks: BTreeMap<u64, (u64, preview::Seen)>,
     views: view::Views,
     presented: VecDeque<M6hPresented>,
     /// The engine's pending preview the view shows ([`ShellHost::sync_preview`]).
@@ -798,7 +800,7 @@ impl ShellHost {
             reference: None,
             beside: BTreeMap::new(),
             panes: [None; M6H_PANES_MAX as usize],
-            leaving_out: [false; STYLE_SLOTS as usize],
+            sliced: [false; STYLE_SLOTS as usize],
             cropped: BTreeSet::new(),
             last_frame: M6hFrame::default(),
             last_seats: Default::default(),
@@ -1864,6 +1866,13 @@ impl ShellHost {
         }
     }
 
+    /// The slot where the preview's picture at `step` has `sticker`, which the state has in `slot`.
+    fn slot_in_preview(&self, step: Option<(u64, usize)>, sticker: u32, slot: u32) -> Result<u32, Failure> {
+        let exact = self.turns.as_ref().and_then(Turns::session).map(|session| session.exact);
+        let (Some(step), Some(exact), true) = (step, exact, slot != M6H_NONE) else { return Ok(M6H_NONE) };
+        Ok(self.preview.slot(exact, step, sticker, slot).map_err(|error| (M6H_E_HOST, error))?.unwrap_or(M6H_NONE))
+    }
+
     /// Whether `view` is a view of this host that a call may name: the view, or another one once it is open.
     fn names_open_view(&self, view: ViewId) -> bool {
         view == VIEW || self.beside.contains_key(&view)
@@ -2339,7 +2348,8 @@ pub unsafe extern "C" fn m6h_pick_request(handle: *mut ShellHost, x: u32, y: u32
                 return Err((M6H_E_UNAVAILABLE, "a reference pane has no live pick".to_owned()));
             }
             let ticket = shell.host.backend.request_pick(frame, x, y).map_err(host_error)?;
-            shell.picks.insert(ticket.0, shell.last_frame.engine_revision);
+            let seen = shell.preview.seen(shell.last_frame.sequence);
+            shell.picks.insert(ticket.0, (shell.last_frame.engine_revision, seen));
             out_ticket.write(ticket.0);
             Ok(())
         })
@@ -2362,8 +2372,11 @@ pub unsafe extern "C" fn m6h_pick_poll(handle: *mut ShellHost, ticket: u64, out:
             if out.is_null() {
                 return Err((M6H_E_INVALID_ARGUMENT, "out is null".to_owned()));
             }
-            let revision =
-                *shell.picks.get(&ticket).ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("no live pick {ticket}")))?;
+            let (revision, (ahead, step)) = shell
+                .picks
+                .get(&ticket)
+                .cloned()
+                .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("no live pick {ticket}")))?;
             let row = match shell.host.backend.poll_pick_row(PickTicket(ticket)) {
                 Ok(row) => row,
                 Err(error) => {
@@ -2383,7 +2396,10 @@ pub unsafe extern "C" fn m6h_pick_poll(handle: *mut ShellHost, ticket: u64, out:
                 pick.state = M6H_PICK_READY;
                 if row.instance != 0 {
                     let sticker = row.instance - 1;
-                    let (piece, slot, lattice) = shell.resolve_sticker(sticker)?;
+                    let (piece, mut slot, lattice) = shell.resolve_sticker(sticker)?;
+                    if ahead.contains(&ViewId(row.view)) {
+                        slot = shell.slot_in_preview(step, sticker, slot)?;
+                    }
                     pick = M6hPick { hit: 1, sticker, piece, slot, lattice: u32::from(lattice), ..pick };
                 }
             }
@@ -2771,9 +2787,7 @@ pub unsafe extern "C" fn m6h_set_view_style(handle: *mut ShellHost, slot: u32, s
                 ));
             }
             shell.host.backend.set_view_style(slot, style).map_err(host_error)?;
-            shell.leaving_out[slot as usize - 1] = style.is_some_and(|style| {
-                style.slice_mode != SLICE_OFF || matches!(style.dim_mode, STYLE_HIDE_MARKED | STYLE_HIDE_UNMARKED)
-            });
+            shell.sliced[slot as usize - 1] = style.is_some_and(|style| style.slice_mode != SLICE_OFF);
             Ok(())
         })
     }

@@ -120,6 +120,10 @@ internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, I
     /// <summary>The answer that has the keyboard at first: the one that keeps everything, where another loses something.</summary>
     public string Begins => Texts.Count + Drops.Count > 0 ? Stays : Answers[0];
 
+    /// <summary>Whether the first answer may be the one bright key: a new solve that gives nothing up. An answer that loses or
+    /// replaces something never is.</summary>
+    public bool Leads => Puzzle != null && Texts.Count + Drops.Count == 0;
+
     /// <summary>The answer that leaving the question gives.</summary>
     public string Stays { get => _stays ?? Answers[^1]; init => _stays = value; }
     private readonly string? _stays;

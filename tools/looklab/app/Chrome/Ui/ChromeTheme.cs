@@ -134,7 +134,7 @@ public static class ChromeTheme
         foreach (string clear in new[] { "HelpPlate", "LearnGround", "EmptyState" }) { theme.SetTypeVariation(clear, "PanelContainer"); theme.SetStylebox("panel", clear, new StyleBoxEmpty()); }
         // A cap of a key, the clock of the bar and a sign on a view are chips, the finder, the number of changes and the way to a part are tools, and the band is a line of
         // the window, until a style gives them a form.
-        foreach ((string name, string kin) in new[] { ("KeyCap", "Chip"), ("BarClock", "Chip"), ("BarFinder", "ToolButton"), ("BarChanges", "ToolButton"), ("ToolKey", "ToolButton"), (ControlSlots.SmallKey, "ToolButton"), ("ViewMark", "Chip"), ("BandGround", "BarTop"), ("KeyCapLabel", "CodeLabel"), ("BarClockLabel", "CodeLabel") }) theme.SetTypeVariation(name, kin);
+        foreach ((string name, string kin) in new[] { ("KeyCap", "Chip"), ("BarClock", "Chip"), ("BarFinder", "ToolButton"), ("BarChanges", "ToolButton"), ("ToolKey", "ToolButton"), (ControlSlots.SmallKey, "ToolButton"), ("ViewMark", "Chip"), ("BandGround", "BarTop"), ("KeyCapLabel", "CodeLabel"), ("BarClockLabel", "CodeLabel"), ("SheetTitle", "TitleLabel"), ("QuestionTitle", "TitleLabel") }) theme.SetTypeVariation(name, kin);
         theme.SetTypeVariation("Chip", "PanelContainer"); theme.SetStylebox("panel", "Chip", Box(t, "panel.background", "panel.border", "radius.control", s1));
         var rowBox = Box(t, t.Lines ? "panel.background" : "popup.background", null, "radius.control", s1);
         if (t.Lines) { rowBox.BorderColor = t.C("separator"); rowBox.SetBorderWidth(Side.Bottom, t.Px("border.width")); }
@@ -215,7 +215,7 @@ public static class ChromeTheme
             // was drawn, pale on the panel's ground. The read-only ground and the pane's own line say that it is not edited.
             theme.SetColor("font_readonly_color", type, text);
             // Where a key stands out far brighter than what is read, the line of the caret is no key's ground: its words would be lost on it.
-            theme.SetColor("background_color", type, t.C("field.background")); theme.SetColor("current_line_color", type, t.Ground ? t.C("text", .1f) : t.C("control.background"));
+            theme.SetColor("background_color", type, t.C("field.background")); theme.SetColor("current_line_color", type, t.Ground ? ChromeBody.Engine(t.Look!.Ink("accent.line")) with { A = .12f } : t.C("control.background"));
             theme.SetColor("line_number_color", type, off);
         }
         theme.SetConstant("minimum_character_width", "LineEdit", 4);
@@ -237,6 +237,9 @@ public static class ChromeTheme
             {
                 theme.SetFont("font", name, Face(t, role)); theme.SetFontSize("font_size", name, (int)worn.Type(role).Size);
             }
+            // A sheet has its own title, and a question stands in the face of what is read, where the style says how large they are.
+            foreach ((string name, string element, TextRole role) in new[] { ("SheetTitle", "el.sheet", TextRole.Title), ("QuestionTitle", "el.question", TextRole.Body) })
+                if (worn.Form(element) is IControlForm { Letters: { } letters }) { theme.SetFont("font", name, Face(t, role)); theme.SetFontSize("font_size", name, letters); }
         }
 
         var slider = new StyleBoxFlat { BgColor = t.C("field.background"), BorderColor = t.C("control.border"), AntiAliasing = false };

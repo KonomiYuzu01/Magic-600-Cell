@@ -7,6 +7,7 @@ For Claude working on a Linux machine of its own, without this project's Windows
 - Clone the repository, branch `claude/k2-round`. Rust 1.100.1, .NET SDK 8 or newer (the projects are `net8.0`), Python 3.12 or newer with NumPy. What cannot be installed: say so in the status and take the pieces that do not need it.
 - Window tests without a window, about three minutes: `dotnet build tools/looklab/tests/LookLab.Tests.csproj`, then the built `LookLab.Tests.dll` with the checkout's path and, for a part of them, beginnings of names (`AdrP3,K2Names`). Run all once before you change anything and write down what is red on Linux: that is your base.
 - Rust: `cargo test --locked -p <crate>` in `rust/`, or `--manifest-path renderer/bridge/Cargo.toml -p c600-shell-host --test <file>` for the host. Tests behind `OS == windows` do not run here: name them.
+- `renew.py` says on your machine that `RepairsAdapter._owner` in `renderer/shell/solve-state.json` is gone. It is there (`ShellAdapters.Repairs.cs`), and on Windows the test is red without it: leave it in. Beside the window tests run `tests/test_renderer_shell.py`, `tests/test_shared_chrome.py` and `tests/test_d03_a.py` to `test_d03_e.py` after each join: they read the sources of the window.
 - Drafts for six pieces: branch `claude/k2-drafts`, for example `git show origin/claude/k2-drafts:P3.patch > P3.patch`. They were written against older states and never joined, and may be wrong: take them in by `git apply --3way` or by hand, read them, and test them as your own code. A package that says `private:` beside one of these six means this file. Never merge that branch.
 
 ## How to work
@@ -26,7 +27,7 @@ For Claude working on a Linux machine of its own, without this project's Windows
 - A look decided by you: no colour, size, corner or time of your own. Controls take them from `PartStyles`; what has no number in a package stays as `plain` has it.
 - A push to `main`, `claude/k2-round` or any branch that does not begin with `duet/`; a pull request, a comment, an issue; a force push.
 - "Works in the window" or "fast": you cannot see it. Say what was tested.
-- Writing in what the PC builds at the same time: `P2`, `S7`, `SOUND`, `GRAPHITE*`, `PAPER*`, and the signs in `tools/design/signs/`; `Ui/Style/`, `Model/Style/`, `Model/PreviewPair.cs`, `Model/HeldPiece.cs`, `Ui/BeforeAfter.cs`, `Ui/CommitPart.cs`, `Ui/PolicyLine.cs`, `ShellChrome.cs` beyond the one line that a piece needs.
+- Writing in what the PC builds at the same time: `S7`, `GRAPHITE*`, `PAPER*`, and the signs in `tools/design/signs/`; `Ui/Style/`, `Model/Style/` (but for the sound, below), `ShellChrome.cs` beyond the one line that a piece needs.
 
 ## The queue
 
@@ -56,13 +57,15 @@ In this order. "Model" means the classes without Godot and their tests; the cont
 
 ## The second queue: the controls of the windows
 
-Since 1 January 2027, 19:30 Pacific. The first five pieces came much faster than planned, so the windows themselves come to you too; the PC keeps P2 and everything of the looks. Begin with it as soon as a window's model half is in `duet/joined`: nobody waits for the end of the first queue. Cut as the package says ("Cut into pieces"), without the numbers that the first queue has done. Before you begin a window, look into [prep/](prep/): for some windows a page stands there that says what exists already, what the integrator decided, and where the traps are (P3, P4, P6, P8, P9, P10 and P12 so far; more come).
+Since 1 January 2027, 19:30 Pacific. The first five pieces came much faster than planned, so the windows themselves come to you too; the PC keeps everything of the looks. Begin with it as soon as a window's model half is in `duet/joined`: nobody waits for the end of the first queue. Cut as the package says ("Cut into pieces"), without the numbers that the first queue has done. Before you begin a window, look into [prep/](prep/): for some windows a page stands there that says what exists already, what the integrator decided, and where the traps are (P3, P4, P6 to P10 and P12 so far; more come).
 
 | In this order | What | To know |
 | --- | --- | --- |
+| P2 | the rest of the preview: `p2-held` (P2.21, .22, .24, .26, .27, .29), then `p2-whole` (P2.28, .30, .34, .35). First in the order: the second solver run needs it | entry points: `ShellPreview.Pair`, `PartsOf`, `Goal`, `Moved`, `Back`, `Stand`; the adapters answer in the order history, preview, steps, draft; `Picked.InPreview` means that the pick has no place in the state; `SolveEvents.Shadow(row, state)` raises `ShadowShown` and `ShadowKept`; a preview pane draws the style words of the state and its own outline, so the dimming of P2.24 goes through the ordinary style. Nothing here may change which turn or macro a commit makes, nor refuse a commit for a filter |
+| SOUND | `sound-player`: the sounds of the six styles in the program (the numbers after SOUND.5). `SoundSet` and the files are there and chosen; build the player and the table that says which event has which cue. On for turns, jobs and finished things, off for the rest; each can be heard and switched in the settings; the more turns in a row, the softer; no sound twice in a row. Hear nothing yourself: test the calls, the levels and the order | `Model/Style/SoundSet.cs`, `data/design/styles/<style>/sounds.json`; `route.switched` is not an event of this package |
 | P6 | the desk, the tiles, compose and compare, the shelf of the last buffer (P6.27) | `Instead.cs` lines 80 to 82 end with it |
 | P4 | the page of the orbits, the day, the adapter of `IPlanHost` | no field to write in while `Stored` is null |
-| P3 | the time line, the list, goals, recordings | `ShellPreview.Goal` comes with P2 from the PC: until then the row says that it is not there yet |
+| P3 | the time line, the list, goals, recordings | `ShellPreview.Goal` is there |
 | P7 | the notebook, the box, the small editor, the sheet of consents | the version number of the editor's library goes up once, with the first of them |
 | P8 | the gauges and the lanes of Jumble, from piece a | its models are joined; `P8` is yours from now on. `P8.patch` on `claude/k2-drafts` holds the frame half (the table and five controls) and applies to `claude/k2-round` of this evening |
 | P9, P10, P13, P12 | claims, the third pane with the rings and the cap map, the fourth direction, the second window | P12 last of the four: what leaves must stand first |

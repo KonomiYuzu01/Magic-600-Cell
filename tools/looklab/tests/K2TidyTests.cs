@@ -53,7 +53,6 @@ internal static partial class Program
         host.Line.Step(false, false, true); Sequence(host.Asked, new[] { "draft.phases" }); Equal((host.Mark, told), ("Steps · unchecked", 1), "the mark of a draft that is not in sight");
         for (int i = 0; i < 5; i++) host.Line.Step(false, false, true); Equal((host.Asked.Count, told), (1, 1), "it reads without a change, or more than the mark needs");
         host.Writes("Core"); host.Line.Step(false, false, true); Equal(host.Mark, null, "a draft that went");
-        Check(Repo(K2P4Shell + "ShellAdapters.Draft.cs").Contains("_bar is { Model: { Pending: null, Working: null } } bar && bar.IsVisibleInTree());", StringComparison.Ordinal), "the draft is not told whether its mark has room");
     }
 
     // The field of a long word swallowed every key but Tab and Esc.

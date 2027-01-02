@@ -70,7 +70,7 @@ public sealed partial class PiecePageView : VBoxContainer, IPartControl
         more = new OwnedButton("PieceMore", "+", "Allow one page more"); more.Pressed += () => Cap(1); head.AddChild(more);
         if (PartStyles.Stands) foreach (var (label, type, ink) in new[] { (first, TextRole.Title, PartCell.Plain), (count, TextRole.Number, PartCell.Dim) })
         {
-            var (font, size) = PartDress.Face(Parts.Piece, type, t); label.AddThemeFontOverride("font", font); label.AddThemeFontSizeOverride("font_size", size); label.AddThemeColorOverride("font_color", PartDress.Ink(Parts.Piece, ink));
+            var (font, size) = PartDress.Face(Parts.Piece, type, t); if (label == first) size = RowGround.Name(Parts.Piece) ?? size; label.AddThemeFontOverride("font", font); label.AddThemeFontSizeOverride("font_size", size); label.AddThemeColorOverride("font_color", PartDress.Ink(Parts.Piece, ink));
         }
         tabbed.Clear(); due = true; Tell();
     }

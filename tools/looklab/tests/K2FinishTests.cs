@@ -138,13 +138,13 @@ internal static partial class Program
     // it is the program's rearrangement, and what the solver does there is told as theirs.
     private static void K2FinishTheProgramRearrangesNothing()
     {
-        var (window, model, asks) = K2EditorOpened(); string id = K2FinishId(window.Layouts); var steps = new SolvingSteps(model); model.Changed += steps.Follow; bool Stands(bool changed = false) => steps.Stand(window.Layout, changed, K2FinishHas(window));
+        var (window, model, asks) = K2EditorOpened(); string id = K2FinishId(window.Layouts); var steps = new SolvingSteps(model); bool Stands(bool changed = false) => steps.Stand(window.Layout, changed, K2FinishHas(window));
         window.Pick(id); string own = K2EditorTree(model.Centre); Check(!Stands() && !steps.Owed && !model.IsOpen(SolvingSteps.Pane), "the steps come into Finish: " + K2EditorTree(model.Centre)); Equal((K2EditorTree(model.Centre), asks()), (own, ""), "Finish, chosen");
         // Rearranged, left and chosen again, or as it was kept: the steps are not given later either.
         Check(!Stands(true) && !steps.Owed, "the steps are owed to a rearranged Finish"); steps.Give(id); Equal(K2EditorTree(model.Centre), own);
-        // The others have them as before, and a preview goes to its own place.
+        // The others have them as before, and a view of an earlier state goes to its own place.
         window.Pick("solve"); Check(Stands() && model.IsOpen(SolvingSteps.Pane), "Solve has no steps"); Equal(asks(), "", "the steps in Solve"); window.Pick(id); Stands(); Equal((K2EditorTree(model.Centre), asks()), (own, ""), "Finish after Solve");
-        model.Bring(SolvingSteps.Preview); Equal(asks(), "", "a preview in Finish"); model.Itself(() => model.Close(SolvingSteps.Preview)); Equal((K2EditorTree(model.Centre), asks()), (own, ""), "a preview that ends");
+        model.Bring(HistoryViews.Pane); Equal(asks(), "", "another view in Finish"); model.Itself(() => model.Close(HistoryViews.Pane)); Equal((K2EditorTree(model.Centre), asks()), (own, ""), "another view that ends");
         // The solver's own hand there is the solver's: the steps, and the map closed. A layout that they save from it is without the steps as well.
         model.Drop(SolvingSteps.Pane, FrameModel.Pair, DropZone.Right); Check(!Stands(true), "steps that the solver opened count as the program's"); Equal(asks(), "Layout Review: panes rearranged", "steps that the solver opened");
         model.Close(SolvingSteps.Pane); model.Close(OrbitMap.Pane); Equal(asks(), "Layout Review: panes rearranged", "the map, closed"); Check(!Stands(true) && !steps.Owed, "the steps come where the solver closed the map");

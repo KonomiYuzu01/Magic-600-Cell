@@ -30,7 +30,7 @@ public static class HelpTopics
 public sealed partial class HelpCard : ChromeOverlay
 {
     private readonly VBoxContainer column = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-    private readonly Label title = new() { Name = "HelpCardTitle", ThemeTypeVariation = "TitleLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+    private readonly Label title = new() { Name = "HelpCardTitle", ThemeTypeVariation = "SheetTitle", AutowrapMode = TextServer.AutowrapMode.WordSmart };
     private readonly Label body = new() { ThemeTypeVariation = "ContentLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart };
     private readonly HelpFigurePlate figure;
     private readonly ScrollContainer scroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
