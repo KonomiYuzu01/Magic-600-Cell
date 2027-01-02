@@ -645,6 +645,9 @@ public sealed class EditorPanel : IShellModule
             ShellAdapters.Services.Activated();
             // The version of a script's own module is another one by now.
             panel._active.Remove(module);
+            // Its controls stand above the text that it was made of, and above no other (P7.33).
+            panel._runs.Activated(module, entries, null, of.Digest);
+            panel._controlled = default;
             var no = panel.Register(module, entries);
             ShellAdapters.Overlay.Session.Registered();
             return no;
@@ -1487,7 +1490,7 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _controlled = now;
-        _controls.Show(views.Inputs.Commands, row => _active.Count > 0 && _runs.Here(row, _script, _document), views.Wants);
+        _controls.Show(views.Inputs.Commands, row => (_active.Count > 0 || InCell) && _runs.Here(row, _script, _document), views.Wants);
     }
 
     /// <summary>Says of which inputs the open preview or the last result is, once the controls of its script show others. The line itself stays.</summary>
