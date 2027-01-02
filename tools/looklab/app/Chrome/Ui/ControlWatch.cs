@@ -27,7 +27,7 @@ public sealed partial class ControlWatch : Node
 
     public override void _Process(double delta)
     {
-        if (file.Due(Time.GetTicksUsec() / 1e6)) file.Offer(new ControlSight().Look(GetTree().Root));
+        if (file.Due(Time.GetTicksUsec() / 1e6)) { Laps.Step("the walk's list"); file.Offer(new ControlSight().Look(GetTree().Root)); } Laps.Step("sizes, texts, _Draw");
     }
 }
 

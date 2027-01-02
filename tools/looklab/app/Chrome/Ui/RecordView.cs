@@ -32,7 +32,7 @@ public sealed partial class RecordView : ScrollContainer
         file = press("Save as file", "Save this record as a file", export); words = press("With my words", "Put your words into this file too", () => model.WithWords = words!.ButtonPressed, true);
         if (open != null) window = press("Open beside the puzzle", "Open this record in a window beside the puzzle", open);
         field.TextChanged += () => model.Type(field.Text); field.FocusExited += model.Save; TreeExiting += model.Save;
-        model.Changed += Refresh; frame.Rebuilt += Refresh; frame.Recoloured += Refresh; Refresh();
+        var later = this.WhenSeen(Refresh); model.Changed += later.Told; frame.OnLook(later.Told); Refresh();
     }
 
     public void WaitingFor(string? act)

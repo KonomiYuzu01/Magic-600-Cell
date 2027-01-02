@@ -941,7 +941,7 @@ internal static class D03UiC
     {
         string stored = frame.Model.Store(), layout = frame.Workspace; bool rearranged = frame.WorkspaceModified, labels = frame.Labels;
         LayoutChanges? before = frame.Changes;
-        Label? Line() => frame.FindChild(ChromeFrame.LayoutLineName, true, false) as Label;
+        Label? Line() => frame.FindChild(ChromeFrame.LayoutLineName, true, false) is Label { Visible: true } said ? said : null;
         string[] Drawn() => frame.ChangeMarks is { Visible: true } layer ? layer.Cells.ToArray() : Array.Empty<string>();
         void Click() => frame.GetViewport().PushInput(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = Vector2.One, GlobalPosition = Vector2.One });
         try

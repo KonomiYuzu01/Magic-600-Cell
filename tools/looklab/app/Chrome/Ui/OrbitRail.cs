@@ -383,6 +383,7 @@ internal sealed partial class RailCells : Control, ITipPart
 
     public override void _Draw()
     {
+        using var lap = Laps.On ? Laps.In($"rail, drawn {Size.X:0}x{Size.Y:0} {Step:0.0}") : default;
         TokenSet t = tokens(); var all = rail.Cells(); float step = Step, h = Size.Y; OrbitAtlas atlas = rail.Source.Atlas;
         Font font = GetThemeFont("font", "MicroLabel"); int fontSize = FontSize;
         // What is of the state before a change is drawn as that until the next reading.
@@ -393,9 +394,11 @@ internal sealed partial class RailCells : Control, ITipPart
         for (int i = 0; i < all.Count; i++)
         {
             RailCell cell = all[i]; float x = i * step; var box = new Rect2(x + 1, 1, step - 2, h - 2); float mid = x + step / 2;
+            Laps.Step("names");
             float line = fontSize + 2;
             if (RailTicks.Named(i, working, name, step) && NumberKeeper.Whole(this, font, fontSize, cell.Id[cut..], RailTicks.From(i, name, step, Size.X)))
                 DrawString(font, new Vector2(RailTicks.From(i, name, step, Size.X), line - 1), cell.Id[cut..], HorizontalAlignment.Left, -1, fontSize, t.C("rail.cell.id"));
+            Laps.Step("glyph");
             // D15: the orientation glyph, the placeholder instrument, in the box of the rail's own group glyph; a
             // pixel higher, so its ticks end above the track.
             if (!(rail.Instruments && InstrumentRoles.Orientation(cell.Group) is { } role && InstrumentGlyphs.Draw(this, new Vector2(mid, line + 6), role, t, GlyphRadius)))
@@ -403,10 +406,12 @@ internal sealed partial class RailCells : Control, ITipPart
             // The residual level: length carries quantity. Unknown is hatched, apart from an empty track. K2 P0 (R2):
             // where cell.Status is "unknown_frame", s.Residuals[cell.Orbit].FrameUnknown says why; a mark for it belongs
             // here, beside the track, and none is drawn yet.
+            Laps.Step("track");
             var track = new Rect2(x + 3, line + 15, step - 6, 4);
             DrawRect(track, t.C("panel.border"), false, 1);
             if (cell.Level is { } level && !rail.Undefined) { if (level > 0) DrawRect(new Rect2(track.Position, new Vector2(Math.Max(2, track.Size.X * (float)level), track.Size.Y)), Ink("rail.status." + (cell.Status == "permitted_residual" ? "permitted_residual" : "open"))); }
             else for (float hx = track.Position.X; hx < track.End.X - 1; hx += 4) DrawLine(new Vector2(hx, track.End.Y), new Vector2(Math.Min(hx + 4, track.End.X), track.Position.Y), t.C(rail.Undefined ? Numeral.Undefined.Role : "rail.status.unknown_frame"), 1);
+            Laps.Step("marks");
             // Three separate marks in three fixed places: solved, lock, Next.
             float my = line + 27, third = (step - 4) / 3;
             if (cell.Solved) { Vector2 c = new(x + 2 + third * .5f, my); DrawPolyline(new[] { c + new Vector2(-3, 0), c + new Vector2(-1, 2.5f), c + new Vector2(3.5f, -3) }, Ink("rail.cell.solved"), 1.6f, true); }

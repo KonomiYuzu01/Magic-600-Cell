@@ -33,7 +33,7 @@ internal static partial class Program
 
     private static K2C1Window HandWindow(K2C1Host host, Func<bool>? busy = null, Func<bool>? drag = null, bool solve = true, bool safe = false, Action<Appearance>? now = null, TestFolder? settings = null)
     {
-        var w = new K2C1Window(host, safe);
+        var w = new K2C1Window(host, safe) { Pictures = OverlaySession.Rest + 1 };
         if (settings != null) SettingsWorn(w, settings);
         if (now != null) w.Tune(now);
         JsonElement? Page() => JsonSerializer.SerializeToElement(new

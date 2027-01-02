@@ -423,7 +423,7 @@ public sealed partial class OverlaySession
     /// this confirms it, once for each answer: a confirmation that the host refuses is said and not repeated with every picture.</summary>
     public void Drawn()
     {
-        if (_pending.Count > 0 && !_busy!() && !_dragging!()) Within(FlushLayout);
+        if (_pending.Count > 0 && _rests-- <= 0) KeepArrangement();
         if (Off != null || _owed is not { Tried: false } owed || _window is not { Built: true } window || window.Layout != owed.Layout) return;
         _owed = owed with { Tried = true };
         Within(() =>

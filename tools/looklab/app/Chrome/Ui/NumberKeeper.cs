@@ -105,7 +105,7 @@ public sealed partial class NumberKeeper : Node
     // What moves under an edge draws nothing anew: after each frame in which something was laid out or scrolled, what an edge crosses is looked at.
     public override void _Process(double delta)
     {
-        if (!moved) return;
+        if (!moved) return; using var lap = Laps.In("numbers, moved");
         moved = false; ulong frame = Engine.GetProcessFrames(); edges.RemoveWhere(edge => !IsInstanceValid(edge)); Cut.RemoveWhere(control => !IsInstanceValid(control));
         foreach ((Control own, var drawn) in Drawn) if (own.IsVisibleInTree() && Window(own) != drawn.Seen) own.QueueRedraw();
         foreach (Control edge in edges)
@@ -285,6 +285,7 @@ public sealed partial class NumberKeeper : Node
 
     private static void Look(Control control, bool drawn = false)
     {
+        using var lap = Laps.In("numbers");
         string text = TextOf(control); string? shown; (float Left, float Right) seen = control.IsVisibleInTree() ? Window(control) : (0, float.PositiveInfinity);
         float wide = control.Size.X;
         ulong frame = Engine.GetProcessFrames(); ulong? edge = seen.Left > Hair && seen.Left < wide || seen.Right > 0 && seen.Right < wide - Hair ? frame : null;

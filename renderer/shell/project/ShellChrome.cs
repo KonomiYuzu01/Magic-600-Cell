@@ -1238,7 +1238,6 @@ public sealed class ShellChrome
             if (GodotObject.IsInstanceValid(specimen)) specimen.Show(frame.Tokens);
             if (GodotObject.IsInstanceValid(gallery)) gallery!.Rebuild();
             if (GodotObject.IsInstanceValid(history)) history!.Refresh();
-            Describe();
         }
         void Icons()
         {
@@ -1247,8 +1246,9 @@ public sealed class ShellChrome
             ChromeIcons.Apply(preset, "theme.select", frame.Tokens, frame.Tokens.Px("icon.small"), "preset.next");
         }
         // The views are new ones then, without the lines that stood below the old.
-        frame.Rebuilt += () => { _liveSeats.Cancel(); (_sliceShown, _localWords) = (null, null); Icons(); ViewReset.Dress(frame, Execute); Dress(); };
-        frame.Recoloured += Dress;
+        frame.Rebuilt += () => { _liveSeats.Cancel(); (_sliceShown, _localWords) = (null, null); ViewReset.Dress(frame, Execute); Describe(); };
+        frame.Recoloured += Describe;
+        frame.OnLook(() => { Icons(); Dress(); });
         ShellExplore.Changed += Describe;
         frame.TreeExiting += () => ShellExplore.Changed -= Describe;
         // SF3 (27 Nov 2026): History's own Update has added the row, so this one finds nothing changed (it rebuilt the
@@ -1287,7 +1287,7 @@ public sealed class ShellChrome
         panel.Opened += ShellDocuments.Open;
         frame.SetContent("problems", panel);
         void Dress() { if (GodotObject.IsInstanceValid(panel)) panel.Refresh(); }
-        frame.Rebuilt += Dress; frame.Recoloured += Dress;
+        frame.OnLook(Dress);
         problems.Changed += () =>
         {
             int errors = problems.Count(Severity.Error), warnings = problems.Count(Severity.Warning);
@@ -1351,7 +1351,7 @@ public sealed class ShellChrome
             if (GodotObject.IsInstanceValid(tasks)) tasks.Refresh();
             if (console != null && GodotObject.IsInstanceValid(console)) console.Refresh();
         }
-        frame.Rebuilt += Dress; frame.Recoloured += Dress;
+        frame.OnLook(Dress);
         var panels = new Dictionary<string, string>(StringComparer.Ordinal) { [SessionJobs.Origin] = "tasks" };
         FeedbackModel jobs = Feed.Jobs.Feedback;
         jobs.Changed += () => PanelJobs.Show(frame.PanelStates, jobs, panels);

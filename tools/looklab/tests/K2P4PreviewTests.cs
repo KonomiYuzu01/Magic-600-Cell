@@ -179,7 +179,7 @@ internal static partial class Program
         order.Frame(); Check(!order.Result, "a frame without the outline counts"); order.Outline(); Check(!order.Result, "the result comes with the outline"); order.Frame(); Check(order.Result, "the result does not come");
         order.Begin(); Check(!order.Result, "the next preview's result comes before its outline"); order.Frame(); Check(!order.Result, "an older frame counts for it");
         string source = Repo(K2P4PreviewSource), shell = Repo(K2P4Shell + "Shell.cs");
-                K2P4InOrder(shell, "a frame", "repairPreview?.Tick();", "var (area, layout) = Openings(global);", "D02.ShellStatus.Apply(library, _host,", "library.Frame(_host, out var frame)", "repairPreview?.Follow();");
+        K2P4InOrder(shell, "a frame", "repairPreview?.Tick();", "var (area, layout) = Openings(global);", "D02.ShellStatus.Apply(library, _host,", "library.Frame(_host, out frame)", "repairPreview?.Follow();");
         Equal(System.Text.RegularExpressions.Regex.Matches(source, @"\bmoved = mask\b").Count, 1, "the moved pieces come from two places");
         // The effect is the host's own rows, whole; a word that changes nothing says so.
         string none = K2P4Result(9, ("effect.moved.orbits", Array.Empty<int>()), ("effect.moved.pieces", 0));

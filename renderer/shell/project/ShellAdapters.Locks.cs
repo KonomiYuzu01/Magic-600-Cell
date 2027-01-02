@@ -42,8 +42,7 @@ internal sealed class LocksAdapter(PagesAdapter pages) : PieceHost
         base.Attach(seat);
         seat.Feed.Received += model.Take;
         seat.Feed.Closed += model.Close;
-        seat.Frame.Recoloured += view.Dress;
-        seat.Frame.Rebuilt += view.Dress;
+        seat.Frame.OnLook(view.Dress);
         ShellAdapters.Lifecycle.Events.Begins(events => { _events = events; events.Happened += Happened; });
         if (seat.Feed.Last is { } last) model.Take(last);
     }
