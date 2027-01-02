@@ -389,7 +389,6 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
         let set = |d: &mut Drafts, c| {
             d.unreadable.clear();
             (d.selected_tabs, d.opening, d.good) = (c, Opening::Ready(head.clone()), vec![]);
-            d.selected_paths.clear();
         };
         if held.with(|s| Ok(s.drafts.written_heads.contains(&head)))? {
             return held.with(|s| Ok(set(&mut s.drafts, c)));
@@ -397,7 +396,7 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
         let Some(t) = tabs else {
             return look(held, stop, make).and_then(|()| held.with(|s| Ok(set(&mut s.drafts, None))));
         };
-        (join(held, t, stop, |s| set(&mut s.drafts, c))?, links::follow(held, &folder, stop));
+        (join(held, t, true, stop, |s| set(&mut s.drafts, c))?, links::follow(held, &folder, stop));
         Ok(())
     })();
     if let Err(e) = &attempt {
@@ -590,20 +589,16 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     };
     let (chosen_name, chosen_tabs) = chosen.map_or_else(|| (None, Tabs::default()), |(n, t)| (Some(n), t));
     let chosen_tabs = Hashed::of(chosen_tabs, stop)?;
+    // The places may be for the texts that were selected, and for no others.
+    let selected =
+        matches!(&head_out, ReadOutcome::Whole(h) if h.current.as_ref().map(|c| &c.file) == chosen_name.as_ref());
+    let beside = selected && chosen_name.is_some();
     // What is written is a snapshot of the open documents with the chosen texts beside them. In this one step the store is
     // as it was again: the texts join it only once they are selected, beside whatever is open by then.
     let (mut input, taken) = held.with(|s| {
         let saved = (s.documents.clone(), s.active.clone(), s.numbers, s.inventory, s.drafts.clone());
-        chosen_tabs.join(s);
-        let input = Input::take(s).map(|input| {
-            input.map(|mut input| {
-                // The places are those of the chosen texts. They are not written here, since the chosen ones get their files
-                // from them: a document that was opened meanwhile has another one's beside it.
-                let astray = links::astray(s, &input.snapshot.tabs, true);
-                links::part(&mut input.snapshot.tabs, &astray);
-                input
-            })
-        });
+        chosen_tabs.join(s, beside);
+        let input = Input::take(s);
         (s.documents, s.active, s.numbers, s.inventory, s.drafts) = saved;
         Ok((input?.unwrap(), s.inventory))
     })?;
@@ -686,12 +681,12 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
         s.drafts.menu = eff_menu.or_else(|| s.drafts.menu.take());
         // What was typed, made or closed since the snapshot stays, and is still to be saved.
         let since = s.inventory != taken;
-        chosen_tabs.join(s);
+        chosen_tabs.join(s, beside);
         (s.drafts.saved_inventory, s.drafts.unseen) = (if since { taken } else { s.inventory }, None);
         s.drafts.seen = new_seen.or_else(|| s.drafts.seen.take());
         new_held.inspect(|&h| s.drafts.held = h);
         new_kept.into_iter().for_each(|k| record_kept(s, k));
-        (s.drafts.selected_tabs, s.drafts.selected_paths) = (Some((next_digest, final_tabs)), BTreeMap::new());
+        s.drafts.selected_tabs = Some((next_digest, final_tabs));
         s.drafts.written_heads.push(next.clone());
         s.drafts.unreadable.clear();
         Ok((s.drafts.opening, s.drafts.good) = (Opening::Ready(next), vec![]))
@@ -722,7 +717,9 @@ fn standalone(held: &mut impl Held, place: Option<Place>, stop: &Stop, make: boo
     })
 }
 fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
-    let Some(folder) = held.with(|s| Ok(s.private.clone()))? else { return Ok(()) };
+    if held.with(|s| Ok(s.private.is_none()))? {
+        return Ok(());
+    }
     let looked = (|| {
         let head = held.with(|s| Ok(s.drafts.opening.ready().ok().cloned()))?.unwrap_or_default();
         let selected = head.current.clone();
@@ -749,8 +746,8 @@ fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
                     (s.drafts.seen = Some(d), kept.into_iter().for_each(|k| record_kept(s, k))).0
                 };
                 if selected.is_none() && !same && !tabs.tabs.is_empty() {
-                    join(held, tabs, stop, rec)?;
-                    Ok(links::follow(held, &folder, stop))
+                    // The places are written for selected texts. These are of no selection, so nobody knows theirs.
+                    join(held, tabs, false, stop, rec)
                 } else {
                     held.with(|s| Ok(rec(s)))
                 }
@@ -760,11 +757,18 @@ fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
     held.with(|s| Ok(s.drafts.unseen = looked.as_ref().err().cloned()))?;
     looked
 }
-fn join(held: &mut impl Held, snap: Tabs, stop: &Stop, record: impl FnOnce(&mut DocumentStore)) -> Res<()> {
+/// `beside` says that the places in the folder are for these texts ([`links::beside`]).
+fn join(
+    held: &mut impl Held,
+    snap: Tabs,
+    beside: bool,
+    stop: &Stop,
+    record: impl FnOnce(&mut DocumentStore),
+) -> Res<()> {
     let texts = Hashed::of(snap, stop)?;
     held.with(|s| {
         check_stop(stop)?;
-        texts.join(s);
+        texts.join(s, beside);
         Ok(record(s))
     })
 }
@@ -782,7 +786,7 @@ impl Hashed {
         }
         Ok(Self(snap.active, texts))
     }
-    fn join(&self, s: &mut DocumentStore) {
+    fn join(&self, s: &mut DocumentStore, beside: bool) {
         let (alone, mut active) = (s.documents.is_empty(), self.0.clone());
         for (tab, digest) in self.1.iter().cloned() {
             let dup = s.documents.get(&tab.id).is_some_and(|d| {
@@ -797,8 +801,9 @@ impl Hashed {
             }
             let (number, sure) = (s.number(), !tab.dirty || tab.saved.as_ref() != Some(&digest));
             let (kind, detached, contents, saved) = (tab.kind, tab.name, tab.contents, tab.saved);
-            let (edit, file, link, was, note) = (number, None, None, None, None);
-            let d = Doc { number, edit, kind, file, detached, link, was, note, contents, saved, digest, sure };
+            let (link, was, note) = links::beside(s, &tab.id, detached.as_deref().filter(|_| saved.is_some()), beside);
+            let (edit, file, tab) = (number, None, Some(tab.id));
+            let d = Doc { number, edit, kind, file, detached, tab, link, was, note, contents, saved, digest, sure };
             (s.drafts.back.push(id.clone()), s.documents.insert(id, d));
         }
         s.inventory += 1;
@@ -935,14 +940,10 @@ impl Drop for Pending {
         }
     }
 }
-/// The texts of an artifact, with the whole paths of their documents' files ([`links::paths`]).
-pub(super) type Texts = (Vec<Tab>, BTreeMap<String, String>);
-type PubArg<'a> = ((Artifact, Texts), (u64, Option<&'a Notice>), Option<&'a IdentityBlock>);
+type PubArg<'a> = ((Artifact, Option<Vec<Tab>>), (u64, Option<&'a Notice>), Option<&'a IdentityBlock>);
 type Val<'a> = &'a mut dyn FnMut() -> Res<()>;
-/// Selects the texts of an artifact. The places were written before, or none of its texts is beside another file's
-/// ([`links::astray`]).
 pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p: &mut Pending, stop: &Stop) -> Res<()> {
-    let ((artifact, (tabs, paths)), (inventory, notice), menu) = a;
+    let ((artifact, tabs), (inventory, notice), menu) = a;
     if let Some(m) = menu {
         h.with(|s| Ok(s.drafts.menu = Some(m.clone())))?;
     }
@@ -950,6 +951,8 @@ pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p:
     if old.current.is_none() {
         look(h, stop, false)?;
     }
+    // No text waits for the places: without one it has no file at the next opening. The keeper tries them again.
+    let _ = links::keep(h, r);
     let (next_digest, next) = (artifact.digest.clone(), old.next(artifact)?);
     h.with(|s| {
         // A selection that may not have lasted is the last one or the one before it: a long session forgets the others.
@@ -965,14 +968,12 @@ pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p:
         stop,
     )?;
     h.with(|s| {
-        (s.drafts.selected_tabs, s.drafts.selected_paths) = (Some((next_digest, tabs)), paths);
+        if let Some(tabs) = tabs {
+            s.drafts.selected_tabs = Some((next_digest, tabs));
+        }
         Ok((s.drafts.opening, s.drafts.good, s.drafts.saved_inventory) = (Opening::Ready(next), vec![], inventory))
     })?;
     [old.previous, old.retiring].into_iter().flatten().for_each(|o| o.retire(r));
-    // The places that could not stand beside the texts before. Without them a text has no file, and the keeper tries again.
-    if !h.with(|s| Ok(links::stand(s)))? {
-        let _ = links::keep(h, r);
-    }
     Ok(())
 }
 
@@ -980,8 +981,6 @@ pub(super) struct Input {
     pub(super) inventory: u64,
     folder: PathBuf,
     pub(super) snapshot: Tabs,
-    /// The whole paths of the files that the documents have ([`links::paths`]).
-    paths: BTreeMap<String, String>,
     /// The session's log that lies in the folder, as far as this opening knows ([`Drafts::seen`]).
     log: Option<String>,
 }
@@ -1002,8 +1001,7 @@ pub(super) struct Prepared {
     inventory: u64,
     root: Root,
     artifact: Artifact,
-    texts: Tabs,
-    paths: BTreeMap<String, String>,
+    tabs: Vec<Tab>,
     pending: Pending,
 }
 impl Prepared {
@@ -1012,18 +1010,9 @@ impl Prepared {
     }
     /// Asks `go` last when nothing but the rename is left to do.
     pub(super) fn commit_while(self, held: &mut impl Held, notice: Option<&Notice>, go: Go<'_>) -> Res<()> {
-        let Self { inventory, root, mut artifact, mut texts, paths, mut pending } = self;
+        let Self { inventory, root, artifact, tabs, mut pending } = self;
         let stop = Stop::new(false);
-        if links::keep(held, &root).is_err() {
-            // No text waits for the places. One that has another file there than its own is written as one without a file.
-            let astray = held.with(|s| Ok(links::astray(s, &texts.tabs, false)))?;
-            if !astray.is_empty() {
-                links::part(&mut texts.tabs, &astray);
-                (artifact, pending) = written(&root, &texts, artifact.native, go)?;
-            }
-        }
-        let args = ((artifact, (texts.tabs, paths)), (inventory, notice), None);
-        publish(held, &root, args, &mut || go(), &mut pending, &stop)
+        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || go(), &mut pending, &stop)
     }
 }
 impl Input {
@@ -1031,42 +1020,37 @@ impl Input {
         let Some(folder) = &s.private else { return Ok(None) };
         let mut snapshot = s.snapshot()?;
         snapshot.preferences = None;
-        let (inventory, log, paths) = (s.inventory, s.drafts.seen.clone(), links::paths(s));
-        Ok(Some(Self { inventory, folder: folder.clone(), snapshot, paths, log }))
+        Ok(Some(Self { inventory: s.inventory, folder: folder.clone(), snapshot, log: s.drafts.seen.clone() }))
     }
     /// `native` is the log that is written with these texts, just before they are selected.
     pub(super) fn prepare(self, native: Option<&[u8]>) -> Res<Prepared> {
         self.prepare_while(native, &|| Ok(()))
     }
     pub(super) fn prepare_while(self, native: Option<&[u8]>, go: Go<'_>) -> Res<Prepared> {
-        let Self { inventory, folder, snapshot, paths, log } = self;
+        let Self { inventory, folder, snapshot, log } = self;
         let root = saves_root(&folder, true).map_err(storage)?.unwrap();
         place::sync_dir(&folder, true).map_err(storage)?;
-        let (artifact, pending) = written(&root, &snapshot, native.map(sha256_hex).or(log), go)?;
-        Ok(Prepared { inventory, root, artifact, texts: snapshot, paths, pending })
-    }
-}
-/// A new file in `root` that holds `texts`, beside which the log `native` lies.
-fn written(root: &Root, texts: &Tabs, native: Option<String>, go: Go<'_>) -> Res<(Artifact, Pending)> {
-    let (file, path, mut out) = loop {
-        let file = format!("texts-{:016x}", RandomState::new().hash_one(()));
-        let path = root.file(&file).map_err(storage)?;
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(out) => break (file, path, out),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(storage(e)),
+        let (file, path, mut out) = loop {
+            let file = format!("texts-{:016x}", RandomState::new().hash_one(()));
+            let path = root.file(&file).map_err(storage)?;
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(out) => break (file, path, out),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(storage(e)),
+            }
+        };
+        let mut pending = Pending::new(path.clone())?;
+        let digest = snapshot.write_framed(&mut While(&mut out, go))?;
+        (place::durable_step("texts_write", &path), go()?);
+        (out.sync_all().map_err(storage)?, place::durable_step("texts_sync", &path));
+        (drop(out), go()?);
+        (root.sync().map_err(storage)?, pending.seal()?, go()?);
+        if fingerprint(&path, &Stop::new(false))? != digest {
+            return Err(Error::new(DIGEST, "document generation readback"));
         }
-    };
-    let mut pending = Pending::new(path.clone())?;
-    let digest = texts.write_framed(&mut While(&mut out, go))?;
-    (place::durable_step("texts_write", &path), go()?);
-    (out.sync_all().map_err(storage)?, place::durable_step("texts_sync", &path));
-    (drop(out), go()?);
-    (root.sync().map_err(storage)?, pending.seal()?, go()?);
-    if fingerprint(&path, &Stop::new(false))? != digest {
-        return Err(Error::new(DIGEST, "document generation readback"));
+        let artifact = Artifact { file, digest, manifest: None, native: native.map(sha256_hex).or(log) };
+        Ok(Prepared { inventory, root, artifact, tabs: snapshot.tabs, pending })
     }
-    Ok((Artifact { file, digest, manifest: None, native }, pending))
 }
 
 #[cfg(test)]

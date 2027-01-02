@@ -50,12 +50,19 @@ pub struct Capture {
 }
 
 impl DocumentStore {
-    /// The open documents in the order of their openings, each with the id that it has among the saved texts.
+    /// The open documents in the order of their openings, each with the id that it has among the saved texts
+    /// ([`links::Owners`]).
     pub(super) fn keyed(&self) -> Vec<(String, &String, &Doc)> {
-        let mut ids = BTreeSet::new();
         let mut ordered: Vec<_> = self.documents.iter().collect();
         ordered.sort_by_key(|(_, doc)| doc.number);
-        ordered.into_iter().map(|(key, doc)| (inventory::key(key, &mut ids), key, doc)).collect()
+        let (mut ids, mut owners) = (BTreeSet::new(), self.owners.borrow_mut());
+        let named = ordered.into_iter().map(|(key, doc)| {
+            let base = doc.tab.as_deref().or_else(|| inventory::leaf(key)).unwrap_or("document");
+            let id = owners.id(base, doc.file.is_some() || doc.detached.is_some(), self.path(doc), &ids);
+            ids.insert(id.clone());
+            (id, key, doc)
+        });
+        named.collect()
     }
 
     pub(super) fn snapshot(&self) -> Result<Snapshot, Error> {
@@ -338,18 +345,8 @@ impl Checkpoint {
         in_turn(&mut SharedDocuments(owner), 0, |held| {
             self.verify(stop)?;
             let artifact = generation::Artifact::archive(&self.name, &self.commitment, &self.root, stop)?;
-            if let Err(error) = links::keep(held, &self.root) {
-                // The texts in the archive cannot be written otherwise, and another file's place is beside one of them.
-                if !held.with(|s| Ok(links::astray(s, &self.capture.snapshot.tabs, false)))?.is_empty() {
-                    return Err(error);
-                }
-            }
-            let paths = held.with(|s| Ok(links::paths(s)))?;
-            let args = (
-                (artifact, (self.capture.snapshot.tabs.clone(), paths)),
-                (self.capture.generation, None),
-                self.menu.as_ref(),
-            );
+            let tabs = Some(self.capture.snapshot.tabs.clone());
+            let args = ((artifact, tabs), (self.capture.generation, None), self.menu.as_ref());
             let mut ok_cur = || (check_stop(stop)?, self.capture.is_current().then_some(()).ok_or_else(stale)).1;
             generation::publish(held, &self.root, args, &mut ok_cur, &mut self.pending, stop)
         })

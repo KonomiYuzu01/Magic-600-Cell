@@ -1105,3 +1105,462 @@ fn the_scripts_that_a_writing_kept_are_named_once() {
     assert_eq!(keeper.take_kept(), BTreeMap::from([name(&two, "two, changed")]));
     assert_eq!(keeper.take_kept(), BTreeMap::new());
 }
+
+// ===== reader 2 =====
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % n
+    }
+}
+struct Model {
+    docs: SharedDocuments,
+    folders: Folders,
+    own: Vec<PathBuf>,
+    open: Vec<(String, usize, String)>,
+    from: BTreeMap<String, std::collections::BTreeSet<usize>>,
+    next: u32,
+    rng: Rng,
+    log: Vec<String>,
+}
+impl Model {
+    fn act(&mut self) {
+        let n = self.own.len() as u64;
+        let k = self.rng.below(n) as usize;
+        let pick = (!self.open.is_empty()).then(|| self.rng.below(self.open.len() as u64) as usize);
+        let held = self.open.iter().any(|(_, at, _)| *at == k);
+        match (self.rng.below(8), pick) {
+            (0 | 1, _) if !held => {
+                let folder = self.folders.grant(&self.own[k]).unwrap();
+                let told = self.docs.clone().open(&format!("{folder}/mine.6cs")).unwrap();
+                let id = told.get("document").unwrap().as_str().unwrap().to_owned();
+                let text = fs::read_to_string(self.own[k].join("mine.6cs")).unwrap();
+                self.from.entry(text.clone()).or_default().insert(k);
+                self.log.push(format!("open {k} as {id} ({text})"));
+                self.open.push((id, k, text));
+            }
+            (2..=3, Some(i)) => {
+                self.next += 1;
+                let text = if self.rng.below(5) == 0 { "saved".to_owned() } else { format!("t{}", self.next) };
+                let (id, at) = (self.open[i].0.clone(), self.open[i].1);
+                self.docs.with(|s| s.edit(&id, text.as_bytes())).unwrap();
+                self.from.entry(text.clone()).or_default().insert(at);
+                self.log.push(format!("edit {id}@{at}: {text}"));
+                self.open[i].2 = text;
+            }
+            (4 | 5, Some(i)) => {
+                let (id, at, _) = self.open.remove(i);
+                self.docs.with(|s| s.close(&id, true)).unwrap();
+                self.log.push(format!("close {id}@{at}"));
+            }
+            (6, Some(i)) if !held => {
+                let folder = self.folders.grant(&self.own[k]).unwrap();
+                let (id, _, text) = self.open[i].clone();
+                self.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+                self.from.entry(text).or_default().insert(k);
+                self.log.push(format!("save {id} as {k}"));
+                self.open[i].1 = k;
+            }
+            (7, Some(i)) => {
+                let id = self.open[i].0.clone();
+                self.docs.clone().save(&id).unwrap();
+                self.log.push(format!("save {id}"));
+            }
+            _ => {}
+        }
+    }
+    /// What the next start has after a kill now: (text, unsaved, state, folder).
+    fn next_start(&self, dir: &Path, to: &Path) -> Vec<(String, bool, Option<String>, Option<usize>)> {
+        let _ = fs::remove_dir_all(to);
+        copy_tree(dir, to);
+        let kept =
+            fs::read(to.join("saves/places.json")).ok().and_then(|b| json::parse(&b).ok()).unwrap_or(Value::Null);
+        let path = |id: &str| {
+            let path = PathBuf::from(kept.get("documents")?.get(id)?.as_str()?);
+            self.own.iter().position(|own| path.starts_with(own) || path.starts_with(own.canonicalize().unwrap()))
+        };
+        let (_store, docs) = opened(to);
+        let all = docs.with(|s| {
+            let of = |id: &str| {
+                let t = s.document(id).unwrap();
+                let state = t.get("place").and_then(|p| p.get("state")).and_then(Value::as_str).map(str::to_owned);
+                let has = t.get("file").is_some_and(|f| f.as_str().is_some());
+                (
+                    t.get("contents").unwrap().as_str().unwrap().to_owned(),
+                    t.get("dirty") == Some(&Value::Bool(true)),
+                    state,
+                    has.then(|| path(id)).flatten(),
+                )
+            };
+            s.open_documents().into_iter().map(of).collect()
+        });
+        all
+    }
+    fn wrong(&self, dir: &Path, to: &Path) -> Option<String> {
+        self.next_start(dir, to).into_iter().find_map(|(text, dirty, state, at)| {
+            let at = at.filter(|_| dirty && state.is_none() && text != "saved")?;
+            (!self.from[&text].contains(&at))
+                .then(|| format!("{text} came back beside {at}, was at {:?}", self.from[&text]))
+        })
+    }
+}
+
+fn random(seeds: std::ops::Range<u64>, mid: bool, exits: bool) {
+    let mut bad = Vec::new();
+    for seed in seeds {
+        let tmp = Temp::new("random");
+        let solve = Solve::new(&tmp.at("solve"));
+        let own: Vec<_> = ["a", "b", "c"].iter().map(|n| tmp.at(n)).collect();
+        for own in &own {
+            fs::create_dir_all(own).unwrap();
+            fs::write(own.join("mine.6cs"), "saved").unwrap();
+        }
+        let rng = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+        let (docs, folders) = (solve.docs.clone(), solve.folders.clone());
+        let model = Model { docs, folders, own, open: vec![], from: BTreeMap::new(), next: 0, rng, log: vec![] };
+        let model = Rc::new(RefCell::new(model));
+        let mut keeping = Keeping::of(&solve.docs);
+        let saves = FsFiles::inside(&solve.dir, "saves").unwrap();
+        let (mut places, mut recovery) = (None, None);
+        let found = Rc::new(RefCell::new(None::<String>));
+        for round in 0..14 {
+            let acts = 1 + model.borrow_mut().rng.below(4);
+            (0..acts).for_each(|_| model.borrow_mut().act());
+            let r = model.borrow_mut().rng.below(6);
+            match r {
+                0 => places = places.is_none().then(|| solve.places.acquire(&saves, "places.json").unwrap()).flatten(),
+                1 => {
+                    recovery =
+                        recovery.is_none().then(|| solve.places.acquire(&saves, "recovery.json").unwrap()).flatten()
+                }
+                _ => {}
+            }
+            model.borrow_mut().log.push(format!(
+                "-- keep {round}: places {} recovery {}",
+                places.is_none(),
+                recovery.is_none()
+            ));
+            let (m, f, dir, to) = (model.clone(), found.clone(), solve.dir.clone(), tmp.at("killed"));
+            on_durable_step(Some(Box::new(move |step, _| {
+                let mut m = m.borrow_mut();
+                if mid && m.rng.below(4) == 0 {
+                    m.log.push(format!("   during {step}:"));
+                    m.act();
+                }
+                if f.borrow().is_none() {
+                    if let Some(w) = m.wrong(&dir, &to) {
+                        *f.borrow_mut() = Some(format!("at {step}: {w}"));
+                    }
+                }
+            })));
+            let exit = exits && model.borrow_mut().rng.below(6) == 0;
+            let kept = if exit {
+                format!("exit {:?}", solve.docs.clone().exit().map(drop))
+            } else {
+                format!("{:?}", keeping.keep(&solve.docs, &never).map(|k| matches!(k, Kept::Written(_))))
+            };
+            on_durable_step(None);
+            let m = &mut *model.borrow_mut();
+            m.log.push(format!("   kept {kept}"));
+            if found.borrow().is_none() {
+                *found.borrow_mut() = m.wrong(&solve.dir, &tmp.at("killed")).map(|w| format!("after: {w}"));
+            }
+            if let Some(found) = &*found.borrow() {
+                bad.push(format!("seed {seed}: {found}\n{}", m.log.join("\n")));
+                break;
+            }
+        }
+        if found.borrow().is_none() {
+            drop((places.take(), recovery.take()));
+            let m = model.borrow();
+            let kept: Vec<_> =
+                (0..4).map(|_| keeping.keep(&solve.docs, &never).map(|k| matches!(k, Kept::Written(_)))).collect();
+            let stands = solve.files();
+            let same = matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Same)) && stands == solve.files();
+            let mut has: Vec<_> =
+                m.next_start(&solve.dir, &tmp.at("killed")).into_iter().map(|(t, _, s, at)| (t, s, at)).collect();
+            let mut want: Vec<_> = m.open.iter().map(|(_, at, t)| (t.clone(), None, Some(*at))).collect();
+            (has.sort(), want.sort());
+            if !same || has != want || keeping.unplaced().is_some() {
+                bad.push(format!(
+                    "seed {seed}: END {kept:?} rest {same} has {has:?} want {want:?} {:?}\n{}",
+                    keeping.unplaced(),
+                    m.log.join("\n")
+                ));
+            }
+        }
+        if bad.len() >= 3 {
+            break;
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+#[test]
+fn r2_random_between() {
+    random(1..150, false, false)
+}
+#[test]
+fn r2_random_exits() {
+    random(1000..1150, false, true)
+}
+#[test]
+fn r2_random_during() {
+    random(2000..2200, true, false)
+}
+
+/// B: places held, then free while recovery.json takes nothing at one retry.
+#[test]
+fn r2_b_never_again() {
+    let tmp = Temp::new("rb");
+    let [old, new] = two_folders(&tmp);
+    let solve = Solve::new(&tmp.at("solve"));
+    let keeper = start(&solve.docs, 50 * MS, 200 * MS);
+    let bell = keeper.bell();
+    let id = solve.open(&old, "mine.6cs");
+    solve.edit(&id, "first");
+    assert!(bell.wait(bell.ask(), LONG));
+    let taken = hold_places(&solve);
+    let folder = solve.folders.grant(&new).unwrap();
+    solve.edit(&id, "saved");
+    solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+    solve.edit(&id, "typed");
+    until("the trouble", || bell.trouble().is_some());
+    std::thread::sleep(500 * MS);
+    let saves = FsFiles::inside(&solve.dir, "saves").unwrap();
+    let sel = solve.places.acquire(&saves, "recovery.json").unwrap().unwrap();
+    drop(taken);
+    let b = Instant::now();
+    while bell.trouble().is_some() && b.elapsed() < 3000 * MS {
+        std::thread::sleep(5 * MS);
+    }
+    println!("trouble while the selection takes nothing: {:?}", bell.trouble());
+    std::thread::sleep(1000 * MS);
+    let w = keeper.writings();
+    drop(sel);
+    std::thread::sleep(3000 * MS);
+    println!("writings before {w}, after {}; trouble {:?}", keeper.writings(), bell.trouble());
+    copy_tree(&solve.dir, &tmp.at("k"));
+    println!("next start: {:?}", shown(&opened(&tmp.at("k")).1));
+    assert!(bell.wait(bell.ask(), LONG));
+    println!("after an ask: writings {}", keeper.writings());
+    copy_tree(&solve.dir, &tmp.at("k2"));
+    let s = shown(&opened(&tmp.at("k2")).1);
+    println!("next start: {s:?}");
+    assert_eq!(s, ["typed*"]);
+}
+
+/// A, short: thrown away while it is written, and the same file of another folder is opened.
+#[test]
+fn r2_a_during() {
+    for first in [true, false] {
+        let tmp = Temp::new("ra");
+        let [old, new] = two_folders(&tmp);
+        fs::write(new.join("mine.6cs"), "saved").unwrap();
+        let solve = Rc::new(Solve::new(&tmp.at("solve")));
+        let mut keeping = Keeping::of(&solve.docs);
+        let id = solve.open(&old, "mine.6cs");
+        if !first {
+            keeping.keep(&solve.docs, &never).unwrap();
+        }
+        solve.edit(&id, "typed in old");
+        let (s, once, n) = (solve.clone(), Cell::new(false), new.clone());
+        on_durable_step(Some(Box::new(move |step, _| {
+            if step == "texts_sync" && !once.replace(true) {
+                s.docs.with(|s| s.close(&id, true)).unwrap();
+                s.open(&n, "mine.6cs");
+            }
+        })));
+        keeping.keep(&solve.docs, &never).unwrap();
+        on_durable_step(None);
+        copy_tree(&solve.dir, &tmp.at("killed"));
+        println!("first {first}: {:?}", saved_after(&tmp.at("killed"), &[&old, &new]));
+    }
+}
+
+/// D: the first exit wrote its log and no selection.
+#[test]
+fn r2_d_log() {
+    let tmp = Temp::new("rd");
+    let [old, new] = two_folders(&tmp);
+    fs::write(new.join("mine.6cs"), "saved").unwrap();
+    let solve = Solve::new(&tmp.at("solve"));
+    let mut keeping = Keeping::of(&solve.docs);
+    let id = solve.open(&old, "mine.6cs");
+    solve.edit(&id, "typed in old");
+    let saves = FsFiles::inside(&solve.dir, "saves").unwrap();
+    fs::create_dir_all(solve.dir.join("saves")).unwrap();
+    let sel = solve.places.acquire(&saves, "recovery.json").unwrap().unwrap();
+    println!("exit: {:?}", solve.docs.clone().exit().map(drop));
+    solve.docs.with(|s| s.close(&id, true)).unwrap();
+    solve.open(&new, "mine.6cs");
+    println!("keep: {:?}", keeping.keep(&solve.docs, &never));
+    drop(sel);
+    copy_tree(&solve.dir, &tmp.at("killed"));
+    println!("D: {:?}", saved_after(&tmp.at("killed"), &[&old, &new]));
+}
+
+/// C: the selected texts are damaged, and the ones before come back beside the places of the newer ones.
+#[test]
+fn r2_c_recover() {
+    let tmp = Temp::new("rc");
+    let [old, new] = two_folders(&tmp);
+    fs::write(new.join("mine.6cs"), "saved").unwrap();
+    let solve = Solve::new(&tmp.at("solve"));
+    let mut keeping = Keeping::of(&solve.docs);
+    let id = solve.open(&old, "mine.6cs");
+    solve.edit(&id, "typed in old");
+    keeping.keep(&solve.docs, &never).unwrap();
+    solve.docs.with(|s| s.close(&id, true)).unwrap();
+    let id = solve.open(&new, "mine.6cs");
+    solve.edit(&id, "typed in new");
+    keeping.keep(&solve.docs, &never).unwrap();
+    let dir = tmp.at("killed");
+    copy_tree(&solve.dir, &dir);
+    drop(solve);
+    let sel = json::parse(&fs::read(dir.join("saves/recovery.json")).unwrap()).unwrap();
+    let file = dir.join("saves").join(sel.get("file").unwrap().as_str().unwrap());
+    fs::write(&file, b"damaged").unwrap();
+    let store = JournalStore::open(Box::new(FsDisk::new(&dir).unwrap())).unwrap();
+    let (docs, _) = documents(&dir, &store, &Places::default());
+    println!("C restore: {:?}", docs.restore().map_err(|e| e.code));
+    println!("C recover: {:?}", docs.recover_with_menu(None));
+    println!("C: {:?}", shown(&docs));
+    let id = docs.with(|s| s.open_documents()[0].to_owned());
+    docs.with(|s| s.edit(&id, b"after")).unwrap();
+    println!("C save {:?}; new has {:?}", docs.clone().save(&id).map(drop), fs::read_to_string(new.join("mine.6cs")));
+}
+
+/// E: the places stand by another's writing, and the folder's selection is not this opening's.
+#[test]
+fn r2_e_loop() {
+    let tmp = Temp::new("re");
+    let [old, new] = two_folders(&tmp);
+    let solve = Solve::new(&tmp.at("solve"));
+    let tries = std::sync::Arc::new(AtomicUsize::new(0));
+    let keeper = start(&solve.docs, 500 * MS, 2000 * MS);
+    let bell = keeper.bell();
+    let id = solve.open(&old, "mine.6cs");
+    assert!(bell.wait(bell.ask(), LONG));
+    let taken = hold_places(&solve);
+    let folder = solve.folders.grant(&new).unwrap();
+    solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+    until("the trouble", || bell.trouble().is_some());
+    drop((taken, tries));
+    let sel = solve.dir.join("saves/recovery.json");
+    fs::write(&sel, b"{}").unwrap();
+    println!("E save: {:?}", solve.docs.clone().save(SESSION_DOCUMENT).map(drop).map_err(|e| e.detail));
+    println!("E exit: {:?}", solve.docs.clone().exit().map(drop).map_err(|e| e.detail));
+    println!("E trouble {:?}", bell.trouble());
+}
+
+/// F: the opening could not read the texts; a document of the name was opened meanwhile, and then they read.
+#[test]
+fn r2_f_shift() {
+    let tmp = Temp::new("rf");
+    let [old, new] = two_folders(&tmp);
+    let third = tmp.at("third");
+    fs::create_dir_all(&third).unwrap();
+    for f in [&new, &third] {
+        fs::write(f.join("mine.6cs"), "saved").unwrap();
+    }
+    let solve = Solve::new(&tmp.at("solve"));
+    let mut keeping = Keeping::of(&solve.docs);
+    let a = solve.open(&old, "mine.6cs");
+    solve.edit(&a, "typed in old");
+    let b = solve.open(&new, "mine.6cs");
+    solve.edit(&b, "typed in new");
+    keeping.keep(&solve.docs, &never).unwrap();
+    let dir = tmp.at("killed");
+    copy_tree(&solve.dir, &dir);
+    drop(solve);
+    let sel = json::parse(&fs::read(dir.join("saves/recovery.json")).unwrap()).unwrap();
+    let file = dir.join("saves").join(sel.get("file").unwrap().as_str().unwrap());
+    let aside = tmp.at("aside");
+    fs::rename(&file, &aside).unwrap();
+    let store = JournalStore::open(Box::new(FsDisk::new(&dir).unwrap())).unwrap();
+    let (docs, folders) = documents(&dir, &store, &Places::default());
+    println!("F restore: {:?}", docs.restore().map_err(|e| e.code));
+    let folder = folders.grant(&third).unwrap();
+    docs.clone().open(&format!("{folder}/mine.6cs")).unwrap();
+    fs::rename(&aside, &file).unwrap();
+    let mut keeping = Keeping::of(&docs);
+    println!("F keep: {:?}", keeping.keep(&docs, &never));
+    println!(
+        "F: {:?}",
+        docs.with(|s| s
+            .open_documents()
+            .into_iter()
+            .map(|id| {
+                let t = s.document(id).unwrap();
+                format!("{id}: {:?} {:?} {:?}", t.get("contents"), t.get("file"), t.get("place"))
+            })
+            .collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn r2_thread_random() {
+    let mut bad = Vec::new();
+    for seed in 1..60u64 {
+        let tmp = Temp::new("thread");
+        let solve = Solve::new(&tmp.at("solve"));
+        let own: Vec<_> = ["a", "b", "c"].iter().map(|n| tmp.at(n)).collect();
+        for own in &own {
+            fs::create_dir_all(own).unwrap();
+            fs::write(own.join("mine.6cs"), "saved").unwrap();
+        }
+        let (docs, folders) = (solve.docs.clone(), solve.folders.clone());
+        let mut m = Model {
+            docs,
+            folders,
+            own,
+            open: vec![],
+            from: BTreeMap::new(),
+            next: 0,
+            rng: Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1),
+            log: vec![],
+        };
+        let keeper = start(&solve.docs, 20 * MS, 60 * MS);
+        let mut places = None;
+        for _ in 0..60 {
+            m.act();
+            if m.rng.below(12) == 0 {
+                places = match places {
+                    None => {
+                        solve.places.acquire(&FsFiles::inside(&solve.dir, "saves").unwrap(), "places.json").unwrap()
+                    }
+                    Some(_) => None,
+                };
+                m.log.push(format!("-- places free {}", places.is_none()));
+            }
+            if m.rng.below(25) == 0 {
+                let _ = solve.docs.clone().exit();
+                m.log.push("-- exit".into());
+            }
+            std::thread::sleep(MS * m.rng.below(30) as u32);
+        }
+        drop(places);
+        std::thread::sleep(700 * MS);
+        let (w, f) = (keeper.writings(), solve.files());
+        std::thread::sleep(300 * MS);
+        let rest = w == keeper.writings() && f == solve.files();
+        let mut has: Vec<_> =
+            m.next_start(&solve.dir, &tmp.at("killed")).into_iter().map(|(t, _, s, at)| (t, s, at)).collect();
+        let mut want: Vec<_> = m.open.iter().map(|(_, at, t)| (t.clone(), None, Some(*at))).collect();
+        (has.sort(), want.sort());
+        if !rest || has != want || keeper.bell().trouble().is_some() {
+            bad.push(format!(
+                "seed {seed}: rest {rest} has {has:?} want {want:?} trouble {:?} writings {w}\n{}",
+                keeper.bell().trouble(),
+                m.log.join("\n")
+            ));
+        }
+        if bad.len() > 2 {
+            break;
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}

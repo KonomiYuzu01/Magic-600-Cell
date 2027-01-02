@@ -1679,6 +1679,8 @@ struct Doc {
     file: Option<Place>,
     /// An inert name from recovery, independent of the new opening's id.
     detached: Option<String>,
+    /// The id that it had among the saved texts, when it came back from there.
+    tab: Option<String>,
     /// The whole path of the file that it had when the session was last kept, while it has none ([`links`]).
     link: Option<String>,
     /// That file's name among the session's files, while it has none.
@@ -1768,8 +1770,6 @@ struct Drafts {
     seen: Option<String>,
     menu: Option<c600_kernel::IdentityBlock>,
     selected_tabs: Option<(String, Vec<crate::persist::backup::Tab>)>,
-    /// The whole paths of the files that the documents of these texts had when they were taken, by the texts' ids ([`links`]).
-    selected_paths: BTreeMap<String, String>,
     written_logs: BTreeMap<String, bool>,
     written_heads: Vec<generation::Head>,
     good: Vec<String>,
@@ -1916,6 +1916,8 @@ pub struct DocumentStore {
     /// What `saves/places.json` says, as the last one that read or wrote it found it. `None` before that, and while nobody
     /// knows ([`links`]).
     placed: Option<links::Kept>,
+    /// Whose the ids of the saved texts are ([`links::Owners`]).
+    owners: std::cell::RefCell<links::Owners>,
     /// What the last look at the files in the box found ([`shelves`]).
     looks: Arc<shelves::Looks>,
     /// How often the open documents changed.
@@ -1959,6 +1961,7 @@ impl DocumentStore {
             macro_checks: VecDeque::new(),
             pictures: BTreeSet::new(),
             placed: None,
+            owners: Default::default(),
             looks: Arc::default(),
             inventory: 0,
         }
@@ -2240,6 +2243,7 @@ impl DocumentStore {
             kind,
             file,
             detached: None,
+            tab: None,
             link: None,
             was: None,
             note: None,

@@ -5,15 +5,14 @@
 //! no file of `saves` but the texts. A path is a hint and no evidence. It is followed only for a text that came back under
 //! its id and with its file's name, and what the file holds says how it stands to that text ([`attach`]). So a file of
 //! places that does not read, or that is older or newer than the texts beside it, costs a document its file and never its
-//! text. It is written before the selection of the texts, and a crash between the two is such a case. So a place that is not
-//! for the text before is left out until the next one is selected ([`foreign`]). A document can also
-//! go to another file and keep its text and its name: then nothing is selected, and this file alone is written
-//! ([`keep_alone`]), since the older path would lead the next save to the older file.
+//! text.
 //!
-//! The other way round does harm: a newer text beside an older path would be saved into the older file. So where this file
-//! takes nothing, the text of each document that it has another path for is kept as one that no file has ([`astray`],
-//! [`parted`]), and the next opening gives it none. The store knows what stands there ([`DocumentStore::placed`]), as the
-//! last one that read or wrote it found it, whoever that was.
+//! What must never happen is that a text comes back with the file of another one, or with the one before or after its own: the
+//! next save would write over that file. The two files cannot be written in one step, either of them can fail alone, and an
+//! older selection can come back. So nothing here rests on an order: an id among the saved texts belongs to one file
+//! ([`Owners`]). A document that goes to another file, and another document of the same name, have another id, and a text
+//! finds its own file's place under its id or none. What is written for an id of the texts that are selected still stays
+//! until others are ([`keep`]).
 //!
 //! The names of the folders stand there too, with those of the documents' files among them. The box of the solve names its
 //! files so (ADR-D01.79), the closed ones as well, and a name must mean the same file at the next sitting. So a new folder is
@@ -28,7 +27,7 @@
 use super::backup::stale;
 use super::*;
 use crate::command_store::io as storage;
-use crate::persist::backup::Tab;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const PLACES: &str = "places.json";
@@ -86,6 +85,12 @@ impl Kept {
         Some(Kept { documents: texts("documents"), names: texts("names"), folders: texts("folders") })
     }
 
+    /// Whether it says where each file of `now` is.
+    fn has(&self, now: &Kept) -> bool {
+        let mut all = now.documents.iter();
+        all.all(|(id, path)| self.documents.get(id) == Some(path))
+    }
+
     fn bytes(&self) -> Vec<u8> {
         let texts = |all: &BTreeMap<String, String>| {
             Value::Object(all.iter().map(|(name, path)| (name.clone(), text(path))).collect())
@@ -134,11 +139,7 @@ impl DocumentStore {
     fn kept(&self) -> Kept {
         let mut kept = Kept { folders: self.named_folders(), ..Kept::default() };
         for (id, _, doc) in self.keyed() {
-            let path = match &doc.file {
-                Some(file) => self.files.whole_path(&file.name),
-                None => doc.link.clone(),
-            };
-            let Some(path) = path else { continue };
+            let Some(path) = self.path(doc) else { continue };
             kept.names.extend(doc.named().map(|name| (id.clone(), name.to_owned())));
             kept.documents.insert(id, path);
         }
@@ -157,76 +158,105 @@ impl DocumentStore {
     }
 }
 
-/// Writes the places beside the texts that are about to be selected in `root`, the session's `saves`, or that were. Those
-/// that the texts that are selected now must not meet are left out ([`foreign`]), and are written after the next selection.
+/// Whose the ids of the saved texts are: each is of one file, from when it is first used or read and for as long as the store
+/// lives, and so are those in the folder when it was opened.
+#[derive(Default)]
+pub(super) struct Owners {
+    /// The whole path of each id's file, or `None` where nobody knows one of a text that had a file.
+    files: BTreeMap<String, Option<String>>,
+    /// Whether the folder was looked at, and what makes ids new where its places did not read and can have any.
+    read: bool,
+    salt: Option<String>,
+}
+
+impl Owners {
+    /// Takes over the ids of `placed`, what the folder says, or `None` where it does not read.
+    fn read(&mut self, placed: Option<&Kept>) {
+        if !std::mem::replace(&mut self.read, true) {
+            // Nothing was written before the folder was looked at.
+            self.files.clear();
+            self.salt = placed.is_none().then(|| format!("-{:016x}", RandomState::new().hash_one(())));
+        }
+        for (id, path) in placed.iter().flat_map(|placed| &placed.documents) {
+            self.files.entry(id.clone()).or_insert_with(|| Some(path.clone()));
+        }
+    }
+
+    /// The id of a text, none of `taken`: `base`, or one made from it where that is of another file. `named` says that the text
+    /// has or had a file, and `path` where that is, if anybody knows. A text that never had one gets no file by its id.
+    pub(super) fn id(&mut self, base: &str, named: bool, path: Option<String>, taken: &BTreeSet<String>) -> String {
+        let free = |id: &String| id != SESSION_DOCUMENT && !taken.contains(id);
+        if path.is_some() {
+            let mut known = self.files.iter().filter(|(id, of)| **of == path && free(id));
+            let first = known.clone().find(|(id, _)| *id == base).or_else(|| known.next());
+            if let Some((id, _)) = first {
+                return id.clone();
+            }
+        }
+        let base = match &self.salt {
+            Some(salt) if named && !self.files.contains_key(base) => format!("{base}{salt}"),
+            _ => base.to_owned(),
+        };
+        let numbered = (taken.len() + 1..).map(|n| format!("{base}-{n}"));
+        let own = |id: &String| free(id) && (!named || self.files.get(id).is_none_or(|of| *of == path));
+        let id = std::iter::once(base.clone()).chain(numbered).find(own).unwrap_or_default();
+        if named {
+            self.files.insert(id.clone(), path);
+        }
+        id
+    }
+}
+
+impl DocumentStore {
+    /// The whole path of the document's file, or of the one that it had.
+    pub(super) fn path(&self, doc: &Doc) -> Option<String> {
+        match &doc.file {
+            Some(file) => self.files.whole_path(&file.name),
+            None => doc.link.clone(),
+        }
+    }
+}
+
+/// Where the text with the id `id` and a file of this `name` has its file, as the folder says: the whole path, the name among
+/// the session's files, and why the document has none yet. Nothing where the places there are not for these texts
+/// (`beside`): its id is then of a file that nobody knows, and never of another one.
+#[allow(clippy::type_complexity)]
+pub(super) fn beside(
+    s: &DocumentStore,
+    id: &str,
+    name: Option<&str>,
+    beside: bool,
+) -> (Option<String>, Option<String>, Option<&'static str>) {
+    let placed = s.placed.as_ref().filter(|_| beside && name.is_some());
+    let path = placed.and_then(|placed| placed.documents.get(id));
+    let path = path.filter(|path| Path::new(path).file_name().and_then(|leaf| leaf.to_str()) == name).cloned();
+    if path.is_none() && name.is_some() {
+        s.owners.borrow_mut().files.entry(id.to_owned()).or_default();
+    }
+    let was = path.as_ref().and_then(|_| placed?.names.get(id).cloned());
+    let note = path.is_some().then_some(FOLDER);
+    (path, was, note)
+}
+
+/// Writes the places of the open documents in `root`, the session's `saves`. What stands there for the texts that are
+/// selected stays too, until the next ones are.
 pub(super) fn keep(held: &mut impl Held, root: &Root) -> Result<(), Error> {
     write(held, root, |s, old| {
         let mut kept = s.kept();
-        for id in foreign(s, old.as_ref(), &kept) {
-            (kept.documents.remove(&id), kept.names.remove(&id));
+        let Some(old) = old else { return Ok(kept) };
+        for id in s.drafts.selected_tabs.iter().flat_map(|(_, tabs)| tabs).map(|tab| &tab.id) {
+            if let Some(path) = old.documents.get(id).filter(|_| !kept.documents.contains_key(id)) {
+                kept.documents.insert(id.clone(), path.clone());
+                kept.names.extend(old.names.get(id).map(|name| (id.clone(), name.clone())));
+            }
         }
         Ok(kept)
     })
 }
 
-/// The ids whose places in `kept` are of another file than the one that the text has that is selected under them: a text that
-/// was thrown away, or that was typed before a "Save as". Where the program ended now, that text would get this file, and its
-/// next save would write there. What the document has now may stand beside the same text, and what `old` says already too.
-fn foreign(s: &DocumentStore, old: Option<&Kept>, kept: &Kept) -> Vec<String> {
-    let Some((_, selected)) = &s.drafts.selected_tabs else { return Vec::new() };
-    let now: BTreeMap<_, _> = s.keyed().into_iter().map(|(id, _, doc)| (id, &doc.contents)).collect();
-    let other = |tab: &&Tab| {
-        let followed = tab.saved.is_some() && tab.name.is_some();
-        kept.documents.get(&tab.id).is_some_and(|path| {
-            let own = [old.and_then(|old| old.documents.get(&tab.id)), s.drafts.selected_paths.get(&tab.id)];
-            followed && !own.contains(&Some(path)) && now.get(&tab.id) != Some(&&tab.contents)
-        })
-    };
-    selected.iter().filter(other).map(|tab| tab.id.clone()).collect()
-}
-
-/// The whole path of each document's file, by the ids of the saved texts, as [`keep`] writes them. The file system is not
-/// asked.
-pub(super) fn paths(s: &DocumentStore) -> BTreeMap<String, String> {
-    s.kept().documents
-}
-
 /// Whether the places of the open documents are written down.
 pub(super) fn stand(s: &DocumentStore) -> bool {
-    s.private.is_none() || s.placed.as_ref().is_some_and(|placed| placed.documents == paths(s))
-}
-
-/// Whether a document has another file than the one that is written down for it.
-pub(super) fn moved(s: &DocumentStore) -> bool {
-    let (now, placed) = (paths(s), s.placed.iter().flat_map(|placed| &placed.documents));
-    placed.into_iter().any(|(id, path)| now.get(id).is_some_and(|now| now != path))
-}
-
-/// Those of `tabs`, by their ids, that the next opening would give another file than their documents have, by the places as
-/// they stand. Where a document has no file, `come` says whether the text just came back beside these places, which are its
-/// own then.
-pub(super) fn astray(s: &DocumentStore, tabs: &[Tab], come: bool) -> BTreeSet<String> {
-    let now = paths(s);
-    let led = |tab: &&Tab| {
-        let own = now.get(&tab.id);
-        let beside = s.placed.as_ref().map(|placed| placed.documents.get(&tab.id));
-        let followed = tab.saved.is_some() && tab.name.is_some();
-        followed && !(come && own.is_none()) && beside.is_none_or(|path| path.is_some() && path != own)
-    };
-    tabs.iter().filter(led).map(|tab| tab.id.clone()).collect()
-}
-
-/// Makes the texts `ids` of `tabs` ones that no file has: [`follow`] gives a file only to a text that was saved. They keep
-/// the name.
-pub(super) fn part(tabs: &mut [Tab], ids: &BTreeSet<String>) {
-    for tab in tabs.iter_mut().filter(|tab| ids.contains(&tab.id)) {
-        (tab.saved, tab.dirty) = (None, true);
-    }
-}
-
-/// Whether `tab` is kept without the file that its document has ([`part`]).
-pub(super) fn parted(tab: &Tab, doc: &Doc) -> bool {
-    tab.name.is_some() && tab.saved.is_none() && doc.saved.is_some()
+    s.private.is_none() || s.placed.as_ref().is_some_and(|placed| placed.has(&s.kept()))
 }
 
 /// Writes the places where the texts that are selected are the open ones still, and only a file of theirs is another.
@@ -266,36 +296,40 @@ pub(super) fn know(held: &mut impl Held, folder: &Path) {
     };
     let _ = held.with(|s| {
         placed.iter().for_each(|placed| s.files.know(&placed.folders));
+        s.owners.borrow_mut().read(placed.as_ref());
         s.placed = placed;
         Ok(())
     });
 }
 
-/// Gives the texts that came back their files again. Nothing here fails the opening: a document whose file is not to be
+/// Gives the texts that came back their files again, as far as their places are known ([`beside`]). Nothing here fails the opening: a document whose file is not to be
 /// had says why, and keeps its place for the next time. When all is then as it is kept, nothing is left to write down.
 pub(super) fn follow(held: &mut impl Held, folder: &Path, stop: &AtomicBool) {
-    let Some(root) = saves(folder) else { return };
-    let kept = Kept::read(&root).unwrap_or_default();
-    let written = held.with(|s| {
+    if saves(folder).is_none() {
+        return;
+    }
+    let Ok((written, linked)) = held.with(|s| {
         let written = (s.drafts.saved_inventory == s.inventory).then(|| s.active.clone());
-        for (id, link) in &kept.documents {
-            let Some(doc) = s.documents.get_mut(id) else { continue };
-            let name = Path::new(link).file_name().and_then(|name| name.to_str());
-            if doc.file.is_none() && doc.saved.is_some() && name.is_some() && doc.detached.as_deref() == name {
-                (doc.link, doc.was, doc.note) = (Some(link.to_owned()), kept.names.get(id).cloned(), Some(FOLDER));
-            }
-        }
         s.inventory += 1;
-        Ok(written)
-    });
-    for id in kept.documents.keys().take_while(|_| !stop.load(Ordering::Acquire)) {
+        let linked: Vec<_> =
+            s.documents.iter().filter(|(_, doc)| doc.link.is_some()).map(|(id, _)| id.clone()).collect();
+        Ok((written, linked))
+    }) else {
+        return;
+    };
+    for id in linked.iter().take_while(|_| !stop.load(Ordering::Acquire)) {
         let _ = again(held, id);
     }
-    let Ok(Some(active)) = written else { return };
+    let Some(active) = written else { return };
     let _ = held.with(|s| {
         let texts =
             s.drafts.selected_tabs.as_ref().is_some_and(|(_, tabs)| s.snapshot().is_ok_and(|now| now.tabs == *tabs));
-        if texts && s.active == active && s.kept() == kept {
+        let now = s.kept();
+        let all = |placed: &Kept| {
+            let named = now.names.iter().all(|(id, name)| placed.names.get(id) == Some(name));
+            placed.has(&now) && named && placed.folders == now.folders
+        };
+        if texts && s.active == active && s.placed.as_ref().is_some_and(all) {
             s.drafts.saved_inventory = s.inventory;
         }
         Ok(())

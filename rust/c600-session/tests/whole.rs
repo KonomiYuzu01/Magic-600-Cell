@@ -278,3 +278,21 @@ fn a_recording_that_the_damage_hides_may_be_lost() {
         }
     }
 }
+
+#[test]
+fn r2_session_undo() {
+    for row in ["session.undo", "session.redo", "layout.undo", "desk.redo"] {
+        let solve = Solve::new(4);
+        let mut records = solve.records.clone();
+        records[4] = with(&records[4], |action| {
+            drop(action.insert("row".into(), text(row)));
+            let write = json::object([("name", text("lock/1")), ("value", Value::Null)]);
+            drop(action.insert("records".into(), Value::Array(vec![write])));
+        });
+        let hole = records[4].find("\"records\"").unwrap()..records[4].find("lock/1").unwrap() + 6;
+        let whole = solve.told(&records, b"", |journal, frames| {
+            journal[frames[4] + HEAD + hole.start..frames[4] + HEAD + hole.end].fill(0);
+        });
+        println!("{row}: {:?}", whole.locks);
+    }
+}

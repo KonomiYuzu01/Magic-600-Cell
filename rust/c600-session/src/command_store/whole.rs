@@ -138,6 +138,27 @@ fn behind_number(text: &[u8]) -> Option<&[u8]> {
     (digits > 0).then(|| &text[digits..])
 }
 
+/// What `text` has behind the value that it begins with: null, or a list with all that is in it.
+fn behind_value(text: &[u8]) -> Option<&[u8]> {
+    let (mut deep, mut quoted, mut escaped) = (0, false, false);
+    for (at, byte) in text.iter().enumerate() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b'[' | b'{' => deep += 1,
+            b']' | b'}' if deep == 0 => return None,
+            b']' | b'}' if deep == 1 => return Some(&text[at + 1..]),
+            b']' | b'}' => deep -= 1,
+            b'n' if at == 0 => return text.strip_prefix(b"null"),
+            _ if deep == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Whether the damaged `payload` of an action proves that it left the locks as they were. The fields of an action stand in
 /// the order of their names, so its own row is at its very end, before its target, and behind its orbits stand its order and
 /// then its policy, where it has one, or its end state. Each is asked for with what stands beside it, so a wrong byte in it
@@ -154,14 +175,15 @@ fn untouched(payload: &[u8], orbits: &Value) -> bool {
         .and_then(|at| behind_number(&payload[at + held.len()..]))
         .is_some_and(|rest| rest.starts_with(b",\"post\":\""));
     let layer = last_of(payload, &format!("\"name\":\"{LAYERS}")).is_some();
-    // What a return puts back can be a layer, and then only its name says so. One of the desk or of the layout has no turns,
-    // so where it put back nothing, its request follows that at once.
-    let records = last_of(payload, "\"records\":[").is_some();
-    let none = last_of(payload, "\"recipe\":null,\"request\":\"").is_some();
+    // What a return puts back can be a layer, and then only its name says so. Where it put back nothing, its request follows
+    // its turns at once.
+    let none = || {
+        let turns = last_of(payload, "\",\"recipe\":").map(|at| &payload[at + "\",\"recipe\":".len()..]);
+        turns.and_then(behind_value).is_some_and(|rest| rest.starts_with(b",\"request\":\""))
+    };
     let other = |row: &str| {
-        let returns = row.ends_with(".undo") || row.ends_with(".redo");
-        let steps = row.starts_with("session.");
-        !row.starts_with(LOCK_ROWS) && !(returns && (records || !steps && !none)) && Table::h08().row(row).is_some()
+        let returns = row.ends_with(".undo") || row.ends_with(".redo") || row.ends_with(".undo.partial");
+        !row.starts_with(LOCK_ROWS) && (!returns || none()) && Table::h08().row(row).is_some()
     };
     row.is_some_and(other) && no_policy && !layer
 }
