@@ -95,7 +95,7 @@ void fragment()
     else if (kind == 2) { sum = key(at, size); }
     else if (kind == 3) { sum = sheet(at, size); }
     else if (kind == 4) { bool tall = size.y > size.x; float across = tall ? at.x / size.x : at.y / size.y; sum = across < 0.5 ? vec4(0.090, 0.094, 0.102, 0.62) : vec4(1.0, 1.0, 1.0, 0.13); if (state(HOVER) || state(PRESSED)) { sum = vec4(tone.rgb, state(PRESSED) ? 1.0 : 0.7); } if (calm()) { sum = tone; } }
-    else if (kind == 5) { float d = outline_box(at, size, px(corner), 0), much = lift * (state(CHOSEN) ? 1.45 : state(HOVER) ? 1.0 : 0.0) * (state(PRESSED) ? 1.3 : 1.0); sum = vec4(vec3(0.97, 0.98, 1.0), much * cover(d)); }
+    else if (kind == 5) { float d = outline_box(at, size, px(corner), 0), much = lift * (state(PRESSED) ? 2.1 : state(CHOSEN) ? 1.45 : state(HOVER) ? 1.0 : 0.0); sum = vec4(vec3(0.97, 0.98, 1.0), much * cover(d)); }
     else if (kind == 6) { sum = pin(at, size); }
     else if (kind == 8) { float q = length(at - size * 0.5) / px(corner); sum = over(vec4(tone.rgb, calm() ? 0.0 : 0.55 * pow(max(1.0 - q / 3.6, 0.0), 2.4)), mix(tone.rgb, vec3(1.0), 0.72 * exp(-2.4 * q * q)), cover((q - 1.0) * px(corner))); }
     COLOR = clamp(sum, 0.0, 1.0);

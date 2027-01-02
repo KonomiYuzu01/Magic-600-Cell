@@ -112,6 +112,8 @@ public static class ChromeTheme
             theme.SetTypeVariation(open, "PanelContainer"); theme.SetStylebox("panel", open, box);
         }
         theme.SetTypeVariation("ViewFrameFocus", "PanelContainer"); theme.SetStylebox("panel", "ViewFrameFocus", Box(t, "window.background", "control.focus", "radius.panel", 0));
+        // The two tracks of the bar cut off what stands out of them.
+        theme.SetTypeVariation("BarTrack", "ScrollContainer"); theme.SetStylebox("panel", "BarTrack", new StyleBoxEmpty());
         // On the style's own ground each of them leaves what stands in it where it is, and a part keeps a little of the ground round itself.
         if (t.Ground)
         {
@@ -119,6 +121,8 @@ public static class ChromeTheme
             {
                 var clear = new StyleBoxEmpty(); foreach (Side side in new[] { Side.Left, Side.Top, Side.Right, Side.Bottom }) clear.SetContentMargin(side, theme.GetStylebox("panel", name).GetContentMargin(side)); theme.SetStylebox("panel", name, clear);
             }
+            // A key has its slot and its shadow round it, which the edge of a track would cut off.
+            StyleBox tracks = theme.GetStylebox("panel", "BarTrack"); tracks.ContentMarginTop = tracks.ContentMarginBottom = (int)Math.Round(3 * t.Tokens.DisplayScale);
             int beside = (int)t.Look!.Size("gap"); StyleBox seat = theme.GetStylebox("panel", "SeatGround"), low = theme.GetStylebox("panel", "SeatLine");
             seat.ContentMarginLeft = seat.ContentMarginRight = low.ContentMarginLeft = low.ContentMarginRight = beside; seat.ContentMarginTop = seat.ContentMarginBottom = beside * 2 / 3;
         }
@@ -205,7 +209,8 @@ public static class ChromeTheme
             // font_readonly_color (a line edit's is font_uneditable_color), so without it the engine's half-clear grey
             // was drawn, pale on the panel's ground. The read-only ground and the pane's own line say that it is not edited.
             theme.SetColor("font_readonly_color", type, text);
-            theme.SetColor("background_color", type, t.C("field.background")); theme.SetColor("current_line_color", type, t.C("control.background"));
+            // Where a key stands out far brighter than what is read, the line of the caret is no key's ground: its words would be lost on it.
+            theme.SetColor("background_color", type, t.C("field.background")); theme.SetColor("current_line_color", type, t.Ground ? t.C("text", .1f) : t.C("control.background"));
             theme.SetColor("line_number_color", type, off);
         }
         theme.SetConstant("minimum_character_width", "LineEdit", 4);
@@ -262,6 +267,9 @@ public static class ChromeTheme
             if (!t.Lines) theme.SetConstant("separation", type, s1);
         }
         theme.SetConstant("separation", "VBoxContainer", s2); theme.SetConstant("separation", "HBoxContainer", s2);
+        if (t.Ground) theme.SetConstant("separation", "HBoxContainer", Math.Max(s2, (int)t.Look!.Size("gap")));
+        // Words that are cut into the ground have its shadow on their upper edge.
+        if (!t.HighContrast) (t.Look?.Form("window") as GraphiteBlock)?.Engrave(theme);
         foreach (string side in new[] { "margin_left", "margin_right", "margin_top", "margin_bottom" }) theme.SetConstant(side, "MarginContainer", s3);
 
         foreach (string type in new[] { "PopupMenu", "PopupPanel", "TooltipPanel" })

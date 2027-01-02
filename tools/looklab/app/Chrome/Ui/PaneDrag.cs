@@ -123,6 +123,11 @@ public sealed partial class PaneDragLayer : Control
         if (Pane == null || Zone is not { } zone) return;
         bool refused = Reason != null;
         Color ink = frame.Tokens.C(refused ? "state.invalid" : "accent.strong");
+        // A style may mark the landing place by itself: then only that one is shown.
+        if (PartStyles.Stands && PartStyles.Now.Form("window.layout") is IDrawnForm form)
+        {
+            Rect2 place = ZoneRect(zone); DrawSetTransform(place.Position); form.Draw(this, new PartLook(new PartSize((int)place.Size.X, (int)place.Size.Y), refused ? PartStates.Wrong : PartStates.Rest, Array.Empty<double>(), 0)); DrawSetTransform(Vector2.Zero); return;
+        }
         // The edge zones of the pane under the pointer, faint, and the zone a release would take, filled.
         foreach (DropZone each in PaneDrops.Zones)
             if (each != DropZone.Tab && each != zone) DrawRect(ZoneRect(each), ink with { A = .3f }, false, 1);

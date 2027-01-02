@@ -1411,7 +1411,7 @@ public sealed partial class ChromeFrame : Control
         // too long for a line of its own scrolls in it, so that both tracks remain reachable with many saved layouts or a long history count.
         var tracks = (HFlowContainer)Tight(new HFlowContainer { Alignment = FlowContainer.AlignmentMode.End }); bar.AddChild(tracks);
         tracks.AddThemeConstantOverride("h_separation", 0); tracks.AddThemeConstantOverride("v_separation", 0);
-        var clip = new ScrollContainer { Name = "TopBarClip", FollowFocus = true, SizeFlagsHorizontal = SizeFlags.ExpandFill, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        var clip = new ScrollContainer { Name = "TopBarClip", ThemeTypeVariation = "BarTrack", FollowFocus = true, SizeFlagsHorizontal = SizeFlags.ExpandFill, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
         tracks.AddChild(clip);
         var row = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; clip.AddChild(row);
         row.AddChild(new Control { CustomMinimumSize = new Vector2(Tokens.Px("space.3"), 0) });
@@ -1509,7 +1509,7 @@ public sealed partial class ChromeFrame : Control
         Button words = ChromeWidgets.Tool("", Labels ? "The names of buttons are always shown: click to change it" : "Click to always show the names of buttons", true); words.Name = "LabelsToggle";
         ChromeIcons.Named(words, "labels", Tokens, Tokens.Px("icon.small"), "labels", "Names"); words.SetPressedNoSignal(Labels); words.Pressed += () => { Tokens.ButtonNames.Use("labels"); Labels = !Labels; }; row.AddChild(words);
         var tools = new HBoxContainer();
-        var right = new ScrollContainer { Name = "TopBarTools", FollowFocus = true, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        var right = new ScrollContainer { Name = "TopBarTools", ThemeTypeVariation = "BarTrack", FollowFocus = true, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
         tracks.AddChild(right); right.AddChild(tools);
         tools.AddChild(BarTools); if (Health.Text.Length > 0) { tools.AddChild(new VSeparator()); tools.AddChild(Health); }
         tools.AddChild(new Control { CustomMinimumSize = new Vector2(Tokens.Px("space.3"), 0) });
