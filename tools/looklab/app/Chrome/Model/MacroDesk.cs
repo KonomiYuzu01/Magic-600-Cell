@@ -327,6 +327,17 @@ public sealed class MacroDesk
     // Space: the chosen macro is marked, or its mark is taken away.
     public string? Mark() { Fresh(); if (Shelf.At is not { } at) return Carry(SolveMacroWords.NoneChosen); Asked = null; Macros.ToggleMark(at.Macro.Record); return null; }
 
+    // The solver's own words on the chosen macro, kept with its tile (macro.metadata.set).
+    public const int NoteLength = 1000;
+    public string? Note(string text, UserEvent by)
+    {
+        if ((Ready() ?? Current()) is { } not) return Not(not);
+        if (Sockets.Gone is { } gone) return Not(gone);
+        if (Sockets.Macro is not { } macro) return Not(SolveMacroWords.NoneChosen);
+        string tile = macro.Tile is { } has ? $"{{\"lit\":{SolveMacroWords.Number(has.Lit)},\"colour\":{SolveMacroWords.Number(has.Colour)}}}" : "null";
+        return Not(SolveHistory.NotRun(host.Send(MacroTiles.Row, $"{{\"macro\":{macro.Reference},\"metadata\":{{\"tile\":{tile},\"note\":{System.Text.Json.JsonSerializer.Serialize(text.Trim())}}}}}", by)));
+    }
+
     // ----- the hand -----
 
     // L on a tile, "Lay", or a tile that is dragged onto a view (drag).

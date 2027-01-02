@@ -5,7 +5,7 @@ namespace Magic600.Chrome;
 
 // The blocks of an open copy (MacroBlocks), in the order of its turns: the place, the cell and the turn of each, and a line
 // through a muted one. Only those in view are drawn. A click or an arrow key chooses one; a drag, or an arrow key with Ctrl,
-// moves it; M mutes it and Delete takes it out. A change is a press like any other: the panel gates and raises it.
+// moves it; Space mutes it, Delete takes it out and Ctrl+S saves the rest. A change is a press like any other: the panel gates and raises it.
 public sealed partial class MacroBlocksView : ScrollContainer, IOwnKeys
 {
     private readonly MacroBlocks blocks;
@@ -23,6 +23,9 @@ public sealed partial class MacroBlocksView : ScrollContainer, IOwnKeys
         AddChild(sheet); sheet.Draw += Paint; GetVScrollBar().ValueChanged += _ => sheet.QueueRedraw(); FocusEntered += sheet.QueueRedraw; FocusExited += sheet.QueueRedraw;
         Resized += () => { if (t != null) Refresh(t); };
     }
+
+    // Ctrl+S: the turns that count are saved as a macro.
+    public Action? Saves { get; init; }
 
     private int Columns => Math.Max(1, (int)((Size.X - GetVScrollBar().Size.X) / cell.X));
     private int Rows => (blocks.Blocks.Count + Columns - 1) / Columns;
@@ -60,8 +63,9 @@ public sealed partial class MacroBlocksView : ScrollContainer, IOwnKeys
     {
         if (e is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } click && Under(click.Position) is { } hit) { GrabFocus(); blocks.Select(hit); chose(); }
         if (e is not InputEventKey { Pressed: true, AltPressed: false, MetaPressed: false } key || !blocks.Shown) return;
+        if (key is { CtrlPressed: true, ShiftPressed: false, Keycode: Key.S }) { if (!key.Echo) Saves?.Invoke(); AcceptEvent(); return; }
         int at = blocks.At ?? -1, step = key.Keycode switch { Key.Left => -1, Key.Right => 1, Key.Up => -Columns, Key.Down => Columns, _ => 0 };
-        string? what = key.CtrlPressed ? step == 0 ? null : $"move:{at}:{at + step}" : key.Keycode switch { Key.Delete => $"out:{at}", Key.M => $"mute:{at}", _ => null };
+        string? what = key.CtrlPressed ? step == 0 ? null : $"move:{at}:{at + step}" : key.Keycode switch { Key.Delete => $"out:{at}", Key.Space => $"mute:{at}", _ => null };
         if (step != 0 && !key.CtrlPressed) { blocks.Select(at < 0 ? 0 : at + step); chose(); }
         else if (what == null) return;
         else if (!key.Echo && at >= 0 && at + step >= 0 && at + step < blocks.Blocks.Count) press(blocks.Of(what));
