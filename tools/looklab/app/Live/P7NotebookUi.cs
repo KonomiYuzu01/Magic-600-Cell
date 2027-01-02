@@ -36,6 +36,12 @@ internal static class P7NotebookUi
 
     private const string Ring = "edition \"6cs-1\";\nmodule ring requires [];\n\n// How many pieces of the ring are home.\nexport tool fn home(view: SolveView) -> Int {\n  let ring = view.orbit(11);\n  ring.pieces().filter(|p| p.home).count()\n}\n";
 
+    private const string Library = """
+        {"version":1,"safe_mode":false,"modules":["words"],"entries":[],"copies":[],"consents":[],"take":[],"told":[],"library":[
+        {"name":"cycles","versions":[{"version":1,"digest":"a1","removed":true,"saved":1,"origin":null,"reason":null,"consent":null},{"version":2,"digest":"b2","removed":false,"saved":1,"origin":"own","reason":null,"consent":null},{"version":3,"digest":"c3","removed":false,"saved":1,"origin":"own","reason":null,"consent":null}],"used_by":[{"name":"rings","version":2,"on":2,"newest":true}]},
+        {"name":"marks","versions":[{"version":1,"digest":"e5","removed":false,"saved":1,"origin":"imported","reason":null,"consent":{"digest":"e5","script":null,"id":"x","title":"Ring tools","author":"Ada","capabilities":["read","view"],"entries":null,"in_a_solve":null,"sheet":"s","agreed":null,"withdrawn":null,"reason":"another author wrote it, and you have not agreed to it"}}],"used_by":[]}]}
+        """;
+
     private static string File_()
     {
         JsonObject Text(string id, string text) => new() { ["id"] = id, ["kind"] = "text", ["known"] = true, ["text"] = text };
@@ -70,7 +76,7 @@ internal static class P7NotebookUi
         }
         if (!string.IsNullOrEmpty(kept)) foreach (Node port3 in session.FindChildren("*", nameof(SubViewport), true, false)) (((SubViewport)port3).RenderTargetUpdateMode, ((SubViewport)port3).Disable3D) = (SubViewport.UpdateMode.Disabled, true);
 
-        var solve = new Solve(); using (var ring = Image.CreateEmpty(480, 270, false, Image.Format.Rgb8)) { ring.Fill(Colors.SlateGray); ring.FillRect(new Rect2I(120, 60, 240, 150), Colors.DarkSeaGreen); solve.Ring = ImageTexture.CreateFromImage(ring); }
+        var solve = new Solve(); using (var ring = Image.CreateEmpty(480, 270, false, Image.Format.Rgb8)) { ring.Fill(frame.Tokens.C("surface.raised")); ring.FillRect(new Rect2I(120, 60, 240, 150), frame.Tokens.C("accent.strong")); solve.Ring = ImageTexture.CreateFromImage(ring); }
         foreach (var (file, shelf, kind, pinned, there) in new[] { ("solves/ring-notes.6nb", FileBox.Notes, DocumentKind.Notebook, true, true), ("solves/plan-of-the-week.6nb", FileBox.Notes, DocumentKind.Notebook, false, true), ("solves/rings.6cs", FileBox.Tools, DocumentKind.Script, false, true), ("solves/first-try.6cs", FileBox.Trials, DocumentKind.Script, false, false) })
             solve.Held.Add(new BoxFile(file, shelf, pinned) { Kind = kind, There = there });
         var page = solve.Page = new NotebookPage(P7Reader.Of(File_()), solve, new RerunSetting()); page.Runs.Turned(new SolveNow("o1", "m1", 1204, "d1"));
@@ -113,6 +119,10 @@ internal static class P7NotebookUi
         frame.ShowPart(Parts.Box); await Rest(); Check(files.IsVisibleInTree(), "the box is not seen"); Check(box.Rows().Count(row => row.Key.StartsWith("shelf/", StringComparison.Ordinal)) == 5, "the shelves"); await Shot("box"); files.Lines.GrabFocus(); await Frames(3); for (int n = 0; n < 2; n++) await Press(Key.Down); await Shot("box-by-keys"); await Press(Key.Enter); Check(solve.Rows.Any(row => row.StartsWith("file.document.open", StringComparison.Ordinal)), "Enter opened nothing: " + string.Join(", ", solve.Rows));
         // A script file alone.
         solve.Script = true; solve.Page = null; frame.ShowPart(Parts.Notebook); view.Again(); await Rest(); await Shot("a-script-file"); solve.Script = false; view.Again(); await Rest(); await Shot("nothing-open");
+        // The library: what the solver saved by its versions, and another author's module that waits for a yes.
+        var sheet = new OwnModulesSheet(() => frame.Tokens); frame.Overlays.AddChild(sheet); var pressed = new List<ModulePress>(); sheet.Pressed += pressed.Add; using (var library = System.Text.Json.JsonDocument.Parse(Library)) sheet.Show(ModuleList.Of(library.RootElement), []); await Rest();
+        Button[] presses = sheet.FindChildren("*", "Button", true, false).OfType<Button>().Where(one => one.IsVisibleInTree()).ToArray(); Check(presses.Any(one => one.Text == OwnLibrary.ReadWord) && presses.Any(one => one.Text == OwnLibrary.BackWord), "the library's presses: " + string.Join(", ", presses.Select(one => one.Text))); await Shot("library");
+        if (presses.FirstOrDefault(one => one.Text == OwnLibrary.ReadWord) is { } read) { await Click(read.GetGlobalRect().GetCenter()); Check(pressed.Count == 1 && pressed[0].Consent != null, "a press at another author's module asks for no consent"); }
 
         step.QueueFree(); await Frames(2); foreach (string what in wrong) GD.PrintErr(what); if (wrong.Count > 0) throw new Exception($"{(fault.Length > 0 ? fault + ": " : "")}{wrong.Count} things are wrong, the first: {wrong[0]}");
         GD.Print($"LOOKLAB_P7_NOTEBOOK_PASS looked={looked} states={shots}"); page.Dispose(); session.QueueFree(); await Frames(3);

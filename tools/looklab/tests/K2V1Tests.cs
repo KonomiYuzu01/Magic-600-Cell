@@ -397,7 +397,7 @@ internal static partial class Program
         Check(panel.Contains("_share.Disabled = !_view.CanShare") && !panel.Contains("_share.Visible") && !panel.Contains("_share.GrabFocus"), "it moves the others, or takes the keys");
         Check(panel.Contains("_stop.Disabled = !_view.Stops"), "a run that stands cannot be stopped here");
         string[] sources = Directory.GetFiles(Path.Combine(Root, "renderer/shell/project"), "*.cs", SearchOption.AllDirectories).Select(File.ReadAllText).ToArray();
-        Equal((sources.Sum(text => text.Split(".GiveShare(").Length - 1), sources.Sum(text => text.Split(".RunShare(").Length - 1)), (1, 1), "the ways to a share");
+        Equal((sources.Sum(text => text.Split(".GiveShare(").Length - 1), sources.Sum(text => text.Split(".RunShare(").Length - 1)), (1, 2), "the ways to a share: an own view's, and a cell's by its own press");
         K2P4InOrder(K2P4Body(adapter, "private void Share()"), "the press", "_view.GiveShare(", "Refresh()");
         K2P4InOrder(K2P4Body(adapter, "private void Shares(HostLibrary library, AdapterSeat seat)"), "the call", "_view.Share is not", "Held()", ".RunShare(", "HostLibrary.Unavailable", "_view.TookShare(why == null)");
         K2P4InOrder(K2P4Body(adapter, "public void Step(ulong adopted)"), "a frame", "_view.Follow(", "_view.Stood(", "Dress(seat);", "Shares(library, seat);");

@@ -35,7 +35,7 @@ internal static partial class Program
         K2P4InOrder(find, "the find bar", "var top = new BarRow();", "top.Grows(field);");
         Check(!Regex.IsMatch(find, @"top = new HBoxContainer|HBoxContainer _replaceRow"), "a bar of the find bar is one line again");
         string panel = WindowShell("Editor/EditorPanel");
-        foreach (string bar in new[] { "BarRow _line = new();", "var own = new BarRow();", "own.Grows(_keep = ", "_line.Grows(_status);" })
+        foreach (string bar in new[] { "BarRow _line = new();", "var own = _own = new BarRow();", "own.Grows(_keep = ", "_line.Grows(_status);" })
             Check(panel.Contains(bar, StringComparison.Ordinal), "the editor's bar does not break its line: " + bar);
     }
 

@@ -342,7 +342,7 @@ public sealed partial class NotebookView : VBoxContainer, IPartControl
             if (page == null || page.Cells.Count == 0)
             {
                 string line = of.seat.Page?.Problem?.Unread ?? (page != null ? NotebookDesk.Empty : of.seat.Missing is { } missing ? RowWords.Plain(missing) ?? missing : "");
-                if (line.Length > 0) DrawMultilineString(value.Font, new Vector2(Inset, Between + value.Font.GetAscent(value.Size)), line, HorizontalAlignment.Left, Wide, value.Size, -1, Ink(of.seat.Page?.Problem != null ? PartCell.Warning : PartCell.Dim));
+                if (line.Length > 0) DrawMultilineString(value.Font, new Vector2(Inset, Between + value.Font.GetAscent(value.Size)), NumberKeeper.Flow(value.Font, value.Size, line, Wide, 4), HorizontalAlignment.Left, Wide, value.Size, 4, Ink(of.seat.Page?.Problem != null ? PartCell.Warning : PartCell.Dim));
                 if (HasFocus()) DrawRect(new Rect2(1, 1, Size.X - 2, Math.Max(Between * 2, 24)), Ink("accent.line"), false, 1);
                 return;
             }
@@ -413,7 +413,7 @@ public sealed partial class NotebookView : VBoxContainer, IPartControl
                 foreach (var (part, ink) in of.live?.Inks.Of(line) ?? [(line, ScriptInks.Plain)])
                 {
                     float left = x + wide - at; if (left <= 0) break;
-                    DrawString(font, new Vector2(at, y + i * high + ascent), part, HorizontalAlignment.Left, left, size, ink == ScriptInks.Plain ? plain : t.C(ink), TextServer.JustificationFlag.None); at += font.GetStringSize(part, fontSize: size).X;
+                    DrawString(font, new Vector2(at, y + i * high + ascent), NumberKeeper.Words(this, font, size, part, at, left), HorizontalAlignment.Left, left, size, ink == ScriptInks.Plain ? plain : t.C(ink), TextServer.JustificationFlag.None); at += font.GetStringSize(part, fontSize: size).X;
                 }
             }
         }
