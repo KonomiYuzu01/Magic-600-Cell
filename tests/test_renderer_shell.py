@@ -3100,10 +3100,11 @@ class D02Repair(unittest.TestCase):
         # app/Live by name, and these are none of them.
         # P2's four controls make theirs in the press of a button and in _GuiInput: the slider, the chip, Commit with Cancel,
         # and Look with Close beside what holds a turn back. P6's shelf makes them in the press of a tile, of a key on it
-        # and of a button, and PageRows in the press of each button of a page.
+        # and of a button, PageRows in the press of each button of a page, the sockets in the keys of their fields, and the
+        # layer of the hand in the press, the wheel and the keys that it takes.
         self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CheckLine.cs", "CommitPart.cs", "HeldLineUi.cs", "JumbleHost.cs",
                                   "JumbleLists.cs", "P6MacrosUi.cs", "PageRows.cs", "PieceFilterUi.cs", "ShelfPages.cs",
-                                  "ShelfView.cs", "StepsRowView.cs"])
+                                  "ShelfView.cs", "SocketsPage.cs", "StencilLayer.cs", "StepsRowView.cs"])
         taken = re.search(r"^LIVE_FILES = \((.*?)\)$", text(SHELL / "build_shell.py"), re.M).group(1)
         self.assertIn('"LabSolve.cs"', taken)
         for check in ("AdrP1Ui.cs", "P6MacrosUi.cs", "P6Solve.cs"):

@@ -314,7 +314,9 @@
   "ShelfTiles": "Lifted brought items thing under",
   "ShelfView": "asked kept namedIn told",
   "SourceLines": "lines live whole",
-  "SourceView": "told why"
+  "SourceView": "told why",
+  "MacroWindow": "said",
+  "StencilLayer": "drew made making now"
  },
  "window": {
   "ChromeFrame.MoveGround": "now",
@@ -749,7 +751,10 @@
   "ShelfTiles": "Keys effects laid order",
   "ShelfView": "Front Pages anew due on",
   "SourceLines": "face high letter",
-  "SourceView": "anew due"
+  "SourceView": "anew due",
+  "SocketField": "came follows",
+  "SocketsPage": "Roles adding",
+  "StencilLayer": "Roles pointer pressed swallowed taken tried view"
  },
  "texts": {
   "ClaimPages": "typing",
