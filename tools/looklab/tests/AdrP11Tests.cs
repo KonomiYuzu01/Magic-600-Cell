@@ -645,7 +645,7 @@ internal static partial class Program
         {
             Prepare(); if (Refuses != null) { Sent.Add((row, args, expect)); Presses.Add(asked); return new SentCall(SentState.NotSent, Why: Refuses); }
             Sent.Add((row, args, expect)); Presses.Add(asked); if (Unknown && !Takes) return new SentCall(SentState.Ended); Value["tomorrow"] = (string?)JsonNode.Parse(args)!["plan"]![0]!["to"]; if (Unknown) return new SentCall(SentState.Ended);
-            read_ = (Solve_!.Opening, Number, (string?)Value["tomorrow"]); After?.Invoke(); return new SentCall(SentState.Ended) { Receipt = P11Receipt(row) };
+            read_ = (Solve_!.Opening, Number, (string?)Value["tomorrow"]); SolveMoment? wrote = moment; After?.Invoke(); return new SentCall(SentState.Ended) { Receipt = P11Receipt(row) with { Moment = wrote } };
         }
         // What the field showed last of a stored line, with its solve: known where the page read the plan at a time when it drew nothing typed, or named no conflict.
         public (string, long, string?)? Shown; private (string, long, string?)? read_; private bool missed;
