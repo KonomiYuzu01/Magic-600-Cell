@@ -684,6 +684,9 @@
       "cue": "a notched corner on the view border"
     },
     "mark.preview": {"group": "encoding", "meaning": "The mark of a preview on the border of both main views: a preview stands there and not the puzzle (ADR-D01 revision 7).", "cue": "a whole line along the outline of the view and the word \"Preview\"; out of date, a broken line and the words \"Preview out of date\""},
+    "goal.segment": {"group": "encoding", "meaning": "Time line: the steps of one goal (ADR-D01 revision 7).", "cue": "a bar over its steps with a foot at each end and its number"},
+    "branch.line": {"group": "encoding", "meaning": "Time line: another line of the solve, from the step where it leaves (ADR-D01 revision 7).", "cue": "a broken line below, joined at its step by a corner"},
+    "stretch.handle": {"group": "encoding", "meaning": "Time line: the two ends of a marked stretch (ADR-D01 revision 7).", "cue": "a bracket at each end, open to the other one"},
     "step.loose": {"group": "encoding", "meaning": "The loose step: a turn that is shown and neither kept nor made (ADR-D01 revision 7).", "cue": "a plus before its name, at the end of the row"},
     "step.kept": {"group": "encoding", "meaning": "A kept step of the row that is not made yet (ADR-D01 revision 7).", "cue": "its number in the row before its name"},
     "step.bracket.there": {"group": "encoding", "meaning": "The head of the steps of a bracket that go there (ADR-D01 revision 7).", "cue": "the word \"There\""},
@@ -992,6 +995,9 @@
       "minimum": 3
     },
     {"text": "mark.preview", "surface": "surface.panel", "minimum": 3},
+    {"text": "goal.segment", "surface": "surface.panel", "minimum": 3},
+    {"text": "branch.line", "surface": "surface.panel", "minimum": 3},
+    {"text": "stretch.handle", "surface": "surface.panel", "minimum": 3},
     {"text": "step.loose", "surface": "surface.panel", "minimum": 4.5},
     {"text": "step.kept", "surface": "surface.panel", "minimum": 7},
     {"text": "step.bracket.there", "surface": "surface.panel", "minimum": 4.5},

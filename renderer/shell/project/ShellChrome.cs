@@ -203,7 +203,7 @@ public sealed class ShellChrome
         // ADR-D03 B9 (ADR-D03.35): with D02 on, a completion stands only while its step is applied, its mark sits on the
         // History entry that earned it, and rewards off hides only the mark's drawing.
         if (history != null) history.EarnedMarks = ShellJumble.On;
-        frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));
+        frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ChromeBody.PaneState("notdrawn", "History: " + Stands));
         foreach (var panel in ShellParts.Panels.Where(panel => ShellParts.Here(panel.Id)))
         {
             frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, ChromeBody.PaneState("notdrawn", panel.Title + ": " + Stands), draws: panel.Id is "slot.1" or "slot.2");

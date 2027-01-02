@@ -269,6 +269,10 @@ public sealed class LockLayers(IRailHost host)
         else if (!Due) sentence = null;
     }
 
+    // The way to another step of the solve was not gone for these (P3.8): they light up as for a refused act, until the solve changes or the
+    // solver looks at another step.
+    public void Holds(IReadOnlyList<LockTouch> way) { if ((refused?.Count ?? 0) == way.Count && (refused ?? []).SequenceEqual(way)) return; refused = way.Count == 0 ? null : way; Told(); }
+
     private void Forget() { (present, asked, used, before, previewed, refused, Opened) = (null, null, null, null, null, null, null); (told, sentence, then) = (null, null, null); layers.Forget(); orbits.Forget(); details.Clear(); }
 
     // What the preview that stands touches (LockTouch.OfPreview). Null: none stands. Told as often as the caller likes: only another

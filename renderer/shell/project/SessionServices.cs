@@ -1294,18 +1294,20 @@ internal sealed class SessionServices
             Question.Drop(told.File, told.Digest);
             return did;
         }
-        Tell(Import, LogImport.DoneLine(log, LogImport.Kept(did.Call!.Answer)));
+        Tell(Import, LogImport.DoneLine(log, LogImport.Kept(did.Call!.Answer)) + (TreeWords.LeftOut(did.Call!.Answer) is { } left ? ". " + left : ""));
         return did;
     }
 
     // A check of a file ended. One that passed stands for an import of these bytes; an import that waits for it asks, where its log
     // is still the document shown at these bytes.
-    private void Checked(Awaited job, ToldFinding found)
+    private void Checked(Awaited job, ToldFinding found, string answer)
     {
         var passes = found is { State: not null, Problems.Count: 0 } && found.Gates.All(gate => gate.Passed);
         if (passes)
         {
             Question.Pass(found.Of, found.Digest);
+            // What the moves alone leave behind stays in the file: the engine's own sentence, before the yes and after it (P3.23).
+            if (TreeWords.LeftOut(answer) is { } left) Question.Says(found.Of, found.Digest, left);
         }
         if (job.For is not { } asked || Find(asked.Id) is not { } log || !asked.Is(log.Held) || log.Held!.Edit != asked.Edit)
         {
@@ -1492,7 +1494,7 @@ internal sealed class SessionServices
         }
         if (job.Of is not { } asked)
         {
-            Checked(job, found);
+            Checked(job, found, value.GetRawText());
             if (job.For == null && SameFolder(job.Folder, FolderOf(job.File)))
             {
                 // The file may have changed since its check read it, so the message names the bytes.

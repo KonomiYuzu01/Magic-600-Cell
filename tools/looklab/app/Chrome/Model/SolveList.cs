@@ -18,12 +18,25 @@ public sealed record WholeSteps(long Steps, long Lost, bool Least, string Says)
         : new(whole.GetProperty("steps").GetInt64(), whole.GetProperty("lost").GetInt64(), whole.GetProperty("least").GetBoolean(), whole.GetProperty("says").GetString()!);
 }
 
+// How a solve stands, as the host noted it at its close or when its record was read last (P3.30): finished or not, and the line where it is
+// finished when that is another one than the solver's, with their name for it and the step at which it leaves another line.
+public sealed record SolveStands(bool Finished, long? Line, string? Name, long? After)
+{
+    public static SolveStands? Read(JsonElement stands) => stands.ValueKind != JsonValueKind.Object ? null : new(stands.GetProperty("finished").GetBoolean(),
+        stands.GetProperty("line") is { ValueKind: JsonValueKind.Number } line ? line.GetInt64() : null, stands.GetProperty("name").GetString(), stands.GetProperty("after") is { ValueKind: JsonValueKind.Number } after ? after.GetInt64() : null);
+    // Nothing where it is known to be not finished: the list names what is, and leaves the rest to the solver.
+    public string? Words => !Finished ? null : Line == null ? "finished" : RecordText.On(Name, After) is var on ? char.ToLowerInvariant(on[0]) + on[1..] : null;
+}
+
 public sealed record ListedSolve(string Folder, DateTime? Written, long Size, bool? Practice, string? Puzzle, bool InUse, string? Why)
 {
     // Whether the host read the whole journal. Where it did not, a solve without a reason may still be damaged, and its opening says so.
     public bool Checked { get; init; }
     // What can go into a new solve, or null: of a solve that is not damaged, and of one without a whole step.
     public WholeSteps? Whole { get; init; }
+    // Null: nobody knows it. That is not said as if it were known to be open.
+    public SolveStands? Stands { get; init; }
+    public const string Unknown = "finished: not known";
     public string Name => SolveFolders.NameOf(Folder);
     // Whether it stands with the practice copies: its journal says so, or its name where the journal says nothing.
     public bool Copy => Practice ?? Regex.IsMatch(Name, @"(^|-)practice-\d+$");
@@ -120,7 +133,7 @@ public sealed class SolveFolders
     private static ListedSolve Read(JsonElement one) => new(one.GetProperty("folder").GetString()!,
         one.GetProperty("written") is { ValueKind: JsonValueKind.Number } at ? DateTime.UnixEpoch.AddMilliseconds(at.GetInt64()) : null, one.GetProperty("size").GetInt64(),
         one.GetProperty("practice").ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null }, one.GetProperty("puzzle").GetString(),
-        one.GetProperty("open").ValueKind == JsonValueKind.True, one.GetProperty("why").GetString()) { Checked = one.GetProperty("checked").GetBoolean(), Whole = WholeSteps.Read(one.GetProperty("whole")) };
+        one.GetProperty("open").ValueKind == JsonValueKind.True, one.GetProperty("why").GetString()) { Checked = one.GetProperty("checked").GetBoolean(), Whole = WholeSteps.Read(one.GetProperty("whole")), Stands = one.TryGetProperty("stands", out JsonElement stands) ? SolveStands.Read(stands) : null };
 
     // The host names a solve with 64 digits, of which the first eight tell it from the others.
     public static string Short(string name) => Regex.Replace(name, "^([0-9a-f]{8})[0-9a-f]{56}", "$1");
@@ -150,6 +163,7 @@ public sealed class SolveFolders
         solve.Puzzle switch { "jumble-off" => "Standard", "jumble-on" => "Jumbling", _ => null },
         solve.Size >= 1 << 20 ? FormattableString.Invariant($"{Math.Round(solve.Size / 1048576.0)} MB") : FormattableString.Invariant($"{Math.Ceiling(solve.Size / 1024.0)} KB"),
         Short(solve.Name),
+        solve.Why != null || solve.Folder == here ? null : solve.Stands is { } known ? known.Words : ListedSolve.Unknown,
         solve.Why switch
         {
             null => !solve.InUse ? null : solve.Folder == here ? "open in this window" : "open in another window",

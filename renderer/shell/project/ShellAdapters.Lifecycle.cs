@@ -78,6 +78,10 @@ internal interface ILifecycleAdapter : IShellAdapter
     /// <summary>Requests the window's close via the same path as its close button.</summary>
     void Leave() { }
 
+    /// <summary>The host refused a key, or the <paramref name="row"/> with these <paramref name="args"/>, with <paramref name="why"/>. Where it
+    /// is an undo that would leave the solve, the solver is asked the one question about it (W12.4), and this is true.</summary>
+    bool Leaves(string why, string? row = null, string? args = null) => false;
+
     /// <summary>The solver edited a script in the open solve.</summary>
     void ScriptEdited() { }
 
@@ -442,6 +446,22 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             () => Answered(question, (SessionLifecycle.CancelWord, null)));
     }
 
+    public bool Leaves(string why, string? row = null, string? args = null)
+    {
+        if (_seat is not { } seat || _lifecycle is not { Measured: false } lifecycle || lifecycle.Leaves(why, row, args) is not { } call)
+        {
+            return false;
+        }
+        if (call.End != SolveEnd.Asked)
+        {
+            Refuse(seat, row ?? SessionLifecycle.Undo, call.Words ?? SessionLifecycle.Plain(why));
+            return true;
+        }
+        // What ran the row closes first, and the question stands over nothing else.
+        Callable.From(() => Ask(seat, lifecycle)).CallDeferred();
+        return true;
+    }
+
     public void Practise(string fixture, Action opened, UserEvent? asked = null)
     {
         if (_seat is not { } seat || _lifecycle is not { } lifecycle)
@@ -532,6 +552,10 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         _practises = null;
         switch (question.Asks)
         {
+            // The two rows of the history are the session's. Their yes goes to the solve that they leave.
+            case SolveAsks.Row when word == question.Answers[0] && SessionLifecycle.Crosses(question.Row):
+                Execute(question.Row, SessionLifecycle.ConfirmArgument, pressed);
+                break;
             case SolveAsks.Row when word == question.Answers[0]:
                 seat.Run(question.Row, SessionLifecycle.ConfirmArgument, pressed);
                 Practised(lifecycle, opened);

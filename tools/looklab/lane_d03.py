@@ -22,6 +22,8 @@ CHECKS = (
     ("p5-locks", r"LOOKLAB_P5_LOCKS_PASS looked=[3-9]\d"),
     # P2: what holds a turn back is said where the hand was, in its view and never under it (app/Live/P2HeldUi.cs).
     ("p2-held", r"LOOKLAB_P2_HELD_PASS looked=[1-9]\d{2}"),
+    # P3: the time line and the list of the history, by pointer and by keys, at two sizes (app/Live/P3TreeUi.cs).
+    ("p3-tree", r"LOOKLAB_P3_PASS looked=[1-9]\d{2}"),
     # P6: the shelf of the macros and its pages, by a pointer and by keys; nothing is chosen before a press (app/Live/P6MacrosUi.cs).
     ("p6-macros", r"LOOKLAB_P6_MACROS_PASS looked=[1-9]\d{2}"),
     # P1: the steps stand in the tab that the layouts open, and the ring takes its turns by Enter (app/Live/AdrP1Ui.cs).

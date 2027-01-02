@@ -442,6 +442,11 @@ pub fn opened(_state: &mut Lifecycle, _folder: &Path, _puzzle: Puzzle) -> Result
     Ok(())
 }
 
+/// The folder of the open solve, where it has one.
+pub(crate) fn folder(state: &Lifecycle) -> Option<&Path> {
+    state.active.as_ref().map(|place| place.folder.as_path())
+}
+
 pub fn closing(state: &mut Lifecycle) -> Result<(), Refusal> {
     state.active = None;
     state.suspended = None;
@@ -852,6 +857,7 @@ fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
         }
         shell.finish_retirement();
         let _ = shell.sync_preview();
+        crate::solves::note(shell);
     }
     overlay::practice::enter(shell, ready.theirs);
     (shell.lifecycle.active, shell.lifecycle.texts) = (Some(ready.place), ready.texts);
@@ -2364,6 +2370,7 @@ fn ended(shell: &mut ShellHost) -> Result<Value, Failure> {
     if actual != expected || place.workspace != replay.place.workspace {
         return Err(fail("the durable solve differs from the open solve"));
     }
+    crate::solves::note(shell);
     gone(shell)?;
     Ok(json::object([
         ("control", text(crate::turns::CONTROL)),

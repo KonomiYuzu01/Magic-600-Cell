@@ -103,12 +103,44 @@ impl<S: Store> CommandLayer<S> {
         node != 0 && found.recipe.is_none() && found.exit.is_none()
     }
 
-    fn replay_to(&self, node: u64) -> Result<Snapshot, Error> {
-        // With Jumble on the layer still holds the retained state that the crossing left.
+    /// Whether the entry `entry` of any history has turns, or went to another step, and so may have moved pieces. A number
+    /// that is no entry is `KN2:stale.revision_gone`, and an entry whose turns were made with Jumble on, or which went to
+    /// such a one, `KN5:input.retained_tool_needs_jumble_off`.
+    pub fn entry_turned(&self, entry: u64) -> Result<bool, Error> {
+        let head = self.ledger.head_after(entry).ok_or_else(gone)?;
+        let (on_poses, turned) = match self.nodes.get(&entry) {
+            Some(node) => (!node.twists.is_empty(), node.recipe.is_some()),
+            // It makes no node of its own.
+            None => {
+                let goes = self.ledger.row(entry).is_some_and(|row| [branches::OPEN, branches::SELECT].contains(&row));
+                (goes && self.on_poses(head), goes)
+            }
+        };
+        if on_poses {
+            let detail = "This step was made with Jumble on. What it moved is known only for steps with Jumble off.";
+            return Err(Error::new(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, detail));
+        }
+        Ok(turned)
+    }
+
+    /// The states with Jumble off from which another thread can work out an earlier one, each with its action (0 is the
+    /// session's start): those that are kept, and the newest. A snapshot's clone shares its labels.
+    pub fn standing_states(&self) -> Vec<(u64, Snapshot)> {
+        let kept = self.ledger.states.kept.iter().map(|(node, state)| (*node, state.clone()));
+        kept.chain([(self.retained_head(), self.current.clone())]).collect()
+    }
+
+    /// The node of the state `current`: with Jumble on the layer still holds the retained one that the crossing left.
+    fn retained_head(&self) -> u64 {
         let mut head = self.head;
         while self.on_poses(head) {
             head = self.nodes[&head].parent;
         }
+        head
+    }
+
+    fn replay_to(&self, node: u64) -> Result<Snapshot, Error> {
+        let head = self.retained_head();
         let mut root = node;
         while self.nodes[&root].recipe.is_some() {
             root = self.nodes[&root].parent;

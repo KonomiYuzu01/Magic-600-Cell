@@ -16,7 +16,6 @@ public static class Instead
         ["session.report"] = "use \"Read recorded completion\"",
         ["session.scramble"] = "choose Mixed in \"New solve\"",
         ["jumble.scramble"] = "choose Mixed in \"New solve\"",
-        ["session.branch.select"] = "mark the place with \"Save checkpoint\"; \"Restore checkpoint\" goes back to it from any branch",
         ["solve.open"] = "use \"Resume\"",
         ["file.session.backup"] = "use \"Export C600 or MPUlt log\": the file holds the steps of the solve, and no notebook",
         ["file.proof.export"] = "use \"Export C600 or MPUlt log\" and choose the 0.4 proof log",
@@ -26,7 +25,6 @@ public static class Instead
         ["operation.cleanup.from_prepare"] = "choose There in the menu of a step: the way back follows by itself",
         ["twist.apply"] = "turn with the keys, the grips of a held cap or the ring",
         ["view.recommendations"] = "the choice is yours; \"Setup search\" looks for what you name",
-        ["view.journal.delta"] = "choose the entry in the History panel, then \"Open a view\"",
         ["view.entry_slots"] = "open the orbit on the rail: it lists what is left",
         ["view.residuals"] = "open the orbit on the rail: it lists what is left",
         ["buffer.analyse"] = "open the orbit on the rail: Buffer A and Buffer B stand there",
@@ -38,7 +36,6 @@ public static class Instead
         ["structure.filter.compose"] = "choose the parts with \"Edit focus layer\"",
         ["macro.replace"] = "take the step out of the row, then \"Add selected macro to the steps\"",
         ["type.scale.set"] = "set Display scale in the Appearance panel",
-        ["history.dock.mode"] = "use \"History: show moves or layout\"",
         ["list.move"] = "the arrow keys move in a list",
         ["palette.pin"] = "press the pin on the row itself",
         ["keymap.defaults"] = "choose a shipped set with \"Key set\"",
@@ -97,10 +94,7 @@ public static class Instead
         ["jumble.nu"] = "\"Focus: one alignment domain\" shows the pieces of a domain",
         ["jumble.correction.lookup"] = Try,
         ["jumble.corrections.check"] = Try,
-        // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P3, P5, P9, P12).
-        ["solve.goal.begin"] = Place, ["solve.goal.name"] = Place, ["solve.goal.end"] = Place,
-        ["session.branch.open"] = Branch, ["session.branch.take"] = Branch, ["session.branch.name"] = Branch, ["session.branch.drop"] = Branch,
-        ["recording.stretch.set"] = "\"Save the record as a file\" keeps what the solve recorded",
+        // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P5, P9, P12).
         ["research.claim.make"] = Run, ["research.claim.edit"] = Run,
         ["file.box.set"] = "open the file with \"Open document\"", ["file.log.summary"] = "open the log with \"Open document\"",
     };
@@ -118,8 +112,7 @@ public static class Instead
         ["jumble.focus.straddlers"] = Try, ["jumble.corrections.mark"] = Try, ["jumble.seat.hold"] = "use \"Name a cap\", then turn with the keys",
     };
 
-    private const string Place = "mark the place with \"Save checkpoint\"", Run = "\"Read research record\" shows what the run recorded",
-        Branch = "mark the place with \"Save checkpoint\"; \"Restore checkpoint\" goes back to it from any branch";
+    private const string Run = "\"Read research record\" shows what the run recorded";
     private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", ShelfShows = "the shelf shows the effect of each macro",
         Script = "take turns out with \"Copy history entries as script\"", Keys = "choose a set with \"Key set\"", Grip = "turn with the keys", Cell = "select a sticker: Local shows its cell",
         Scene = "use \"Set scene look\"", Motion = "use \"Set reduced motion\"", Surface = "each one is a pane of this window", Slot = "a program's panel opens in Script panel 1";

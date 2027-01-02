@@ -113,11 +113,13 @@ public sealed class SessionGate
 
     /// <summary>Whether a row reads the text that the solver types, or leaves the state that it was typed in: a macro's, and the
     /// ways back in the history, which may open another session.</summary>
-    public static bool Takes(string row) => row is SessionRows.Undo or SessionRows.Redo or SessionRows.DeskUndo or SessionRows.DeskRedo or "session.rollback" or SolveHistory.ReturnRow || row.StartsWith("tool.", StringComparison.Ordinal);
+    public static bool Takes(string row) => row is SessionRows.Undo or SessionRows.Redo or SessionRows.DeskUndo or SessionRows.DeskRedo or "session.rollback" or SolveHistory.PartialRow or SolveTree.SelectRow or SolveTree.OpenRow or SolveHistory.ReturnRow || row.StartsWith("tool.", StringComparison.Ordinal);
 
     /// <summary>The sends so far, taken or not. A call that came here is echoed from its receipt and by nothing else, so one
     /// that still runs has no echo yet.</summary>
     public long Calls { get; private set; }
+    // Hears of an undo or a rollback that the host did not take, with its arguments and the host's own words.
+    public Action<string, string, string>? Refuses { get; init; }
 
     // The calls that went to the session so far: the gate's, and those the preview sends itself, by their receipts. A call
     // that raises it is echoed from its receipt and not by the window.
@@ -167,6 +169,8 @@ public sealed class SessionGate
             ended |= receipt.Job == sent.job;
         }
         if (own == null && !over && command != null && feed.Last?.Command == command) { own = feed.Last; ended |= own.Job == sent.job; }
+        // An undo over the start of the solve would leave it, which the solver is asked about (P3.9): whoever sent the row, it is one question.
+        if (!sent.taken && !busy && sent.why is { } not && row is SessionRows.Undo or "session.rollback") Refuses?.Invoke(row, args, not);
         return (!sent.taken ? new SentCall(SentState.NotSent, Why: sent.why) { Busy = busy } : runs ? new SentCall(SentState.Running) : sent.job != 0 && !ended ? new SentCall(SentState.Running, sent.job)
             : new SentCall(SentState.Ended, sent.job != 0 ? sent.job : null) { Receipt = own }) with { Answer = answer };
     }

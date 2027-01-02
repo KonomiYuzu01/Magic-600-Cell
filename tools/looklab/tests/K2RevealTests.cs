@@ -52,7 +52,7 @@ internal static partial class Program
             ("Preview", "ShellAdapters.Reveal(seat, command, () => ShellPreview.PartsOf(seat.Frame)?.Commit, frame => frame.ShowPart(Parts.Commit), () => preview.Execute(command, argument, asked));"),
             ("Strip", "ShellAdapters.Reveal(seat, command, () => _strip, ShellAdapters.OpenSteps, () => _model?.Search(SolveStrip.Way(argument)!));"),
             ("Macros", "ShellAdapters.Reveal(seat, command, () => _window?.Shelf, Open, () => macros.Hold(command, argument, why =>"),
-            ("History", "ShellAdapters.Reveal(seat, SolveHistory.OpenRow, () => _panel, OpenPanel, () => { });"),
+            ("History", "ShellAdapters.Reveal(seat, SolveHistory.OpenRow, () => _list, OpenList, () => { if (_list is { } list) ShellAdapters.Focus(list.Keys); });"),
         }) Check(Repo(K2P4Shell + "ShellAdapters." + file + ".cs").Contains(row, StringComparison.Ordinal), file + " lacks " + row);
     }
 

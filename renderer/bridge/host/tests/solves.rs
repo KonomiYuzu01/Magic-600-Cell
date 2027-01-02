@@ -290,6 +290,53 @@ fn a_look_changes_no_solve_and_takes_no_lock() {
     assert!(after == before, "a look wrote to a solve");
 }
 
+/// P3.30: how a solve stands is what the host wrote beside the journal at the close, and a note of another journal says nothing.
+#[test]
+fn how_a_solve_stands_is_known_by_the_note_of_just_its_journal() {
+    let mut desk = Desk::new();
+    let made = desk.create("jumble-off");
+    let own = made.file_name().unwrap().to_str().unwrap().to_owned();
+    desk.close();
+    // It began at home, so it was never solved.
+    let closed = desk.look();
+    assert_eq!(field(&closed[&own], "stands").canonical(), r#"{"after":null,"finished":false,"line":null,"name":null}"#);
+
+    let whole = fs::read(made.join("journal")).unwrap();
+    let note = fs::read_to_string(made.join("stands.json")).unwrap();
+    let on = note.replace(
+        r#"{"after":null,"finished":false,"line":null,"name":null}"#,
+        r#"{"after":96,"finished":true,"line":118,"name":"other corner"}"#,
+    );
+    assert_ne!(on, note);
+    let put = |name: &str, journal: &[u8], note: Option<&str>| {
+        let folder = desk.put(name, journal);
+        note.iter().for_each(|note| fs::write(folder.join("stands.json"), note).unwrap());
+    };
+    put("on another line", &whole, Some(&on));
+    put("none", &whole, None);
+    put("half", &whole, Some(&on[..on.len() / 2]));
+    put("newer", &whole, Some(&on.replace(r#""version":1"#, r#""version":2"#)));
+    put("older journal", &[&whole[..], &frame(b"{}")].concat(), Some(&on));
+    put("other", &changed(&whole, |first| drop(first.insert("session".into(), text("another")))), Some(&on));
+    let listed = desk.look();
+    let stands = |name: &str| field(&listed[name], "stands").canonical();
+    assert_eq!(stands("on another line"), r#"{"after":96,"finished":true,"line":118,"name":"other corner"}"#);
+    for name in ["none", "half", "newer", "older journal", "other"] {
+        assert_eq!(stands(name), "null", "{name}");
+    }
+
+    // The solve goes on: until the next close or the next look at its record, nobody knows.
+    let open = json::object([("session", text(made.to_str().unwrap())), ("menu", menu())]);
+    desk.row("session.resume", open);
+    let (read, journal) = (r#"{"read":"solve.record","solve":1}"#, made.join("journal"));
+    let asked = || unsafe { c600_shell_host::readings::m6h_solve_read(desk.host, read.as_ptr(), read.len()) };
+    let code = asked();
+    assert_eq!(code, M6H_OK, "{}", desk.error());
+    let size = format!(r#""journal":{}"#, journal.metadata().unwrap().len());
+    assert!(fs::read_to_string(made.join("stands.json")).unwrap().contains(&size), "the record was read and nothing says so");
+    desk.close();
+}
+
 /// Never 2: a solve that is damaged, unfinished or newer stays in the list with its reason, beside the others.
 #[test]
 fn a_solve_that_does_not_read_stays_in_the_list_with_its_reason() {
@@ -363,6 +410,16 @@ fn an_entry_says_only_what_was_looked_at() {
         ("why", Value::Null),
         ("checked", Value::Bool(true)),
         ("whole", Value::Null),
+        // The close noted it: a solve that began at home is none that was solved.
+        (
+            "stands",
+            json::object([
+                ("finished", Value::Bool(false)),
+                ("line", Value::Null),
+                ("name", Value::Null),
+                ("after", Value::Null),
+            ]),
+        ),
     ]);
     assert_eq!(solve.canonical(), expected.canonical());
 }

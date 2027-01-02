@@ -12,7 +12,7 @@
 //! `{"version", "look", "status": "ready", "from", "total", "solves"}`. `look` is the window's own number for one look at the
 //! folder: another number looks anew, and the pages of one number hold together, whatever changes on the disk meanwhile. The
 //! last written solve comes first, and what has a practice copy's name comes after all others. An entry is
-//! `{"folder", "written", "size", "practice", "puzzle", "open", "why", "checked", "whole"}`:
+//! `{"folder", "written", "size", "practice", "puzzle", "open", "why", "checked", "whole", "stands"}`:
 //!
 //! - `written` is when its journal was last written, in milliseconds since 1970, or the folder where it has none, and `size`
 //!   the journal's length in bytes.
@@ -28,6 +28,12 @@
 //!   `steps`, `lost` steps after it are known to be lost, `least` says that more may be, and `says` is the sentence for the
 //!   solver. The row `session.rescue` with `{"from": folder, "steps": steps, "confirm": true}` makes a new solve of the whole
 //!   steps on the solver's yes to that sentence ([`crate::lifecycle`]). A damaged solve without `whole` has nothing to rescue.
+
+//! - `stands` is null, which says that nobody knows it, or how the solve stands: `{"finished", "line", "name", "after"}`
+//!   ([`c600_command::CommandLayer::stands_finished`]). The list replays nothing, so this is what the host wrote beside the
+//!   journal when the solve was closed or its record read last (K2 P3.30, [`NOTE`]). A note of another version, of another
+//!   session or of a journal with another length is none. It is no part of the save: nothing else reads it, and no opening
+//!   needs it.
 
 use std::cmp::Reverse;
 use std::fs::{self, File};
@@ -54,6 +60,13 @@ const PAGE: usize = 50;
 /// How many bytes of journals one page reads whole. A journal that has no room is not read, and a smaller one behind it is.
 const WHOLE: u64 = 64 << 20;
 
+/// The note beside a journal, `{"version", "session", "journal", "stands"}`: how the solve stood when its journal had `journal`
+/// bytes.
+pub(crate) const NOTE: &str = "stands.json";
+const NOTE_VERSION: i64 = 1;
+/// More than any note of this version has: a name has at most a few hundred bytes.
+const NOTE_BYTES: u64 = 16 << 10;
+
 /// The look that a page belongs to, and the number of its first entry.
 type Page = (i64, usize);
 
@@ -63,6 +76,8 @@ pub(crate) struct Solves {
     worker: Option<Worker<Page, (Page, Result<Value, Failure>)>>,
     asked: Option<Page>,
     made: Option<(Page, Result<Value, Failure>)>,
+    /// The note that was written last, and where.
+    noted: Option<(PathBuf, String)>,
     pub(crate) watch: Option<WorkerWatch>,
 }
 
@@ -188,7 +203,49 @@ fn entry(found: &Found, room: &mut u64) -> Value {
         ("why", why.map_or(Value::Null, text)),
         ("checked", Value::Bool(checked)),
         ("whole", whole.filter(Whole::worth).as_ref().map_or(Value::Null, told)),
+        ("stands", why.is_none().then(|| stands(&found.folder, found.size)).flatten().unwrap_or(Value::Null)),
     ])
+}
+
+/// What the note beside the journal says of a journal of `size` bytes, or none where it is not of just this one.
+fn stands(folder: &Path, size: u64) -> Option<Value> {
+    let mut bytes = Vec::new();
+    File::open(folder.join(NOTE)).ok()?.take(NOTE_BYTES).read_to_end(&mut bytes).ok()?;
+    let note = json::parse(&bytes).ok()?;
+    let of = |name: &str| note.get(name).and_then(Value::as_i64);
+    if of("version") != Some(NOTE_VERSION) || of("journal") != i64::try_from(size).ok() {
+        return None;
+    }
+    let session = session(folder)?;
+    let stands = note.get("stands").filter(|_| note.get("session").and_then(Value::as_str) == Some(session.as_str()))?;
+    matches!(stands.get("finished"), Some(Value::Bool(_))).then(|| stands.clone())
+}
+
+/// Writes how the open solve stands beside its journal, for the list. It is no step of the solve and no part of its save: what
+/// keeps it from being written is told to nobody, and the list then does not know.
+pub(crate) fn note(shell: &mut ShellHost) {
+    let Some(folder) = crate::lifecycle::folder(&shell.lifecycle).map(Path::to_path_buf) else { return };
+    let Some(turns) = shell.turns.as_mut() else { return };
+    let session = turns.position().revision.session.clone();
+    let Some(stands) = turns.layer().ok().and_then(|layer| layer.stands_finished()) else { return };
+    let Ok(about) = folder.join("journal").symlink_metadata() else { return };
+    let note = json::object([
+        ("version", Value::Int(NOTE_VERSION)),
+        ("session", Value::String(session)),
+        ("journal", Value::Int(about.len() as i64)),
+        ("stands", stands),
+    ]);
+    let note = (folder, note.canonical());
+    if shell.solves.noted.as_ref() == Some(&note) {
+        return;
+    }
+    // A note that is half written would be none; the one before it is of another length of the journal already.
+    let fresh = note.0.join("stands.json.new");
+    if fs::write(&fresh, &note.1).and_then(|()| fs::rename(&fresh, note.0.join(NOTE))).is_ok() {
+        shell.solves.noted = Some(note);
+    } else {
+        let _ = fs::remove_file(&fresh);
+    }
 }
 
 /// Reads the whole journal of a solve that begins well, without its lock: whether that could be done, why the solve does not

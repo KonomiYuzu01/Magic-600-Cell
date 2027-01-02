@@ -49,7 +49,7 @@ public partial class Shell : ISessionHost
     /// <summary>The frame stands: the receipts so far are read, and each package's adapter gets its seat.</summary>
     private void AttachResults(ShellChrome chrome)
     {
-        Gate = new SessionGate(chrome.Registry, chrome.Feed, this) { First = ShellAdapters.Overlay.Session.KeepArrangement };
+        Gate = new SessionGate(chrome.Registry, chrome.Feed, this) { First = ShellAdapters.Overlay.Session.KeepArrangement, Refuses = (row, args, why) => ShellAdapters.Lifecycle.Leaves(why, row, args) };
         // K2 P3: a text that the session refused is not left behind, and the documents' rows go through this gate.
         ShellAdapters.Services.Follows(Gate, Losses);
         chrome.Feed.Jobs.ViewEnd = ViewEnded;
