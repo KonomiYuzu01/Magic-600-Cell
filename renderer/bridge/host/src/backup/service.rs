@@ -15,8 +15,8 @@ use std::sync::Arc;
 use c600_command::code::{BY_USER, LANE_FULL, NOT_GRANTED};
 use c600_command::customisation::KeysInForce;
 use c600_command::documents::{
-    BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, MacroExport, MacroImportPlan,
-    MacroSnap, Made, Opened, Reserved, SolveMoment, TextsMoment,
+    Along, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, MacroExport,
+    MacroImportPlan, MacroSnap, Made, Opened, Reserved, SolveMoment, TextsMoment,
 };
 use c600_command::Error;
 use c600_kernel::json::{self, Value};
@@ -218,8 +218,8 @@ impl<D: Documents> Documents for Keeper<D> {
     fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
         self.docs.reserve(format, destination)
     }
-    fn reserve_without_notebooks(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
-        self.docs.reserve_without_notebooks(format, destination)
+    fn reserve_along(&mut self, format: LogFormat, destination: &str, along: Along) -> Result<Reserved, Error> {
+        self.docs.reserve_along(format, destination, along)
     }
     fn reserve_made(&mut self, made: Made, destination: &str) -> Result<Reserved, Error> {
         self.docs.reserve_made(made, destination)

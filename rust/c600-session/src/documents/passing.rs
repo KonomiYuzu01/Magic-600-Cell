@@ -167,6 +167,12 @@ impl<'h> Passing<'h> {
         stand.into_iter().filter_map(|(name, write)| Some((name, write.value.as_ref()?)))
     }
 
+    /// How many of the solver's own texts the records under `prefix` have that stand at the end of `history`.
+    pub(super) fn words_of(history: &'h History, prefix: &str) -> usize {
+        let under = Self::standing(history).filter(|(name, _)| name.starts_with(prefix));
+        under.filter_map(|(name, held)| own_words(name, Some(&held.payload))).sum()
+    }
+
     /// Those of them that a row of their kind wrote last. An undo and a redo write again what stood before.
     pub(super) fn formed(history: &'h History) -> BTreeMap<&'h str, &'h RecordValue> {
         let last: BTreeMap<&str, &str> = Self::writers(history).map(|(row, name)| (name, row)).collect();
