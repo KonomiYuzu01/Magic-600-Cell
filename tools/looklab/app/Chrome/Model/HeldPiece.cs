@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Magic600.Chrome;
 
@@ -30,6 +31,11 @@ public sealed class HeldPiece
         ["KN2:protection.orbit_would_move"] = "It would move a locked orbit", ["KN2:protection.piece_would_move"] = "It would move a piece of a locked orbit",
     };
 
+    // What the host writes of a word that a cap refuses (rust/c600-command/src/layer/preview.rs, blocked): the turn, and the cap by its number.
+    private const string Blocked = "KN2:input.word_blocked_prefix";
+    private static readonly Regex Cut = new(@"\bat prefix (?<turn>\d+): .*\bcap (?<cap>\d+)'s cut\b", RegexOptions.CultureInvariant);
+    private const string Shut = " is closed and ";
+
     private PairStand of;
     private ulong preview;
     private HashSet<int> pieces = new(), caps = new();
@@ -42,6 +48,9 @@ public sealed class HeldPiece
     /// <summary>Whether the views outline this piece. A piece that is outlined is not dimmed.</summary>
     public bool Holds(int piece) => pieces.Contains(piece);
     public bool HoldsCap(int cap) => caps.Contains(cap);
+    /// <summary>A closed layer holds pieces back that the host counted or meant and did not name. A turn on the way can move such a piece and
+    /// bring it home, so that what the preview moves does not tell it either (<see cref="PairDim"/>).</summary>
+    public bool Unnamed => Reasons.Any(reason => reason.Turn != null && (reason.More > 0 || reason.Things.Count == 0));
 
     /// <summary>
     /// The host's answer to a word: m6h_preview_result, or the receipt of a refused row as JSON. asked: what it was asked at; now: what stands
@@ -55,6 +64,40 @@ public sealed class HeldPiece
         Set(read);
         return read.Count > 0;
     }
+
+    /// <summary>
+    /// The receipt of a row that was refused. It has the sentence of the refusal and no list: the first layer, its first piece and the turn,
+    /// or the cap that cannot turn. False where it names nothing that holds a word back, and then what stood before stands on; so do the
+    /// reasons of a preview, which are all of them, when its commit is refused for one.
+    /// </summary>
+    public bool Take(CommandReceipt receipt, PairStand now, ulong stands)
+    {
+        if (receipt.Outcome != CommandOutcome.Refused || OfRefusal(receipt.Code, receipt.Message) is not { } one) return false;
+        bool commits = stands != 0 && receipt.Row is PreviewWords.CommitRow or WordCommit.Row;
+        if (commits && (now, stands) == (of, preview) && Reasons.Any(had => one.Layer != null ? had.Layer == one.Layer : one.Things.Count == 0 || had.Things.Contains(one.Things[0]))) return true;
+        (of, preview) = (now, stands);
+        Set(new[] { one });
+        return true;
+    }
+
+    private static HeldReason? OfRefusal(string? code, string? message)
+    {
+        // A name may hold any words, so the last place is tried first at which the rest of the sentence reads.
+        for (int at = message?.Length ?? 0; message != null && at > 0 && message.LastIndexOf(Shut, at - 1, StringComparison.Ordinal) is var found and > 0; at = found)
+        {
+            const string layer = "The layer ";
+            if (!message.StartsWith(layer, StringComparison.Ordinal) || found < layer.Length) break;
+            var named = new LockLayer(new LayerRef("", 0), null, message[layer.Length..found], true, 0, 0, Array.Empty<int>(), Array.Empty<LockGroup>(), null, null);
+            if (LockTouch.OfRefusal(message, new[] { named }) is not { } touch) continue;
+            // A set or a block that could not be changed: no turn and no word.
+            if (touch.Group != null) return null;
+            return touch.Why != null ? Blind(touch.Name, null, touch.Why) : Reason(touch.Name, null, touch.Step, touch.Pieces.Where(piece => piece < CorePlaces.Pieces).Select(piece => new HeldThing(HeldKind.Piece, piece)).ToArray(), touch.More);
+        }
+        if (code == Blocked && Cut.Match(message ?? "") is { Success: true } cut && Small(cut.Groups["cap"].Value) is { } cap && cap < CapLayout.Caps)
+            return new HeldReason(RowWords.Plain(message)!, null, null, Small(cut.Groups["turn"].Value), new[] { new HeldThing(HeldKind.Cap, cap) }, 0);
+        return code != null && Older.TryGetValue(code, out string? words) ? new HeldReason(words, null, null, null, Array.Empty<HeldThing>(), 0) : null;
+    }
+    private static int? Small(string text) => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int number) ? number : null;
 
     /// <summary>One step of the window. Another state, another row or another preview has other reasons, or none.</summary>
     public void Follow(PairStand now, ulong stands)
@@ -113,11 +156,13 @@ public sealed class HeldPiece
     private static HeldReason Touched(JsonElement one)
     {
         string? layer = one.TryGetProperty("name", out JsonElement name) && name.ValueKind == JsonValueKind.String ? name.GetString() : null;
+        // An orbit that is locked by itself has its own name there ("O03") and no record: it is no layer.
         int? orbit = Number(one, "orbit") is { } number ? Orbit(number) : null;
-        // The host names an orbit that is locked by itself too, and says that it is in no layer.
-        if (orbit != null && one.TryGetProperty("layer", out JsonElement of) && of.ValueKind == JsonValueKind.Null) layer = null;
+        if (orbit != null) layer = null;
         if (layer == null && orbit == null) throw new FormatException("a lock without a name");
-        return Reason(layer, layer == null ? orbit : null, Number(one, "step"), Pieces(one, "pieces"), Number(one, "more") ?? 0);
+        if (one.TryGetProperty("unjudged", out JsonElement why) && why.ValueKind == JsonValueKind.String)
+            return Blind(layer, orbit, why.GetString());
+        return Reason(layer, orbit, Number(one, "step"), Pieces(one, "pieces"), Number(one, "more") ?? 0);
     }
 
     private static HeldReason Reason(string? layer, int? orbit, int? turn, HeldThing[] things, long more)
@@ -125,10 +170,13 @@ public sealed class HeldPiece
         string N(long count) => count.ToString("N0", CultureInfo.InvariantCulture);
         string names = string.Join(", ", things.Select(thing => thing.Name));
         string what = things.Length == 0 ? "pieces of it" : more == 0 ? names : names + " and " + N(more) + (more == 1 ? " more piece" : " more pieces");
-        return new HeldReason((layer != null ? "The closed layer " + layer : "The locked orbit " + OrbitAtlas.Name(orbit!.Value))
+        return new HeldReason((layer != null ? "The closed layer " + layer : Lock(layer, orbit))
             + ": " + (turn is { } at ? "turn " + N(at) : "the whole word") + " would move " + what, layer, orbit, turn, things, more);
     }
 
+    private static HeldReason Blind(string? layer, int? orbit, string? why) =>
+        new($"{Lock(layer, orbit)} is closed and cannot be judged: {RowWords.Plain(why)}. Open it first", layer, orbit, null, Array.Empty<HeldThing>(), 0);
+    private static string Lock(string? layer, int? orbit) => layer != null ? "The layer " + layer : "The locked orbit " + OrbitAtlas.Name(orbit!.Value);
     private static int? Number(JsonElement of, string name) => of.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : null;
     private static HeldThing[] Pieces(JsonElement of, string name) => of.TryGetProperty(name, out JsonElement list) && list.ValueKind == JsonValueKind.Array
         ? list.EnumerateArray().Select(piece => Thing(HeldKind.Piece, piece.GetInt32(), CorePlaces.Pieces)).ToArray() : Array.Empty<HeldThing>();

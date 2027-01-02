@@ -87,6 +87,8 @@ public sealed record PairNow(PairStand At, HostPreview? Host, PairReport? Report
 /// <summary>The calls that the pair makes. Putting a preview away makes none about the row of steps, which stays as it is.</summary>
 public interface IPairCalls
 {
+    /// <summary>What both views have now (Shell.PairFlags), whatever was asked for.</summary>
+    uint Flags { get; }
     /// <summary>One row to the session, as every row goes there, with the solver's act behind it; null where no session takes it.</summary>
     SentCall? Send(string row, string args, UserEvent asked);
     /// <summary>m6h_preview_clear; false where the host still holds the preview.</summary>
@@ -105,20 +107,32 @@ public sealed class PreviewPair
         LooseStep = "a loose step stands in the views; keep it or drop it first", RowBeginning = "only the beginning of the row stands in the views; put it away, and the next press shows the whole row", LetGo = "the commit was let go before it was made; press again to commit what the slider shows";
 
     // What a press asked for and still waits: the turns it has, of how many in the preview that was shown, and at what. Id: it stands. Own: it
-    // is of the row of steps, and the row makes it.
-    private sealed record Beginning(int First, int Of, PairStand At, UserEvent Asked, ulong Parent, ulong? Id = null, bool Own = false);
+    // is of the row of steps, and the row makes it. Name: the words of the button that was pressed.
+    private sealed record Beginning(int First, int Of, PairStand At, UserEvent Asked, ulong Parent, string Name, ulong? Id = null, bool Own = false);
+
+    /// <summary>For how many steps of the window a preview is read again whose answer does not read, before that is said. The host names a preview
+    /// some frames before the whole of its answer is there.</summary>
+    public const int Tries = 120;
+    public static readonly (string Text, string Colour) Reading = ("Reading the preview", "text.dim"), NotReadable = ("Preview not readable", "severity.error");
 
     private readonly IPairCalls calls;
     private readonly BoundaryLedger ledger;
     private PairNow now = new(default, null, null, 0, Array.Empty<PairView>());
     // What the shown preview was asked at, and what the last request for one was asked at, with the job that builds it.
     private PairStand of;
-    private (PairStand At, ulong? Job)? request;
+    private (PairStand At, ulong? Job, bool OfRow)? request;
     private Beginning? waiting;
+    // A beginning that was let go while the host still works it out. It would take the place of the whole, so the host is to end that work
+    // as soon as it names it.
+    private (Beginning Of, UserEvent Asked)? ending;
+    // The preview that stands was built for the row of steps. Another one, as of a macro or a program, is none the older for a change there.
+    private bool ofRow;
+    // What was told last, so that a change which the window made between two steps is told too.
+    private object? told;
     // The commit of the shown preview runs on in the session, and its receipt has not come.
     private bool making;
-    // The preview that the host holds and the window cannot read.
-    private ulong? unread;
+    // The preview that the host holds and whose answer did not read yet: how often it was asked for.
+    private (ulong Id, int Asked)? unread;
     // The first frame that drew the whole preview in every view, since something else was drawn; 0 for none.
     private ulong both;
     private bool committed, old, flipped;
@@ -132,6 +146,16 @@ public sealed class PreviewPair
     /// <summary>Why the last act about the preview did nothing or was let go, for the part that shows it; null after one that did something.</summary>
     public string? Why { get; private set; }
     public event Action? Changed;
+    /// <summary>What the window knew at its last step.</summary>
+    public PairNow Now => now;
+    /// <summary>The host holds a preview, also one that is not read yet or cannot be read. The solver can put it away.</summary>
+    public bool Holds => Word != null || unread != null;
+    /// <summary>The host holds a preview that cannot be read, so no view shows it and it cannot be committed.</summary>
+    public bool Unread => unread is { Asked: >= Tries };
+    /// <summary>It is committed, and the views still have the picture of its end.</summary>
+    public bool Committed => committed;
+    /// <summary>The flip is held, and the views show the other end.</summary>
+    public bool Flipped => flipped;
 
     private ulong Id => Word?.Facts.Id ?? 0;
     private bool Loose => now.Row is { Loose: true };
@@ -141,7 +165,8 @@ public sealed class PreviewPair
     private bool Own => Word != null && now.Row?.Preview == Id;
     // A beginning of the row that no press waits for. The row does not know any more that it is one.
     private bool Stray => Own && Word!.Cut != null && waiting is not { Own: true };
-    private bool Seen => both != 0 && now.Confirmed >= both;
+    // The frame counts only while both views still have the preview.
+    private bool Seen => both != 0 && now.Confirmed >= both && calls.Flags == PairFlags.After;
     private int Steps => Word?.Steps ?? 0;
     // While the flip is held the views show the other end.
     private int Shown => !flipped ? At : At == 0 ? Steps : 0;
@@ -153,9 +178,12 @@ public sealed class PreviewPair
     private bool Drawn => Word != null && now.At.Opening == of.Opening && now.Report?.Adopted == of.Revision
         && (committed || now.Report.Head == of.Revision && now.Host?.Id == Id);
 
-    /// <summary>What every view of the pair draws and carries.</summary>
-    public PairSight Sight => new(!Drawn ? PairFlags.State : Shown == 0 ? PairFlags.Before : PairFlags.After,
-        Drawn && !committed ? old ? PairMark.OutOfDate : PairMark.Preview : Loose ? PairMark.Preview : PairMark.None);
+    /// <summary>What both views are to draw (Shell.PairWish). Whether they do is another matter (<see cref="Sight"/>).</summary>
+    public uint Wish => !Drawn ? PairFlags.State : Shown == 0 ? PairFlags.Before : PairFlags.After;
+
+    /// <summary>What both views draw and carry now. Where the host refused them the preview they have the committed state, and no mark.</summary>
+    public PairSight Sight => new(calls.Flags,
+        Drawn && !committed && calls.Flags != PairFlags.State ? old ? PairMark.OutOfDate : PairMark.Preview : Loose ? PairMark.Preview : PairMark.None);
 
     /// <summary>The turn at which the host is to draw the preview (m6h_preview_scrub), or null where it has nothing to be told: "before" is
     /// drawn by the flags alone, and a scramble has no turn that can be drawn.</summary>
@@ -183,8 +211,20 @@ public sealed class PreviewPair
     // ----- the words -----
 
     /// <summary>The words on the button. The number is that of the turns which stand in the views, of the whole word that they were cut from.</summary>
-    public string Button => Word is { } word && !committed && At > 0 && At < word.Length && (At == word.Steps || word.Whole == null)
-        ? FormattableString.Invariant($"Commit {At}/{word.Length}") : "Commit";
+    public string Button => waiting?.Name ?? (Word is { } word && !committed && At > 0 && At < word.Length && (At == word.Steps || word.Whole == null)
+        ? FormattableString.Invariant($"Commit {At}/{word.Length}") : "Commit");
+
+    /// <summary>What becomes of the other turns when the button is pressed, which is said before the press; null where it makes all that stands.
+    /// Only the row of steps keeps them.</summary>
+    public string? Rest
+    {
+        get
+        {
+            if (Word is not { Whole: null } || committed || waiting != null || Step || Stray || At == 0 || At >= Steps) return null;
+            (string one, string many) = Own ? ("The last step stays in the row", "The other {0:N0} steps stay in the row") : ("The last turn is not kept", "The other {0:N0} turns are not kept");
+            return Steps - At == 1 ? one : string.Format(CultureInfo.InvariantCulture, many, Steps - At);
+        }
+    }
 
     /// <summary>The press was taken, and the beginning waits for its picture in both views.</summary>
     public bool Waits => waiting != null || making;
@@ -195,6 +235,8 @@ public sealed class PreviewPair
         { waiting: not null } => (Button + " waits for both views", "state.preview"),
         { Word: null, now.Host.Working: { } word } => (HostPreview.WorkingOut(word.Letters), "text.dim"),
         { now.Host.Working: not null } => PreviewWords.Older,
+        { Unread: true } => NotReadable,
+        { unread: not null } => Reading,
         { Word: null } => PreviewWords.None,
         { committed: true } => PreviewWords.Done,
         { old: true } => PreviewWords.Old,
@@ -204,18 +246,21 @@ public sealed class PreviewPair
     };
 
     /// <summary>Why a press would commit nothing now, or null.</summary>
-    public string? Refusal
+    public string? Refusal => now.Keys ? HostPreview.KeysFirst : Barred;
+
+    /// <summary>The same, but for a key that is on its way, which is there for some frames only.</summary>
+    public string? Barred
     {
         get
         {
-            if (now.Keys) return HostPreview.KeysFirst;
             // The row judges its loose step, and makes it with the steps before it.
             if (Step) return now.Row!.State == ShadowState.Stands ? null : now.Row.State == ShadowState.Waits ? StepsModel.Early : now.Row.Refusal ?? HostPreview.NotShown;
             if (now.Host is not { } host) return HostPreview.Unread;
             if (making) return WordCommit.Runs;
             if (committed) return HostPreview.Committed;
             if (host.Working is { } work) return HostPreview.AtWork(work.Letters);
-            if (unread != null) return HostPreview.Unread;
+            if (ending is { } end) return HostPreview.AtWork(end.Of.First);
+            if (unread != null) return Unread ? HostPreview.Unread : HostPreview.NotShown;
             if (Word == null) return RepairPreview.NoPreview;
             if (old) return HostPreview.OutOfDate;
             if (HostPreview.Refusal(host with { Presented = true, Remaining = 0 }, Id) is { } gone) return gone;
@@ -226,7 +271,8 @@ public sealed class PreviewPair
             if (flipped) return new PreviewPlace(true, true, PreviewSide.Before, true, At, Steps).Away;
             if (At < Steps && Word.Whole is { } whole) return whole;
             if (now.Views.Count == 0 || now.Views.All(view => view.Part || view.Filtered)) return PartsOnly;
-            if (At < Steps) return null;
+            // The views do not have the preview, so there is no stop in them that could be meant.
+            if (At < Steps) return calls.Flags == PairFlags.State ? OneViewOnly : null;
             return HostPreview.Refusal(host, Id) ?? (Seen ? null : OneViewOnly);
         }
     }
@@ -244,16 +290,16 @@ public sealed class PreviewPair
         if (Own)
         {
             // From here on the row works, and what it says is followed (Follow).
-            waiting = new Beginning(At, Steps, now.At, asked!, Id, At == Steps ? Id : null, true);
+            waiting = new Beginning(At, Steps, now.At, asked!, Id, Button, At == Steps ? Id : null, true);
             if (calls.Make(asked!, At == Steps ? null : At) is { } not) { waiting = null; return Say(not); }
-            if (At < Steps) request = (now.At, null);
+            if (At < Steps) request = (now.At, null, true);
             return Say(null);
         }
         if (At == Steps) return Make(asked!);
         SentCall? sent = calls.Send(PreviewWords.BuildRow, PreviewWords.PartArgs(Id, At), asked!);
         if (PreviewWords.NotBuilt(sent) is { } error) return Say(error);
-        waiting = new Beginning(At, Steps, now.At, asked!, Id);
-        Requested(sent, now.At);
+        waiting = new Beginning(At, Steps, now.At, asked!, Id, Button);
+        request = (now.At, sent!.Job, ofRow);
         return Say(null);
     }
 
@@ -274,7 +320,7 @@ public sealed class PreviewPair
         if (step == At) return Say(At == Steps ? RepairPreview.AtTheEnd : At == 0 ? RepairPreview.AtTheStart : RepairPreview.AtThePlace);
         if (!ledger.Record("scrub", "preview", asked)) return Say(RepairPreview.NeedsSolver);
         bool let = waiting != null;
-        if (!Let()) return Say(WordCommit.Runs);
+        if (!Let(LetGo, asked)) return Say(WordCommit.Runs);
         (At, both) = (step, 0);
         Say(let ? LetGo : null);
         return null;
@@ -288,11 +334,11 @@ public sealed class PreviewPair
     };
 
     /// <summary>The other end for as long as the flip is held. The slider stays where it is.</summary>
-    public string? Flip(bool held)
+    public string? Flip(bool held, UserEvent? asked = null)
     {
         if (held && (Word == null || committed || Step)) return Say(PreviewFlips.NoPreview);
         if (held == flipped) return null;
-        if (held && !Let()) return Say(WordCommit.Runs);
+        if (held && !Let(LetGo, asked)) return Say(WordCommit.Runs);
         (flipped, both) = (held, 0);
         Safe.Raise(Changed);
         return null;
@@ -307,8 +353,9 @@ public sealed class PreviewPair
         if (work == null && Word == null && unread == null) return Say(RepairPreview.NoPreview);
         if (work == null && (making || committed)) return Say(making ? WordCommit.Runs : HostPreview.Committed);
         if (!ledger.Record("stage", "put the preview away", asked)) return Say(RepairPreview.NeedsSolver);
-        if (!Let()) return Say(WordCommit.Runs);
-        request = null;
+        // What is still worked out ends below, by the solver's own act.
+        if (!Let(LetGo, asked, false)) return Say(WordCommit.Runs);
+        (request, ending) = (null, null);
         if (work is { } word)
         {
             SentCall? sent = calls.Send(SolveMix.CancelRow, PreviewWords.Named(word.Id), asked!);
@@ -320,11 +367,14 @@ public sealed class PreviewPair
         return Say(null);
     }
 
+    /// <summary>Why a row about the preview did nothing, where the window or the session said so and not the pair.</summary>
+    public void Told(string why) => Say(why);
+
     // ----- what the host says -----
 
-    /// <summary>The window asked the host for a preview, at this revision and this edition of the row. The next one that the host holds is that one;
-    /// if the row has changed by then, it is out of date when it comes.</summary>
-    public void Requested(SentCall? sent, PairStand at) => request = PreviewWords.NotBuilt(sent) == null ? (at, sent!.Job) : null;
+    /// <summary>The row of steps asked the host for its preview, at this revision and this edition of itself. The next one that the host holds is
+    /// that one; if the row has changed by then, it is out of date when it comes.</summary>
+    public void Requested(SentCall? sent, PairStand at) => request = PreviewWords.NotBuilt(sent) == null ? (at, sent!.Job, true) : null;
 
     /// <summary>A receipt: the end of a job that built a preview, or of a commit that ran on.</summary>
     public void Take(CommandReceipt receipt)
@@ -332,8 +382,8 @@ public sealed class PreviewPair
         var ended = new SentCall(SentState.Ended) { Receipt = receipt };
         if (request is { Job: { } job } && receipt.Job == job && PreviewWords.NotBuilt(ended) is { } error)
         {
-            request = null;
-            if (waiting != null) Let(error);
+            (request, ending) = (null, null);
+            if (waiting is { Id: null }) Let(error, ends: false);
         }
         if (receipt.Row != Word?.Row || receipt.Preview != Id) return;
         // The row made it. The host may hold already what is left of the row, and then it says no more how this one ended.
@@ -344,11 +394,10 @@ public sealed class PreviewPair
     /// <summary>One step of the window. result: m6h_preview_result for a number, read by <see cref="HostWord.Read"/>.</summary>
     public void Follow(PairNow seen, Func<ulong, HostWord?> result)
     {
-        var before = (Sight, Slider, Button, Refusal, Said, Waits); IReadOnlyList<PairView> views = now.Views;
         // Another opening counts its previews from 1 again.
         if (seen.At.Opening != now.At.Opening)
         {
-            Leave(); waiting = null; Why = null;
+            Leave(); (waiting, ending, Why) = (null, null, null);
             if (request?.At.Opening != seen.At.Opening) request = null;
         }
         now = seen;
@@ -356,8 +405,13 @@ public sealed class PreviewPair
         if (seen.Host is { } host) Take(host, result);
         // The row takes its preview back where a change of it makes that another word; a change that keeps it is none.
         if (Own && of with { Edition = seen.At.Edition } == seen.At) of = seen.At;
-        if (Word != null && !committed && !making && of != seen.At) old = true;
-        if (waiting is { } asked && (old || asked.At != seen.At && !(asked.Own && Own && of == seen.At))) Let(HostPreview.OutOfDate);
+        if (Word != null && !committed && !making && (ofRow ? of : of with { Edition = seen.At.Edition }) != seen.At) old = true;
+        if (waiting is { } asked && (old || asked.At != seen.At && !(asked.Own && Own && of == seen.At))) Let(old || asked.At with { Edition = seen.At.Edition } != seen.At ? HostPreview.OutOfDate : LetGo);
+        if (ending is { } stop && seen.Host is { } there)
+        {
+            if (there.Working is { } work && work.Letters == stop.Of.First && work.Id > stop.Of.Parent) { ending = null; calls.Send(SolveMix.CancelRow, PreviewWords.Named(work.Id), stop.Asked); }
+            else if (there.Id == null && there.Working == null) ending = null;
+        }
         // The row has come to rest and made nothing.
         if (waiting is { Own: true } && seen is { Host: not null, Row: not { Busy: true } }) { waiting = null; if (!committed) Say(seen.Row?.Refusal ?? LetGo); }
         bool whole = Word != null && seen.Report is { Drawn: { } frame } && frame.Preview == Id && frame.Revision == of.Revision && frame.Prefix == Steps
@@ -370,13 +424,14 @@ public sealed class PreviewPair
             else if (Refusal is not { } why) { if (!mine.Own) Make(mine.Asked); }
             else if (!(PreviewWords.Settles(why) || why is HostPreview.KeysFirst or OneViewOnly || seen.Host == null)) Let(why);
         }
-        if (before != (Sight, Slider, Button, Refusal, Said, Waits) || !views.SequenceEqual(seen.Views)) Safe.Raise(Changed);
+        object tells = (Sight, Slider, Button, Refusal, Said, Waits, Rest, string.Join('|', Hidden));
+        if (!tells.Equals(told)) { told = tells; Safe.Raise(Changed); }
     }
 
     private void Take(HostPreview host, Func<ulong, HostWord?> result)
     {
-        if (unread != null && host.Id != unread) unread = null;
-        switch (host.Of(unread ?? Id, Word != null && !committed && !old))
+        if (unread is { } was && host.Id != was.Id) unread = null;
+        switch (unread is { Asked: < Tries } ? PreviewFollow.Show : host.Of(unread?.Id ?? Id, Word != null && !committed && !old))
         {
             case PreviewFollow.Show: Show(host.Id!.Value, result(host.Id.Value)); break;
             case PreviewFollow.Old: old = true; break;
@@ -390,10 +445,21 @@ public sealed class PreviewPair
     // Another preview stands in the host. It is the beginning that waits, or else the commit that waited for one is let go.
     private void Show(ulong id, HostWord? word)
     {
-        bool mine = waiting is { Id: null } asked && word != null && word.Cut == (asked.First, asked.Of) && word.Steps == asked.First && id > asked.Parent;
-        PairStand at = request?.At ?? now.At;
+        if (word == null)
+        {
+            // It is in the place of the one before, which the views can show no more. A press that waits for it waits on.
+            int asked = (unread?.Asked ?? 0) + 1;
+            if (asked == 1) Leave();
+            unread = (id, asked);
+            if (asked < Tries) return;
+            request = null;
+            if (waiting != null) Let(HostPreview.Unread, ends: false);
+            return;
+        }
+        bool mine = waiting is { Id: null } cut && word.Cut == (cut.First, cut.Of) && word.Steps == cut.First && id > cut.Parent;
+        var (at, row) = request is { } wanted ? (wanted.At, wanted.OfRow) : (now.At, now.Row?.Preview == id);
         Leave();
-        (request, unread, Word, At, of) = (null, word == null ? id : null, word, word?.Steps ?? 0, at);
+        (request, ending, Word, At, of, ofRow) = (null, null, word, word.Steps, at, row);
         if (mine) waiting = waiting! with { Id = id };
         else if (waiting != null) Let(Presses.Replaced);
     }
@@ -413,17 +479,19 @@ public sealed class PreviewPair
         return Say(error);
     }
 
-    // The commit that waits is let go. The beginning stays, where it stands already, as a preview like another. False: the row makes it already.
-    private bool Let(string why = LetGo)
+    // The commit that waits is let go. The beginning stays, where it stands already, as a preview like another; one that is still worked out ends,
+    // so that the whole stays in the host's one place. False: the row makes it already.
+    private bool Let(string why, UserEvent? asked = null, bool ends = true)
     {
         if (waiting is not { } mine) return true;
         if (mine.Own && !calls.Drop()) return false;
         waiting = null;
+        if (ends && mine is { Own: false, Id: null }) ending = (mine, asked ?? mine.Asked);
         Say(why);
         return true;
     }
 
-    private void Leave() => (Word, At, both, committed, old, making, unread) = (null, 0, 0, false, false, false, null);
+    private void Leave() => (Word, At, both, committed, old, making, unread, flipped, ofRow) = (null, 0, 0, false, false, false, null, false, false);
 
     private string? Say(string? why)
     {

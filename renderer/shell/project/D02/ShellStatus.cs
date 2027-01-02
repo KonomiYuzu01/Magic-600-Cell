@@ -66,6 +66,9 @@ internal static class ShellStatus
         sampleOn = false;
     }
 
+    /// <summary>What the marks say changed elsewhere, such as what holds a preview back: they are encoded again with the next frame.</summary>
+    internal static void Touch() => dirty = true;
+
     /// <summary>K2 P2: another solve is open, with its own marks (<see cref="SolveMarks.Open"/>). Nothing that was read or
     /// encoded of the earlier one's is used again.</summary>
     internal static void Switched(string? folder, string? practiceOf)
