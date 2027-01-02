@@ -91,6 +91,23 @@ internal static class K2GraphiteListsUi
         }
         var sheets = await Sheets(PlainStyle.Id, "plain: "); Check(sheets.Values.All(one => one.Length > 4), "the fixture: a sheet is empty");
 
+        // What is written and read: a script with its margin and the console. In `plain` the field is as it was before it had one.
+        var page_ = new ColorRect { Visible = false }; var written = new VBoxContainer { Size = new Vector2(900, 620), Position = new Vector2(12, 12) }; page_.AddChild(written); frame.AddChild(page_);
+        var code = new CodeEdit { GuttersDrawLineNumbers = true, CustomMinimumSize = new Vector2(0, 260), Text = string.Join("\n", Enumerable.Range(1, 9).Select(line => $"let line{line} = count(pieces(O33));")) }; written.AddChild(code); code.SetCaretLine(3); page_.Visible = true; await Frames(3); int bare = code.GetTotalGutterWidth();
+        ScriptMargin margin = ScriptMargin.On(code, line => line == 5 ? PartStates.Wrong : line < 3 ? PartStates.Locked : PartStates.Rest); await Frames(3); int before = code.GetTotalGutterWidth(); Check(before == bare && !code.HighlightCurrentLine && margin.Wide == 0, $"the margin is there in plain: {before} for {bare}");
+        page_.Visible = false; var heard = new FeedbackModel(); var console = new FeedbackPanel(heard, FeedbackPanel.Kind.Console, () => frame.Tokens) { SizeFlagsVertical = Control.SizeFlags.ExpandFill }; written.AddChild(console);
+        foreach (var (kind, text) in new[] { (ConsoleKind.Typed, "layers(O33, C22)"), (ConsoleKind.Result, "Table: 8 rows, 4 columns"), (ConsoleKind.Typed, "ring(3)"), (ConsoleKind.Error, "Line 4: preview is not in the effects"), (ConsoleKind.Lock, "O33.C22 is locked"), (ConsoleKind.Echo, "Undo") }) heard.Log(ConsoleRows.Write(kind, text));
+        string[] Lines() => console.FindChildren("*", nameof(Label), true, false).OfType<Label>().Where(one => one.IsVisibleInTree() && one.Text.Length > 0).Select(one => one.Text).ToArray();
+        async Task Written(string style, string at, string[]? was)
+        {
+            (page_.Visible, board.Visible, page_.Size, page_.Color) = (true, false, eye.GetVisibleRect().Size, ChromeBody.Engine(PartStyles.Now.Ink(Parts.Bar, "ground.read"))); console.Refresh(); await Rest("written"); await Shot(style + "-written"); if (was != null) Same(was, Lines(), at + "the console says something else");
+            int wide = code.GetTotalGutterWidth(); Check(style == PlainStyle.Id ? wide == bare && !code.HighlightCurrentLine : code.IsGutterDrawn(0) && code.GetGutterWidth(0) == margin.Wide && wide > bare && margin.Wide > 0 && code.HighlightCurrentLine, $"{at}the margins are {wide} wide, {bare} without the strip of {margin.Wide}");
+            // Before an answer stands nothing, and what went wrong has its sign at the end of its line.
+            foreach (HBoxContainer line in console.List.FindChildren("*", nameof(HBoxContainer), true, false).OfType<HBoxContainer>().Where(one => one.HasMeta("console"))) { var kind = (ConsoleKind)(int)line.GetMeta("console"); Label[] parts = line.GetChildren().OfType<Label>().Where(one => one.Visible).ToArray(); if (style != PlainStyle.Id) Check(kind switch { ConsoleKind.Typed or ConsoleKind.Echo => parts.Length == 2 && parts[0].Text.Length == 0, ConsoleKind.Result => parts.Length == 1, _ => parts.Length == 2 && parts[1].Text.Length == 0 }, $"{at}the line {kind} has its sign elsewhere"); }
+            int again = 0; void count() => again++; code.Draw += count; console.List.Draw += count; await Frames(60); code.Draw -= count; console.List.Draw -= count; Check(again == 0, $"{at}{again} drawings at rest of what is written"); (page_.Visible, board.Visible) = (false, true);
+        }
+        await Written(PlainStyle.Id, "plain: ", null); page_.Visible = true; console.Refresh(); await Frames(2); string[] spoken = Lines(); page_.Visible = false; Check(spoken.Length == 6, "the fixture: " + string.Join(" | ", spoken));
+
         string[] words = Words(), order = Order(); Check(words.Length > 25 && order.Length > 10, $"the fixture: {words.Length} words, {order.Length} stops"); await Shot("plain"); int drawn = 0; var rowsOf = (PartLines)panel.FindChild("LocksRows", true, false); var stepsOf = (PartLines)page.FindChild("PieceRows", true, false);
         foreach ((string density, double least, double text, Vector2I size) in new[] { (system.Densities[0], 24.0, 1.25, new Vector2I(1920, 1080)), (system.Densities[0], 24.0, 1.0, new Vector2I(1280, 720)), (system.Densities[1], 28.0, 1.0, new Vector2I(1920, 1080)) })
         {
@@ -105,7 +122,7 @@ internal static class K2GraphiteListsUi
 
         foreach ((double text, Vector2I size) in new[] { (1.25, new Vector2I(1920, 1080)), (1.0, new Vector2I(1280, 720)) })
         {
-            if (port != null) port.Size = size; else tree.Root.Size = size; await Wear(Id, Tokens(text)); foreach (var (name, was) in sheets) Same(was, (await Sheets(Id + "-" + size.X, $"{size}: "))[name], name + " says something else");
+            if (port != null) port.Size = size; else tree.Root.Size = size; await Wear(Id, Tokens(text)); foreach (var (name, was) in sheets) Same(was, (await Sheets(Id + "-" + size.X, $"{size}: "))[name], name + " says something else"); await Written(Id, $"{size}: ", spoken);
         }
 
         // The choice goes through the rows, and nothing is made anew for it; then nothing is drawn.
@@ -114,7 +131,7 @@ internal static class K2GraphiteListsUi
         void count() => drawn++; Control[] still = Whole().ToArray(); foreach (Control one in still) one.Draw += count; await Frames(120); foreach (Control one in still) one.Draw -= count; Check(drawn == 0 && !Baker.Now.IsProcessing(), drawn + " drawings at rest");
         await Shot("graphite-page"); board.Visible = false; foreach (string room in System.Environment.GetEnvironmentVariable("M600_LOOK") == null ? Array.Empty<string>() : frame.Workspaces.Order) { frame.SelectWorkspace(room); await Rest(room); await Shot("room-" + room.Replace('.', '-')); } frame.Model.RevealDock(DockSide.Right, LabFrame.Look, frame.Folds(DockSide.Right)); await Rest("settings"); await Shot("room-settings"); board.Visible = true;
 
-        await Wear(PlainStyle.Id, Tokens()); await Shot("plain-back"); Same(words, Words(), "the words after the way back"); Check(order.SequenceEqual(Order()), "the order after the way back"); Check(said.Count == 0, "said: " + string.Join("; ", said));
+        await Wear(PlainStyle.Id, Tokens()); await Shot("plain-back"); await Written(PlainStyle.Id, "after the way back: ", spoken); Same(words, Words(), "the words after the way back"); Check(order.SequenceEqual(Order()), "the order after the way back"); Check(said.Count == 0, "said: " + string.Join("; ", said));
         GD.Print($"LOOKLAB_K2_GRAPHITE_LISTS {words.Length} words, {order.Length} stops"); GD.Print("LOOKLAB_K2_GRAPHITE_LISTS_PASS"); session.QueueFree(); await Frames(3);
     }
 }

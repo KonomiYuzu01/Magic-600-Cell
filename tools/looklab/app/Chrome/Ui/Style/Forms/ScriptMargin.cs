@@ -38,7 +38,7 @@ public sealed partial class ScriptMargin : Node
     {
         if (Form is not { Holes: { } row } form) return;
         Color Ink(string role) => ChromeBody.Engine(PartStyles.Now.Ink(Part, role));
-        if (line == code.GetFirstVisibleLine()) form.Draw(code.GetCanvasItem(), new Rect2(area.Position, (float)row.Apart, Math.Max(area.Size.Y, Foot() - area.Position.Y)), ControlPiece.Body, PartStates.Rest, code);
+        if (line == code.GetFirstVisibleLine()) form.Draw(code.GetCanvasItem(), new Rect2(area.Position, (float)row.Apart, Math.Max(area.Size.Y, Foot(line, area.Position.Y) - area.Position.Y)), ControlPiece.Body, PartStates.Rest, code);
         PartStates states = says(line); float radius = (float)row.Radius; var middle = new Vector2(MathF.Round(area.Position.X + (float)row.Apart / 2), MathF.Round(area.Position.Y + area.Size.Y / 2)); bool here = code.Editable && line == code.GetCaretLine();
         if (here) code.DrawRect(new Rect2(area.Position.X + (float)row.Apart * 1.2f, area.Position.Y, Math.Max(2, MathF.Round(radius * .84f)), area.Size.Y), Ink("accent.line"));
         if ((states & PartStates.Wrong) != 0) { code.DrawColoredPolygon(Octagon(middle, radius * 1.7f), Ink("severity.error")); return; }
@@ -47,12 +47,8 @@ public sealed partial class ScriptMargin : Node
         else if ((states & PartStates.Locked) != 0) code.DrawCircle(middle, radius, Ink("ink.secondary"), true, -1, true);
     }
 
-    // Where the strip ends: below the last line in sight, or at the foot of the field where more follow.
-    private float Foot()
-    {
-        int last = code.GetLineCount() - 1; Rect2I at = code.GetRectAtLineColumn(last, 0); float room = code.Size.Y - code.GetThemeStylebox("normal").GetMargin(Side.Bottom);
-        return at.Position.Y < 0 || at.Size.Y <= 0 ? room : Math.Min(room, at.End.Y);
-    }
+    // Where the strip ends: below the last line, or at the foot of the field where more follow.
+    private float Foot(int first, float top) => Math.Min(code.Size.Y - code.GetThemeStylebox("normal").GetMargin(Side.Bottom), top + code.GetVisibleLineCountInRange(first, code.GetLineCount() - 1) * code.GetLineHeight());
 
     private static Vector2[] Octagon(Vector2 middle, float radius) { var corners = new Vector2[8]; for (int i = 0; i < 8; i++) corners[i] = middle + Vector2.FromAngle((i + .5f) * Mathf.Tau / 8) * radius; return corners; }
 }
