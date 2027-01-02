@@ -119,14 +119,12 @@ internal static partial class ShellAdapters
     public static IShellAdapter? Owner(string command, string? argument) =>
         ShellChrome.SampleOn ? null : All.FirstOrDefault(adapter => adapter.Missing == null && adapter.Handles(command, argument));
 
-    /// <summary>Puts up what the parts of a live solve hand over: the rail over the two views, and in the right column the steps of
-    /// solving from top to bottom. Where no part hands over a control, the frame is as if it had no such place: no pane, no
+    /// <summary>Puts up what the parts of a live solve hand over: in the right column the steps of solving from top to bottom. Where no part hands over a control, the frame is as if it had no such place: no pane, no
     /// gap. Never in sample mode, whose own parts stand there.</summary>
     public static void Place(ChromeFrame frame, CommandRegistry registry)
     {
         Control? part(IPartAdapter of) => of.Missing == null ? of.Part(frame, registry) : null;
-        if (part(Rail) is { } rail) frame.SetPairHead(rail);
-        // The steps' own part takes the pane's place (ShellParts.Bring), with the Target above its rows.
+        // The rail is a part of its own (ShellParts.Brought). The steps' own part takes the pane's place (ShellParts.Bring), with the Target above its rows.
         if (part(Strip) is not { } target) return;
         StepsRowView.Place(frame);
         Steps.Above = target;

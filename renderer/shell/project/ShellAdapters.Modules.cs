@@ -50,8 +50,17 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
     public ModuleList? List => _desk?.List;
     public void Look() => _desk?.Look();
 
+    /// <summary>The program's own modules by their names, for a field that names one (P4.8). They are asked for once.</summary>
+    public IReadOnlyList<string> Names()
+    {
+        if (_desk is not { } desk) return [];
+        if (desk.List is null && !_looked) { _looked = true; desk.Look(); }
+        return desk.List?.Lines.Where(line => !line.Under && line.Presses.Any(press => press.Module == line.Name)).Select(line => line.Name).ToArray() ?? [];
+    }
+    private bool _looked;
+
     public void Step(ulong adopted) => _desk?.Step();
-    public void Detach() => (_seat, _desk, _sheet) = (null, null, null);
+    public void Detach() => (_seat, _desk, _sheet, _looked) = (null, null, null, false);
 
     /// <summary>The solver's press on "Keep as" in the editor. <paramref name="lineage"/> is what the host says that the text is a copy
     /// of, as a JSON array.</summary>

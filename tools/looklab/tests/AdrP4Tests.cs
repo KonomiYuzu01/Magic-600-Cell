@@ -20,7 +20,7 @@ internal static partial class Program
         AdrP4ATextThatWasNotTakenStays, AdrP4ATextWaitsForABusySession, AdrP4WhatIsTypedOnUnderASaveIsKept, AdrP4AWordThatWasNotSeenIsNotWrittenOver, AdrP4ThePlanIsReadAgainAfterAFailure,
         AdrP4TomorrowIsOneLineInBothPlaces, AdrP4ItReadsOnceAfterAChange,
         AdrP4WhatStandsInTheFieldIsWhatGoes, AdrP4ACancelUnderASaveIsNotUndoneByIt, AdrP4HalfALetterIsTheSignThatIsKept, AdrP4ACopyOfASolveGetsNothingOfIt, AdrP4NothingIsNextOnlyWhereThatMayBe, AdrP4AnOlderAnswerIsNoNewerOne,
-    }.Select(test => (test.Method.Name, test)));
+    }.Concat(AdrP4WindowTests()).Select(test => (test.Method.Name, test)));
 
     private static JsonObject P4Recorded(string name) => JsonNode.Parse(Read("tests/data/plan-answers.json"))![name]!.DeepClone().AsObject();
 

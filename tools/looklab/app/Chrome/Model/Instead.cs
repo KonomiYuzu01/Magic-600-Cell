@@ -108,7 +108,6 @@ public static class Instead
         ["jumble.correction.lookup"] = Try,
         ["jumble.corrections.check"] = Try,
         // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P5, P6, P9, P12).
-        ["solve.plan.set"] = Orbit, ["solve.plan.take"] = Orbit,
         ["macro.socket.set"] = "open the macro's blocks in the Library, change them and save under a new name",
         ["research.claim.make"] = Run, ["research.claim.edit"] = Run,
         ["file.box.set"] = "open the file with \"Open document\"", ["file.log.summary"] = "open the log with \"Open document\"",
@@ -127,7 +126,7 @@ public static class Instead
         ["jumble.focus.straddlers"] = Try, ["jumble.corrections.mark"] = Try, ["jumble.seat.hold"] = "use \"Name a cap\", then turn with the keys",
     };
 
-    private const string Orbit = "choose the next orbit with \"Switch working orbit\"", Run = "\"Read research record\" shows what the run recorded";
+    private const string Run = "\"Read research record\" shows what the run recorded";
     private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", LibraryShows = "the Library shows the effect of each macro", Alone = "preview the macro alone from the Library",
         Script = "take turns out with \"Copy history entries as script\"", Keys = "choose a set with \"Key set\"", Grip = "turn with the keys", Cell = "select a sticker: Local shows its cell",
         Scene = "use \"Set scene look\"", Motion = "use \"Set reduced motion\"", Surface = "each one is a pane of this window", Slot = "a program's panel opens in Script panel 1";

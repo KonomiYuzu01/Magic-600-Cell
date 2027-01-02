@@ -23,14 +23,13 @@ internal static partial class Program
     // The models of the ADR round name the rows of sockets before a control stands for them.
     // P6: the desk of macros names those of a kept copy and of a combination too. They leave the table with the shelf and its controls (P6.28).
     // P1: the draft line of the samples names the route of the keys and the clean-up, which a solver's row of steps has no use for.
-    // P4: the model of the solver's plan names its two rows before the map and the sheet stand for them (P4.21 takes them out of both lists).
-    // P11: the models of the keys, of the log's file, of the backup and of the day send file.* and solve.plan.set to the host. Their sentences go with the step that seats the window's parts.
+    // P11: the models of the keys, of the log's file, of the backup and of the day send file.* to the host. Their sentences go with the step that seats the window's parts.
     private static readonly string[] K2InsteadNamed =
     {
         "file.keymap.check", "file.keymap.export", "file.log.summary", "file.session.backup", "input.destination.set", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit",
         "keymap.defaults", "macro.compose", "macro.metadata.set", "macro.replace", "macro.socket.set", "macro.variant.create", "object.inspect.clear", "operation.cleanup.from_prepare", "palette.pin", "radial.edit",
         "research.claim.edit", "research.claim.make", "session.scramble",
-        "solve.plan.set", "solve.plan.take", "structure.compare", "structure.filter.compose", "target.frame.set", "twist.apply", "view.names", "view.residuals",
+        "structure.compare", "structure.filter.compose", "target.frame.set", "twist.apply", "view.names", "view.residuals",
         "work.surface.close", "work.surface.show",
     };
 
@@ -94,7 +93,7 @@ internal static partial class Program
         // The rows that only a sample carries out: those of the table are told above, and every other one here.
         Equal(string.Join(" ", Instead.Rows.Where(SampleRows.Has).Concat(Instead.OfSamples).Order(StringComparer.Ordinal)), string.Join(" ", K2StartSampleRows.Concat(ResearchRows.Cr17).Order(StringComparer.Ordinal)), "the rows of a sample");
         // Every panel and pane of the lists is filled by a part of the window, or is one of the empty places, which only a sample still has.
-        string[] filled = { "library", "slot.1", "problems", "console", "tasks", "editor", "orbits", "record" };
+        string[] filled = { "library", "slot.1", "problems", "console", "tasks", "editor", "map", "record" };
         string[] places = Regex.Matches(Repo(K2P4Shell + "ShellParts.cs").Split("Panels =\n")[1].Split("// End of today")[0], "\\((?:DockSide\\.\\w+, )?\"([a-z.0-9]+)\", \"").Select(place => place.Groups[1].Value).ToArray();
         Sequence(places.Except(filled).Order(StringComparer.Ordinal), Parts.Gone.Keys.Order(StringComparer.Ordinal), "the empty places"); WorkspaceSet layouts = WorkspaceSet.Load(FileAt("data/design/workspaces.json"));
         foreach (string id in layouts.Order) foreach (string gone in Parts.Gone.Keys.Where(gone => gone != "preview" || id != "analyse")) Check(!layouts.Stored[id].Contains($"\"{gone}\"", StringComparison.Ordinal), $"the layout {id} opens the empty {gone}");
