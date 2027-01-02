@@ -540,8 +540,12 @@ internal sealed class SessionLifecycle
             if (answer != null) { Opens(null); return Switches(answer, of); }
             call = Fails(Resume, given, Open.Opening, why!, agreed, of, yes);
         }
-        // A question about a rescue is asked where the job ended with its refusal: no solve waits behind it.
-        if (call.End == SolveEnd.Asked && Question?.Rescue != null) Opens(null);
+        // A question about a rescue is asked where the job ended with its refusal: no solve waits behind it, or it is dropped.
+        if (call.End == SolveEnd.Asked && Question?.Rescue != null)
+        {
+            if (course != null) host!.Drop(Opening!.Value.Job);
+            Opens(null);
+        }
         else if (call.End == SolveEnd.Asked) resumes = resumes!.Value with { Asked = true };
         else Stops();
         return call;
@@ -721,8 +725,8 @@ internal sealed class SessionLifecycle
         if (Question.Rescue is { } rescue) return Question.Loses ? Offers(rescue with { Yes = texts.Count == 0 ? null : new Yes(texts, asked), Drops = drops }) : Rescued(rescue, asked);
         Decline();
         if (texts.Count == 0) return Send(command, given, drops);
-        // Whether another solve opens is known once it stands, so what it takes the place of is kept so long.
-        if (command == Resume && resumes == null && host != null) return Send(command, given, drops, yes: new Yes(texts, asked));
+        // Whether another solve can be taken over is known at the take-over alone, so the texts are kept so long (Takes).
+        if (command == Resume && host != null) return Send(command, given, drops, yes: new Yes(texts, asked));
         string? why = Closes(texts, asked);
         if (Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
         return why == null ? Send(command, given, drops) : Anew(command, given, why, drops);

@@ -229,6 +229,9 @@ internal static partial class Program
             if (yes) Equal(K2RescueYes(life), new SolveCall(SolveEnd.Switched, "Saved as hurt-rescued; the damaged solve stays as it is.")); else { life.Decline(); Equal(K2LastSteps(life, 60), null); }
             Equal((life.Open.Folder, host.Made.Count, host.Waits, window.Closes), (yes ? @"C:\solves\hurt-rescued" : @"C:\solves\one", yes ? 1 : 0, false, yes ? 1 : 0));
         }
+        // The disk is full once they said yes to lose what came: the text stays.
+        (K2P2Window late, K2RescueHost full, SessionLifecycle asks) = K2RescueOpen(); full.Stands = false; K2RescuePress(asks); K2RescueYes(asks); late.Text("let a = 1;"); full.Stands = true; Equal(K2LastSteps(asks, 60), new SolveCall(SolveEnd.Asked)); full.Busy = 1; Equal(K2RescueYes(asks).End, SolveEnd.Opens);
+        full.Ends = "KN7:storage.disk_full: the disk is full"; Equal(K2LastSteps(asks, 60)?.End, SolveEnd.Refused); Equal((late.Closes, late.Docs.Texts, full.Made.Count), (0, "let a = 1;", 0), "the yes at the take-over takes the text before the new solve has its place");
         // The solver stops it: nothing is made.
         (_, K2RescueHost stopped, SessionLifecycle left) = K2RescueOpen(); stopped.Stands = false; K2RescuePress(left); K2RescueYes(left); left.StopOpening(); Equal((stopped.Dropped.Count, stopped.Made.Count), (1, 0));
     }

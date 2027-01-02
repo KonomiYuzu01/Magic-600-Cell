@@ -143,6 +143,13 @@ internal static partial class Program
         // The text went on meanwhile: it is another one than the solver agreed to lose, and they are told why they are asked again.
         (window, host, life, id) = agreed(); window.Docs.Put(id, "let a = 2;"); host.Stands = true; Equal(K2LastSteps(life), new SolveCall(SolveEnd.Asked, SolveTexts.Stale)); Equal((window.Closes, life.Question!.Texts[0].Text), (0, "let a = 2;"));
         Equal(life.Run(SessionLifecycle.Resume, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Switched)); Equal((window.Closes, life.Open.Folder, host.Begun.Count), (1, K2ResumeTwo, 1));
+        // The yes at the take-over, to a text that came or went on meanwhile, gives no more up than the one before the opening.
+        foreach (bool came in new[] { true, false })
+        {
+            if (came) { (window, host, life) = K2ResumeOpen(); K2ResumeRun(life); id = window.Text("let a = 2;"); } else { (window, host, life, id) = agreed(); window.Docs.Put(id, "let a = 2;"); }
+            host.Stands = true; Equal(K2LastSteps(life)?.End, SolveEnd.Asked); host.Changes = "KN5:stale.session: the journal changed while it was being opened";
+            Equal(life.Run(SessionLifecycle.Resume, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Refused); Equal((window.Closes, window.Docs.Texts, life.Open.Folder), (0, "let a = 2;", @"C:\solves\one"), "the yes at the take-over takes the text before the host was asked");
+        }
         // A long act keeps a text back: the other solve waits for its end, and nothing is closed or dropped before.
         (window, host, life, id) = agreed(); var kept = new K2ResumeKept(window.Docs.Solve); life.Texts = () => kept; host.Stands = true; Equal((K2LastSteps(life), window.Closes, host.Dropped.Count, life.Opening?.Job), (null, 0, 0, host.Live)); kept.Waits = null; Equal(K2LastSteps(life), new SolveCall(SolveEnd.Switched)); Equal(window.Closes, 1);
         // It was closed meanwhile: nothing is asked about it.
