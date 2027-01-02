@@ -141,7 +141,7 @@
   "Examples": "countsAt line present",
   "+ P10": "",
   "+ P11": "",
-  "DayPage": "day due from plan planNow present untold",
+  "DayPage": "day due from kept present shown untold",
   "FinishPage": "Line checking due found key log present reads says time timeDue unread",
   "KeyBoardMap": "checks opening saves",
   "SolveBackups": "Line coming look saving texts",
@@ -710,7 +710,7 @@
  "texts": {
   "ClaimPages": "typing",
   "ClaimTyping": "Base Doubt Origin Saved Sent Text Was",
-  "DayPage": "lines",
+  "DayPage": "drafts",
   "Document": "Check Compile DiskDigest DiskText Held Name Path Pinned Records SavedDigest ShowsDisk Text",
   "DocumentProblems": "Reported console shared",
   "DocumentRow": "buttons every",
