@@ -193,6 +193,7 @@ public sealed class SolveMacros
         }
     }
 
+    public SolveMacro? Lifted(string argument) => List.Shown?.Macros.FirstOrDefault(macro => Of(macro) == argument);
     public static string Of(SolveMacro macro) => $"{LibraryModel.PreviewArgument}{SolveMacroWords.Number(macro.Version)}:{macro.Name}";
     public bool IsChosen(SolveMacro macro) => Chosen.Shown?.Macro is { } chosen && (chosen.Record, chosen.Version) == (macro.Record, macro.Version);
 

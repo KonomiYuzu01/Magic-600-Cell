@@ -2010,7 +2010,8 @@ class SampleMode(unittest.TestCase):
         self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));', chrome)
         self.assertIn("_position.Show(Moves == null ? HistoryReadouts.Position(Feed.Last?.Moves) : HistoryReadouts.Position(Moves));", chrome)
         # The Library dock is the host's library of the open solve; the sample window puts its own there after the frame stands.
-        self.assertIn('panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)', chrome)
+        self.assertNotIn('ShellAdapters.Macros.Dock', chrome)
+        self.assertIn('new(Parts.Shelf, chrome => ShellAdapters.Macros.Shelf(chrome.Frame, chrome.Registry)', text(PROJECT / "ShellParts.cs"))
         self.assertIn('frame.SetContent("library", Solve.LibraryView);', mount)
         # Look Lab builds its inspector on the shared one, with its own View fields.
         self.assertIn("inspect = LabInspect.Create(app, frame, demo);", text(ROOT / "tools" / "looklab" / "app" / "Live" / "LabFrame.cs"))
@@ -3095,15 +3096,19 @@ class D02Repair(unittest.TestCase):
         # C2-1's nit: a UserEvent is made only by an input handler, in the list control.
         app = ROOT / "tools" / "looklab" / "app"
         makers = sorted(path.name for path in app.rglob("*.cs") if "UserEvent.Key(" in text(path) or "UserEvent.Click(" in text(path))
-        # AdrP1Ui.cs is a check of the lab that plays the person. The build of the shell takes the files of app/Live by
-        # name, and this is none of them.
+        # AdrP1Ui.cs and P6MacrosUi.cs are checks of the lab that play the person. The build of the shell takes the files of
+        # app/Live by name, and these are none of them.
         # P2's four controls make theirs in the press of a button and in _GuiInput: the slider, the chip, Commit with Cancel,
-        # and Look with Close beside what holds a turn back.
+        # and Look with Close beside what holds a turn back. P6's shelf makes them in the press of a tile, of a key on it
+        # and of a button, PageRows in the press of each button of a page, the sockets in the keys of their fields, and the
+        # layer of the hand in the press, the wheel and the keys that it takes.
         self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CheckLine.cs", "CommitPart.cs", "HeldLineUi.cs", "JumbleHost.cs",
-                                  "JumbleLists.cs", "PieceFilterUi.cs", "StepsRowView.cs"])
+                                  "JumbleLists.cs", "P6MacrosUi.cs", "PageRows.cs", "PieceFilterUi.cs", "ShelfPages.cs",
+                                  "ShelfView.cs", "SocketsPage.cs", "StencilLayer.cs", "StepsRowView.cs"])
         taken = re.search(r"^LIVE_FILES = \((.*?)\)$", text(SHELL / "build_shell.py"), re.M).group(1)
         self.assertIn('"LabSolve.cs"', taken)
-        self.assertNotIn("AdrP1Ui.cs", taken)
+        for check in ("AdrP1Ui.cs", "P6MacrosUi.cs", "P6Solve.cs"):
+            self.assertNotIn(check, taken)
         # The host makes them only for the palette's Enter: on filter.apply, and (B32 findings) on the repair list's
         # focus and stage rows, where the solver names the row; the focus layer editor makes its Apply click.
         host_text = text(app / "Chrome" / "Ui" / "JumbleHost.cs")
@@ -5096,8 +5101,8 @@ class ControlRows(unittest.TestCase):
         ("List repairs", "JumbleLists.cs", '"RepairAsk"', "jumble.repair.list", "JumbleRepairs.cs", 'ListRow = "jumble.repair.list"'),
         ("Stop repair list", "JumbleLists.cs", '"RepairStop"', "job.stop", "JumbleRepairs.cs", "CancelRow = SessionRows.Stop"),
         (None, "AppearancePanel.cs", "Sound", "sound.set", "RowsSettings.cs", "command is SettingRows.SoundRow"),
-        ("Export macros", "SolveMacrosPanel.cs", 'exp.Name = "MacrosExport"', "file.macro.export", "SessionServices.cs", "case MacroExport:"),
-        ("Import macros", "SolveMacrosPanel.cs", 'imp.Name = "MacrosImport"', "file.macro.import", "SessionServices.cs", "case MacroImport:"),
+        ("Export macros", "ShelfPages.cs", 'Row("MacrosExport"', "file.macro.export", "SessionServices.cs", "case MacroExport:"),
+        ("Import macros", "ShelfPages.cs", 'Row("MacrosImport"', "file.macro.import", "SessionServices.cs", "case MacroImport:"),
         ("Confirm macro import", "MacroFilesSheet.cs", "importBtn.Name = ImportName", "file.macro.import", "SessionServices.cs", "case MacroImport:"),
     )
 
@@ -5168,7 +5173,6 @@ class K2Hooks(unittest.TestCase):
         ("SetupSlotView.cs", "Wanted's place"): "14 chars exceeds 12-char short-name limit; kept unchanged today",
         ("SolveHistoryPanel.cs", "Mark this place"): "15 chars exceeds 12-char short-name limit; kept unchanged today",
         ("SolveHistoryPanel.cs", "fold.open"): "toggles fold.open/fold.closed by entry expanded state",
-        ("SolveMacrosPanel.cs", "Add to "): "dynamic active phase name appended at runtime (Add to Prepare/Core/Cleanup)",
     }
 
     @classmethod
@@ -5369,11 +5373,12 @@ class K2Hooks(unittest.TestCase):
         self.assertEqual(self._quiet_face("macro.replace", "open", faces, labels), (None, "Open a copy"))
 
     def test_k2_repair_2_open_copy_has_no_gate(self):
-        panel = text(FRAME / "SolveMacrosPanel.cs")
-        line = next(l for l in panel.splitlines() if "if (open.Asked is { } asked)" in l)
-        self.assertNotIn("Press(", line)
-        self.assertNotIn("Gate(", line)
-        self.assertIn("SessionWidgets.RowTool(MacroBlocks.CopyRow, asked.Text", line)
+        # The question of a copy that is put into the steps can always be answered: neither answer is off for a reason.
+        shelf = text(FRAME / "ShelfView.cs")
+        line = next(l for l in shelf.splitlines() if 'new PagePress("CopyYes"' in l)
+        self.assertNotIn("Off:", line)
+        self.assertNotIn("window.Why(", line)
+        self.assertIn("by => window.Run(MacroBlocks.CopyRow, copy.Argument, by)", line)
 
     def test_k2_repair_3_word_only_tools_keep_icon_small_size(self):
         icons = text(FRAME / "ChromeIcons.cs")
@@ -5388,7 +5393,6 @@ class K2Hooks(unittest.TestCase):
             ("OwnChangesSheet.cs", 'back.Name = BackName'),
             ("SolveHistoryPanel.cs", 'SolveHistory.RollRow, "", t, Send, SolveHistory.Of(target), "continue"'),
             ("SolveHistoryPanel.cs", 'Press(t, SolveHistory.ReturnRow,'),
-            ("SolveMacrosPanel.cs", '"Preview the draft; nothing is committed until you commit it"'),
         ):
             lines = text(FRAME / rel).splitlines()
             idx = next(i for i, l in enumerate(lines) if needle in l)
@@ -5521,11 +5525,11 @@ class K2UnitSignals(unittest.TestCase):
         self.assertNotIn("WriteThrough", model)
 
     def test_m4_recorder_controls_and_jumble_stop_are_wired(self):
-        panel = text(FRAME / "SolveMacrosPanel.cs")
+        panel = text(FRAME / "ShelfPages.cs")
         adapter = text(PROJECT / "ShellAdapters.Macros.cs")
         model = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "SolveRecordings.cs")
-        for control in ('Name = "RecorderToggle"', 'Name = "RecordingName"', 'Name = "RecordingConvert"',
-                        'Name = "RecordingPreview"', 'Name = "RecordingSave"', 'Name = "RecordingDiscard"'):
+        for control in ('Row("RecorderToggle"', 'Name = "RecordingName"', 'Row("RecordingConvert"',
+                        'Row("RecordingPreview"', 'Row("RecordingSave"', 'new("RecordingDiscard"'):
             self.assertIn(control, panel)
         self.assertIn("SolveCrossing.OnRow", adapter)
         self.assertIn("RecordingCall.Stop", adapter)
