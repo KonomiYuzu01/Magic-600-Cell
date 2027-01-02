@@ -430,7 +430,7 @@ class SampleStatus(unittest.TestCase):
         status = text(PROJECT / "D02" / "ShellStatus.cs")
         self.assertIn("D03.StatusDraft.Reset();", status)
         self.assertIn("if (repairPreview == default && D03.StatusDraft.Feed() is { } draftFeed && draftFeed != default)", status)
-        self.assertIn("Encode(Marks, preview, repairPreview, sample, fromSample)", status)
+        self.assertIn("Encode(Marks, preview, repairPreview, sample, fromSample, touched, moved)", status)
         self.assertIn(': D03.StatusDraft.Source(fromSample, fed[i] is not null, i);', status)
         self.assertEqual(status.count("StatusDraft"), 3)
         self.assertNotIn("ReadSampleMap", status)

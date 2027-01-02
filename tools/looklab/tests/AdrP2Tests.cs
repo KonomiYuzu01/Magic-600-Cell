@@ -12,7 +12,7 @@ using Magic600.Chrome;
 // Program.cs registers this list once.
 internal static partial class Program
 {
-    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) { tests.AddRange(AdrP2All()); tests.AddRange(AdrP2Models()); tests.AddRange(AdrP2Repairs()); tests.AddRange(AdrP2Slider()); tests.AddRange(AdrP2Commit()); tests.AddRange(AdrP2Seats()); }
+    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) { tests.AddRange(AdrP2All()); tests.AddRange(AdrP2Models()); tests.AddRange(AdrP2Repairs()); tests.AddRange(AdrP2Slider()); tests.AddRange(AdrP2Commit()); tests.AddRange(AdrP2Seats()); tests.AddRange(AdrP2HeldTests()); }
 
     private static IEnumerable<(string Name, Action Run)> AdrP2All() => new (string, Action)[]
     {
@@ -709,10 +709,10 @@ internal static partial class Program
     private static void AdrP2EachViewSaysWhatItLeavesOut()
     {
         var host = new AdrP2Host { Views = new[] { new PairView("Global", 3094), new PairView("Local", 1, true) } }; var pair = host.Pair; host.Step(); Check(pair.Hidden.All(view => view.Line == null), "it is said without a preview");
-        host.Hold(12); host.Step(2); Sequence(pair.Hidden, new (string, string?)[] { ("Global", "3,094 moved pieces are not in this view"), ("Local", HiddenEffect.Line(1, true)) }); Check(pair.Hidden[1].Line!.StartsWith("1 moved piece is not in this view; ", StringComparison.Ordinal), "a crop has no number");
+        host.Hold(12); host.Step(2); Sequence(pair.Hidden, new (string, string?)[] { ("Global", "3,094 moved pieces are hidden here"), ("Local", HiddenEffect.Line(1, true)) }); Check(pair.Hidden[1].Line!.StartsWith("1 moved piece is hidden here; ", StringComparison.Ordinal), "a crop has no number");
         // It is said at every stop, and in the corner picture as in the pair.
-        foreach (string stop in new[] { "5", "start" }) { pair.Move(stop, AdrP2Key("x")); Equal(pair.Hidden[0].Line, "3,094 moved pieces are not in this view", stop); }
-        host.Views = new[] { new PairView("Corner", 12) }; host.Step(); Sequence(pair.Hidden, new (string, string?)[] { ("Corner", "12 moved pieces are not in this view") });
+        foreach (string stop in new[] { "5", "start" }) { pair.Move(stop, AdrP2Key("x")); Equal(pair.Hidden[0].Line, "3,094 moved pieces are hidden here", stop); }
+        host.Views = new[] { new PairView("Corner", 12) }; host.Step(); Sequence(pair.Hidden, new (string, string?)[] { ("Corner", "12 moved pieces are hidden here") });
         host.Views = AdrP2Pair; host.Step(); Equal(pair.Hidden[0].Line, null, "a view that shows all of them says something");
     }
 

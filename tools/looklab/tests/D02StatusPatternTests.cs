@@ -95,11 +95,16 @@ internal static partial class Program
             try { StatusPatterns.ParseRoles(bad, tokens); } catch (InvalidDataException) { refused = true; }
             Check(refused, "an invalid role table was accepted");
         }
-        // Repair #4: 5-entry shipped status-patterns.json leaves row 6 empty; 6 entries with just_moved populates code 6; 7 entries refused.
-        Equal(table.Patterns.Count, 5);
-        Check(table.Patterns.All(e => e.Code != StatusPatterns.JustMoved), "5-entry table must leave row 6 empty");
+        // Repair #4, and P2.26: the shipped table has the sixth entry, just_moved, in code 6. One of 5 entries leaves row 6 empty; one of 7 is refused.
         string shipped = Read("data/design/status-patterns.json");
-        string sixPatterns = shipped.Replace("\"stale\": {",
+        Equal(table.Patterns.Count, 6);
+        Equal(table.Patterns[5].Code, StatusPatterns.JustMoved);
+        string fivePatterns = System.Text.RegularExpressions.Regex.Replace(shipped, ",\\s*\"just_moved\": \\{[^}]*\\}", "");
+        Check(fivePatterns != shipped, "the sixth entry was not found");
+        var table5 = StatusPatterns.Parse(fivePatterns, tokens);
+        Equal(table5.Patterns.Count, 5);
+        Check(table5.Patterns.All(e => e.Code != StatusPatterns.JustMoved), "5-entry table must leave row 6 empty");
+        string sixPatterns = fivePatterns.Replace("\"stale\": {",
             "\"just_moved\": {\"shape\": \"stripes\", \"colour\": \"state.preview\", \"spacing\": 8, \"width\": 0.25, \"angle\": 0.5}, \"stale\": {", StringComparison.Ordinal);
         var table6 = StatusPatterns.Parse(sixPatterns, tokens);
         Equal(table6.Patterns.Count, 6);

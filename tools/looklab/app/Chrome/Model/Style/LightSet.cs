@@ -501,3 +501,22 @@ public sealed class LitTiles
     // What a layer takes on the card: light 4, cover 1, part and order 4 bytes a pixel, exposure and guide lights 8 each at half the size.
     public long Bytes { get { long whole = (long)Wide * High * (Side + 2 * Rim) * (Side + 2 * Rim), half = (long)Wide * High * (Side / 2 + 2 * Rim) * (Side / 2 + 2 * Rim); return whole * 9 + half * 16 + Page.Length; } }
 }
+
+// The light baker's own cap inside the style's 96 MB budget (BakeBook.Full): over it, the oldest unseen picture goes.
+public static class LitBudget
+{
+    public const long Full = 72L << 20;
+
+    public static IReadOnlyList<T> Evict<T>(IEnumerable<T> pictures, Func<T, long> bytes, Func<T, bool> seen, Func<T, long> touched, T? keep = default, long limit = Full) where T : class
+    {
+        long total = 0; var all = new List<T>();
+        foreach (T one in pictures) { all.Add(one); total += bytes(one); }
+        long over = total - limit; if (over <= 0) return Array.Empty<T>();
+        var gone = new List<T>();
+        foreach (T one in all.Where(one => bytes(one) > 0 && !ReferenceEquals(one, keep) && !seen(one)).OrderBy(touched))
+        {
+            gone.Add(one); over -= bytes(one); if (over <= 0) break;
+        }
+        return gone;
+    }
+}

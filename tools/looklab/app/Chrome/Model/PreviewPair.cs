@@ -49,11 +49,15 @@ public sealed class MarkedViews
 /// a cap crops it.</summary>
 public readonly record struct PairView(string Name, long Hidden = 0, bool Part = false)
 {
-    /// <summary>Global, with its layers, who is a member of them, what the preview moves and which pieces show in spite of a layer.</summary>
-    public static PairView Global(FocusLayers? layers, Func<int, bool>? member, byte[]? moved, Func<int, bool>? conflict) => new("Global", Out(layers, member, moved, conflict));
-    /// <summary>Local draws the surroundings of one cap.</summary>
-    public static PairView Local(FocusLayers? layers, Func<int, bool>? member, byte[]? moved, Func<int, bool>? conflict) => new("Local", Out(layers, member, moved, conflict), true);
-    private static long Out(FocusLayers? layers, Func<int, bool>? member, byte[]? moved, Func<int, bool>? conflict) => moved == null ? 0 : JumbleOverlay.Hidden(null, layers, member, moved, conflict);
+    /// <summary>A view by what was sent for it: how it shows what is outside, and which pieces those are, whatever left them out: a layer, the solve's own filter
+    /// or a class that is hidden.</summary>
+    public static PairView Sent(string name, (InactiveMode Mode, bool[]? Outside) view, byte[]? moved, Func<int, bool>? conflict, bool part)
+    {
+        long hidden = 0;
+        if (view is { Mode: InactiveMode.Hidden, Outside: { } outside } && moved?.Length == outside.Length)
+            for (int piece = 0; piece < moved.Length; piece++) if (moved[piece] != 0 && outside[piece] && conflict?.Invoke(piece) != true) hidden++;
+        return new(name, hidden, part);
+    }
 }
 
 /// <summary>What one view draws and carries. Both have the same.</summary>
@@ -243,6 +247,9 @@ public sealed class PreviewPair
 
     /// <summary>Whether what just moved may be drawn: never over a preview or the shadow of a loose step (<see cref="JustMoved.Shown"/>).</summary>
     public bool Stands => Drawn || now.Row?.Shadow != null;
+
+    /// <summary>The same for the picture that comes after a commit: what was committed does not stand there.</summary>
+    public bool StandsNext => Drawn && !committed || Loose;
 
     /// <summary>The host's preview as the row of steps is to read it (IStepsSession.Preview). The host counts a preview as shown by one view, and
     /// the row makes what counts as shown; so it counts here only once both views have shown it.</summary>

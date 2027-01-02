@@ -130,6 +130,7 @@ mod find;
 pub mod fixture;
 mod further_views;
 mod grip;
+pub mod held;
 pub mod jumble;
 mod keys;
 pub mod lessons;

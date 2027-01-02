@@ -89,6 +89,14 @@ def leave_out_harness_only(folder: str, names: list[str]) -> list[str]:
     return [name for name in names if harness_only(name)]
 
 
+def leave_out_chrome(folder: str, names: list[str]) -> list[str]:
+    """A shutil.copytree ignore function: prepare_host.EXCLUDED plus Ui/Style/Bench (bench-only controls)."""
+    excluded = set(shutil.ignore_patterns(*prepare_host.EXCLUDED)(folder, names))
+    if Path(folder).resolve() == (CHROME / "Ui" / "Style").resolve():
+        excluded.update(name for name in names if name.lower() == "bench")
+    return sorted(excluded)
+
+
 def check_starts(learn: Path) -> int:
     """Hold the folder practice/ of a staged `learn` to its lessons.json; the count of the starts, one for each state that
     levels begin at. A start is the record that the host's maker writes for this model and the first level that begins
@@ -139,7 +147,7 @@ def stage(project: Path) -> None:
     under sample-root/. The lessons' starts are no source, so a folder of them beside the sources is left out: a product
     build makes its own."""
     shutil.copytree(PROJECT, project, ignore=shutil.ignore_patterns(*prepare_host.EXCLUDED))
-    shutil.copytree(CHROME, project / "Chrome", ignore=shutil.ignore_patterns(*prepare_host.EXCLUDED))
+    shutil.copytree(CHROME, project / "Chrome", ignore=leave_out_chrome)
     shutil.copytree(DESIGN, project / "design")
     shutil.copy2(COMMANDS, project / "design" / "command-table.json")
     shutil.copy2(COMMANDS.parent / "glossary" / "terms.json", project / "design" / "glossary-terms.json")

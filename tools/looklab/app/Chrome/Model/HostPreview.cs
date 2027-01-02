@@ -210,7 +210,7 @@ public static class HiddenEffect
     /// <paramref name="part"/> says that a slice or a cap crops the view, for which the host gives no number.</summary>
     public static string? Line(long hidden, bool part)
     {
-        string? count = hidden <= 0 ? null : hidden.ToString("N0", CultureInfo.InvariantCulture) + (hidden == 1 ? " moved piece is" : " moved pieces are") + " not in this view";
+        string? count = hidden <= 0 ? null : hidden.ToString("N0", CultureInfo.InvariantCulture) + (hidden == 1 ? " moved piece is" : " moved pieces are") + " hidden here";
         return count == null ? part ? "Moved pieces can lie outside this view" : null : part ? count + "; " + Part : count;
     }
 }
