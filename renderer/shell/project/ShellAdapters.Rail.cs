@@ -133,6 +133,7 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost, IHandHost, IPlanPic
         // A run that is watched or measured keeps the size of its views, and its words.
         if (!D02.ShellJumble.Solving) return null;
         if (registry.Commands.ContainsKey(StatusPatterns.ProtectionRow)) registry.Relabel(SolveRail.MarkWords);
+        if (registry.Commands.ContainsKey(PlanForm.SetRow) && registry.Commands.ContainsKey(PlanForm.TakeRow)) registry.Relabel(PlanWords.RowWords);
         // The order of the cells is the model's own table, which the host reads its puzzle from too.
         if (System.Environment.GetEnvironmentVariable("M600_ASSETS") is not { Length: > 0 } assets) return null;
         try

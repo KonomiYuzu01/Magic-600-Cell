@@ -14,6 +14,12 @@ public static class PlanWords
     public const string JumbleLeft = "not known with Jumble on", Aside = "aside", NotChecked = "not checked", Missing = "missing", NoOrder = "No order yet",
         DropHere = "Drag an orbit here, or press Enter on it", WorkHere = "Work here", MapTitle = "Orbit map", OneMissing = "not chosen";
 
+    // The names under which the finder has the two rows of the plan in the window: without an argument each shows its part.
+    public const string RowWords = """
+        {"labels": {"solve.plan.set": "Orbit map", "solve.plan.take": "Orbit done"},
+         "help": {"solve.plan.set": "Your own order of the orbits, with your notes, tools and buffers", "solve.plan.take": "What your plan says for the next orbit. It comes after a finished orbit"}}
+        """;
+
     public static string Number(long n) => n.ToString("N0", CultureInfo.InvariantCulture);
     public static string Left(int left) => left == 0 ? "finished" : Number(left) + " left";
 
