@@ -175,6 +175,9 @@ public sealed class CorePlaces
     // The slot that stands for a position of an orbit (sample data), or null.
     public int? Slot(int orbit, int position) => position >= 0 && position < PiecesOf(orbit) ? firstSlot[orbitPieces[orbit][position]] : null;
 
+    // A slot of a place, by the number that the place has in the kernel, or null.
+    public int? SlotOf(int place) => place >= 0 && place < firstSlot.Length && firstSlot[place] >= 0 ? firstSlot[place] : null;
+
     // The place that has these slots, by its number in the kernel, which is that of the piece whose home it is, or null.
     public int? PlaceOf(IReadOnlyList<int> slots) => slots.Count > 0 && Array.IndexOf(firstSlot, slots.Min()) is >= 0 and var place ? place : null;
 

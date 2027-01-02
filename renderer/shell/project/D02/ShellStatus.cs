@@ -29,6 +29,14 @@ internal static class ShellStatus
     // D02-06: the one protection source. The pieces the palette's protection row marked, as the status drawing reads
     // them at the adopted revision; the repair preview's commit check reads the same set.
     internal static IEnumerable<int> ProtectedPieces => Marks.SelectMany(set => set);
+    /// <summary>What the closed layers hold that the word in the views, or the one that was refused last, would touch: their slots and the orbits that are
+    /// locked by themselves (<see cref="IPieceAdapter.Touched"/>). It lights up and bars nothing: the host judges the locks.</summary>
+    internal static Func<(IReadOnlyList<int> Slots, IReadOnlyList<int> Orbits)> Touched { get; set; } = () => ShellAdapters.Piece.Touched;
+    private static (IReadOnlyList<int>? Slots, IReadOnlyList<int>? Orbits, ulong Revision) litOf;
+    private static int[] lit = [];
+    // What the last commit moved, where the picture shows it (ShellPreview.SettledAt).
+    private static int[]? settled;
+    private static int[] shownLit = [];
     private static HashSet<int> conflicts = new();
     private static readonly byte[] EmptyBytes = new byte[Pieces];
     private static ChromeFrame? chrome;
@@ -75,6 +83,7 @@ internal static class ShellStatus
     {
         Solve.Open(folder, practiceOf);
         (preparedHeld, sentHeld, heldKey, heldPositions) = (null, null, null, null);
+        (litOf, lit, settled) = (default, [], null);
         stamp++;
         dirty = true;
         if (conflicts.Count > 0)
@@ -167,7 +176,9 @@ internal static class ShellStatus
         if (repairPreview == default && D03.StatusDraft.Feed() is { } draftFeed && draftFeed != default)
             (repairPreview, fromSample) = (draftFeed, true);
         var sample = sampleOn && fixture is { } f && f.State == ShellJumble.Bound ? f : null;
-        if (!dirty && prepared?.Revision == revision && moving == preview && repair == repairPreview && activeFixture == sample) return;
+        var moved = ShellPreview.SettledAt(revision, false);
+        var touched = repairPreview.Moving is null ? [] : Lit(bridge, handle, revision);
+        if (!dirty && prepared?.Revision == revision && moving == preview && repair == repairPreview && activeFixture == sample && ReferenceEquals(settled, moved) && ReferenceEquals(shownLit, touched)) return;
 
         if (Positions.Count != 0 && Solve.PositionsAt != revision)
         {
@@ -181,7 +192,7 @@ internal static class ShellStatus
             Solve.PositionsAt = revision;
         }
 
-        var (bytes, sources, nextConflicts) = Encode(Marks, preview, repairPreview, sample, fromSample);
+        var (bytes, sources, nextConflicts) = Encode(Marks, preview, repairPreview, sample, fromSample, touched, moved);
         if (!conflicts.SetEquals(nextConflicts))
         {
             conflicts = nextConflicts;
@@ -189,7 +200,7 @@ internal static class ShellStatus
         }
 
         prepared = new PieceBytes(revision, bytes, sources);
-        (moving, repair, activeFixture, dirty) = (preview, repairPreview, sample, false);
+        (moving, repair, activeFixture, settled, shownLit, dirty) = (preview, repairPreview, sample, moved, touched, false);
         stamp++;
     }
 
@@ -198,7 +209,7 @@ internal static class ShellStatus
     // them for that revision and the host holds them
     // for its adoption: the revision's first frame never draws the old revision's statuses on the new poses.
     private static PieceBytes? preparedHeld, sentHeld;
-    private static (ulong Revision, int Stamp, StatusPatterns.PreviewFeed Repair)? heldKey;
+    private static (ulong Revision, int Stamp, StatusPatterns.PreviewFeed Repair, int[]? Settled)? heldKey;
     private static (ulong Revision, int Positions, byte[] Mask)? heldPositions;
     private static int stamp;
 
@@ -211,9 +222,10 @@ internal static class ShellStatus
             return;
         }
         var repairPreview = ShellPreview.StatusAt(pending);
-        if (heldKey is { } key && key.Revision == pending && key.Stamp == stamp && key.Repair == repairPreview) return;
+        var moved = ShellPreview.SettledAt(pending, true);
+        if (heldKey is { } key && key.Revision == pending && key.Stamp == stamp && key.Repair == repairPreview && ReferenceEquals(key.Settled, moved)) return;
         // Tried once per pending revision, marks and preview: a refusal keeps the adopted-only send, never a retry storm.
-        (heldKey, preparedHeld) = ((pending, stamp, repairPreview), null);
+        (heldKey, preparedHeld) = ((pending, stamp, repairPreview, moved), null);
         var marks = Marks.Select(set => new HashSet<int>(set)).ToArray();
         if (Positions.Count != 0)
         {
@@ -222,17 +234,39 @@ internal static class ShellStatus
             heldPositions = (pending, Positions.Count, mask);
             marks[StatusPatterns.MarkCode(ProtectionKinds.Position) - 1] = PieceIds(mask).ToHashSet();
         }
-        var (bytes, sources, _) = Encode(marks, null, repairPreview, activeFixture);
+        var (bytes, sources, _) = Encode(marks, null, repairPreview, activeFixture, false, [], moved);
         preparedHeld = new PieceBytes(pending, bytes, sources);
     }
 
-    // The status bytes of one revision from its marks, the turn row's preview and the sample fixture, with the
-    // conflict set (the protected pieces the preview moves).
+    // The pieces that the touched layers hold in the picture of this revision. The host is asked again only for other layers or another revision, and after
+    // a refusal at the next step: until then nothing is lit, since the pieces of the earlier picture would be wrong ones.
+    private static int[] Lit(HostLibrary bridge, IntPtr handle, ulong revision)
+    {
+        var (slots, orbits) = Touched();
+        if (ReferenceEquals(litOf.Slots, slots) && ReferenceEquals(litOf.Orbits, orbits) && litOf.Revision == revision) return lit;
+        var found = new HashSet<int>();
+        if (slots.Count > 0)
+        {
+            var mask = new byte[Pieces];
+            if (bridge.StatusTargets(handle, revision, StatusPatterns.MarkCode(ProtectionKinds.Position), slots.Select(slot => (uint)slot).ToArray(), mask) != HostLibrary.Ok) return [];
+            found.UnionWith(PieceIds(mask));
+        }
+        if (orbits.Count > 0)
+        {
+            if ((ShellAdapters.Piece as PieceAdapter)?.Places is not { } places) return [];
+            foreach (int orbit in orbits) found.UnionWith(places.PiecesIn(orbit));
+        }
+        litOf = (slots, orbits, revision);
+        return lit = found.Count == 0 ? [] : found.ToArray();
+    }
+
+    // The status bytes of one revision from its marks, the turn row's preview, the sample fixture, what closed layers hold that the preview
+    // touches and what just moved, with the conflict set (the protected pieces and the layers' that the preview moves).
     private static (byte[] Bytes, string[] Sources, HashSet<int> Conflicts) Encode(HashSet<int>[] marks, byte[]? preview,
-        StatusPatterns.PreviewFeed repairPreview, StatusPatterns.Fixture? sample, bool fromSample = false)
+        StatusPatterns.PreviewFeed repairPreview, StatusPatterns.Fixture? sample, bool fromSample, int[] touched, int[]? moved)
     {
         var protectedPieces = marks.SelectMany(set => set).ToHashSet();
-        var fed = StatusPatterns.PreviewStatuses(Pieces, protectedPieces, preview, repairPreview);
+        var fed = StatusPatterns.PreviewStatuses(Pieces, protectedPieces.Concat(touched).Concat(ShellPreview.Back?.Locked ?? []).ToHashSet(), preview, repairPreview);
         fed[StatusPatterns.Protected - 1] = protectedPieces.Count > 0 ? protectedPieces.ToArray() : null;
         var statuses = new int[fed.Length][];
         var sources = new string[statuses.Length];
@@ -243,7 +277,7 @@ internal static class ShellStatus
         }
 
         var nextConflicts = statuses[StatusPatterns.Conflict - 1].ToHashSet();
-        return (table!.Encode(Pieces, statuses, marks.Select(set => set.ToArray()).ToArray()), sources, nextConflicts);
+        return (table!.Encode(Pieces, statuses, marks.Select(set => set.ToArray()).ToArray(), moved), sources, nextConflicts);
     }
 
     // After the other channels, for the adopted revision and (LF1) the one a committed press handed out. Token changes

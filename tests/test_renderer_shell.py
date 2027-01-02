@@ -201,7 +201,7 @@ class ShellProject(unittest.TestCase):
         for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Import": "lifecycle/import", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
                                      "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past",
-                                     "Backup": "backup", "Pictures": "pictures"}.items():
+                                     "Backup": "backup", "Pictures": "pictures", "Held": "held"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial_file = "HostLibrary.Films.cs" if package == "Past" else f"HostLibrary.{package}.cs"
             partial = text(PROJECT / partial_file)
@@ -3085,9 +3085,10 @@ class D02Repair(unittest.TestCase):
         makers = sorted(path.name for path in app.rglob("*.cs") if "UserEvent.Key(" in text(path) or "UserEvent.Click(" in text(path))
         # AdrP1Ui.cs is a check of the lab that plays the person. The build of the shell takes the files of app/Live by
         # name, and this is none of them.
-        # P2's three controls make theirs in the press of a button and in _GuiInput: the slider, the chip, and Commit with Cancel.
-        self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CheckLine.cs", "CommitPart.cs", "JumbleHost.cs", "JumbleLists.cs",
-                                  "PieceFilterUi.cs", "StepsRowView.cs"])
+        # P2's four controls make theirs in the press of a button and in _GuiInput: the slider, the chip, Commit with Cancel,
+        # and Look with Close beside what holds a turn back.
+        self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CheckLine.cs", "CommitPart.cs", "HeldLineUi.cs", "JumbleHost.cs",
+                                  "JumbleLists.cs", "PieceFilterUi.cs", "StepsRowView.cs"])
         taken = re.search(r"^LIVE_FILES = \((.*?)\)$", text(SHELL / "build_shell.py"), re.M).group(1)
         self.assertIn('"LabSolve.cs"', taken)
         self.assertNotIn("AdrP1Ui.cs", taken)

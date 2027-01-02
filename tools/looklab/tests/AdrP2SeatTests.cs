@@ -213,19 +213,19 @@ internal static partial class Program
 
     private static void AdrP2FAViewWithItsDefaultsBarsNoCommit()
     {
-        // The two views as the window makes them (ShellPreview.Hides): Local draws the surroundings of one cap, and Global is whole, with a filter that hides too. What a
+        // The two views as the window makes them (ShellPreview.Counted): Local draws the surroundings of one cap, and Global is whole, with a filter that hides too. What a
         // filter leaves out of the preview is told beside its view and bars nothing; a whole turn is 3,094 pieces.
         byte[] moved = Enumerable.Range(0, 177_120).Select(piece => (byte)(piece < 3_094 ? 1 : 0)).ToArray();
-        FocusLayers Layers(int cycles, bool focus) { var layers = new FocusLayers(); for (int i = 0; i < cycles; i++) layers.Cycle(); if (focus) { layers.AddPredicate("orbit.33", "O33", Numeral.Of(100)); Check(layers.Focus("orbit.33"), "no focus"); } return layers; }
-        foreach (var (what, global, hidden) in new (string, FocusLayers?, long)[] { ("no layers yet", null, 0), ("as it opens", new FocusLayers(), 0), ("dimmed", Layers(1, true), 0), ("hidden", Layers(2, true), 3_094 - 40) })
+        bool[] outside = StatusPatterns.Outside(177_120, piece => piece < 40 || piece > 100_000, _ => false); PairView Local(byte[] of) => PairView.Sent("Local", (InactiveMode.Normal, null), of, null, true);
+        foreach (var (what, mode, left, hidden) in new (string, InactiveMode, bool[]?, long)[] { ("as it opens", InactiveMode.Normal, null, 0), ("dimmed", InactiveMode.Dimmed, outside, 0), ("hidden", InactiveMode.Hidden, outside, 3_094 - 40) })
         {
-            var host = new AdrP2Host { Views = new[] { PairView.Global(global, piece => piece < 40 || piece > 100_000, moved, null), PairView.Local(new FocusLayers(), null, moved, null) } }; var pair = host.Pair; host.Hold(12); host.Step(4);
+            var host = new AdrP2Host { Views = new[] { PairView.Sent("Global", (mode, left), moved, null, false), Local(moved) } }; var pair = host.Pair; host.Hold(12); host.Step(4);
             Equal((pair.Refusal, CommitFace.Of(pair, "").On), ((string?)null, true), what); Equal(pair.Hidden[0].Line, HiddenEffect.Line(hidden, false), what); Check(pair.Hidden[0].Line != null == hidden > 0, what + ": it is hidden in silence");
             foreach (string stop in new[] { "5", "end" }) { pair.Move(stop, AdrP2Key("x")); host.Step(4); Equal(pair.Refusal, null, what + ", at " + stop); }
             Equal(pair.Commit(AdrP2Key("Enter")), null); host.Step(4); Equal(host.Made.Count, 1, what + ": nothing is made");
         }
         // What is no whole view says so: Local alone, or no view at all.
-        foreach (PairView[] views in new[] { new[] { PairView.Local(null, null, moved, null) }, Array.Empty<PairView>() }) { var host = new AdrP2Host { Views = views }; host.Hold(12); host.Step(4); Equal(host.Pair.Refusal, PreviewPair.PartsOnly); }
+        foreach (PairView[] views in new[] { new[] { Local(moved) }, Array.Empty<PairView>() }) { var host = new AdrP2Host { Views = views }; host.Hold(12); host.Step(4); Equal(host.Pair.Refusal, PreviewPair.PartsOnly); }
     }
 
     private static void AdrP2FALooseTurnIsNotMadeOverAnotherPreview()
