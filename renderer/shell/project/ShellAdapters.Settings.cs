@@ -97,8 +97,8 @@ internal sealed class SettingsAdapter : IShellAdapter, ISettingsHost
         if (command == SettingsList.Row)
         {
             if (_seat == null || _view == null || !GodotObject.IsInstanceValid(_view)) return;
-            _seat.Frame.ShowPart(Parts.Settings);
-            _view.Reveal(argument);
+            var view = _view;
+            ShellAdapters.Reveal(_seat, SettingsList.Row, () => view, frame => frame.ShowPart(Parts.Settings), () => view.Reveal(argument));
             return;
         }
         if (command == TypeScaleRow && WindowSettings.ParseTypeScale(argument) is { } scale && _appearance != null)
