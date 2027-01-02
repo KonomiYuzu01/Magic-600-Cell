@@ -188,7 +188,8 @@ pub const TAKEN: &str = "plan";
 pub struct Typed {
     /// `program_value`, `preview`, `preview_refused`, `comparison`, `repair_list` or `document`; `view` for a view
     /// job's; `check` for the check of a draft; `endgame_check` for that of a construction of the last
-    /// buffer ([`c600_command::layer::endgame`]); [`TAKEN`] for a take-over of the plan.
+    /// buffer ([`c600_command::layer::endgame`]); `macro_comparison`, `macro_check` and `reference_check` for what is said of
+    /// the solver's macros ([`c600_command::layer::compare`]); [`TAKEN`] for a take-over of the plan.
     pub kind: &'static str,
     /// The digest its completion names.
     pub digest: String,

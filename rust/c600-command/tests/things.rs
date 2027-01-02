@@ -486,7 +486,8 @@ fn everything_comes_as_it_stands() {
         assert_eq!(of.layer.slot_map(), f.layer.slot_map());
         assert_eq!(of.layer.endgame_values(), f.layer.endgame_values());
         assert_eq!(of.layer.reference_word(), f.layer.reference_word());
-        assert_eq!(of.layer.reference_word().get("reference.turns"), Some(&Value::Int(3)));
+        let word = of.layer.reference_word();
+        assert_eq!(word.get("reference").and_then(|kept| kept.get("turns")), Some(&Value::Int(3)));
         assert!(of.layer.in_the_box().eq(f.layer.in_the_box()));
 
         // The same filters can be used, with the same references, and the same one cannot, for the same reason.
@@ -547,7 +548,7 @@ fn a_kind_that_is_left_out_stays() {
         for (kind, one, count) in out {
             assert_eq!(brought.out.get(&one), (!has(kind)).then_some(&count), "{kinds:?}");
         }
-        assert_eq!(brought.out.values().sum::<usize>() + expected.len(), 21);
+        assert_eq!(brought.out.values().sum::<usize>() + expected.len(), 22);
         // A copy that takes nothing has no action for it.
         assert_eq!(copy.layer.store().log.len(), 1 + usize::from(taken != 0));
     }

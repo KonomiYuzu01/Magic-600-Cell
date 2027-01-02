@@ -35,6 +35,7 @@
 //! | `{"read": "endgame.choices", "family", "position"}` | [`CommandLayer::endgame_choices`]: what can be named at a position |
 //! | `{"read": "endgame.word", "family", "parameters", "limit", "after"}` | [`CommandLayer::endgame_word`]'s page of turns |
 //! | `{"read": "endgame.values"}` | [`CommandLayer::endgame_values`]: the values that the solver keeps |
+//! | `{"read": "reference.word"}` | [`CommandLayer::reference_word`]: the word that the solver keeps as their reference |
 //! | `{"read": "view.fourth", "eye", "stop" or "depth"[, "named"]}` | the picture of the fourth direction, and how much of the puzzle it pushes: `readings/fourth.rs` |
 //!
 //! ## An answer
@@ -214,8 +215,9 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "endgame.choices" => layer.endgame_choices(&asked),
         "endgame.word" => layer.endgame_word(&asked),
         "endgame.values" if bare => Ok(layer.endgame_values()),
+        "reference.word" if bare => Ok(layer.reference_word()),
         "input.route" if bare => Ok(crate::route::value(beside.route)),
-        "macro.selected" | "draft.phases" | "solve.roles" | "endgame.values" | "input.route" => {
+        "macro.selected" | "draft.phases" | "solve.roles" | "endgame.values" | "reference.word" | "input.route" => {
             return Err(invalid("takes no arguments"))
         }
         _ => return Err(invalid("names an unknown reading")),

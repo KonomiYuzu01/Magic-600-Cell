@@ -2364,20 +2364,99 @@ impl Run {
 
     /// Whether that check is still a live job.
     fn asking(&self) -> bool {
+        self.waits_for("endgame.check")
+    }
+
+    /// Whether a job of `row` is still live.
+    fn waits_for(&self, row: &str) -> bool {
         // SAFETY: a live handle.
         self.ok(unsafe { m6h_jobs(self.host) });
         let answer = self.answer();
         let jobs = member(&answer, &["jobs"]).as_array().expect("jobs");
-        jobs.iter().any(|job| member(job, &["row"]).as_str() == Some("endgame.check"))
+        jobs.iter().any(|job| member(job, &["row"]).as_str() == Some(row))
     }
 
     fn until_it_ends(&self, sent: &Value) -> [Option<String>; 3] {
-        while self.asking() {
+        self.until_no(&["endgame.check"]);
+        self.ended(sent)
+    }
+
+    /// Pumps until no job of `rows` is live.
+    fn until_no(&self, rows: &[&str]) {
+        while rows.iter().any(|row| self.waits_for(row)) {
             std::thread::yield_now();
             // SAFETY: a live handle.
             self.ok(unsafe { m6h_pump(self.host) });
         }
-        self.ended(sent)
+    }
+
+    /// Asks each question about the solver's macros, whose jobs the worker computes one after the other.
+    fn asks_of_macros(&self) -> Vec<(&'static str, Value)> {
+        let m = r#"{"record": "macro/m", "version": 1}"#;
+        let back = r#"{"record": "macro/m inverse", "version": 1}"#;
+        let ask = |row: &str, args: String| {
+            let receipt = self.invoke(row, &json::parse(args.as_bytes()).unwrap()).expect("a question");
+            assert_eq!(member(&receipt, &["status", "name"]).as_str(), Some("running"), "{}", receipt.canonical());
+            receipt
+        };
+        vec![
+            ("macro_comparison", ask("macro.compare", format!(r#"{{"macros": [{m}, {back}]}}"#))),
+            ("macro_check", ask("macro.library.check", format!(r#"{{"macros": [{back}, {m}]}}"#))),
+            (
+                "reference_check",
+                ask("macro.reference.check", format!(r#"{{"macro": {back}, "transform": "inverse"}}"#)),
+            ),
+        ]
+    }
+}
+
+const ABOUT_MACROS: [&str; 3] = ["macro.compare", "macro.library.check", "macro.reference.check"];
+
+/// Never: a frame waits for a comparison or a check of the solver's macros, or computes one. The worker stands before the first
+/// while the window draws, previews and commits. A worker that panics fails that question alone.
+#[test]
+fn no_frame_waits_for_a_question_about_macros() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    for (row, args) in [
+        ("macro.save", r#"{"confirm": true, "name": "m", "word": {"recipe": [{"kind": "word", "moves": [6, 7]}]}}"#),
+        ("macro.variant.create", r#"{"macro": {"record": "macro/m", "version": 1}, "transform": "inverse"}"#),
+    ] {
+        let made = run.invoke(row, &json::parse(args.as_bytes()).unwrap()).expect("a macro");
+        assert_eq!(member(&made, &["status", "name"]).as_str(), Some("completed"), "{}", made.canonical());
+    }
+    let at = |step| matches!(step, PreviewStep::Macros);
+    let hand = Hand::on(&run, at);
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.asks_of_macros();
+    clock::recv_before(&hand.reached, "the worker comes to the question");
+    for _ in 0..3 {
+        run.frame();
+        assert!(ABOUT_MACROS.iter().all(|row| run.waits_for(row)), "a frame waited for the questions");
+    }
+    let shown = run.preview(long(false, SHORT_WORD));
+    assert!(ABOUT_MACROS.iter().all(|row| run.waits_for(row)), "a preview waited for the questions, or ended one");
+    hand.go();
+    run.until_no(&ABOUT_MACROS);
+    for (kind, sent) in &sent {
+        assert_eq!(run.ended(sent)[0].as_deref(), Some("completed"), "{kind}");
+        let result = run.result(sent);
+        assert_eq!(member(&result, &["type"]).as_str(), Some(*kind), "{}", result.canonical());
+    }
+    assert_eq!(member(&run.result(&sent[0].1), &["value", "undoes"]), &Value::Bool(true));
+    assert_eq!(number(&run.result(&sent[1].1), &["value", "passed"]), 2);
+    assert_eq!(member(&run.result(&sent[2].1), &["value", "status"]).as_str(), Some("passed"));
+    assert_eq!(number(&run.state(), &["preview"]) as u64, shown, "a question took the preview's place");
+
+    let hand = Hand::with(&run, at, || panic!("the test's own panic on the worker"));
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.asks_of_macros();
+    clock::recv_before(&hand.reached, "the worker comes to the question");
+    hand.go();
+    run.until_no(&ABOUT_MACROS);
+    let [status, code, _] = run.ended(&sent[0].1);
+    assert_eq!((status.as_deref(), code.as_deref()), (Some("failed"), Some(code::ENGINE_LOST)));
+    for (kind, sent) in &sent[1..] {
+        assert_eq!(run.ended(sent)[0].as_deref(), Some("completed"), "{kind}");
     }
 }
 

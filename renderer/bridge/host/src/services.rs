@@ -63,7 +63,8 @@
 //! document's own, nothing is written, and the answer is the refused receipt with `KN5:input.confirmation_required` in
 //! `status` and `"exists": true` beside it. The window asks the solver, and sends the row again with `"replace": true` in the
 //! expectation, which only the rows that write a file know. The record of a solve as a file (`file.solve.record.export`) is
-//! such an export. A file that another document or operation has is refused in every case, with
+//! such an export, and so are a set of macros, the keys and the certificate of a macro (`file.certificate.export`), which ask
+//! also when nobody sends an expectation. A file that another document or operation has is refused in every case, with
 //! another code and without `exists`. A row without an expectation, a key and a program write over the file, as the row says.
 //!
 //! The result of an export in a form that has no locks (`c600`, `mpult`) has the number of the solve's closed layers of locks
@@ -90,9 +91,9 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use c600_command::code::{COMMIT_FATE, ENGINE_LOST};
 use c600_command::documents::{
-    DocumentKind, Documents, Opened, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
-    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW, LOG_EXPORT_ROW,
-    LOG_IMPORT_ROW, MACRO_EXPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
+    DocumentKind, Documents, Opened, CERTIFICATE_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
+    DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW,
+    LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_EXPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
 };
 use c600_command::filter::{FilterRef, SavedFilterRef, FILTER_SAVE_ROW};
 use c600_command::layer::kept::{Boxed, Shelf};
@@ -897,10 +898,10 @@ fn replaces(row: &str) -> bool {
     matches!(row, DOCUMENT_SAVE_AS_ROW | LOG_EXPORT_ROW | RECORD_FILE_ROW) || shares(row)
 }
 
-/// Whether `row` writes a set of the solver's own things for another solve or another machine: it asks before it writes
+/// Whether `row` writes the solver's own things for another solve, another machine or somebody else: it asks before it writes
 /// over a file, also in a call that sends no expectation.
 fn shares(row: &str) -> bool {
-    matches!(row, MACRO_EXPORT_ROW | KEYMAP_EXPORT_ROW)
+    matches!(row, MACRO_EXPORT_ROW | CERTIFICATE_ROW | KEYMAP_EXPORT_ROW)
 }
 
 /// Whether the expectation of `row` may say `replace` with `given`.

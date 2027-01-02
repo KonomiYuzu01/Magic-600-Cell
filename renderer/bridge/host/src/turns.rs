@@ -68,6 +68,7 @@ use std::time::{Duration, SystemTime};
 
 use c600_command::documents::BACKUP_ROW;
 use c600_command::keys::{Place, Pressed, Resolution, Route};
+use c600_command::layer::compare;
 use c600_command::receipt::{code, Revision};
 use c600_command::solving::APPEND_ROW;
 use c600_command::{
@@ -593,6 +594,13 @@ fn typed(
         ("check", value.clone())
     } else if let Some(value) = layer.endgame_checked(job) {
         ("endgame_check", value.clone())
+    } else if let Some((of, value)) = layer.macro_checked(job) {
+        let kind = match of {
+            compare::COMPARE => "macro_comparison",
+            compare::LIBRARY => "macro_check",
+            _ => "reference_check",
+        };
+        (kind, value.clone())
     } else if let Some(value) = layer.document_result(&digest) {
         ("document", value.clone())
     } else {
@@ -2101,7 +2109,6 @@ impl Turns {
                 self.computing.turn(layer, &self.exact);
                 self.scrambling.turn(layer);
                 self.computing.turn_checks(layer);
-                self.computing.turn_endgames(layer);
                 self.reads.turn(layer, &self.exact);
             }
             layer.run_jobs();
