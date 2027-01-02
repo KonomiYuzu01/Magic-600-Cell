@@ -30,6 +30,7 @@
 //! | `{"read": "solve.tree", "from", "limit", "at"}`, `{"read": "solve.tree", "way"}` | [`CommandLayer::solve_tree`]: a page of the lines, the goals and the stretches of this solve, and how far a step is |
 //! | `{"read": "solve.locks"}` | `{"policy", "layers": [layer, ...], "omitted"}`: `readings/locks.rs` |
 //! | `{"read": "solve.locks", "layer", "slots"}` | `{"layer", "holds", "slots"}`: what one layer holds |
+//! | `{"read": "solve.block", "block", "limit", "after", "at"}` | [`CommandLayer::solve_block`]: a page of one of the solver's two blocks in its own order, each member with where its piece stands, and the word by which the block was carried last |
 //! | `{"read": "solve.plan"}` | [`CommandLayer::solve_plan`]: the solver's plan, a tile for each orbit, and the orbit that is next in it |
 //! | `{"read": "solve.day", "since"}` | what was done in the solve since that time ([`CommandLayer::solve_day`]), with `documents` and `unsaved`: how many are open, and how many of those no file holds for certain |
 //! | `{"read": "endgame.choices", "family", "position"}` | [`CommandLayer::endgame_choices`]: what can be named at a position |
@@ -202,6 +203,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "solve.goals" => goals::read(layer, &asked),
         "solve.tree" => tree::read(layer, &asked),
         "solve.locks" => locks::read(layer, &asked),
+        "solve.block" => layer.solve_block(&asked),
         "solve.plan" => plan::read(layer, &asked),
         "solve.day" => day::read(layer, beside.documents, &asked),
         "macro.selected" if bare => Ok(selected(layer, &beside.effects)),

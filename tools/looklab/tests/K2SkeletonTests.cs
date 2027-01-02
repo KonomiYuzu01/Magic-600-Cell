@@ -64,7 +64,7 @@ internal static partial class Program
         (DockSide.Right, "slot.1"), (DockSide.Right, "slot.2"), (DockSide.Right, "tune"), (DockSide.Right, "appearance"), (DockSide.Right, "tuning"), (DockSide.Right, "cards"), (DockSide.Right, "focus_layer.editor"),
         (DockSide.Bottom, "problems"), (DockSide.Bottom, "console"), (DockSide.Bottom, "tasks"), (DockSide.Bottom, "jumble.cap_map"),
     };
-    private static readonly string[] K0Panes = { "editor", "preview", "canvas", "scriptview", "greybox", "orbits", "record", "steps", "research", "reference", "history.view", "OwnView", "gallery" };
+    private static readonly string[] K0Panes = { "editor", "preview", "canvas", "scriptview", "greybox", "map", "record", "steps", "research", "reference", "history.view", "OwnView", "gallery" };
     private static FrameModel K0Frame() { var frame = new FrameModel(); foreach (var (side, id) in K0Docks) frame.AddDockPanel(side, id); return frame; }
     private static FrameModel K0RandomFrame(Random random)
     {

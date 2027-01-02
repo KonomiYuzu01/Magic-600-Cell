@@ -47,7 +47,7 @@ internal static partial class Program
         // The rows of the four points go by the one door.
         foreach ((string file, string row) in new[]
         {
-            ("Rail", "else OnRail(SolveRail.SwitchRow, () => _rail?.Open(orbit));"), ("Rail", "else OnRail(command, () => _model?.Lock(orbit, command == SolveRail.LockRow));"),
+            ("Rail", "else OnRail(command, () => _model?.Lock(orbit, command == SolveRail.LockRow));"),
             ("Rail", "OnRail(SolveRail.SwitchRow, () => _model?.Press(orbit));"), ("Rail", "ShellAdapters.Reveal(seat, row, () => _rail, _ => { }, ask);"),
             ("Preview", "ShellAdapters.Reveal(seat, command, () => ShellPreview.PartsOf(seat.Frame)?.Commit, frame => frame.ShowPart(Parts.Commit), () => preview.Execute(command, argument, asked));"),
             ("Strip", "ShellAdapters.Reveal(seat, command, () => _strip, ShellAdapters.OpenSteps, () => _model?.Search(SolveStrip.Way(argument)!));"),

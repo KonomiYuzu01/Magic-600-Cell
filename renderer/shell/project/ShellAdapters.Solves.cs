@@ -12,6 +12,9 @@ internal interface ISolvesAdapter : IShellAdapter
 
     /// <summary>The folder of a solve by its name in the list, or null.</summary>
     string? Folder(string name);
+
+    /// <summary>What stays of a solve that the list has as damaged, by its name, or null.</summary>
+    WholeSteps? Whole(string name);
 }
 
 internal static partial class ShellAdapters
@@ -29,6 +32,7 @@ internal sealed class SolvesAdapter : ISolvesAdapter
 
     public string? Missing => null;
     public string? Folder(string name) => _solves.Folder(name);
+    public WholeSteps? Whole(string name) => _solves.Whole(name);
 
     public void Attach(AdapterSeat seat)
     {

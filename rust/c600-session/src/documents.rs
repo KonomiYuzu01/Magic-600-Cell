@@ -72,12 +72,13 @@ use std::time::{Duration, Instant};
 use c600_command::assistance::Import;
 use c600_command::customisation::{KeysInForce, OVERLAY_PREFIX};
 use c600_command::documents::{
-    joined, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, MacroExport, MacroImportPlan,
-    MacroSnap, Made, Opened, Reserved, BRANCH_PATH_UNPROVED, SCRIPT_SUFFIX, SESSION_DOCUMENT,
+    joined, Along, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, MacroExport,
+    MacroImportPlan, MacroSnap, Made, Opened, Reserved, BRANCH_PATH_UNPROVED, SCRIPT_SUFFIX, SESSION_DOCUMENT,
 };
 use c600_command::layer::branches::OPEN as LINE_OPEN_ROW;
 use c600_command::layer::kept::Boxed;
 use c600_command::layer::marks::SAVE_ROW as MARK_ROW;
+use c600_command::layer::plan;
 use c600_command::layer::solve_record::SOLVE_NOTE_ROW;
 use c600_command::{
     class_before, code as layer_code, Certificate, Error, History, JumbleEngine, Note, Origin, RecordWrite,
@@ -1261,7 +1262,7 @@ fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// stay at home. The log's `workspace` says how many texts and records it left out, `{"left_out": n}`, and how many layers of
 /// locks it has as closed without what they hold, because their records do not read, `{"unread_locks": n}`, or stays null.
 pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<Log, Error> {
-    noted_log(kernel, table, history, &BTreeMap::new())
+    noted_log(kernel, table, history, &BTreeMap::new()).map(|(log, _)| log)
 }
 
 /// `value` as the log's `c600-json-1` holds it (FP.5, FP.6). A record of the session may have a number that is no integer, as
@@ -1305,8 +1306,14 @@ fn sound(kernel: &Kernel, history: &History) -> Result<(), Error> {
     Ok(())
 }
 
-/// [`session_log`] with the notes that stand beside the journal, by the order of their actions.
-fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap<u64, Note>) -> Result<Log, Error> {
+/// [`session_log`] with the notes that stand beside the journal, by the order of their actions, and what it leaves out of the
+/// solver's plans.
+fn noted_log(
+    kernel: &Kernel,
+    table: &Table,
+    history: &History,
+    notes: &BTreeMap<u64, Note>,
+) -> Result<(Log, parts::Notes), Error> {
     sound(kernel, history)?;
     let genesis = &history.genesis;
     let mut log = Log::new(genesis.identity.clone(), &genesis.digest);
@@ -1440,7 +1447,9 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     told.push((u64::MAX, log.moves.len()));
     let model = &genesis.identity.model_id;
     let entries = parts::Entries { c: &c, moves: &log.moves, told: &told, tree: &lines.tree, model };
-    let (mut solve, unread) = parts::parts(&Passing::formed(history), &entries);
+    let formed = Passing::formed(history);
+    let (mut solve, unread) = parts::parts(&formed, &entries);
+    let plan_notes = parts::Notes::of(&formed, &entries, Passing::words_of(history, plan::PREFIX));
     solve.jumble = steps.done(&c);
     log.solve = solve;
     let state = c.state(&genesis.digest);
@@ -1454,7 +1463,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     if !says.is_empty() {
         log.workspace = Value::Object(says);
     }
-    Ok(log)
+    Ok((log, plan_notes))
 }
 
 /// What the steps of the desk's history come to.
@@ -1797,6 +1806,10 @@ impl Model {
     }
 }
 
+/// What the file that the solver saves the solve as has beside it: it is the solve's own file, and no export of it. The notes
+/// of the plan stay in the solve.
+const SAVED: Along = Along { notebooks: true, plan_notes: false };
+
 /// What a log's `workspace` counts, each only where there is any ([`session_log`]).
 const LEAVES: [&str; 2] = [LEFT_OUT, UNREAD_LOCKS];
 const LEFT_OUT: &str = "left_out";
@@ -1806,6 +1819,8 @@ const UNREAD_LOCKS: &str = "unread_locks";
 /// [`travel::pack`]ed.
 struct Written {
     bytes: Vec<u8>,
+    /// The plans with the notes that it leaves out, for an export that the solver wants them in.
+    notes: parts::Notes,
     /// What its `workspace` says: how many of the solver's texts it leaves out, and how many locks do not read, if any.
     says: Vec<(&'static str, Value)>,
     /// How many of its layers of locks are closed.
@@ -2410,29 +2425,30 @@ impl Live {
     }
 
     fn log(self) -> Result<Log, NoLog> {
-        self.log_and_books().map(|(log, _)| log)
+        self.log_and_more().map(|(log, ..)| log)
     }
 
-    /// The log, and the notebooks of the solve ([`travel`]).
-    fn log_and_books(self) -> Result<(Log, Vec<travel::Book>), NoLog> {
+    /// The log, the notebooks of the solve ([`travel`]), and the notes of its plans.
+    fn log_and_more(self) -> Result<(Log, Vec<travel::Book>, parts::Notes), NoLog> {
         let (history, notes) = (self.history.history(), self.history.notes());
         // A reader keeps the journal open and its session locked, so it goes as soon as it has read.
         drop(self.history);
         let (kernel, table) = (&self.model.kernel, &self.model.table);
         let history = history.and_then(|history| sound(kernel, &history).map(|()| history)).map_err(NoLog::Unread)?;
-        let mut log = noted_log(kernel, table, &history, &notes).map_err(NoLog::Unsaid)?;
+        let (mut log, plan_notes) = noted_log(kernel, table, &history, &notes).map_err(NoLog::Unsaid)?;
         log.preferences = self.preferences;
         log.documents = self.documents;
-        Ok((log, travel::all(self.books, travel::boxed(&history.transactions))))
+        Ok((log, travel::all(self.books, travel::boxed(&history.transactions)), plan_notes))
     }
 
     fn written(self) -> Result<Written, NoLog> {
-        let (log, books) = self.log_and_books()?;
+        let (log, books, notes) = self.log_and_more()?;
         Ok(Written {
             bytes: c600_log::write(&log).map_err(|problem| NoLog::Unsaid(from_problem(problem)))?,
             says: LEAVES.iter().filter_map(|what| Some((*what, log.workspace.get(what)?.clone()))).collect(),
             closed: log.solve.layers.values().filter(|layer| layer.on).count(),
             books,
+            notes,
         })
     }
 
@@ -2862,7 +2878,7 @@ fn open(held: &mut impl Held, file: &str) -> Result<Value, Error> {
         Err((answer, None)) => return Ok(answer),
         Err((_, Some((live, saved)))) => {
             let own = held.with(|store| Ok(store.own()))?;
-            let (bytes, _) = travel::pack(files.as_ref(), own.as_ref(), &live.written()?, true)?;
+            let (bytes, _) = travel::pack(files.as_ref(), own.as_ref(), &live.written()?, SAVED)?;
             let sha256 = sha256_hex(&bytes);
             let dirty = saved.as_ref() != Some(&sha256);
             return held.with(|store| {
@@ -3112,7 +3128,7 @@ fn save_log(
 /// `written` as the file that the solver saves the live session as has it, and what the answer says of that.
 fn packed(held: &mut impl Held, written: &Written) -> Result<(Vec<u8>, Vec<(&'static str, Value)>), Error> {
     let (files, own) = held.with(|s| Ok((s.files.clone(), s.own())))?;
-    travel::pack(files.as_ref(), own.as_ref(), written, true)
+    travel::pack(files.as_ref(), own.as_ref(), written, SAVED)
 }
 
 fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Value, Error> {
@@ -3290,8 +3306,8 @@ fn check(held: &mut impl Held, file: &str) -> Result<Value, Error> {
 /// What an export writes, of the moment of its admission.
 #[derive(Clone)]
 enum Input {
-    /// The live session's log, the form that it is to have, and whether the notebooks of the solve go with it.
-    Log(LogFormat, Result<Arc<Written>, Error>, bool),
+    /// The live session's log, the form that it is to have, and what goes with it.
+    Log(LogFormat, Result<Arc<Written>, Error>, Along),
     /// A file that the layer made (K2 SM-11).
     Made(Arc<Made>),
     /// The certificate of a macro, whose turns are played here (K2 P6.25).
@@ -3309,7 +3325,7 @@ struct Export {
     input: Input,
 }
 
-fn reserve(held: &mut impl Held, format: LogFormat, destination: &str, books: bool) -> Result<Reserved, Error> {
+fn reserve(held: &mut impl Held, format: LogFormat, destination: &str, along: Along) -> Result<Reserved, Error> {
     held.with(|store| match format {
         LogFormat::Mpult if store.model.profile.is_none() => Err(no_profile()),
         _ => Ok(()),
@@ -3328,7 +3344,7 @@ fn reserve(held: &mut impl Held, format: LogFormat, destination: &str, books: bo
                 Err(Error::new(layer_code::CONFIRMATION_REQUIRED, detail))
             })?;
         }
-        Ok(Input::Log(format, written.map(Arc::new).map_err(Error::from), books))
+        Ok(Input::Log(format, written.map(Arc::new).map_err(Error::from), along))
     })
 }
 
@@ -3357,15 +3373,16 @@ fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
         .ok_or_else(cancelled)?;
     let (format, bytes, texts) = match input {
         Input::Log(LogFormat::Log, log, with) => {
-            let (bytes, says) = travel::pack(files.as_ref(), own.as_ref(), &*log?, with)?;
-            (LogFormat::Log.name(), bytes, says)
+            let log = log?;
+            let (bytes, says) = travel::pack(files.as_ref(), own.as_ref(), &log, with)?;
+            (LogFormat::Log.name(), bytes, travel::said(says, travel::notes_told(&log, with.plan_notes)))
         }
         Input::Log(format, log, _) => {
             let log = log?;
             let bytes = model.export(log.bytes.clone(), format, destination.ends_with(".gz"))?;
             let locks = (log.closed > 0).then(|| ("closed_locks", Value::Int(log.closed as i64)));
             let says = log.says.iter().cloned().chain(locks).chain(travel::no_place(&log));
-            (format.name(), bytes, says.collect())
+            (format.name(), bytes, travel::said(says.collect(), travel::notes_told(&log, false)))
         }
         Input::Made(made) => (made.format, made.bytes.clone(), vec![(made.holds.0, Value::Int(made.holds.1 as i64))]),
         Input::Certificate(of) => {
@@ -3564,10 +3581,10 @@ macro_rules! documents {
             fn check(&mut self, file: &str) -> Result<Value, Error> { check(self, file) }
             fn summary(&mut self, file: &str) -> Result<Value, Error> { summary::summary(self, file) }
             fn reserve(&mut self, format: LogFormat, name: &str) -> Result<Reserved, Error> {
-                reserve(self, format, name, true)
+                reserve(self, format, name, Along::default())
             }
-            fn reserve_without_notebooks(&mut self, format: LogFormat, name: &str) -> Result<Reserved, Error> {
-                reserve(self, format, name, false)
+            fn reserve_along(&mut self, format: LogFormat, name: &str, along: Along) -> Result<Reserved, Error> {
+                reserve(self, format, name, along)
             }
             fn reserve_made(&mut self, made: Made, name: &str) -> Result<Reserved, Error> {
                 reserve_for(self, name, |_| Ok(Input::Made(Arc::new(made))))

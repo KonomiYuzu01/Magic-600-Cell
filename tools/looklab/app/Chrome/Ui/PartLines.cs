@@ -10,13 +10,19 @@ internal static class PartDress
 {
     public static Color Ink(string part, string role) => ChromeBody.Engine(PartStyles.Now.Ink(part, role));
     public static (Font Font, int Size) Face(string part, TextRole role, TokenSet tokens) { TextLook look = PartStyles.Now.Of(part).Type[role]; return (ChromeTheme.Face(tokens, look.Face, look.Weight >= 600), (int)Math.Round(look.Size)); }
+    // Dresses the label in the part's face for the role. The font and its size measure what it will say.
+    public static (Font Font, int Size) Wear(Label label, string part, TextRole role, Color ink, TokenSet tokens)
+    {
+        var (font, size) = Face(part, role, tokens); label.AddThemeFontOverride("font", font); label.AddThemeFontSizeOverride("font_size", size); label.AddThemeColorOverride("font_color", ink);
+        return (font, size);
+    }
 
     // A sentence below a list, in the width that there is.
     public static Label Says(string part, PartCell cell, TokenSet tokens)
     {
         Label label = ChromeWidgets.Text(cell.Text); (label.AutowrapMode, label.SizeFlagsHorizontal) = (TextServer.AutowrapMode.WordSmart, Control.SizeFlags.ExpandFill);
         if (!PartStyles.Stands) return label;
-        var (font, size) = Face(part, cell.Type, tokens); label.AddThemeFontOverride("font", font); label.AddThemeFontSizeOverride("font_size", size); label.AddThemeColorOverride("font_color", Ink(part, cell.Ink));
+        Wear(label, part, cell.Type, Ink(part, cell.Ink), tokens);
         return label;
     }
 }

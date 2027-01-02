@@ -279,7 +279,7 @@ internal static partial class Program
         string script = WorkspaceSet.Parse(Read("data/design/workspaces.json")).Stored["script"];
         Equal(Lines(previews.Boxes(script)), "pane editor 0,0 0.74x1; view Global 0.74,0 0.26x0.5; view Local 0.74,0.5 0.26x0.5", "the boxes of the prepared layout");
         Sequence(previews.Closes(script), new[] { "library", "history", "canvas" }, "what the prepared layout would close"); Check(previews.Opens(script).Count == 0, "Write opens more than the editor");
-        string review = WorkspaceSet.Parse(Read("data/design/workspaces.json")).Stored["finish-"]; Sequence(previews.Closes(review), new[] { "library", "editor", "canvas" }, "what Review would close"); Sequence(previews.Opens(review), new[] { "orbits", "record" }, "what Review would open");
+        string review = WorkspaceSet.Parse(Read("data/design/workspaces.json")).Stored["finish-"]; Sequence(previews.Closes(review), new[] { "library", "editor", "canvas" }, "what Review would close"); Sequence(previews.Opens(review), new[] { "map", "record" }, "what Review would open");
         Equal(LayoutPreviews.ClosesLine(new[] { "Library", "History", "Canvas" }), "Closes: Library, History, Canvas", "the line of what closes"); Equal(LayoutPreviews.ClosesLine(Array.Empty<string>()), "Closes no pane", "the line when nothing closes");
         // A stacked pair, a bottom dock and a group with two tabs.
         var other = new FrameModel(); foreach (var dock in model.Docks) foreach (string panel in dock.Value.Panels) other.AddDockPanel(dock.Key, panel);

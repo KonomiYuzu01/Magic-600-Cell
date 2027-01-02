@@ -2,20 +2,47 @@
 
 What the builder in the cloud has done of [DUET.md](DUET.md). It stands on `duet/joined` alone.
 
+## In the program
+
+Built, with the window that shows it where the number has one. None of them was tried in the real window here. W3 and P2 stand in `state.tsv` since `7f36762a`; W12 does not yet.
+
+- **W3.1 to W3.6:** the marks of the pieces that are left.
+- **P2.21, P2.22, P2.26, P2.27, P2.29:** what the stickers say.
+- **P4.3 to P4.7, P4.9, P4.11, P4.13 to P4.17, P4.20, P4.21:** the map of the orbits, the page of an orbit and the plan. Its opening was never tried with the real engine.
+- **P6.1 to P6.18, P6.21:** the desk of macros: the shelf, the sockets, the macro in hand, its source. The old Library panel is out. Of the shelves "Blocks" and "Sets" see "Half".
+- **W12.1 to W12.3:** the rescue of a damaged solve, from the list, from the start and from an opening that fails; its question stands on the sheet that the program has.
+
+## Half: model or host only
+
+- **P2.24:** in the program and switched off (`ShellPreview.PicksDimmed` is false), because the core takes no pick on a dimmed sticker. On the PC `styledIdPs` in `styled.hlsl` must change and pass the frame-rate gate; then the switch is set to true.
+- **P3.1 to P3.3, P3.10 to P3.12, P3.26:** the tree of the history and the goal, as models. **P3.27:** the engine alone.
+- **P4.8:** own tools with versions cannot be listed. **P4.10:** the plan's bar beside the gauges under Jumble waits for P8, and an unknown frame has no mark in a real solve. **P4.12:** three old commands point to the page in words only. **P4.18:** the rule of the opening is tested, and was never opened with the real engine. **P4.19:** the page of the day waits for P11. P4.1 and P4.2 are the models below the window.
+- **P6, the shelves "Blocks" and "Sets":** they list only the groups of the layers of locks, since the engine has no reading that lists the others. **P6.19, P6.20:** as models. **P6.22 to P6.25:** the engine and the host. **P6.26:** the engine.
+- **P7.13 to P7.15, P7.26, P7.28 to P7.30:** the notebook, as models; of P7.30 the model and the setting. **P7.12, P7.43:** the engine.
+- **P11.14:** the engine and the keys. **P11.15 to P11.18:** the kept sets of keys, as models.
+- **W12.7, W12.25:** the host.
+
+## Faults by module
+
+Met on the way, each repaired once when everything that the round builds in its module is built. What a piece left open stands with the piece below as well.
+
+- **Saves and documents:** `duet/repair-saves`, in work. Open at `ad02a963`: after a kill an older text can get the path of another file of the same name, and the next save writes the wrong file, `c600-session/src/documents/links.rs:175` and `:208` with `generation.rs:1014`; `generation.rs:724`; `generation.rs:495`; the row of DUET.md on `links.rs`, `remember` and `keep`.
+- **Log and policy:** `c600-session/src/documents/passing.rs:98`, a word in the draft still takes its name and digest into an exported log; `:62`, the same of a macro's origin (only read).
+- **Blocks:** `c600-command/src/layer/blocks.rs:105`, `block.add_current` on a member that a word carried; `c600-command/src/layer/block_reference.rs:202`, members stand by place and not by the order of joining.
+- **Check and run of scripts:** closed with `duet/repair-boundary`, see "Repairs" below. Once red there and not looked into: the backup test `a_stop_leaves_the_folder_as_it_was`; it was green in the joined tree.
+- **Notebook, tree and plan:** `duet/repair-models`, `2360ccd0`, is joined with `p4-window`. Every row of DUET.md on them was real and is repaired, and seven findings of two readers too; those seven were not read again.
+- **The page of an orbit:** `tools/looklab/app/Chrome/Ui/OrbitPage.cs:131` says "4 other piece".
+- **Stage 3's players:** `docs/progress/1.0/stage3-scenarios.json:281` and `:282` have no example for `target.frame.set` and `block.reference.set`.
+- **Engine, timing:** `a_stop_is_heard_inside_one_word_of_100_000_turns` (`c600-command/tests/replay_film.rs:2226`) is red when much runs beside it and green alone, seven times of seven.
+
 ## Go on from here
 
-State of 2 January 2027, 00:45 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
+State of 2 January 2027, 03:26 Pacific time. The queue is built in Claude Duet. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own.
 
-**For the integrator, first:**
-
-- `P2.24` (the rest grows dim in a preview) is **not done**, though its code is here: it is switched off (`ShellPreview.PicksDimmed` is false), because the core takes no pick on a dimmed sticker. On the PC `styledIdPs` in `styled.hlsl` must change and pass the frame-rate gate; then the switch is set to true.
-- `claude/k2-round` took in `duet/p11-kept` at 22:57 Pacific, before it was ready here: in that state a line for tomorrow can be written over another solve's. No window makes that page yet. The repair (`3e65d153`) is in `duet/joined` since this join; `claude/k2-round` does not have it before it takes `duet/joined` in again.
-- `w12-host` is **not** in `duet/joined`. Two ways in which it can still lose an unsaved text are for its builder now, as DUET.md says: a full disk at the host's last write, after the texts were closed; and a new solve or the entering and leaving of a practice copy, which close the text first, as they did before the piece.
-
-1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`.
-2. Ten pieces are joined in `duet/joined`: the first five, `w3-marks`, `p6-desk`, `p6-compare`, `p2-held` and `p11-kept`. `claude/k2-round` is merged in up to `44f634e1` (2 January, 00:10 Pacific). Merge it in again at the start of each day.
-3. **In work:** `w12-host`, `duet/repair-boundary` and `duet/repair-saves`. None of the three is joined before its rows in DUET.md, "What one more reading of these branches found", are done; the last line of `repair-saves` waits for `w12-host`. `duet/repair-models` has begun; it comes before the first window of P3, P4 or P7. Then `w4-copy` and on, in the order of DUET.md, then its second queue, the controls of the windows.
-4. Left from the joined pieces, each with its place below: what the window still needs, and what is marked open.
+1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`, first "The owner's rule of 2 January 2027": building goes first.
+2. Eleven pieces are joined in `duet/joined`: the first five, `w3-marks`, `p6-desk`, `p6-compare`, `p2-held`, `p11-kept` and `w12-host`. `claude/k2-round` is merged in up to `7f36762a` (2 January, 01:52 Pacific).
+3. **In work:** `repair-saves`, which is joined when its builder reports. In building: `p6-window` (its first parts are joined, the rest follows part by part) and `p3-window`, whose first parts were tried here at `13dfd261`: no conflict, the shell compiles, and nine window tests were red that it settles first. After them the windows of P7 and P11, and `w4-copy` and what follows it in DUET.md.
+4. A join is: merge, compile, the piece's own tests and the window tests, push. After `renew.py` on Linux put `RepairsAdapter._owner` back into `renderer/shell/solve-state.json`; `test_renderer_shell.py` then has one red more here (`test_every_member_that_can_keep_a_solve_is_named`), and is right on Windows.
 
 Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
 
@@ -51,19 +78,38 @@ Of `claude/k2-round` at `ce742cff`, 2 January 2027 (UTC).
 
 Joined means: read by somebody who did not write it, merged into `duet/joined`, and the tests named under "After the joins" ran there. None of them was seen in the real window. `state.tsv` is not written here: the integrator writes it when a piece was tried in the window.
 
-### In work: not finished, not read, not joined
+### `p4-window`: joined (branch `duet/p4-window`, 7220d582)
 
-What the builders say of their branches; the joining task has pushed them as they stand and tried nothing of them.
+- Done and half: the numbers stand in the two lists at the top. It brought `duet/repair-models` in.
+- Ran on its branch, by its builder, with `duet/joined` merged in: 2762 window tests, the 12 of the base red.
+- Ran at the join: "After the joins", last lines. One conflict, in `ShellAdapters.Modules.cs`: both sides stay.
+- To look at on the PC: three colours for locks are new in plain and in two themes, and the lock on the plan's bar turns from amber to green in a real solve; the opening with the real engine.
 
-| Piece | Branch | So far |
-| --- | --- | --- |
-| `w12-host` | `duet/w12-host`, `f16b1a97`, on `19361cf6` | the host halves of W12.7 and W12.25, and W12.1 to W12.3 without the window, are built; four fresh readers, each of whom found something. Back with its builder for the five rows of DUET.md. A trial join at `a2e4cbca` was whole: 2700 window tests with the same 12 red, `c600-command`, `c600-kernel` and `c600-session` red only the two of `k2_store`. It needs `layer/block_reference.rs` as the name of its `layer/reference.rs`, and three counts and lists made anew. Open besides the two above: text typed during a rescue that is then cancelled leaves the new solve on the disk without a word; a block listed again after a word carried it can double or replace members (an older rule); the players of stage 3 have no example of the two new commands |
-| `repair-boundary` | `duet/repair-boundary`, `8cbc09cc` | in work |
-| `repair-saves` | `duet/repair-saves`, `7f274d93` | in work |
+### `p6-window`: the first three parts are joined (branch `duet/p6-window`, beac6229)
+
+- Done: P6.1 to P6.18 and P6.21, in the program. Its builder goes on with P6.19, P6.20, P6.22 to P6.25, P6.27 and P6.28.
+- Ran on its branch, by its builder: the program compiles on Linux; the lab's page in Godot at 1280x720 and 1920x1080 with a stand-in for the engine; the window tests.
+- Ran at the join: "After the joins", last lines. Two checks of the source were red after the merge and were put right there: the line of the macro in hand takes its face by `PartDress.Wear`, and the check of the presses knows the drag of a tile.
+- Nobody read it, as the owner's rule says.
+- To look at on the PC: at 1280 the drawer of the shelf covers a part of Global.
+
+### Repairs: `repair-boundary` is joined (branch `duet/repair-boundary`, 552af4b7)
+
+- All seven rows of DUET.md on `c600-check` and `c600-run`, each seen red first, and read by a fresh reader.
+- Ran in the joined tree (`f95efe91` with the branch): `c600-check`, `c600-run`, `c600-debug` and `c600-editor` 579 passed; `c600-shell-editor` 262 passed, so the two reds that were seen on an earlier commit are gone; `c600-session` 634 passed and the 2 known red; `c600-command` but for `jumble_scramble` and `replay_film` 1,187 passed; the host but for `lifecycle` 975 passed, 10 red as on the base.
+
+### `w12-host`: joined (branch `duet/w12-host`, 8e089e55)
+
+- Done: W12.1 to W12.3; the host's halves of W12.7 and W12.25. Not done: their windows.
+- Ran on its branch, by its builder: 2482 window tests, the 12 of the base red, before its last commit, which changed no window; the host's `lifecycle`, `seams`, `solves` red only as the base, `long_solves` green; 46 of the 86 programs of the command layer, green. Not run: `c600-log` and the judge after the last change.
+- Ran at the join: "After the joins", last lines.
+- Read by five fresh readers, each of whom found something; the last commit, two repairs as the last reader proposed them, was read by nobody. The five rows of DUET.md on it are repaired, each seen red first: an unsaved text that the solver gives up goes only when nothing can refuse the switch any more.
+- Its file is `layer/block_reference.rs`, since the macros have a `layer/reference.rs`.
+- The window still needs: the two ticks of the export, the controls for the Target's frame and for the carried block, a key and a row of the finder for the next place, and one rescue in the real window.
 
 ### `p11-kept`: joined (branch `duet/p11-kept`, 3e65d153)
 
-- Done: P11.14 (the engine: nobody takes Escape, Shift at the start, or Alt+F4) and the models of P11.15 to P11.18, among them the page of the day with the line for tomorrow. An older state is in `claude/k2-round`, see "For the integrator, first".
+- Done: P11.14 (the engine: nobody takes Escape, Shift at the start, or Alt+F4) and the models of P11.15 to P11.18, among them the page of the day with the line for tomorrow. `claude/k2-round` has the repaired state too.
 - Ran on its branch, by its builder: 2519 window tests, the 12 of the base red; the shell's scripts with the 2 known errors. Its repairs after the first state changed no Rust; P11.14 had changed `c600-overlay` and the host's `turns.rs`.
 - Ran at the join, together with `p2-held`: "After the joins", last line.
 - Read by fresh readers, one after another. The third and the fourth reading, here, held the join back: closing the page could write over the stored line of another solve. The saving was built anew, each order of events seen red first; the last reader found nothing that blocks. The four small changes after that were read by the joining task: nothing blocks.
@@ -72,7 +118,7 @@ What the builders say of their branches; the joining task has pushed them as the
 
 ### `p2-held`: joined (branch `duet/p2-held`, c41e3ab9)
 
-- Done: P2.21, P2.22, P2.26, P2.27, P2.29. **Not done: P2.24**, which is written and switched off; see "For the integrator, first".
+- Done: P2.21, P2.22, P2.26, P2.27, P2.29. **Not done: P2.24**, which is written and switched off; see "Half".
 - Ran on its branch, by its builder: 2593 window tests, the 12 of the base red; 68 of the host, 30 of `lock_rows`; the shell compiles; the page `p2-held` of the lab without a picture, 328 checks. Two later assertions were not seen red by themselves: the pages of "N more lines", and the refusing of an outdated answer. Its pictures were taken before the last two repairs.
 - Ran at the join, together with `p11-kept`: "After the joins", last line.
 - Read three times by fresh readers; two findings had to be repaired, one repair was found without effect and repaired again; the last reading of the code found nothing that blocks.
@@ -159,7 +205,11 @@ On Linux, each join after the one before, on `claude/k2-round` up to `001744d3`:
 - `claude/k2-round` at `1a70d7df` was merged in after that (pages of preparation and two Python lists): `test_d03_a` 119 and `test_shared_chrome` 18 green, `renew.py`, `check.py` and `lint.py` green. No C# and no Rust came with it, so the window tests were not run again.
 - The 23 crates of `rust/` that use the kernel, the session or the command layer and did not change themselves, in the joined tree at `b6b01e97`: 287 test programs, 2,184 passed, none red.
 - `claude/k2-round` at `2589e6cd` was merged in after that (`88ef9859`, no conflict; the preview in the program, GRAPHITE 1c, the five pieces): 2578 window tests, the same 12 red; the shell compiles; `test_renderer_shell` the 2 known errors; `test_language_scans` green; the host's library 142 passed, 2 red as on the base, `preview_commit` and `view` green; `renew.py` took out `RepairsAdapter._owner`, `--answers` up to date. The core's C++ and its shaders came with it and were not built or run here.
-- `p2-held` and `p11-kept`, over `claude/k2-round` at `44f634e1` (no conflict but in a generated file): 2688 window tests before the two pieces and 2703 with them, each time the same 12 red; the shell compiles; `test_renderer_shell` its 2 errors; `test_language_scans`, `test_d03_a`, `test_shared_chrome`, `check.py`, `lint.py` and `renew.py` green. Rust: `c600-overlay` whole, 182 passed; of `c600-command` the programs `lock_rows`, `locks` and `kn5`, 51 passed; of the host `held`, 3 passed. `c600-command` whole and the host whole were still running when this was written.
+- `p2-held` and `p11-kept`, over `claude/k2-round` at `44f634e1` (no conflict but in a generated file): 2688 window tests before the two pieces and 2703 with them, each time the same 12 red; the shell compiles; `test_renderer_shell` its 2 errors; `test_language_scans`, `test_d03_a`, `test_shared_chrome`, `check.py`, `lint.py` and `renew.py` green. Rust: `c600-overlay` whole, 182 passed; of `c600-command` the programs `lock_rows`, `locks` and `kn5`, 51 passed; of the host `held`, 3 passed. After the join was pushed, both suites ran to their end: `c600-command` 1,220 passed and 1 red, the timing test named under "Faults by module"; the host but for `lifecycle` 971 passed and 10 red, the same as on the base; `lifecycle`, one test at a time, 154 of 169 ended, 1 red as on the base, and was stopped then. `renew.py --check --answers`: up to date.
+- `w12-host`, over `claude/k2-round` at `ecf23db2`: 2716 window tests, the same 12 red; the shell compiles; `test_renderer_shell` its 2 errors and the one on `_owner`; `test_d03_a` to `test_d03_e`, `test_shared_chrome`, `test_language_scans`, `test_stage3_player`, `check.py` and `lint.py` green; eight programs of the command layer and the session, 254 passed; of the host the library, `long_solves`, `services`, `solves`, `seams`, `roles` and `lesson_deeds`, 257 passed and 6 red, the same as on the base.
+- `claude/k2-round` at `7f36762a` was merged in after that: 2729 window tests, the same 12 red; the shell compiles; the Python suites as in the line before. What it changed in `c600-k2-judge` was not run here.
+- `p6-window` at `beac6229` and then `repair-boundary`: 2736 window tests, the same 12 red after the two checks were put right; the shell compiles; the Python suites as before.
+- `p4-window` at `7220d582`: 2769 window tests, the same 12 red; `S7bNothingIsWrittenOrMadeInAPlay` was red once in that run, beside a build of Rust (3,240 bytes in the frames of a play), and green three times alone; the shell compiles; the Python suites as before. `c600-shell-editor`, whose `notebook.rs` changed: 264 passed.
 
 ## The reading of the day's change
 

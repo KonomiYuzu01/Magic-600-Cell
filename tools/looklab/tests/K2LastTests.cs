@@ -34,7 +34,7 @@ internal static partial class Program
             Asked.Add(request);
             return Refuses is { } why ? (0, null, why) : Name == null ? (0, """{"last":null}""", null) : (9, $$"""{"last":"{{Name}}"}""", null);
         }
-        public (string? Answer, string? Why) Take(ulong job)
+        public (string? Answer, string? Why) Take(ulong job, string? givesUp)
         {
             Equal((job, Ends), (9ul, (string?)null), "an opening that ended is asked for again"); Looks++;
             if (Refuses is { } why) { Ends = why; return (null, why); }
@@ -140,7 +140,7 @@ internal static partial class Program
     {
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs");
         K2P4InOrder(adapter, "the frame comes first", "private void OpensLast()", "Engine.GetFramesDrawn() == 0", "return;", "lifecycle.Step()");
-        string host = Regex.Match(adapter, @"public \(ulong Job, string\? Answer, string\? Why\) Begin\(.*?Take\(ulong job\).*?;", RegexOptions.Singleline).Value;
+        string host = Regex.Match(adapter, @"public \(ulong Job, string\? Answer, string\? Why\) Begin\(.*?Take\(ulong job, string\? givesUp\).*?;", RegexOptions.Singleline).Value;
         Check(host.Contains("LifecycleStart", StringComparison.Ordinal) && host.Contains("LifecycleTake", StringComparison.Ordinal) && !Regex.IsMatch(host + adapter.Split("private void OpensLast()")[1].Split("\n    }")[0], "GD\\.|Push|Print"), "a reason goes into the log");
         Check(Regex.IsMatch(adapter, @"ShellAdapters\.Solves\.Show\(\w+\.Words\)"), "the list does not get the reason");
     }

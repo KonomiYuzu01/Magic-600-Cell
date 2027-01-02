@@ -73,7 +73,8 @@ internal static partial class Program
             // No colour of its own.
             Check(!Regex.IsMatch(text, @"new Color\(|Colors\."), file + " has a look of its own");
         }
-        foreach (string file in P6WinFiles.Where(file => file.Contains("/Ui/"))) foreach (Match press in Regex.Matches(Repo(file), @"desk\.(Choose|Lay|Alone|Move)\(")) { string text = Repo(file); int line = text.LastIndexOf('\n', press.Index); Check(Regex.IsMatch(text[line..press.Index], @"=>|case ""|GuiIsDragging\(\)"), $"{file}: {text[line..(press.Index + 20)]} is in no press"); }
+        // A press makes each choice, or the solver's own drag of a tile that is over a view.
+        foreach (string file in P6WinFiles.Where(file => file.Contains("/Ui/"))) foreach (Match press in Regex.Matches(Repo(file), @"desk\.(Choose|Lay|Alone|Move)\(")) { string text = Repo(file); int line = text.LastIndexOf('\n', press.Index); Check(Regex.IsMatch(text[line..press.Index], @"=>|case ""|tiles\.Lifted is .*GuiIsDragging\(\)"), $"{file}: {text[line..(press.Index + 20)]} is in no press"); }
     }
 
     // P6.11. What is dragged on a socket: a place by its name or number, or the chosen piece out of a view. A macro is none of them.

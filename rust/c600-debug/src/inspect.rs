@@ -158,8 +158,50 @@ fn partial_form(name: &str) -> Option<PartialForm> {
     }
 }
 
-/// Chapter 02's type of `value` as the run holds it (see "Type names").
+/// Chapter 02's type of `value` as the run holds it (see "Type names"). It is written with an explicit stack, so a deep value
+/// cannot overflow the host stack.
 pub fn type_name(value: &Value) -> String {
+    enum Piece<'v> {
+        Of(&'v Value),
+        Text(&'v str),
+    }
+    use Piece::{Of, Text};
+    let mut name = String::new();
+    let mut pieces = vec![Of(value)];
+    while let Some(piece) = pieces.pop() {
+        // What a container's name is made of, in written order.
+        let (open, first) = match piece {
+            Text(text) => {
+                name.push_str(text);
+                continue;
+            }
+            Of(Value::Record(r)) => {
+                name.push_str("record { ");
+                pieces.push(Text(" }"));
+                for (i, (field, v)) in r.fields().iter().enumerate().rev() {
+                    pieces.extend([Of(v), Text(": "), Text(field.as_str())]);
+                    if i > 0 {
+                        pieces.push(Text(", "));
+                    }
+                }
+                continue;
+            }
+            Of(Value::List(l)) => ("List<", l.items().first()),
+            Of(Value::Set(l)) => ("Set<", l.items().first()),
+            Of(Value::Sum(s)) if *s.ty() == SumTy::Partial => ("Partial<", s.payload().first()),
+            Of(other) => {
+                name.push_str(&own_name(other));
+                continue;
+            }
+        };
+        name.push_str(open);
+        pieces.extend([Text(">"), first.map_or(Text("_"), Of)]);
+    }
+    name
+}
+
+/// The type's name of a value as far as it follows from the value alone. [`type_name`] writes those that name a part.
+fn own_name(value: &Value) -> String {
     match value {
         Value::Unit => "Unit".into(),
         Value::Bool(_) => "Bool".into(),
@@ -173,17 +215,13 @@ pub fn type_name(value: &Value) -> String {
         Value::Word(_) => "Word".into(),
         Value::Tag(_) => "Status".into(),
         Value::Colour(_) => "Colour".into(),
-        Value::Record(r) => {
-            let fields: Vec<String> =
-                r.fields().iter().map(|(name, v)| format!("{}: {}", name.as_str(), type_name(v))).collect();
-            format!("record {{ {} }}", fields.join(", "))
-        }
+        Value::Record(_) => "record".into(),
         Value::Closure(_) | Value::Fn(_) => "Fn".into(),
         Value::Receipt(_) => "Receipt".into(),
-        Value::List(l) => format!("List<{}>", l.items().first().map_or("_".into(), type_name)),
+        Value::List(_) => "List".into(),
         Value::WordEqualityKey(_) => "WordEqualityKey<Full>".into(),
         Value::MenuWordKey(_) => "WordEqualityKey<Jumbling>".into(),
-        Value::Set(l) => format!("Set<{}>", l.items().first().map_or("_".into(), type_name)),
+        Value::Set(_) => "Set".into(),
         Value::Map(_) => "Map".into(),
         Value::Compressed(_) => "CompressedWord".into(),
         Value::MenuWord(_) => "MenuWord".into(),
@@ -215,7 +253,7 @@ pub fn type_name(value: &Value) -> String {
         Value::Sum(s) => match s.ty() {
             SumTy::Verdict(p, l, None) => format!("Verdict<{}, {}>", p.name(), l.name()),
             SumTy::Verdict(p, l, Some(g)) => format!("Verdict<{}, {}, {}>", p.name(), l.name(), g.name()),
-            SumTy::Partial => format!("Partial<{}>", s.payload().first().map_or("_".into(), type_name)),
+            SumTy::Partial => "Partial".into(),
             SumTy::Reachability(p) => format!("Reachability<{}>", p.name()),
             SumTy::Derivation(p) => format!("Derivation<{}>", p.name()),
             SumTy::Named { module, name } => format!("{module}.{name}"),

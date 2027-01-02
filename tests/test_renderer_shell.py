@@ -4716,8 +4716,14 @@ class K2P2Lifecycle(unittest.TestCase):
 
     def test_the_confirmation_is_the_solver_s_press(self):
         # The one place that writes the confirmation is the request, and a request of a row that needs one is built only
-        # behind the press of the question's own button.
-        self.assertEqual(self.model.count('"confirm", true'), 1)
+        # behind the press of the question's own button. The rescue of a damaged solve has a request of its own (K2 W12.2), which
+        # is sent from one place, behind the same press.
+        self.assertEqual(self.model.count('"confirm", true'), 1 + 1)
+        rescue = self.model[self.model.index("private string Request(Rescue of,"):]
+        self.assertIn('json.WriteBoolean("confirm", true);', rescue[:rescue.index("});")])
+        rescued = self.model[self.model.index("private SolveCall Rescued("):self.model.index("private SolveCall? Hurt(")]
+        self.assertEqual((self.model.count("Request(of"), rescued.count("Request(of")), (2, 2))
+        self.assertEqual(self.model.count(" Rescued("), 1 + 1)
         run = self.model[self.model.index("public SolveCall Run("):self.model.index("private SolveCall Asking(")]
         self.assertIn('if (given == ConfirmArgument) return asked is { Kind: "click", Input: QuestionInput } ? Confirmed(command, asked) : '
                       'new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);', run)
@@ -4728,16 +4734,21 @@ class K2P2Lifecycle(unittest.TestCase):
         self.assertEqual(self.model.count(" Confirmed("), 2)
         # A question that names unsaved texts has one such answer too, and what it gives up is given up behind the same press.
         confirmed = self.model[self.model.index("private SolveCall Confirmed("):self.model.index("private IReadOnlyList<string> Tells(")]
-        self.assertEqual(confirmed.count("Send("), 2)
-        self.assertEqual(self.model.count("Send("), 6)
+        self.assertEqual(confirmed.count("Send("), 1)
+        self.assertEqual(self.model.count("Send("), 5)
+        self.assertEqual(confirmed.count(" Rescued("), 1)
         self.assertIn("return Send(Resume, folder, start: true);", self.model)
-        self.assertEqual(self.model.count(".Choose("), 1)
-        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given, drops)"))
+        # No text is closed by the window: the yes goes with the request of the switch, and is made of that question's texts alone.
+        self.assertNotIn("file.document.close", self.model)
+        self.assertEqual(self.model.count("new Yes("), 1)
+        self.assertIn("Question.Texts.Count == 0 ? null : new Yes(Question.Texts)", confirmed)
+        self.assertEqual(self.model.count("GivesUp(json, yes);"), 2)
+        self.assertEqual(self.model.count("yes?.Gives"), 1)
         # Each of the two sheets makes the press's event where its own yes is pressed.
         self.assertEqual(self.adapter.count("UserEvent.Click("), 2)
         self.assertEqual(self.adapter.count("UserEvent.Click(SessionLifecycle.QuestionInput)"), 2)
         self.assertIn("button.Pressed += () => Answer(word, UserEvent.Click(SessionLifecycle.QuestionInput));", self.adapter)
-        self.assertIn("ShellAdapters.Services.Asks(question, () => Answered(question, (SessionLifecycle.ConfirmWord, "
+        self.assertIn("ShellAdapters.Services.Asks(question, () => Answered(question, (question.Answers[0], "
                       "UserEvent.Click(SessionLifecycle.QuestionInput))),", self.adapter)
         asks = text(PROJECT / "ShellAdapters.Services.cs")
         self.assertIn("new(question.Answers[0], yes), left);", asks[asks.index("public void Asks("):asks.index("public void Switched()")])
@@ -5054,6 +5065,7 @@ class ControlRows(unittest.TestCase):
         "research.files.add": "grants files for reading in the open research session; takes a typed path or opens the file dialog (K2 M9)",
         "file.session.restore": "the host's own name for the job that opens a backup beside the solve; the solver presses it on the page of the backup, and no key, script or macro has it (K2 P9)",
         "script.layout.orbit_plan": "it is the shipped script of an orbit's plan, and a script's row has the script's name",
+        "session.rescue": "it is the host's alone: it makes a new solve of a damaged one on the solver's yes, and no layer is open that could take it (K2 W12.2)",
     }
     # What the solver sets by a press or a gesture that has no row, or a draft row. Each has its reason.
     NO_ROW = {

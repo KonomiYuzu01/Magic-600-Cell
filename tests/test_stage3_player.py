@@ -105,7 +105,7 @@ class Player(unittest.TestCase):
                 self.UNDO,
                 self.PLANTED,
                 scenario("seen", "session.undo", expect="unstated"),
-                scenario("no-value", "target.frame.set", terminal="completed(workspace)"),
+                scenario("no-value", "intent.set", terminal="completed(workspace)"),
             ],
             rows=[{"id": "session.undo#form", "command": "session.undo", "check": "form"},
                   {"id": "session.undo#held-key-once", "command": "session.undo", "check": "held-key-once"}],
@@ -124,9 +124,9 @@ class Player(unittest.TestCase):
             "structure.compare#served": "as stated",
         }, printed)
         self.assertIn("committed", lines["standard/seen"]["reason"])
-        self.assertIn("no value for ExactFrameRef", lines["standard/no-value"]["reason"])
+        self.assertIn("no value for IntentId", lines["standard/no-value"]["reason"])
         self.assertIn("3 entries are not as known", printed)
-        self.assertIn("not played 1: no value for ExactFrameRef", printed)
+        self.assertIn("not played 1: no value for IntentId", printed)
 
     def test_what_nothing_shows_is_never_as_stated(self):
         def row(name, check):

@@ -216,7 +216,7 @@ public sealed partial class StencilLayer : Control
         // A drawer may lie over a part of the view, or over all of it: the line stands where the picture is seen.
         if (words.Length > 0 && PartStyles.Stands && made != null) foreach (Drawn one in made.Views.Where(one => one.View == View).Concat(made.Views.Where(one => one.View != View))) if (Free(one.Pane) is { } seen) { (on, room) = (one, seen); break; }
         if (on == null) { sign.Visible = false; return; }
-        var (font, size) = PartDress.Face(Parts.Stencil, TextRole.Value, tokens()); says.AddThemeFontOverride("font", font); says.AddThemeFontSizeOverride("font_size", size); says.AddThemeColorOverride("font_color", Ink(why.Length > 0 && desk.Stencil.Shown == null && !desk.Stencil.Waits ? "severity.warning" : "ink.primary"));
+        var (font, size) = PartDress.Wear(says, Parts.Stencil, TextRole.Value, Ink(why.Length > 0 && desk.Stencil.Shown == null && !desk.Stencil.Waits ? "severity.warning" : "ink.primary"), tokens());
         if (says.Text != words) says.Text = words;
         float most = Math.Max(100, room.Size.X - 40), wide = Math.Min(most, words.Split('\n').Max(part => font.GetStringSize(part, HorizontalAlignment.Left, -1, size).X) + 2);
         says.CustomMinimumSize = new Vector2(wide, 0); sign.Visible = true; sign.ResetSize(); Callable.From(() => Seat(room)).CallDeferred();

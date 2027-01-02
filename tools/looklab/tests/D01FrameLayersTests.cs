@@ -30,7 +30,7 @@ internal static partial class Program
         Equal(layers.Layer("state.committed"), FrameLayer.Instrument, "a cued state role outside the named instruments");
 
         var values = layers.Instruments.ToDictionary(p => p.Id, p => p.Roles.Count);
-        foreach ((string id, int count) in new[] { ("locks", 3), ("lamps", 3), ("chips", 2), ("route-mark", 2), ("residual-level", 1), ("commit-status", 6), ("numerals", 1),
+        foreach ((string id, int count) in new[] { ("locks", 6), ("lamps", 3), ("chips", 2), ("route-mark", 2), ("residual-level", 1), ("commit-status", 6), ("numerals", 1),
             ("arrows", 2), ("orientation-glyphs", 5), ("set-kind-glyphs", 3), ("block-marks", 5) })
             Equal(values[id], count, id + "'s values");
         Equal(string.Join(" ", layers.Instruments.Where(p => p.Roles.Count == 0).Select(p => p.Id)), "grip-marks",

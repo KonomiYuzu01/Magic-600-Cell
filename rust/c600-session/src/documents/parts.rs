@@ -3,7 +3,8 @@
 //! ([`c600_log::solve`]).
 //!
 //! - They stand there without the solver's words. What a goal, a line, a stretch, a layer or an orbit's note is called stays in
-//!   the solve and its backup with every other sentence ([`super::passing`]), and the log counts it.
+//!   the solve and its backup with every other sentence ([`super::passing`]), and the log counts it. The notes of the plan
+//!   alone go into a file where the solver ticks them for it ([`Notes`]).
 //! - They say what stands at the end of the history: what the solver or an undo took away is not in the log.
 //! - A closed layer is in the log whatever else is wrong: a reader that does not see it would open the solve unlocked. One
 //!   whose record does not read, as one of a later version, holds every turn (the rule of the locks), so the log has it as
@@ -51,7 +52,7 @@ pub(super) fn parts(stand: &Stand, entries: &Entries) -> (Parts, usize) {
         lines: entries.tree.lines().filter_map(|number| entries.line(number)).collect(),
         stands: entries.tree.taken().filter_map(|(solve, line)| entries.stands(solve, line)).collect(),
         stretches: stretches.iter().filter_map(|stretch| entries.stretch(stretch, &moves)).collect(),
-        plans: of_kind::<Plan>(stand).filter_map(|(number, plan)| entries.plan(number, plan?)).collect(),
+        plans: of_kind::<Plan>(stand).filter_map(|(number, plan)| entries.plan(number, plan?, false)).collect(),
         ..Parts::default()
     };
     let mut unread = 0;
@@ -71,6 +72,26 @@ pub(super) fn parts(stand: &Stand, entries: &Entries) -> (Parts, usize) {
         parts.layers.insert(number, solve::Layer { name: None, on: lock.on, holds });
     }
     (parts, unread)
+}
+
+/// What a log leaves out of the plans of a solve: the notes at their orbits and the lines for tomorrow. A log that goes to a
+/// file of the solver's has them on their tick alone ([`c600_command::documents::Along`]).
+#[derive(Clone, Default)]
+pub(super) struct Notes {
+    /// The plans with them, for the place of those without.
+    pub(super) plans: Vec<solve::Plan>,
+    /// How many they are, and how many there are in all: one of a plan that no log can name stays at home.
+    pub(super) count: usize,
+    pub(super) all: usize,
+}
+
+impl Notes {
+    pub(super) fn of(stand: &Stand, entries: &Entries, all: usize) -> Notes {
+        let plans = of_kind::<Plan>(stand).filter_map(|(number, plan)| entries.plan(number, plan?, true));
+        let plans: Vec<solve::Plan> = plans.collect();
+        let notes = plans.iter().flat_map(|plan| plan.orbits.values().map(|orbit| &orbit.note).chain([&plan.tomorrow]));
+        Notes { count: notes.flatten().count(), all, plans }
+    }
 }
 
 /// The records of a kind by their numbers, each with what it says, or `None` where it does not read. One that holds null was
@@ -164,24 +185,31 @@ impl Entries<'_> {
         Some(solve::Stretch { name: None, line, first, last })
     }
 
-    /// The plan of the solve with this number, or `None` where it says nothing but words.
-    fn plan(&self, number: u64, plan: Plan) -> Option<solve::Plan> {
-        let orbits = plan.orbits.into_iter().map(|(orbit, plan)| (orbit, of_orbit(plan)));
+    /// The plan of the solve with this number, with its notes or without, or `None` where it then says nothing.
+    fn plan(&self, number: u64, plan: Plan, notes: bool) -> Option<solve::Plan> {
+        let orbits = plan.orbits.into_iter().map(|(orbit, plan)| (orbit, of_orbit(plan, notes)));
+        let empty = solve::OrbitPlan { note: None, tool: None, buffers: None, aside: false };
         let plan = solve::Plan {
             solve: self.began(number)?,
             order: plan.order,
-            orbits: orbits.filter(|(_, plan)| plan.tool.is_some() || plan.buffers.is_some() || plan.aside).collect(),
-            tomorrow: None,
+            orbits: orbits.filter(|(_, plan)| *plan != empty).collect(),
+            tomorrow: plan.tomorrow.filter(|line| notes && !line.is_empty()),
             told: plan.told,
         };
-        (!plan.order.is_empty() || !plan.orbits.is_empty() || plan.told.is_some()).then_some(plan)
+        let says = !plan.order.is_empty() || !plan.orbits.is_empty() || plan.told.is_some() || plan.tomorrow.is_some();
+        says.then_some(plan)
     }
 }
 
-fn of_orbit(plan: OrbitPlan) -> solve::OrbitPlan {
+fn of_orbit(plan: OrbitPlan, notes: bool) -> solve::OrbitPlan {
     let tool = plan.tool.map(|tool| match tool {
         PlanTool::Macro { record, version } => solve::Tool::Macro { record, version },
         PlanTool::Module { module } => solve::Tool::Module(module),
     });
-    solve::OrbitPlan { note: None, tool, buffers: plan.buffers, aside: plan.aside }
+    solve::OrbitPlan {
+        note: plan.note.filter(|note| notes && !note.is_empty()),
+        tool,
+        buffers: plan.buffers,
+        aside: plan.aside,
+    }
 }

@@ -18,7 +18,7 @@ public static class Instead
         ["jumble.scramble"] = "choose Mixed in \"New solve\"",
         ["session.branch.select"] = "mark the place with \"Save checkpoint\"; \"Restore checkpoint\" goes back to it from any branch",
         ["solve.open"] = "use \"Resume\"",
-        ["file.session.backup"] = "use \"Export C600 or MPUlt log\": the file holds the whole solve",
+        ["file.session.backup"] = "use \"Export C600 or MPUlt log\": the file holds the steps of the solve, and no notebook",
         ["file.proof.export"] = "use \"Export C600 or MPUlt log\" and choose the 0.4 proof log",
         ["jumble.checkpoint.check"] = "\"Restore checkpoint\" checks the state itself",
         ["jumble.word.commit"] = "use \"Preview\", then Commit",
@@ -99,7 +99,6 @@ public static class Instead
         ["jumble.corrections.check"] = Try,
         // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P3, P5, P9, P12).
         ["solve.goal.begin"] = Place, ["solve.goal.name"] = Place, ["solve.goal.end"] = Place,
-        ["solve.plan.set"] = Orbit, ["solve.plan.take"] = Orbit,
         ["session.branch.open"] = Branch, ["session.branch.take"] = Branch, ["session.branch.name"] = Branch, ["session.branch.drop"] = Branch,
         ["recording.stretch.set"] = "\"Save the record as a file\" keeps what the solve recorded",
         ["research.claim.make"] = Run, ["research.claim.edit"] = Run,
@@ -119,7 +118,7 @@ public static class Instead
         ["jumble.focus.straddlers"] = Try, ["jumble.corrections.mark"] = Try, ["jumble.seat.hold"] = "use \"Name a cap\", then turn with the keys",
     };
 
-    private const string Place = "mark the place with \"Save checkpoint\"", Orbit = "choose the next orbit with \"Switch working orbit\"", Run = "\"Read research record\" shows what the run recorded",
+    private const string Place = "mark the place with \"Save checkpoint\"", Run = "\"Read research record\" shows what the run recorded",
         Branch = "mark the place with \"Save checkpoint\"; \"Restore checkpoint\" goes back to it from any branch";
     private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", ShelfShows = "the shelf shows the effect of each macro",
         Script = "take turns out with \"Copy history entries as script\"", Keys = "choose a set with \"Key set\"", Grip = "turn with the keys", Cell = "select a sticker: Local shows its cell",
