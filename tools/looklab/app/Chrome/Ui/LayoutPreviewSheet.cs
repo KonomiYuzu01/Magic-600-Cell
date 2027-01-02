@@ -33,7 +33,7 @@ public sealed partial class LayoutPreviewSheet : ChromeOverlay
         Preview = preview; TokenSet t = Tokens();
         SessionWidgets.Clear(Panel);
         var column = new VBoxContainer();
-        column.AddChild(ChromeWidgets.Text("Layout: " + preview.Name, "TitleLabel", true));
+        column.AddChild(ChromeWidgets.Text("Layout: " + preview.Name, "SheetTitle", true));
         column.AddChild(ChromeWidgets.Text("prepared by " + preview.Id + " · " + preview.Source, "DimLabel", true));
         var schematic = new Control { Name = SchematicName, CustomMinimumSize = new Vector2(0, t.Px("control.height") * 7), ClipContents = true, MouseFilter = MouseFilterEnum.Ignore };
         column.AddChild(schematic);

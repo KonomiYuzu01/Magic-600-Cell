@@ -74,6 +74,23 @@ internal static class K2GraphiteListsUi
             Button { Text.Length: > 0, ClipText: false } button when button.GetGlobalRect().End.X > button.GetParent<Control>().GetGlobalRect().End.X + 1 => button.Text, _ => "",
         }).Where(one => one.Length > 0);
 
+        // The sheets: the finder with a word, a menu at the pointer and the sheet of the keys. Each says the same as in `plain`, comes at once by the keyboard, and hides no word of its own.
+        var registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(root, "docs/progress/1.0/command-table.json"))); foreach (string more in new[] { "command-rows-d02.json", "command-rows-draft.json", "command-rows-d03.json" }) registry.AddRows(File.ReadAllText(Path.Combine(design, more)));
+        var finder = (CommandPalette)frame.Overlays.FindChild("CommandPalette", true, false); var keys = (ShortcutSheet)frame.Overlays.FindChild("ShortcutSheet", true, false); var menu = new ContextMenuOverlay(registry, (row, _) => row == "session.redo" ? "nothing to redo" : null, () => frame.Tokens); frame.Overlays.AddChild(menu);
+        var offers = new ContextMenu(new RadialMenu("menu.piece", "O33.C22.ab", new[] { "session.undo", "session.redo", "command.find", "help.open" }.Where(registry.Commands.ContainsKey).Select(row => new RadialEntry(row, null, null)).ToArray()), 2);
+        async Task<Dictionary<string, string[]>> Sheets(string style, string at)
+        {
+            board.Visible = false; var told = new Dictionary<string, string[]>();
+            async Task One(string name, ChromeOverlay sheet, Action opens)
+            {
+                opens(); await Rest(name); Check(sheet.IsOpen && sheet.Modulate.A > .999f, at + name + " does not stand at once"); Control[] own = sheet.FindChildren("*", nameof(Control), true, false).OfType<Control>().Where(one => one.IsVisibleInTree()).ToArray();
+                told[name] = own.Select(one => one is Button button ? "key " + (button.Text.Length > 0 ? button.Text : button.TooltipText) : one is Label label ? label.Text : "").Where(one => one.Trim().Length > 0).ToArray(); await Shot($"{style}-{name}");
+                Rect2 window = eye.GetVisibleRect(); foreach (Label label in own.OfType<Label>().Where(one => one.AutowrapMode == TextServer.AutowrapMode.Off && !one.ClipText && !own.OfType<ScrollContainer>().Any(scroll => scroll.IsAncestorOf(one)))) Check(window.Encloses(label.GetGlobalRect().Grow(-1)), $"{at}{name}: \"{label.Text}\" stands outside the window"); sheet.Close(); await Frames(2);
+            }
+            await One("finder", finder, () => { finder.Open(true); finder.Type("prot"); }); await One("menu", menu, () => menu.Open(offers, keys.Keymap, new Vector2(500, 300), true)); await One("keys", keys, () => { keys.Open(); keys.Open(true); }); board.Visible = true; return told;
+        }
+        var sheets = await Sheets(PlainStyle.Id, "plain: "); Check(sheets.Values.All(one => one.Length > 4), "the fixture: a sheet is empty");
+
         string[] words = Words(), order = Order(); Check(words.Length > 25 && order.Length > 10, $"the fixture: {words.Length} words, {order.Length} stops"); await Shot("plain"); int drawn = 0; var rowsOf = (PartLines)panel.FindChild("LocksRows", true, false); var stepsOf = (PartLines)page.FindChild("PieceRows", true, false);
         foreach ((string density, double least, double text, Vector2I size) in new[] { (system.Densities[0], 24.0, 1.25, new Vector2I(1920, 1080)), (system.Densities[0], 24.0, 1.0, new Vector2I(1280, 720)), (system.Densities[1], 28.0, 1.0, new Vector2I(1920, 1080)) })
         {
@@ -86,11 +103,16 @@ internal static class K2GraphiteListsUi
             foreach (string key in new[] { "RoleSwap", "RoleClear", "NextKeep", "StepsLast", "StepsBack" }) { var button = (Button)column.FindChild(key, true, false); Check(button.Size.Y <= 26 * text + .5 && button.Size.Y >= 22 * text, $"{at}the key {key} is {button.Size.Y} high"); }
         }
 
+        foreach ((double text, Vector2I size) in new[] { (1.25, new Vector2I(1920, 1080)), (1.0, new Vector2I(1280, 720)) })
+        {
+            if (port != null) port.Size = size; else tree.Root.Size = size; await Wear(Id, Tokens(text)); foreach (var (name, was) in sheets) Same(was, (await Sheets(Id + "-" + size.X, $"{size}: "))[name], name + " says something else");
+        }
+
         // The choice goes through the rows, and nothing is made anew for it; then nothing is drawn.
         if (port != null) port.Size = new Vector2I(1920, 1080); else tree.Root.Size = new Vector2I(1920, 1080); await Wear(Id, Tokens(1.25)); ulong[] had = Whole().Select(one => one.GetInstanceId()).ToArray(); rowsOf.GrabFocus(); rowsOf.Choose("lock/2"); await Rest("chosen"); await Shot("graphite-chosen");
         stepsOf.GrabFocus(); stepsOf.Choose(stepsOf.Row?.Key ?? PieceRows.Of(pages, pages.Front)[^3].Key); roles.Turn(); await Rest("turned"); Check(had.SequenceEqual(Whole().Select(one => one.GetInstanceId())), "a choice makes controls anew");
         void count() => drawn++; Control[] still = Whole().ToArray(); foreach (Control one in still) one.Draw += count; await Frames(120); foreach (Control one in still) one.Draw -= count; Check(drawn == 0 && !Baker.Now.IsProcessing(), drawn + " drawings at rest");
-        await Shot("graphite-page");
+        await Shot("graphite-page"); board.Visible = false; foreach (string room in System.Environment.GetEnvironmentVariable("M600_LOOK") == null ? Array.Empty<string>() : frame.Workspaces.Order) { frame.SelectWorkspace(room); await Rest(room); await Shot("room-" + room.Replace('.', '-')); } frame.Model.RevealDock(DockSide.Right, LabFrame.Look, frame.Folds(DockSide.Right)); await Rest("settings"); await Shot("room-settings"); board.Visible = true;
 
         await Wear(PlainStyle.Id, Tokens()); await Shot("plain-back"); Same(words, Words(), "the words after the way back"); Check(order.SequenceEqual(Order()), "the order after the way back"); Check(said.Count == 0, "said: " + string.Join("; ", said));
         GD.Print($"LOOKLAB_K2_GRAPHITE_LISTS {words.Length} words, {order.Length} stops"); GD.Print("LOOKLAB_K2_GRAPHITE_LISTS_PASS"); session.QueueFree(); await Frames(3);

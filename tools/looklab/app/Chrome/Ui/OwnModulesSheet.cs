@@ -40,7 +40,7 @@ public sealed partial class OwnModulesSheet : ChromeOverlay
         TokenSet t = Tokens(); SessionWidgets.Clear(Panel); drawn.Clear(); (rows, scroll, told, all) = (null, null, null, null); SetProcess(false);
         var column = new VBoxContainer(); Sheet(column);
         var head = new HBoxContainer(); column.AddChild(head);
-        head.AddChild(ChromeWidgets.Text(OwnModules.Title, "TitleLabel", true));
+        head.AddChild(ChromeWidgets.Text(OwnModules.Title, "SheetTitle", true));
         if (list == null) { column.AddChild(ChromeWidgets.Text(OwnModules.Reading, "DimLabel", true)); return; }
         all = ChromeWidgets.Tool(OwnModules.AllBack, OwnModules.BackHelp); all.FocusMode = FocusModeEnum.All; all.Pressed += () => { if (head.IsVisibleInTree() && back is { } press) Safe.Raise(Pressed, press); }; head.AddChild(all);
         // The title's line has the height of this button also while it has none.

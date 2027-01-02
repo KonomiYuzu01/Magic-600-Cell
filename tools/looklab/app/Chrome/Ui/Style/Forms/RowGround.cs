@@ -9,6 +9,7 @@ internal static class RowGround
 {
     private static IControlForm? Own(string element) => PartStyles.Stands && !PartStyles.IsPlain(PartStyles.Now) ? PartStyles.Now.Form(element) as IControlForm : null;
     public static IControlForm? Form => Own("el.row");
+    public static IControlForm? Sheet => Own("el.sheet");
     // A part's own form, where the style has one that this row can take (steps.target).
     public static IControlForm? Of(string element) => Own(element) is { Beside: not null } form ? form : null;
     // A row is never lower than this, in pixels as they are on screen.
@@ -21,6 +22,19 @@ internal static class RowGround
         if (Form is not { } form) return;
         PartStates body = states & ~PartStates.Focus; if (body != PartStates.Rest) form.Draw(on.GetCanvasItem(), at, ControlPiece.Body, body, on);
         if ((states & PartStates.Focus) != 0) form.Draw(on.GetCanvasItem(), at, ControlPiece.Ring, PartStates.Focus, on);
+    }
+
+    // The letters of a row that were searched for, in the colour of the hand, over the words of its label.
+    public static void Found(Label label, string typed)
+    {
+        typed = typed.Trim(); if (Form == null || typed.Length == 0) return;
+        label.Draw += () =>
+        {
+            int from = label.Text.IndexOf(typed, StringComparison.OrdinalIgnoreCase); if (from < 0 || Form == null) return;
+            Font font = label.GetThemeFont("font"); int size = label.GetThemeFontSize("font_size"); Color ink = ChromeBody.Engine(PartStyles.Now.Ink(Parts.Bar, "accent.line"));
+            Rect2 first = label.GetCharacterBounds(from), last = label.GetCharacterBounds(from + typed.Length - 1); if (first.Size.X <= 0 || last.End.X > label.Size.X) return;
+            label.DrawString(font, new Vector2(first.Position.X, first.Position.Y + font.GetAscent(size)), label.Text.Substring(from, typed.Length), HorizontalAlignment.Left, -1, size, ink);
+        };
     }
 
     // The cut between two groups, in the middle of this height.

@@ -13,7 +13,7 @@ public sealed partial class SolveListPanel : ChromeOverlay
     private readonly SolveFolders list;
     private readonly Func<string?> here;
     private readonly VBoxContainer solves = new() { Name = "Solves" }, elsewhere = new() { Name = "Elsewhere" }, copies = new() { Name = "Copies" };
-    private readonly Label title = ChromeWidgets.Text("", "TitleLabel", true), state = ChromeWidgets.Text("", "DimLabel"), elsewhereTitle = ChromeWidgets.Text(ElsewhereWord, "MicroLabel", true), copiesTitle = ChromeWidgets.Text(CopiesWord, "MicroLabel", true);
+    private readonly Label title = ChromeWidgets.Text("", "SheetTitle", true), state = ChromeWidgets.Text("", "DimLabel"), elsewhereTitle = ChromeWidgets.Text(ElsewhereWord, "MicroLabel", true), copiesTitle = ChromeWidgets.Text(CopiesWord, "MicroLabel", true);
     private readonly VBoxContainer column = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly ScrollContainer scroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, FollowFocus = true };
     private readonly Button back, more, other;

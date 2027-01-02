@@ -771,7 +771,7 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
             child.QueueFree();
         }
         var column = new VBoxContainer();
-        column.AddChild(ChromeWidgets.Text(question.Title, "TitleLabel", true));
+        column.AddChild(ChromeWidgets.Text(question.Title, "QuestionTitle", true));
         var row = new HFlowContainer { Alignment = FlowContainer.AlignmentMode.End };
         Button? begins = null;
         foreach (var word in question.Answers)
@@ -791,6 +791,11 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
             row.AddChild(button);
         }
         var first = row.GetChildren().OfType<Button>().First();
+        // Where a yes loses nothing it is the one key that goes on with the work.
+        if (question.Begins == null)
+        {
+            first.ThemeTypeVariation = ControlSlots.MainTool;
+        }
         var lines = new VBoxContainer();
         Tell(lines, question);
         if (question.Puzzle is { } puzzle)

@@ -493,7 +493,7 @@ internal sealed partial class QuestionSheet : ChromeOverlay
     private readonly VBoxContainer _column = new(), _rows = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly ScrollContainer _scroll = new() { FollowFocus = true, SizeFlagsVertical = SizeFlags.ExpandFill };
     private readonly HFlowContainer _answers = new() { Alignment = FlowContainer.AlignmentMode.End };
-    private readonly Label _title = ChromeWidgets.Text("", "TitleLabel", true);
+    private readonly Label _title = ChromeWidgets.Text("", "QuestionTitle", true);
     // What an end without the yes does.
     private Action? _left;
 

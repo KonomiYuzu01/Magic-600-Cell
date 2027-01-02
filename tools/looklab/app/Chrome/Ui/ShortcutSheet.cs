@@ -24,7 +24,7 @@ public sealed partial class ShortcutSheet : ChromeOverlay
     {
         this.registry = registry; this.keymap = keymap; Name = "ShortcutSheet";
         var column = new VBoxContainer();
-        column.AddChild(ChromeWidgets.Text("Keyboard shortcuts", "TitleLabel"));
+        column.AddChild(ChromeWidgets.Text("Keyboard shortcuts", "SheetTitle"));
         column.AddChild(ChromeWidgets.Text("Keys act on the view that you chose: click it.", "DimLabel"));
         column.AddChild(new HSeparator()); column.AddChild(columns);
         Sheet(column);
@@ -45,8 +45,8 @@ public sealed partial class ShortcutSheet : ChromeOverlay
             foreach (Binding binding in bindings)
             {
                 var line = new HBoxContainer(); line.SetMeta("key", binding.Key);
-                var chip = new PanelContainer { ThemeTypeVariation = "Chip", CustomMinimumSize = new Vector2(tokens.Px("row.height") * 3, 0) };
-                Label key = ChromeWidgets.Text(binding.Key, "CodeLabel"); key.HorizontalAlignment = HorizontalAlignment.Center; chip.AddChild(key);
+                var chip = new PanelContainer { ThemeTypeVariation = "KeyCap", CustomMinimumSize = new Vector2(tokens.Px("row.height") * 3, 0) };
+                Label key = ChromeWidgets.Text(binding.Key, "KeyCapLabel"); key.HorizontalAlignment = HorizontalAlignment.Center; chip.AddChild(key);
                 line.AddChild(chip);
                 Label label = ChromeWidgets.Text(binding.Label ?? registry.Commands[binding.Command].Label, "", true); label.SizeFlagsHorizontal = SizeFlags.ExpandFill;
                 label.TooltipText = binding.Command + (binding.Argument == null ? "" : " " + binding.Argument);
