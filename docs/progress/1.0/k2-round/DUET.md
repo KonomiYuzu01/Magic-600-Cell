@@ -29,6 +29,16 @@ For Claude working on a Linux machine of its own, without this project's Windows
 - "Works in the window" or "fast": you cannot see it. Say what was tested.
 - Writing in what the PC builds at the same time: `S7`, `GRAPHITE*`, `PAPER*`, and the signs in `tools/design/signs/`; `Ui/Style/`, `Model/Style/` (but for the sound, below), `ShellChrome.cs` beyond the one line that a piece needs.
 
+## Since 2 January 2027, 01:40 Pacific: building goes first
+
+This wins over every order further down. The repairs had been put before the pieces, and for some hours hardly a new number of the list was built. So:
+
+1. **Building starts again now, beside the repairs.** Take `w4-copy` and what follows it in the queue below, and the windows of the second queue whose models are in `duet/joined` (P3, P4, P6, P7, P11). Keep at least three pieces in work at once, each on a branch of its own that touches no file of another.
+2. Of the repairs only these go on, with one builder: what is open of `w12-host`, `repair-saves` and `repair-boundary`, since a text can be lost or a boundary crossed there. Of `repair-models` only the rows that the window in hand needs, by the builder of that window.
+3. Nobody looks for more faults in what stands. A piece is read once before it is joined. What the reader finds and is not lost work, a wrong result, a crash, a crossed solve boundary or something that blocks the second solver run goes as one line into the status, under "For stage 3", and is not repaired.
+4. A piece is whole when its numbers work **in the program**, with the window. A model without its window is no finished number; do not build further models ahead of the windows.
+5. At the top of the status stand two lists of numbers, kept after each join: "in the program" and "half: model or host only". The PC tries the first list in the real window and enters it in `state.tsv`.
+
 ## The queue
 
 In this order. "Model" means the classes without Godot and their tests; the control is then built from them.
