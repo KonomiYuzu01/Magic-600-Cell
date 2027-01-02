@@ -1057,7 +1057,7 @@
    "paper-bold": "to be designed"}},
   {"id": "claim", "name": "One claim: the sentence, what it assumes, what was tried, pictures, check, verdict",
    "kind": "part", "seat": "page", "today": "theme", "shown": "in Research, always", "count": "1", "lane": "L6", "kin": "notebook",
-   "drawn_by": ["U/ResearchPane.cs:17 ResearchPane"],
+   "drawn_by": ["U/ClaimPageView.cs:15 ClaimPageView", "U/ResearchPane.cs:17 ResearchPane"],
    "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["title", "heading", "body", "number", "label"], "forms": ["nine"],
    "least": [320, 200], "wants": [700, 600], "points": [], "moves": ["panel.open", "slot.fill"],
    "styles": {

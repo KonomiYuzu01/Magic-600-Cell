@@ -95,7 +95,6 @@ public static class Instead
         ["jumble.correction.lookup"] = Try,
         ["jumble.corrections.check"] = Try,
         // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P5, P9, P12).
-        ["research.claim.make"] = Run, ["research.claim.edit"] = Run,
         ["file.box.set"] = "open the file with \"Open document\"", ["file.log.summary"] = "open the log with \"Open document\"",
     };
 
