@@ -6,7 +6,8 @@ namespace Magic600.Chrome;
 
 // Window package P6, P6.1: the one place that joins the library, the shelf, the sockets and the hand of a solve, with what the solver makes
 // of a macro: a copy through the sockets' places, a kept copy, a combination, its source. It asks the session at most once a frame, for
-// the hand first, then for the sockets' copies, the roles, the library and the source. It acts on the solver's press alone: nothing here
+// the hand first, then for the sockets' copies, the roles, the library and the source,
+// and once more in a press for the chosen macro where the choice is not read (Current). It acts on the solver's press alone: nothing here
 // chooses a macro, a place or a value, and the most that a press comes to is a preview, a kept macro or a changed row of steps. It draws
 // nothing; the parts `shelf`, `stencil` and `source` draw it, and an adapter does for it what IMacroDeskHost names.
 public interface IMacroDeskHost : ISolveReader
@@ -51,6 +52,10 @@ public sealed class MacroDesk
     private bool setting;
     // The macro of a choice that went out and is not read yet. Till then the sockets are those of the macro before it.
     private string? choosing;
+    // That choice still runs. What the engine says of the choice till its receipt is in is of before it.
+    private SentCall? selecting;
+    // The sentence in Why that is over as soon as a newer preview goes out.
+    private string? passing;
     // A press was refused for something that is not read, perhaps with the shelf out of sight: it is then read once.
     private bool needed;
     private (MacroCopy Copy, ulong? Preview, ulong? Job)? previewed;
@@ -71,6 +76,7 @@ public sealed class MacroDesk
     public MacroKeeps Keeps { get; } = new();
     public MacroSource Source { get; } = new();
     public SolveMoment? Present { get; private set; }
+    // Who hears it draws, and neither presses nor calls Step.
     public event Action? Changed;
 
     // Why the last press was not carried out, and what the last one came to. The next press takes both away.
@@ -102,7 +108,15 @@ public sealed class MacroDesk
         if (previewed is { Preview: null, Job: { } job } last && receipt.Row == PreviewRow && receipt.Job == job)
         {
             previewed = Refusal(receipt) is null && receipt.Preview is { } id ? last with { Preview = id } : null;
-            if (previewed == null) Why = Refusal(receipt) ?? SolveAction.NotNow;
+            if (previewed == null) Passes(Refusal(receipt) ?? SolveAction.NotNow);
+        }
+        bool ours = selecting is { } runs && receipt.Row == SelectRow && (runs.Job == null || receipt.Job == runs.Job);
+        // A choice made elsewhere is the solver's too. One made here was counted at its press.
+        if (receipt.Row == SelectRow && !ours && Refusal(receipt) == null) choices++;
+        if (ours)
+        {
+            selecting = null;
+            if (Refusal(receipt) is { } none) (choosing, Why) = (null, none);
         }
         if (Keeps.Take(receipt) is { } refused) Why = refused;
         Macros.Take(receipt); Stencil.Take(receipt); Sockets.Take(now); Follow();
@@ -113,7 +127,7 @@ public sealed class MacroDesk
 
     private void Forget()
     {
-        (Why, Told, Asked, Typed, Socket, previewed, held, setting, choosing, needed) = (null, null, null, "", null, null, null, false, null, false);
+        (Why, Told, Asked, Typed, Socket, previewed, held, setting, choosing, selecting, passing, needed) = (null, null, null, "", null, null, null, false, null, null, null, false);
         roles.Forget(); Copies.Close(); Keeps.Forget(); Source.Forget();
     }
 
@@ -136,6 +150,8 @@ public sealed class MacroDesk
             Hand(now);
             if (!once.Asked && Present is { } at && Copies.Step(once, at, now)) Release(Copies.By!);
             if (!once.Asked && !Off && roles.Wants && Present is { } of) roles.Step(once, of);
+            // A choice that was made here is read also where the shelf was closed right after it.
+            if (!once.Asked && choosing != null && selecting == null && !Macros.Chosen.Stands && Macros.Chosen.Untold == null) Macros.ReadChosen(once);
         }
         Roles();
         if (needed && (Macros.List.Whole || Macros.List.Untold != null) && !Macros.Chosen.Wants && !Macros.Draft.Wants) needed = false;
@@ -164,23 +180,26 @@ public sealed class MacroDesk
         // A key that was on its way may have opened another solve, which the copy is not of, or turned Jumble on.
         if (Present?.Opening != opening) return;
         if (Off) why ??= Stencil.JumbleOn;
+        // A copy of the sockets goes out only for the macro that is chosen now.
+        if (of != null) why ??= Current();
         // Since the press the solver, another part or a key that was on its way may have changed what stands in the sockets.
-        Sent(why ?? (of != null && of != Sockets.Edition ? SocketCopies.Changed : null), sent.Args, sent.By, new(macro!, copy!.Rotation, copy.Turns));
+        string? not = Sent(why ?? (of != null && of != Sockets.Edition ? SocketCopies.Changed : null), sent.Args, sent.By, new(macro!, copy!.Rotation, copy.Turns));
+        Not(not);
     }
 
-    private void Sent(string? why, string args, UserEvent by, MacroCopy copy)
+    // Sends a preview. Why it did not run, which is this one's own reason and never one of an older preview.
+    private string? Sent(string? why, string args, UserEvent by, MacroCopy copy)
     {
         string? opening = Present?.Opening;
         if (why == null)
         {
-            string? said = Why;
             SentCall sent = host.Send(PreviewRow, args, by);
             why = SolveHistory.NotRun(sent);
-            // What ended an older preview meanwhile is not said of this one. A refusal may be for a macro that changed out of sight.
-            if (why == null) Why = said; else needed = true;
+            // What ended the one before is over with this one.
+            if (why == null) Over();
             if (why == null && Present?.Opening == opening) previewed = (copy, sent.Receipt?.Preview, sent.Receipt == null ? sent.Job : null);
         }
-        Carry(why);
+        return why;
     }
 
     // The parts as the library and the choice stand now.
@@ -192,10 +211,10 @@ public sealed class MacroDesk
         {
             var now = (Present?.Opening, Macros.List.Shown, Macros.List.Untold);
             if (built != now) { built = now; Shelf.Take(now.Opening, now.Shown, now.Untold); }
-            if (Macros.Chosen.Stands) { string? pressed = choosing; choosing = null; Chose(Macros.Chosen.Shown!, pressed); }
+            if (Macros.Chosen.Stands && selecting == null) { string? pressed = choosing; choosing = null; Chose(Macros.Chosen.Shown!, pressed); }
             if (Macros.DropMarks()) Say(MarkGone);
             Copies.Follow(Sockets.Edition);
-            if (Copies.Ended() is { } ended) Say(ended);
+            if (Copies.Ended() is { } ended) Passes(ended);
             if (!Stencil.InHand) Typed = "";
             if (Socket != null && Sockets.Rows.All(row => row.Name != Socket)) Socket = null;
             bool hand = Stencil.Macro != null && (Stencil.Shown ?? Stencil.Held) != null;
@@ -214,7 +233,7 @@ public sealed class MacroDesk
         if (now == null && choice.Gone is { } lost && pressed != null && pressed != Sockets.Macro?.Record)
         {
             // It changed or went before it was read. The macro of before is not the one that the solver pressed.
-            Sockets.Open(null); Say(lost.Why);
+            Asked = null; Sockets.Open(null); Say(lost.Why);
         }
         else if (now == null && choice.Gone != null)
         {
@@ -222,7 +241,7 @@ public sealed class MacroDesk
             SolveMacro? other = Macros.List.Stands ? Macros.List.Shown!.Macros.FirstOrDefault(macro => macro.Record == Sockets.Macro?.Record) : null;
             if (other != null || Macros.List.Whole) Sockets.Follow(other);
         }
-        else if ((now?.Record, now?.Version) != (Sockets.Macro?.Record, Sockets.Macro?.Version)) Sockets.Open(now);
+        else if ((now?.Record, now?.Version) != (Sockets.Macro?.Record, Sockets.Macro?.Version)) { Asked = null; Sockets.Open(now); }
         else if (now != null) Sockets.Follow(now);
         if (Shelf.At?.Macro.Record == now?.Record || now == null && choice.Gone != null) return;
         // A tile of it that a filter hides is not there, and the solver's choice stands all the same.
@@ -234,11 +253,44 @@ public sealed class MacroDesk
 
     private string? Carry(string? why) { Why = why ?? Why; if (why != null) Told = null; Safe.Raise(Changed); return why; }
     private void Say(string why) => Carry(why);
+    // The reason of a press, with what else came in since it began, which would go without a word otherwise.
+    private string? Not(string? why) => Carry(Why == null || why == null || Why == why ? why : Both(Why, why));
+    private void Passes(string why)
+    {
+        // What is said of something else stays beside it.
+        if (Why is { } other && other != passing) { Say(Both(other, why)!); return; }
+        passing = why; Say(why);
+    }
+    private void Over() { if (Why == passing) Why = null; passing = null; }
     // A refusal that may be for something that is not read: with the shelf out of sight it is read once, so that the same press can go out.
-    private string? Lacks(string? why) { needed = true; Macros.ReadAgain(); return Carry(why); }
+    private string? Lacks(string? why) { needed = true; Macros.ReadAgain(); return Not(why); }
     // Why nothing can be done with the chosen macro yet, or null: what stands in the sockets is then not the solver's last choice.
     private string? Unread => choosing != null || Sockets.Macro == null && !Macros.Chosen.Stands ? Macros.Chosen.Untold?.Why ?? ChoiceRead : null;
-    private void Fresh() => (Why, Told) = (null, null);
+    private void Fresh() => (Why, Told, passing) = (null, null, null);
+
+    // What every press for the chosen macro asks first. Another part of the window can choose one, and with the shelf out of sight nobody
+    // has read that yet: so where the choice is not known, this press reads it, once, as a press in the history reads what it is for. A turn
+    // changes no choice, and the press goes on. Another macro than the one that stood here is shown first, and waits for a press of its own.
+    private string? Current()
+    {
+        SolveMacro? stood = Sockets.Macro; string? opening = Present?.Opening; bool off = Off;
+        if (selecting != null) return ChoiceRead;
+        if (!Macros.Chosen.Stands) Macros.ReadChosen(once);
+        Follow();
+        if (Present?.Opening != opening) return Present == null ? SessionRows.NoSession : SessionRows.OtherSession;
+        // The reading ends the keys on their way too.
+        if (Off && !off) return Stencil.JumbleOn;
+        if (!Macros.Chosen.Stands) return Macros.Chosen.Untold?.Why ?? ChoiceRead;
+        SolveChoice choice = Macros.Chosen.Shown!; SolveMacro? now = Sockets.Macro;
+        // It has another version or went, and the library says which.
+        if (choice is { Macro: null, Gone: { } gone } && now != null && Sockets.Gone == null) { needed = true; return gone.Why; }
+        if (choice.Macro is { } chosen && (chosen.Record, chosen.Version) != (now?.Record, now?.Version)) return ChoiceRead;
+        if ((now?.Record, now?.Version) == (stood?.Record, stood?.Version)) return null;
+        // That the copies of its sockets went with it needs no word of its own.
+        if (Why == SocketCopies.Changed) Over();
+        return now == null ? choice.Gone?.Why ?? SolveMacroWords.NoneChosen : stood == null ? $"The chosen macro is {now.Name}. Press again."
+            : now.Record == stood.Record ? $"{now.Name} is at version {SolveMacroWords.Number(now.Version)} now. Press again." : $"The chosen macro is {now.Name} now, not {stood.Name}. Press again.";
+    }
 
     // What every press that sends something needs: a solve, Jumble off and no key before it.
     private string? Ready()
@@ -263,10 +315,12 @@ public sealed class MacroDesk
     private string? Select(SolveMacro macro, UserEvent by)
     {
         choices++;
-        if (Macros.Chosen.Stands && Macros.IsChosen(macro)) return Carry(null);
-        string? why = SolveHistory.NotRun(host.Send(SelectRow, $"{{\"macro\":{macro.Reference}}}", by));
+        if (selecting == null && Macros.Chosen.Stands && Macros.IsChosen(macro)) return Carry(null);
+        SentCall sent = host.Send(SelectRow, $"{{\"macro\":{macro.Reference}}}", by); string? why = SolveHistory.NotRun(sent);
         // The engine says which one is chosen, also after a refusal (Chose). Until then nothing is done with the macro of before.
-        if (why == null) { choosing = macro.Record; Macros.Chosen.Due(); }
+        if (why == null) { (choosing, selecting) = (macro.Record, sent.State == SentState.Running ? sent : null); }
+        // Also where nobody knows what became of it.
+        Macros.Chosen.Due();
         return Carry(why);
     }
 
@@ -278,7 +332,17 @@ public sealed class MacroDesk
     // L on a tile, "Lay", or a tile that is dragged onto a view (drag).
     public string? Lay(UserEvent by, bool drag = false, string? key = null)
     {
-        Fresh(); Typed = "";
+        Fresh();
+        // Without a key it is for the chosen macro, and the shelf may still show another one. A tile that was pressed just now is the newest choice.
+        if (key == null && Present != null && (choosing == null || choosing != Shelf.At?.Macro.Record))
+        {
+            string? at = Shelf.At?.Macro.Record, not = Off ? Stencil.JumbleOn : Current();
+            if (!Off && Macros.Chosen is { Stands: true, Shown.Macro: { } chosen } && chosen.Record != at)
+                return not != null ? Not(not) : Shelf.At?.Macro.Record == chosen.Record ? Not($"The chosen macro is {chosen.Name}. Press again.")
+                    : Macros.List.Whole ? Not($"{chosen.Name} is not among the tiles that the shelf shows.") : Lacks(SolveMacros.Again);
+            if (not != null && at == null) return Not(not);
+        }
+        Typed = "";
         ShelfRow? row = Shelf.Rows.FirstOrDefault(one => one.Tiles.Any(tile => tile.Key == (key ?? Shelf.At?.Key)));
         if (row?.Tiles.First(tile => tile.Key == (key ?? Shelf.At?.Key)) is not { } tile) return Carry(SolveMacroWords.NoneChosen);
         bool taken = Stencil.Lift(tile.Macro, row.Orbit, by, drag); held = null;
@@ -339,10 +403,15 @@ public sealed class MacroDesk
     public bool LetGo(UserEvent by)
     {
         // What had no part in a copy that the sockets showed is still to be said when it goes.
-        string? told = Copies.Shown != null ? Told : null;
-        Fresh(); (held, Told) = (null, told);
+        string? told = Copies.Shown != null ? Told : null; bool any = Stencil.InHand || Copies.Shown != null;
+        Fresh();
+        // The copies that the sockets show are of the chosen macro. Where another one is chosen by now they go, and none of them goes out.
+        if (!Stencil.InHand && Copies.Shown != null && Current() is { } not) { Not(not); if (Copies.Shown != null) { Told = told; Safe.Raise(Changed); } return false; }
+        held = null;
         bool gone = Stencil.InHand ? Stencil.LetGo(by) : Copies.Shown != null && Release(by);
-        Follow(); Safe.Raise(Changed);
+        Follow();
+        if (gone) Told = told; else if (any && Off) Say(Stencil.JumbleOn);
+        Safe.Raise(Changed);
         return gone;
     }
 
@@ -405,14 +474,15 @@ public sealed class MacroDesk
     {
         Fresh();
         if (Present == null) return Carry(SessionRows.NoSession);
-        if (host.Prepare() is { } busy) return Carry(busy);
-        if (Unread is { } unread) return Lacks(unread);
-        if (Sockets.Macro is not { } macro) return Carry(SolveMacroWords.NoneChosen);
-        if (Sockets.Gone is { } gone) return Carry(gone);
-        if (setting || !Macros.Chosen.Stands || Macros.Chosen.Shown?.Macro is not { } kept || (kept.Record, kept.Version, kept.Sockets) != (macro.Record, macro.Version, macro.Sockets)) return Lacks(SocketsRead);
+        if (host.Prepare() is { } busy) return Not(busy);
+        string? list = Sockets.Macro?.Sockets;
+        if (Current() is { } not) return Not(not);
+        if (Sockets.Macro is not { } macro) return Not(SolveMacroWords.NoneChosen);
+        if (Sockets.Gone is { } gone) return Not(gone);
+        if (setting || macro.Sockets != list) return Not(SocketsRead);
         // What an earlier change was refused for is not said of this one.
         Sockets.Answered(null);
-        if (change() is not { } send) return Carry(Sockets.Why);
+        if (change() is not { } send) return Not(Sockets.Why);
         setting = true;
         SentCall sent = host.Send(send.Row, send.Args, send.By);
         if (sent.State != SentState.Running) setting = false;
@@ -420,41 +490,42 @@ public sealed class MacroDesk
         // What became of it is not told for certain, or the receipt is still on its way: the list is read again before another one goes out.
         Macros.Chosen.Due();
         Sockets.Answered(why);
-        return Carry(why);
+        return Not(why);
     }
 
     // "Preview" beside the sockets. With copies shown it lets the shown one go; otherwise the copies through the sockets' places are read.
     public string? Preview(UserEvent by)
     {
-        if (Copies.Shown != null && Stencil.Macro == null && Unread == null) { LetGo(by); return Why; }
-        if (Ready() is { } not) return Carry(not);
-        if (Unread is { } unread) return Lacks(unread);
-        if (SocketCopies.WhyNot(Sockets, out IReadOnlyList<int> places) is { } why) return Carry(why);
+        if (Copies.Shown != null && Stencil.Macro == null) return LetGo(by) ? null : Why;
+        if ((Ready() ?? Current()) is { } not) return Not(not);
+        if (SocketCopies.WhyNot(Sockets, out IReadOnlyList<int> places) is { } why) return Not(why);
         SolveMacro macro = Sockets.Macro!; bool roled = Sockets.Rows.Any(row => row.Of.Kind != SocketKind.Value);
         // What the solver sees in the sockets is of the roles before the last change.
-        if (roled && !roles.Stands) return Carry(roles.Untold?.Why ?? RolesRead);
-        if (roled && places.Count == 0) return Carry(SocketCopies.NothingIn);
+        if (roled && !roles.Stands) return Not(roles.Untold?.Why ?? RolesRead);
+        if (roled && places.Count == 0) return Not(SocketCopies.NothingIn);
         string? apart = SocketCopies.Apart(Sockets);
         if (!roled) return Alone(by, apart);
         string? gone = Drop();
+        // That older copies went is over with the new ones.
+        if (Why == SocketCopies.Changed) Over();
         Copies.Begin(macro, places, Sockets.Edition, by); Told = Both(gone, apart);
-        return Carry(null);
+        return Not(null);
     }
 
     // The chosen macro as it is, and the row of steps stays.
-    public string? Alone(UserEvent by) => Ready() is { } not ? Carry(not) : Alone(by, null);
-    private static string? Both(string? one, string? other) => one == null ? other : other == null ? one : one + " " + other;
+    public string? Alone(UserEvent by) => (Ready() ?? Current()) is { } not ? Not(not) : Alone(by, null);
+    private static string? Both(string? one, string? other) => one == null ? other : other == null ? one : one + (one.EndsWith('.') ? " " : ". ") + other;
     private string? Alone(UserEvent by, string? told)
     {
-        if (Unread is { } unread) return Lacks(unread);
-        if (Sockets.Gone is { } gone) return Carry(gone);
-        if (Sockets.Macro is not { } macro) return Carry(SolveMacroWords.NoneChosen);
-        if (macro.Refusal?.Why is { } refused) return Carry(refused);
+        if (Sockets.Gone is { } gone) return Not(gone);
+        if (Sockets.Macro is not { } macro) return Not(SolveMacroWords.NoneChosen);
+        if (macro.Refusal?.Why is { } refused) return Not(refused);
         // Otherwise the older press would go out behind this one and stand in its place.
         string? before = Drop();
-        Sent(null, $"{{\"draft\":{{\"macro\":{macro.Reference}}}}}", by, MacroCopy.Of(macro));
-        if (Why == null) { Told = Both(before, told); return null; }
-        return Carry(Both(before, Why));
+        string? why = Sent(null, $"{{\"draft\":{{\"macro\":{macro.Reference}}}}}", by, MacroCopy.Of(macro));
+        if (why != null) return Not(Both(before, why));
+        Told = Both(before, told);
+        return Not(null);
     }
 
     // ----- a kept copy -----
@@ -484,15 +555,17 @@ public sealed class MacroDesk
     // The press. It is for the offer that the solver saw: another one by now is not saved in its place.
     public string? Keep(KeepOffer saw, KeepWay way, UserEvent by, string? typed = null)
     {
-        if (Ready() is { } not) return Carry(not);
-        if (Keeps.Runs) return Carry(MacroKeeps.Busy);
+        // A copy is of the macro that it was made of, whatever is chosen.
+        if (Ready() is { } not) return Not(not);
+        if (way != KeepWay.Copy && Current() is { } other) return Lacks(other);
+        if (Keeps.Runs) return Not(MacroKeeps.Busy);
         (KeepOffer? offer, string? why) = Offer(way, typed);
         if (offer == null) return Lacks(why);
-        if (offer != saw) return Carry(SolveMacros.NotAsked);
+        if (offer != saw) return Not(SolveMacros.NotAsked);
         // Only a library that is read whole says which macro is the new one.
         if (!Macros.List.Whole) return Lacks(Macros.List.Untold?.Why ?? SolveMacros.NamesUnread);
         choicesAtKeep = choices; Keeps.Begin(offer, Macros.List.Shown!.Macros.Select(macro => macro.Record), by);
-        return Carry(null);
+        return Not(null);
     }
 
     private void Found()
@@ -531,24 +604,25 @@ public sealed class MacroDesk
     public string? Combine(Composition how, UserEvent by)
     {
         Asked = null;
-        if (Ready() is { } not) return Carry(not);
+        if (Ready() is { } not) return Not(not);
+        if (Current() is { } other) return Lacks(other);
         (CombineOffer? offer, string? why) = Combined(how);
         if (offer == null) return Lacks(why);
-        if (host.Loose) return Carry(StepsModel.LooseFirst);
+        if (host.Loose) return Not(StepsModel.LooseFirst);
         if (!Macros.Draft.Stands) return Lacks(Macros.Draft.Untold?.Why ?? SolveMacros.Again);
         if (MacroCombine.Stands(Macros.Draft.Shown!) is not { } stands) return Compose(offer, by);
         Asked = MacroCombine.Ask(offer, stands);
-        return Carry(null);
+        return Not(null);
     }
 
     // The second press, for the question that stands on the screen and for no other.
     public string? Agree(CombineQuestion saw, UserEvent by)
     {
-        if (Ready() is { } not) return Carry(not);
-        if (Asked is not { Drawn: true } asked || asked.Offer != saw.Offer || asked.Text != saw.Text) return Carry(SolveMacros.NotAsked);
+        if ((Ready() ?? Current()) is { } not) return Not(not);
+        if (Asked is not { Drawn: true } asked || asked.Offer != saw.Offer || asked.Text != saw.Text) return Not(SolveMacros.NotAsked);
         // The second half of a double click agrees to nothing.
-        if (clock() - asked.At < SolveMacros.Deliberate) { Asked = asked with { At = clock() }; return Carry(SolveMacros.NotAsked); }
-        if (host.Loose) { Asked = null; return Carry(StepsModel.LooseFirst); }
+        if (clock() - asked.At < SolveMacros.Deliberate) { Asked = asked with { At = clock() }; return Not(SolveMacros.NotAsked); }
+        if (host.Loose) { Asked = null; return Not(StepsModel.LooseFirst); }
         return Compose(asked.Offer, by);
     }
     public void Stay() { Fresh(); Asked = null; Safe.Raise(Changed); }

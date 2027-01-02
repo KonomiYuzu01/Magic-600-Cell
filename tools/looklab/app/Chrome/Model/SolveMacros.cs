@@ -348,6 +348,14 @@ public sealed class SolveMacros
         Safe.Raise(Changed);
     }
 
+    // The chosen macro, read for a press that is for it. A key that the reading ended makes it due again, and then it is read once more.
+    public void ReadChosen(ISolveReader reader)
+    {
+        bool changed = false;
+        for (int tries = 2; tries > 0 && !Chosen.Stands && Present is { } present; tries--) { changed |= Chosen.Step(reader, present); if (!Chosen.Wants) break; }
+        if (changed) Safe.Raise(Changed);
+    }
+
     // The solver scrolled: the last row that they see.
     public void Seen(int row) => List.Seen(Filter.Length == 0 ? row + 1 : 0);
 
