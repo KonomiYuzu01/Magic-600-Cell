@@ -17,8 +17,10 @@ internal static partial class Program
         (nameof(P6WinTheFieldFindsNotesAndOrbits), P6WinTheFieldFindsNotesAndOrbits),
         (nameof(P6WinANoteKeepsTheTile), P6WinANoteKeepsTheTile),
         (nameof(P6WinNothingIsChosenForTheSolver), P6WinNothingIsChosenForTheSolver),
+        (nameof(P6WinADragFillsASocket), P6WinADragFillsASocket),
+        (nameof(P6WinTheHandLiesOnTheViews), P6WinTheHandLiesOnTheViews),
     };
-    private static readonly string[] P6WinFiles = new[] { "ShelfView", "ShelfTiles", "ShelfPages", "SourceView", "PageRows", "MacroWindow" }.Select(name => $"tools/looklab/app/Chrome/Ui/{name}.cs").Append("renderer/shell/project/ShellAdapters.Macros.cs").ToArray();
+    private static readonly string[] P6WinFiles = new[] { "ShelfView", "ShelfTiles", "ShelfPages", "SourceView", "SocketsPage", "StencilLayer", "PageRows", "MacroWindow" }.Select(name => $"tools/looklab/app/Chrome/Ui/{name}.cs").Append("renderer/shell/project/ShellAdapters.Macros.cs").ToArray();
 
     // P6.1. The line that makes each part, and no second Library beside it.
     private static void P6WinStandsInTheProgram()
@@ -72,5 +74,24 @@ internal static partial class Program
             Check(!Regex.IsMatch(text, @"new Color\(|Colors\.|AddThemeFontOverride\("), file + " has a look of its own");
         }
         foreach (string file in P6WinFiles.Where(file => file.Contains("/Ui/"))) foreach (Match press in Regex.Matches(Repo(file), @"desk\.(Choose|Lay|Alone|Move)\(")) { string text = Repo(file); int line = text.LastIndexOf('\n', press.Index); Check(Regex.IsMatch(text[line..press.Index], @"=>|case """), $"{file}: {text[line..(press.Index + 20)]} is in no press"); }
+    }
+
+    // P6.11. What is dragged on a socket: a place by its name or number, or the chosen piece out of a view. A macro is none of them.
+    private static void P6WinADragFillsASocket()
+    {
+        P6DeskHost host = P6DeskOpen(with => with.Sockets["one"] = P6Three); host.Engine.Roles["target"] = 1005; host.Turn(); host.Frames(6); MacroDesk desk = host.Desk; SocketRow Row(string name) => desk.Sockets.Rows.First(row => row.Name == name);
+        Equal((desk.Brings("@1010"), desk.Brings("macro:1:two"), desk.Brings("sticker(77)"), desk.Brings("nowhere")), (true, false, false, false)); host.Chosen = 1020; Check(desk.Brings("sticker(77)"), "the chosen piece cannot be dragged there");
+        Equal((desk.Drop("target", "@1010"), desk.Sockets.Place(SocketKind.Target)), (null, (int?)1010)); Equal((desk.Drop("buffer_a", "sticker(77)"), desk.Sockets.Place(SocketKind.BufferA)), (null, (int?)1020)); Equal((desk.Drop("buffer_b", "nowhere"), desk.Why, Row("buffer_b").ByRole), (Sockets.NoPlace, Sockets.NoPlace, true)); Equal(desk.Drop("none", "@1010"), Sockets.NotIts);
+        Equal((desk.RoleAt("target"), desk.RoleAt("buffer_a"), desk.RoleAt("nobody")), ((int?)1005, null, null), "a role is where the solve has it and not what a socket holds"); Equal(host.Sent.Count, 0, "a drag sends something");
+    }
+
+    // P6.14. The layer is mounted over the views as the grips are, takes input only with something in hand, and the places are worked out off the window's thread.
+    private static void P6WinTheHandLiesOnTheViews()
+    {
+        string adapter = Repo("renderer/shell/project/ShellAdapters.Macros.cs"), layer = Repo("tools/looklab/app/Chrome/Ui/StencilLayer.cs"), window = Repo("tools/looklab/app/Chrome/Ui/MacroWindow.cs");
+        Check(window.Contains("Hand = new StencilLayer(", StringComparison.Ordinal) && adapter.Contains("seat.Frame.OnViews.AddChild(window.Hand);", StringComparison.Ordinal) && adapter.Contains("window.Hand.QueueFree();", StringComparison.Ordinal), "nothing puts the hand over the views, or nothing takes it away");
+        Check(layer.Contains("making = Task.Run(() => Make(of, panes, orbits));", StringComparison.Ordinal) && Regex.Matches(layer, @"\.Places\(").Count == 1, "the places are worked out on the window's thread");
+        K2P4InOrder(layer, "input without a hand is the window's", "string? over = InHand || pressed ?", "if (!InHand || over == null) return false;", "if (!hand && desk.Copies.Macro == null ||", "keys is LineEdit or TextEdit) return false;");
+        Check(layer.Contains("case MouseButton.Right when button.Pressed && desk.Stencil.Macro != null: desk.Away();", StringComparison.Ordinal) && layer.Contains("if (what == NotificationWMWindowFocusOut)", StringComparison.Ordinal), "the right button or a lost focus leaves the macro in hand");
     }
 }

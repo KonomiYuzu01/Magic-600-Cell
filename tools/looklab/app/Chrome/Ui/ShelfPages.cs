@@ -10,7 +10,7 @@ namespace Magic600.Chrome;
 internal sealed class ShelfPages
 {
     private readonly MacroDesk desk; private readonly IMacroWindow window; private readonly Func<TokenSet> tokens; private readonly Action mark;
-    private readonly MacroBlocksView blocks; private readonly PageField note; private readonly MacroRecorder recorder;
+    private readonly MacroBlocksView blocks; private readonly PageField note; private readonly MacroRecorder recorder; public SocketsPage Sockets { get; }
     // The macro whose note stands in the field, and the note that it has.
     private (string? Record, string Note) noted = (null, "");
 
@@ -19,15 +19,15 @@ internal sealed class ShelfPages
         (this.desk, this.window, this.tokens, this.mark) = (desk, window, tokens, mark);
         blocks = new(desk.Macros.Blocks, argument => window.Run(SolveMacros.EmptyRow, argument, By), mark) { Saves = SaveBlocks };
         note = new("MacroNote", "Note", "your own words", "A note on this macro, which the field for finding reads too (Enter keeps it)", MacroDesk.NoteLength, true); note.Entered += text => { desk.Note(text, UserEvent.Key("Enter")); mark(); }; note.Left += () => { noted = default; mark(); }; note.Field.TextChanged += _ => mark();
-        recorder = new(desk.Macros, window);
+        recorder = new(desk.Macros, window); Sockets = new(desk, mark);
     }
     private static UserEvent By => UserEvent.Click("shelf");
 
-    public void Free() { foreach (Control one in new Control[] { blocks, note, recorder }) one.QueueFreeIfFree(); }
-    public void Forget() => noted = default;
+    public void Free() { foreach (Control one in new Control[] { blocks, note, recorder }) one.QueueFreeIfFree(); Sockets.Free(); }
+    public void Forget() { noted = default; Sockets.Forget(); }
     public void Dress(ShelfView.Page of) { if (of == ShelfView.Page.Turns) blocks.Refresh(tokens()); if (of == ShelfView.Page.More) recorder.Refresh(tokens()); }
 
-    public IReadOnlyList<PageRow> Of(ShelfView.Page page) => page switch { ShelfView.Page.Turns => Turns(), ShelfView.Page.Picture => Picture(), ShelfView.Page.More => More(), _ => [] };
+    public IReadOnlyList<PageRow> Of(ShelfView.Page page) => page switch { ShelfView.Page.Sockets => Sockets.Rows(), ShelfView.Page.Turns => Turns(), ShelfView.Page.Picture => Picture(), ShelfView.Page.More => More(), _ => [] };
 
     private SolveMacro? Chosen => desk.Shelf.At?.Macro;
     private static PageText Dim(string words) => new(words, PartCell.Dim, TextRole.Hint);

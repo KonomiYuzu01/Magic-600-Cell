@@ -43,6 +43,7 @@ internal sealed class P6Solve : IMacroWindow
         return new MacroWindow(this, Desk, tokens);
     }
 
+    public IEnumerable<int> Cells(int position) => places.Slots(position).Select(slot => slot / CorePlaces.StickersPerCell + 1);
     public int[] Of(int orbit) => orbits.TryGetValue(orbit, out int[]? known) ? known : orbits[orbit] = places.Positions(orbit).ToArray();
     private JsonObject Revision => new() { ["session"] = "solve", ["epoch"] = 1, ["identity"] = "full", ["mode"] = Mode, ["head"] = "e" + State, ["state"] = State, ["workspace"] = Workspace, ["protection"] = 0, ["digest"] = "d" + State };
     public CommandReceipt Receipt() => new(1, "invoke", null, null, null, Array.Empty<Letter>(), CommandOutcome.Committed, null, null, "solve", true, HistoryChange.None, null, 0,
@@ -185,5 +186,27 @@ internal sealed class P6Solve : IMacroWindow
     public void TakeBack(UserEvent by) => Sent.Add("desk.undo");
     public void Open(ShelfKind kind, string key, UserEvent by) => Opened.Add($"{kind} {key}");
     public void Menu(string argument, Vector2 at) => Opened.Add("menu " + argument);
+    // The views of the page: the places of an orbit go round in a spiral, in Local every second one of them.
+    public ChromeFrame? Frame; public long Turned;
+    private IEnumerable<(string Name, Rect2 Rect)> Boxes => new[] { Frame?.Global, Frame?.Local }.Where(view => view != null && view.IsVisibleInTree()).Select((view, n) => (view == Frame!.Global ? ViewChoice.Global : ViewChoice.Local, view!.Slot.GetGlobalRect()));
+    public (long Seen, IReadOnlyList<StencilPane> Panes)? Views => Frame == null ? null : (HashCode.Combine(Turned, Boxes.Aggregate(0, (sum, box) => HashCode.Combine(sum, box.Rect))), Boxes.Select(box => new StencilPane(box.Name, box.Rect, orbits => Drawn(box.Name, box.Rect, orbits))).ToArray());
+    private IEnumerable<StencilPoint> Drawn(string view, Rect2 box, IReadOnlySet<int>? which)
+    {
+        foreach (int orbit in which ?? Enumerable.Range(0, OrbitAtlas.Count).ToHashSet())
+        {
+            int[] all = places.Positions(orbit).ToArray(); double most = Math.Min(box.Size.X, box.Size.Y) * .42;
+            for (int i = 0; i < all.Length; i++)
+            {
+                if (view == ViewChoice.Local && i % 2 == 1) continue;
+                double angle = i * 2.399963 + Turned * .1 + orbit, away = most * Math.Sqrt((i + .5) / all.Length); yield return new(all[i], box.Position.X + box.Size.X / 2 + away * Math.Cos(angle), box.Position.Y + box.Size.Y / 2 + away * Math.Sin(angle), i);
+            }
+        }
+    }
+    public string? ViewAt(Vector2 at) => Covered || Frame?.OwnerAt(at) is not { Over: null, View: not null } ? null : Boxes.Where(box => box.Rect.HasPoint(at)).Select(box => box.Name).FirstOrDefault();
+    public string? KeysView => Frame?.Choice.Last;
+    public bool Covered => Frame?.OpenOverlay != null;
+    public readonly List<string> Said = new();
+    public void Say(string why) => Said.Add(why);
+
     public (ulong Preview, int Turn)? Slider { get => slider; set => slider = value; }
 }

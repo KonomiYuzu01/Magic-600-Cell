@@ -115,6 +115,7 @@ internal sealed class MacrosAdapter : IMacrosAdapter, IMacroWindow
             return;
         }
         _seat = seat;
+        seat.Frame.OnViews.AddChild(window.Hand);
         seat.Feed.Received += Take;
         seat.Feed.Closed += Closed;
         seat.Frame.OnLook(window.Dress);
@@ -132,6 +133,7 @@ internal sealed class MacrosAdapter : IMacrosAdapter, IMacroWindow
             seat.Feed.Received -= Take;
             seat.Feed.Closed -= Closed;
             seat.Frame.OffLook(window.Dress);
+            if (GodotObject.IsInstanceValid(window.Hand)) window.Hand.QueueFree();
         }
         // The host ends: no call of it from here on.
         _seat = null;
@@ -240,6 +242,38 @@ internal sealed class MacrosAdapter : IMacrosAdapter, IMacroWindow
     public int? Chosen => ShellAdapters.Rail is { Listed: true, Chosen: { } listed } ? listed.Position
         : ShellAdapters.Piece.Picked is { Slot: { } slot } ? Places?.Position(slot) : null;
     public (ulong Preview, int Turn)? Slider => D02.ShellPreview.Pair is { Now.Host: { Id: { } id } } pair ? (id, pair.At) : null;
+
+    /// <summary>The views with what is drawn of each place. Seen is pure, and the tables and the views that are handed out change no more,
+    /// so the places are worked out on a thread of their own (<see cref="StencilLayer"/>).</summary>
+    public (long Seen, IReadOnlyList<StencilPane> Panes)? Views
+    {
+        get
+        {
+            if (_seat is not { } seat || Places is not { } places) return null;
+            var (seen, _, whole) = seat.Panes(places.Core);
+            return (seen, whole.Select(pane => new StencilPane(pane.Name, pane.Rect, orbits => Drawn(places, pane, orbits))).ToArray());
+        }
+    }
+
+    private static IEnumerable<StencilPoint> Drawn(StripPlaces places, D02.ShellGrip.GripPane pane, IReadOnlySet<int>? orbits)
+    {
+        for (int slot = 0; slot < places.Firsts.Length; slot++)
+        {
+            if (places.Position(slot) is not { } position || orbits != null && !(places.Orbit(position) is { } orbit && orbits.Contains(orbit))) continue;
+            if (places.Core.Seen(slot, pane.View) is { Placed: true } at) yield return new StencilPoint(position, pane.Rect.Position.X + at.X * pane.Rect.Size.X, pane.Rect.Position.Y + at.Y * pane.Rect.Size.Y, at.Depth);
+        }
+    }
+
+    public string? ViewAt(Vector2 at)
+    {
+        if (_seat is not { } seat || Covered || seat.Frame.OwnerAt(at) is not { Over: null, View: { } view } || Places is not { } places) return null;
+        string name = ReferenceEquals(view, seat.Frame.Global) ? ViewChoice.Global : ViewChoice.Local;
+        return seat.Panes(places.Core).Whole.Where(pane => pane.Rect.HasPoint(at) && (pane.Name == ViewChoice.Global) == (name == ViewChoice.Global)).Select(pane => pane.Name).FirstOrDefault();
+    }
+
+    public string? KeysView => _seat?.Frame.Choice.Chosen ?? _seat?.Frame.Choice.Last;
+    public bool Covered => _seat?.Frame.OpenOverlay != null;
+    public void Say(string why) => _seat?.Frame.Say(RowWords.Plain(why) ?? why, true);
 
     public string? Why(string row, string? argument) => _seat is not { } seat ? SessionRows.NoSession : seat.Registry.Commands.ContainsKey(row) ? seat.Why(row, argument) : RowWords.NotBuilt;
     public void Run(string row, string? argument, UserEvent by) => _seat?.Run(row, argument, by);

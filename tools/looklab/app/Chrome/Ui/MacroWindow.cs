@@ -24,6 +24,14 @@ public interface IMacroWindow : IMacroDeskHost
     void Menu(string argument, Vector2 at);
     // Where the slider of the views stands: the preview and the turn that it made last.
     (ulong Preview, int Turn)? Slider { get; }
+    // The views as they are drawn now, and a number that is another one whenever one of them turned or moved. Null while nothing is drawn.
+    (long Seen, IReadOnlyList<StencilPane> Panes)? Views { get; }
+    // The view whose picture has this point of the window, and the view that the keys are for. Covered: something lies over the whole window.
+    string? ViewAt(Vector2 at);
+    string? KeysView { get; }
+    bool Covered { get; }
+    // What is said in the line of the window, where the shelf is not in sight to say it.
+    void Say(string why);
 }
 
 // The desk of macros with everything that shows it. Once a frame: Step.
@@ -32,13 +40,22 @@ public sealed class MacroWindow
     public MacroDesk Desk { get; }
     public ShelfView Shelf { get; }
     public SourceView Source { get; }
+    public StencilLayer Hand { get; }
+    private string? said;
 
-    public MacroWindow(IMacroWindow window, MacroDesk desk, Func<TokenSet> tokens) => (Desk, Shelf, Source) = (desk, new ShelfView(desk, window, tokens), new SourceView(desk, window, tokens));
+    private readonly IMacroWindow window;
+    public MacroWindow(IMacroWindow window, MacroDesk desk, Func<TokenSet> tokens)
+    {
+        (this.window, Desk, Shelf, Source) = (window, desk, new ShelfView(desk, window, tokens), new SourceView(desk, window, tokens));
+        Hand = new StencilLayer(desk, window, Shelf.Tiles, tokens);
+    }
 
     public void Step(bool waits)
     {
         Desk.Step(Shelf.Seen, Source.Seen, waits);
-        Shelf.Step(); Source.Step();
+        Shelf.Step(); Source.Step(); Hand.Step();
+        // A refusal is said where the solver looks.
+        if (Desk.Why != said) { said = Desk.Why; if (said != null && !Shelf.Seen) window.Say(said); }
     }
 
     public void Dress() { Shelf.Dress(); Source.Dress(); }

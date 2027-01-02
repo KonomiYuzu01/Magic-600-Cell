@@ -40,6 +40,7 @@ public sealed class MacroDesk
 
     private readonly IMacroDeskHost host;
     private readonly Func<long> clock;
+    private readonly Func<string, int?> placeOf;
     private readonly Once once;
     private readonly SolveOne<StripRoles> roles = new(SolveStripRequests.Roles);
     // What the shelf was built of.
@@ -63,7 +64,7 @@ public sealed class MacroDesk
 
     public MacroDesk(IMacroDeskHost host, StencilPlaces places, Func<string, int?> placeOf, Func<long> clock, int limit = StencilRequests.PageLimit)
     {
-        (this.host, this.clock, once) = (host, clock, new(host));
+        (this.host, this.clock, this.placeOf, once) = (host, clock, placeOf, new(host));
         Macros = new(clock: clock); Sockets = new(placeOf); Stencil = new(places, () => roles.Shown?.Target?.Place.Position, limit); Copies = new(places.Orbit, limit);
         foreach (Action<Action> heard in new Action<Action>[] { on => Macros.Changed += on, on => Shelf.Changed += on, on => Sockets.Changed += on, on => Stencil.Changed += on }) heard(() => Safe.Raise(Changed));
     }
@@ -292,6 +293,9 @@ public sealed class MacroDesk
             : now.Record == stood.Record ? $"{now.Name} is at version {SolveMacroWords.Number(now.Version)} now. Press again." : $"The chosen macro is {now.Name} now, not {stood.Name}. Press again.";
     }
 
+    // The place of a role as the solve has it, by the name that a copy gives it in Holds.
+    public int? RoleAt(string role) => role switch { "target" => roles.Shown?.Target?.Place.Position, "buffer_a" => roles.Shown?.A?.Position, "buffer_b" => roles.Shown?.B?.Position, _ => null };
+
     // What every press that sends something needs: a solve, Jumble off and no key before it.
     private string? Ready()
     {
@@ -473,6 +477,17 @@ public sealed class MacroDesk
         else taken = Sockets.Plug(row.Name, place);
         Follow();
         return Carry(taken ? null : Sockets.Rows.FirstOrDefault(one => one.Name == row.Name)?.Why);
+    }
+
+    // What a drag brings onto a socket: a place by its name or number, or a sticker of the chosen piece out of a view (ViewDrag), whose place is meant.
+    private const string OfThePiece = "sticker(";
+    public bool Brings(string dragged) => dragged.StartsWith(OfThePiece, StringComparison.Ordinal) ? host.Chosen != null : placeOf(dragged) != null;
+    public string? Drop(string socket, string dragged)
+    {
+        Fresh();
+        if ((dragged.StartsWith(OfThePiece, StringComparison.Ordinal) ? host.Chosen : placeOf(dragged)) is not { } place) return Carry(Sockets.NoPlace);
+        bool taken = Sockets.Plug(socket, place); Follow();
+        return Carry(taken ? null : Sockets.Rows.FirstOrDefault(one => one.Name == socket)?.Why ?? Sockets.NotIts);
     }
 
     public string? Add(SocketKind role, UserEvent by) => Set(() => Sockets.Add(role, by));

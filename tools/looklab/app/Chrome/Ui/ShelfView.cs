@@ -10,10 +10,10 @@ namespace Magic600.Chrome;
 public sealed partial class ShelfView : VBoxContainer, IPartControl
 {
     public const string Kept = "A macro is neither removed nor renamed in this version; save a new version under the same name to take its place.";
-    public enum Page { None, Turns, Picture, More }
+    public enum Page { None, Sockets, Turns, Picture, More }
     private static readonly (Page Of, string Word, string Tip)[] Pages =
     {
-        (Page.Turns, "Turns", "The turns of the chosen macro, one by one"), (Page.Picture, "Picture", "The picture on its tile, and a note"), (Page.More, "New", "Record a macro, save the steps as one, or bring macros from a file"),
+        (Page.Sockets, "Sockets", "The places and values that the chosen macro takes"), (Page.Turns, "Turns", "The turns of the chosen macro, one by one"), (Page.Picture, "Picture", "The picture on its tile, and a note"), (Page.More, "New", "Record a macro, save the steps as one, or bring macros from a file"),
     };
     private readonly MacroDesk desk; private readonly IMacroWindow window; private readonly Func<TokenSet> tokens;
     private readonly HFlowContainer head = new() { Name = "ShelfHead" }; private readonly DeskBack back = new(); private Button add = null!, preview = null!, lay = null!;
@@ -135,7 +135,9 @@ public sealed partial class ShelfView : VBoxContainer, IPartControl
             rows.Add(new PageText(copy.Text));
             rows.Add(PagePresses.Of(new PagePress("CopyStay", SolveMacroWords.Stay, "Leave the steps as they are", _ => macros.Stay()), new PagePress("CopyYes", "Put it there", copy.Text, by => window.Run(MacroBlocks.CopyRow, copy.Argument, by))));
         }
-        foreach (string why in new[] { RowWords.Plain(macros.Refused), desk.Why, kept }.OfType<string>().Distinct()) rows.Add(new PageText(why, PartCell.Warning, TextRole.Hint));
+        // What a socket refused stands at the socket.
+        string? not = Front == Page.Sockets && desk.Sockets.Rows.Any(row => row.Why == desk.Why) ? null : desk.Why;
+        foreach (string why in new[] { RowWords.Plain(macros.Refused), not, kept }.OfType<string>().Distinct()) rows.Add(new PageText(why, PartCell.Warning, TextRole.Hint));
         foreach (string said in new[] { desk.Told, desk.Keeps.Words }.OfType<string>()) rows.Add(new PageText(said, PartCell.Dim, TextRole.Hint));
         asks.Show(rows, fresh);
     }
