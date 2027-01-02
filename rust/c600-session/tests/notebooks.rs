@@ -79,10 +79,22 @@ fn notebook(says: &str, pictures: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// A folder of the test's own with a session's folder `solve` and the solver's folder `home`, which the session opens.
 struct Desk {
-    root: PathBuf,
     layer: CommandLayer<JournalStore>,
     /// The solver's hand on the rows.
     hand: Shell,
+    /// The last of the fields: Windows removes no folder whose journal is open.
+    root: Room,
+}
+
+/// A test's folder, which goes with its owner.
+struct Room(PathBuf);
+
+impl std::ops::Deref for Room {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
 }
 
 /// The documents of the session in `solve` before anything of it is read.
@@ -111,7 +123,7 @@ impl Desk {
         let journal = JournalStore::create(Box::new(FsDisk::new(&root.join("solve")).unwrap())).unwrap();
         let (k, none) = (common::kernel(), ProtectedSet::none());
         let layer = CommandLayer::new(k.clone(), Table::h08(), Secret::fixed([7; 32]), journal, "s1", k.solved(), none);
-        Desk { root, layer, hand: Shell::new(Secret::fixed([7; 32]), "hand") }
+        Desk { layer, hand: Shell::new(Secret::fixed([7; 32]), "hand"), root: Room(root) }
     }
 
     /// The session's documents as a start of the program finds them, with the solver's folder open.
@@ -133,7 +145,7 @@ impl Desk {
 
     /// Closes the session and leaves its folder to the caller.
     fn leave(mut self) -> PathBuf {
-        let root = std::mem::take(&mut self.root);
+        let root = std::mem::take(&mut self.root.0);
         drop(self);
         root
     }
@@ -143,12 +155,19 @@ impl Desk {
     }
 }
 
+/// The documents and the layer that knows them hold each other; without this the journal stays open.
 impl Drop for Desk {
     fn drop(&mut self) {
-        if self.root.as_os_str().is_empty() {
+        self.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        if self.0.as_os_str().is_empty() {
             return;
         }
-        let gone = fs::remove_dir_all(&self.root);
+        let gone = fs::remove_dir_all(&self.0);
         assert!(gone.is_ok() || std::thread::panicking(), "{gone:?}");
     }
 }
@@ -161,7 +180,7 @@ fn files(folder: &Path) -> BTreeMap<String, Vec<u8>> {
         let name = entry.file_name().into_string().unwrap();
         match entry.path().is_dir() {
             true => found.extend(files(&entry.path()).into_iter().map(|(at, bytes)| (format!("{name}/{at}"), bytes))),
-            false => _ = found.insert(name, fs::read(entry.path()).unwrap()),
+            false => _ = found.insert(name, common::bytes_beside_an_open_solve(&entry.path())),
         }
     }
     found
@@ -242,14 +261,13 @@ fn a_notebook_is_a_third_kind_of_document() {
     docs.close(&book, false).unwrap();
     let opened = docs.open("home/a.6nb").unwrap();
     assert_eq!((opened.get("kind"), opened.get("dirty")), (Some(&text("notebook")), Some(&Value::Bool(false))));
-    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
 }
 
 /// A check of a notebook reads its text and diagnoses its scripts, each problem with its cell. It runs none: the script that
 /// would never end gives an answer.
 #[test]
 fn a_check_of_a_notebook_names_the_cell_and_runs_nothing() {
-    let desk = Desk::new();
+    let mut desk = Desk::new();
     let mut docs = desk.start();
     let script = |id: &str, text: &str| {
         let body = Body::Script { module: format!("m-{id}"), text: text.into(), result: None };
@@ -296,7 +314,6 @@ fn a_check_of_a_notebook_names_the_cell_and_runs_nothing() {
     assert_eq!((problems[0].get("cell"), problems[0].get("line")), (Some(&Value::Int(1)), Some(&Value::Int(2))));
 
     // The row gives the same answer, as a job of the exclusive lane.
-    let mut desk = desk;
     desk.layer.set_documents(Box::new(docs.clone()));
     let mut shell = Shell::new(Secret::fixed([7; 32]), "shell");
     let args = json::object([("document", text(&made))]);
@@ -306,7 +323,6 @@ fn a_check_of_a_notebook_names_the_cell_and_runs_nothing() {
     let done = desk.layer.kernel_outcome(&c600_command::Caller::Shell, &started.command, &started.request);
     let Status::Completed(done) = done.status else { panic!("{:?}", done.status) };
     assert_eq!(desk.layer.document_result(&done.result.unwrap().digest), Some(&answer));
-    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
 }
 
 /// Opening, checking, showing and closing a script, and saving it without a change, leave each of its bytes.
@@ -712,6 +728,7 @@ fn a_picture_asks_a_closed_folder_once() {
 /// A drive that is pulled out, or a folder that another one stands for, holds no picture back: it is kept with the solve, as
 /// for a notebook without a file, and the next save puts it beside the notebook once the folder is there again.
 #[test]
+#[cfg_attr(windows, ignore = "Windows lets nobody move a folder that the program has open, so no test can take one away")]
 fn a_picture_needs_no_drive() {
     type Gone = (&'static str, fn(&Path), fn(&Path));
     let gone: [Gone; 4] = [
@@ -1291,18 +1308,18 @@ fn a_drive_without_hard_links_takes_a_notebook() {
         let before = files(&desk.root.join("home"));
         let folder = desk.root.join("home/ring.files");
         let (late, other) = (folder.join("c.png"), desk.root.join("other"));
-        let there = late.clone();
         if tag.is_empty() {
             fs::write(&late, b"late").unwrap();
         }
         on_durable_step(Some(Box::new(move |step, at| {
             let its = match step {
-                "temp_sync" => at.parent() == Some(&folder) && folder.join("b.png").exists(),
-                _ => at == there,
+                // The program's paths on Windows begin with `\\?\`.
+                "temp_sync" => at.parent().is_some_and(|at| at.ends_with("home/ring.files")) && folder.join("b.png").exists(),
+                _ => at.ends_with("home/ring.files/c.png"),
             };
             if step == tag && its {
                 fs::write(&other, b"late").unwrap();
-                fs::rename(&other, &there).unwrap();
+                fs::rename(&other, folder.join("c.png")).unwrap();
             }
         })));
         let refused = docs.save(&id);
@@ -2001,7 +2018,16 @@ fn what_a_log_cannot_take_is_named_and_stops_nothing() {
     }
     fs::remove_file(desk.root.join("home/b.6nb")).unwrap();
     desk.put("home/c.6nb", b"no notebook");
-    fs::remove_dir_all(desk.root.join("away")).unwrap();
+    // Windows lets nobody remove a folder that the program has open, but the files in it.
+    let away = if cfg!(windows) {
+        for file in ["away/d.6nb", "away/e.6nb"] {
+            fs::remove_file(desk.root.join(file)).unwrap();
+        }
+        "its file is not there"
+    } else {
+        fs::remove_dir_all(desk.root.join("away")).unwrap();
+        "its file does not open"
+    };
     // One folder that does not open keeps no other one of the same place behind.
     fs::remove_dir_all(desk.root.join("home/0")).unwrap();
     desk.put("home/0", b"no folder");
@@ -2015,9 +2041,10 @@ fn what_a_log_cannot_take_is_named_and_stops_nothing() {
     assert!(other.1.is_none() && other.2.starts_with("it cannot be read: line 1"), "{other:?}");
     stay.sort();
     let expected = [
-        stays("away/d.6nb", None, unread),
-        stays("away/e.6nb", None, unread),
-        stays("home/0/f.6nb", None, unread),
+        stays("away/d.6nb", None, away),
+        stays("away/e.6nb", None, away),
+        // A file where its folder was: Windows finds no file on that way.
+        stays("home/0/f.6nb", None, if cfg!(windows) { gone } else { unread }),
         stays("home/a.6nb", Some("changed.png"), "its file is not the picture that was put into the notebook"),
         stays("home/a.6nb", Some("folder.png"), unread),
         stays("home/a.6nb", Some("gone.png"), gone),
@@ -2042,7 +2069,6 @@ fn what_a_log_cannot_take_is_named_and_stops_nothing() {
         (true, (Some(1), Some(1), vec![], Some(sentence.to_owned()))),
         "a reader is told too"
     );
-    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
 }
 
 /// Never: a solve that gets no log because its pictures are larger than one. What has room goes.
@@ -2066,7 +2092,6 @@ fn a_log_has_the_pictures_that_it_has_room_for() {
     let stay = vec![stays("home/a.6nb", Some("c.png"), why)];
     assert_eq!(says(&told), (Some(1), Some(2), stay, Some(sentence.to_owned())));
     assert!(docs_check(&mut desk, "home/solve.c600log").0);
-    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
 }
 
 /// Whether the check of a log passed, with its answer.
@@ -2102,7 +2127,6 @@ fn a_log_without_the_notebooks_has_no_word_of_them() {
 
     let told = exported(&mut desk, "home/solve.c600", None);
     assert_eq!(says(&told), (Some(0), Some(0), plain("a log of this form has no place for notebooks"), sentence));
-    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
 }
 
 /// Never: the solve's file loses the notebooks that it had, at a later save or at the exit. A solve that is saved as a file is
@@ -2286,7 +2310,6 @@ fn a_damaged_notebook_in_a_log_is_refused_and_a_later_one_is_told() {
     assert_eq!(told.get("message"), Some(&text(sentence)));
     assert!(docs.with(|s| s.open_documents().is_empty()));
     assert!(desk.kept().is_empty());
-    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
 }
 
 /// Never: an import that is done and says nothing of a picture that it could not keep. The notebook is open all the same.
@@ -2316,7 +2339,6 @@ fn an_import_names_the_picture_that_it_could_not_keep() {
     assert_eq!(message.as_deref(), Some(sentence));
     shows(&docs, "a.6nb", "blue.png", &blue);
     assert_eq!(docs.picture("a.6nb", "red.png").unwrap().0, PictureState::Missing);
-    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
 }
 
 // ----- the backup -----
@@ -2424,7 +2446,9 @@ fn a_backup_says_that_a_picture_is_not_in_it() {
         ("too large", |at| fs::OpenOptions::new().write(true).open(at).unwrap().set_len((16 << 20) + 1).unwrap()),
         ("a second name", |at| fs::hard_link(at, at.with_extension("png")).unwrap()),
     ];
-    for (what, harm) in harms {
+    // Windows' std does not tell the number of a file's names; the program brings its own check there (`fresh::one_name`).
+    let here = harms.len() - usize::from(cfg!(windows));
+    for (what, harm) in harms.into_iter().take(here) {
         let desk = Desk::new();
         let mut docs = desk.start();
         let id = create(&mut docs, &notebook("", &[]));

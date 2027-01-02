@@ -138,6 +138,8 @@ pub fn at_home(solve: &Path, from: &Path, to: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     let inner = |path: &Path| crate::stand::path(path).canonical().trim_matches('"').to_owned();
+    // The program takes a real path alone for the folder of a name.
+    let to = &std::fs::canonicalize(to)?;
     let mut kept = std::fs::read_to_string(&places)?;
     for from in [std::fs::canonicalize(from)?, from.to_owned()] {
         kept = kept.replace(&inner(&from), &inner(to));
