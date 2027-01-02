@@ -643,6 +643,8 @@ internal static partial class Program
         tests.AddRange(K2StyleS7bTests());
         tests.AddRange(K2StyleG1bTests());
         tests.AddRange(K2StyleG1cTests());
+        // K2 W3: the marks on the pieces that are left when only the colours are restored.
+        tests.AddRange(K2LeftTests());
         tests.AddRange(PlacesTests());
         tests.AddRange(WindowTests());
         // A list that is added twice runs twice: a join of two lines does that without a word.
