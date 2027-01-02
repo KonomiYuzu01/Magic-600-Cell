@@ -5,6 +5,7 @@ so the run needs no network, and a lockfile that does not match the manifests fa
 runs in release in its own check, `tests/test_kernel_oracle.py`, and LP5's KN6 checker crate, `c600-checkers`, runs
 in its own check, `tests/test_language_rust_checkers.py`, so that the two land on different Windows shards: on 24
 November 2026 the one run of the whole workspace went over its limit, about half of it the checkers' mutation gates.
+K2's judge, `c600-k2-judge`, runs in parts of its own since 2 January 2027 (`tests/test_language_rust_judge.py`).
 
 `--part N` runs one of PARTS parts of the other crates (`rust_parts` in tools/ci/run_headless.py deals them out by their
 recorded time). CI runs each part as a check of its own; without the option the run holds all of them. On 26 December
@@ -28,10 +29,12 @@ WORKSPACE = ROOT / "rust"
 # (one run stopped at the earlier 2300 s limit with every test it reached passing), 1778 s on 23 November 2026 before
 # LP5 landed, and over 3500 s with LP5's checkers in it.
 TIME_LIMIT_SECONDS = 3500
-# This check's packages: the workspace without the checker crate, which its own check runs.
+# This check's packages: the workspace without the checker crate and the judge, which checks of their own run.
 CHECKERS = "c600-checkers"
-PACKAGES = ["--workspace", "--exclude", CHECKERS]
-PARTS = 4
+JUDGE = "c600-k2-judge"
+APART = frozenset({CHECKERS, JUDGE})
+PACKAGES = ["--workspace", *(word for name in sorted(APART) for word in ("--exclude", name))]
+PARTS = 3
 
 
 def version(tool: str) -> str:
@@ -73,7 +76,7 @@ def main() -> int:
         return run(PACKAGES)
     sys.path.insert(0, str(ROOT / "tools" / "ci"))
     from run_headless import rust_parts
-    parts = rust_parts(PARTS, frozenset({CHECKERS}))
+    parts = rust_parts(PARTS, APART)
     if parts is None or not all(parts):
         print("FAIL: Cargo does not say which crates the Rust workspace has, so no part of its tests ran")
         return 1
