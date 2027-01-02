@@ -55,7 +55,7 @@ public sealed partial class LightBaker : Node
     public int Count => pictures.Count;
     public bool Busy => jobs.Count > 0 || Pace.Open > 0 || waiting > 0;
 
-    private RenderingDevice? card; private bool looked, closed, awake; private LitMachine? machine; private Task<LitMachine>? making; private LitRoom? room; private LitPlan? plan; private ulong go, stampsOf = ulong.MaxValue; private int waiting;
+    private RenderingDevice? card; private bool looked, closed, awake; private LitMachine? machine; private Task<LitMachine>? making; private LitRoom? room; private LitPlan? plan; private ulong go, stampsOf = ulong.MaxValue; private int waiting; private long touched;
     private readonly List<LitPicture> pictures = new(), jobs = new(); private readonly Queue<(ulong Id, ulong Frame)> goes = new(); private readonly Queue<(ulong Frame, Action Free)> bin = new(); private readonly ConcurrentQueue<Action> came = new();
     private readonly Dictionary<string, Shader?> live = new(StringComparer.Ordinal); private readonly Stopwatch cpu = new();
 
@@ -75,7 +75,7 @@ public sealed partial class LightBaker : Node
     // ---- who wants which set
     internal void Ask(LitHold hold, Func<LitSet> build)
     {
-        hold.Turn++; hold.Wanted = build; if (Gone is { } gone)
+        hold.Turn++; hold.Wanted = build; hold.Last = build; if (Gone is { } gone)
         {
             // The old light would stand for what is no longer there, so it goes, and the outlines are the new ones.
             Once(gone); Bare(hold); try { hold.Lay(build()); } catch (Exception ex) { Safe.Report(ex); } hold.Tell(); return;
@@ -94,14 +94,22 @@ public sealed partial class LightBaker : Node
             {
                 LitSet set = build(); string key = set.Digest(); var plain = LitHold.Drawn(set); came.Enqueue(() =>
                 {
-                    waiting--; hold.Building = false; if (hold.Gone) return; if (hold.Turn != turn) { Start(hold); return; }
+                    waiting--; hold.Building = false; if (hold.Gone) return;
+                    if (Gone != null)
+                    {
+                        Func<LitSet>? next = hold.Turn != turn ? hold.Wanted : null; hold.Wanted = null;
+                        if (closed || hold.Now is not { Stands: true } had || had.Key != key || next != null) Bare(hold);
+                        if (next != null) { try { hold.Lay(next()); } catch (Exception ex) { Safe.Report(ex); } } else hold.Lay(set, plain);
+                        hold.Tell(); return;
+                    }
+                    if (hold.Turn != turn) { Start(hold); return; }
                     hold.Wanted = null;
                     hold.Lay(set, plain); if (hold.Now?.Key == key) { hold.Tell(); return; }
                     LitPicture? picture = pictures.FirstOrDefault(one => one.Key == key); if (picture == null) { picture = new LitPicture(set, key) { Asked = Time.GetTicksMsec() }; pictures.Add(picture); jobs.Add(picture); picture.Load(on, this); }
-                    picture.Users.Add(hold); if (hold.Now is { } before) { if (before.Stands && hold.Old == null) hold.Old = before; else Drop(hold, before); } hold.Now = picture; if (picture.Stands) { Drop(hold, hold.Old); hold.Old = null; } hold.Tell();
+                    picture.Touched = ++touched; picture.Users.Add(hold); if (hold.Now is { } before) { if (before.Stands && hold.Old == null) hold.Old = before; else Drop(hold, before); } hold.Now = picture; if (picture.Stands) { Drop(hold, hold.Old); hold.Old = null; } hold.Tell();
                 });
             }
-            catch (Exception ex) { came.Enqueue(() => { waiting--; hold.Building = false; Safe.Report(ex); if (!hold.Gone && hold.Turn != turn) Start(hold); }); }
+            catch (Exception ex) { came.Enqueue(() => { waiting--; hold.Building = false; Safe.Report(ex); if (hold.Gone || hold.Turn == turn) return; if (Gone != null) { Func<LitSet>? next = hold.Wanted; hold.Wanted = null; Bare(hold); if (next != null) try { hold.Lay(next()); } catch (Exception more) { Safe.Report(more); } hold.Tell(); return; } Start(hold); }); }
         });
     }
 
@@ -113,11 +121,32 @@ public sealed partial class LightBaker : Node
         picture.Free(this); Count_(); Rise();
     }
     private void Bare(LitHold hold) { LitPicture? a = hold.Now, b = hold.Old; hold.Now = hold.Old = null; Drop(hold, a); if (!ReferenceEquals(a, b)) Drop(hold, b); }
-    internal void Leave(LitHold hold) { if (hold.Gone) return; hold.Gone = true; Bare(hold); }
+    internal void Leave(LitHold hold) { if (hold.Gone) return; hold.Gone = true; hold.Last = null; Bare(hold); }
 
-    // The style's other pictures share one budget with what stays. What is only needed for the work is not in it: for that short time it would
-    // push out every picture that is hidden and leave the new ones in flat ink.
-    private void Count_() => Baker.Now.Book.Beside = Bytes;
+    // The style's other pictures share one budget with what stays, and the light's own cap sits inside it. What is only needed for the work is
+    // not in it: for that short time it would push out every picture that is hidden and leave the new ones in flat ink.
+    private void Count_() => Count_(null);
+    internal void Count_(LitPicture? keep)
+    {
+        IReadOnlyList<LitPicture> gone = LitBudget.Evict(pictures, one => one.Bytes, one => one.Users.Any(user => user.Seen), one => one.Touched, keep);
+        var tell = new List<LitHold>();
+        foreach (LitPicture one in gone)
+        {
+            pictures.Remove(one); if (jobs.IndexOf(one) is var at && at >= 0) { jobs.RemoveAt(at); if (at == 0) { plan = null; room?.Forget(); } }
+            foreach (LitHold user in one.Users) { if (ReferenceEquals(user.Now, one)) user.Now = null; if (ReferenceEquals(user.Old, one)) user.Old = null; tell.Add(user); }
+            one.Users.Clear(); one.Free(this);
+        }
+        if (Bytes > LitBudget.Full) Once($"the light's pictures fill their {LitBudget.Full / 1048576.0:0} MB");
+        Baker.Now.Book.Beside = Bytes;
+        foreach (LitHold user in tell.Distinct()) user.Tell();
+    }
+    internal void Seen(LitHold hold)
+    {
+        if (hold.Gone) return;
+        if (hold.Now != null) hold.Now.Touched = ++touched;
+        if (hold.Old != null) hold.Old.Touched = ++touched;
+        if (hold.Now == null && !hold.Building && hold.Last is { } build && Gone == null) Ask(hold, build);
+    }
 
     // ---- its time in the frame, as in Baker.cs
     internal void Rise() { if (awake || closed) return; awake = true; SetProcess(true); RenderingServer.FramePreDraw += BeforeDrawing; }
@@ -213,7 +242,10 @@ public sealed partial class LightBaker : Node
 // A view's hold on one set at a time. It keeps the last one until the next one can be seen.
 internal sealed class LitHold
 {
-    public int Turn; public bool Gone, Building; public Func<LitSet>? Wanted; public LitSet? Plain; public LitPicture? Now, Old; public event Action? Changed;
+    private readonly Func<bool>? seen;
+    internal LitHold(Func<bool>? seen = null) { this.seen = seen; }
+    public bool Seen { get { try { return seen?.Invoke() ?? true; } catch (Exception) { return true; } } }
+    public int Turn; public bool Gone, Building; public Func<LitSet>? Wanted, Last; public LitSet? Plain; public LitPicture? Now, Old; public event Action? Changed;
     // The plain outlines as the window draws them, one call for what stands still and one for each part.
     public IReadOnlyList<(string? Part, int[] Triangles, Vector2[] Corners, Color[] Inks)> Flats = Array.Empty<(string?, int[], Vector2[], Color[])>();
     public void Lay(LitSet set, IReadOnlyList<(string?, int[], Vector2[], Color[])>? drawn = null) { Plain = set; Flats = drawn ?? Drawn(set); }
@@ -230,7 +262,7 @@ internal sealed class LitHold
 internal sealed class LitPicture
 {
     public LitPicture(LitSet set, string key) { Set = set; Key = key; }
-    public readonly LitSet Set; public readonly string Key; public readonly List<LitHold> Users = new(); public bool Stands; public int Passes; public ulong Asked; public readonly Dictionary<string, (Rid Card, Rid Window, long Bytes)> Pictures = new(StringComparer.Ordinal); public readonly LitTiles?[] Tiles = new LitTiles?[LitSet.MostLayers + 1];
+    public readonly LitSet Set; public readonly string Key; public readonly List<LitHold> Users = new(); public bool Stands; public int Passes; public ulong Asked; public long Touched; public readonly Dictionary<string, (Rid Card, Rid Window, long Bytes)> Pictures = new(StringComparer.Ordinal); public readonly LitTiles?[] Tiles = new LitTiles?[LitSet.MostLayers + 1];
     public (Rid Buffer, Rid[] Arrays)? Corners; private bool gone;
     public long Bytes => Pictures.Values.Sum(one => one.Bytes);
 
@@ -246,7 +278,7 @@ internal sealed class LitPicture
 
     public Rid Put(RenderingDevice card, LightBaker baker, string name, int width, int height, RenderingDevice.DataFormat format, int bytes, byte[]? data = null)
     {
-        Take(baker, name); var (made, _) = LitRoom.Texture(card, width, height, format, bytes, data); Pictures[name] = (made, RenderingServer.TextureRdCreate(made), (long)width * height * bytes); return made;
+        Take(baker, name); var (made, _) = LitRoom.Texture(card, width, height, format, bytes, data); Pictures[name] = (made, RenderingServer.TextureRdCreate(made), (long)width * height * bytes); baker.Count_(this); return made;
     }
     private void Take(LightBaker baker, string name) { if (Pictures.Remove(name, out var old)) baker.Bin(() => { RenderingServer.FreeRid(old.Window); RenderingServer.GetRenderingDevice()?.FreeRid(old.Card); }); }
     // The corners are only needed while light is made.
@@ -259,9 +291,10 @@ internal sealed class LitPicture
 // Shows a set. Its size may differ from the set's for a while, as during a drag of the window's edge: then it is drawn out.
 public sealed partial class LitView : Control
 {
-    private readonly LitHold hold = new(); private readonly List<LitPane> panes = new(); private readonly LightBaker baker; private LitPicture? shown; private readonly float[] come = new float[4 * LitSet.MostParts], glow = new float[4 * LitSet.MostParts];
+    private readonly LitHold hold; private readonly List<LitPane> panes = new(); private readonly LightBaker baker; private LitPicture? shown; private readonly float[] come = new float[4 * LitSet.MostParts], glow = new float[4 * LitSet.MostParts];
 
-    public LitView() { MouseFilter = MouseFilterEnum.Ignore; baker = LightBaker.Now; hold.Changed += Changed; Ground = Pane("bodies", default); Ground.SetAnchorsPreset(LayoutPreset.FullRect); Ground.Visible = false; }
+    public LitView() { MouseFilter = MouseFilterEnum.Ignore; baker = LightBaker.Now; hold = new LitHold(() => IsInstanceValid(this) && IsVisibleInTree()); hold.Changed += Changed; VisibilityChanged += OnVisible; Ground = Pane("bodies", default); Ground.SetAnchorsPreset(LayoutPreset.FullRect); Ground.Visible = false; }
+    private void OnVisible() { if (IsInstanceValid(this) && IsVisibleInTree()) baker.Seen(hold); }
     public LitPane Ground { get; }
     public LitState State { get; } = new();
     // The set whose light is shown, or whose plain outlines; null before the first.
@@ -299,7 +332,7 @@ public sealed partial class LitView : Control
         DrawSetTransform(Vector2.Zero, 0, Vector2.One);
     }
 
-    public override void _Notification(int what) { if (what == NotificationPredelete) { hold.Changed -= Changed; if (IsInstanceValid(baker)) baker.Leave(hold); } }
+    public override void _Notification(int what) { if (what == NotificationEnterTree) OnVisible(); if (what == NotificationPredelete) { VisibilityChanged -= OnVisible; hold.Changed -= Changed; if (IsInstanceValid(baker)) baker.Leave(hold); } }
 }
 
 // One place in which a live material draws a lit set.

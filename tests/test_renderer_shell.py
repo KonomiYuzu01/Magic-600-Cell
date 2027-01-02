@@ -745,6 +745,18 @@ class ShellProject(unittest.TestCase):
         self.assertNotIn("Popen(", source)
         self.assertNotIn("launch_value", source)
 
+    def test_the_bench_stays_out_of_the_program(self):
+        sys.path.insert(0, str(SHELL))
+        try:
+            import build_shell
+        finally:
+            sys.path.remove(str(SHELL))
+        style = build_shell.CHROME / "Ui" / "Style"
+        self.assertTrue((style / "Bench").is_dir())
+        self.assertEqual(build_shell.leave_out_chrome(str(style), ["Bench", "Forms", "__pycache__"]), ["Bench", "__pycache__"])
+        self.assertEqual(build_shell.leave_out_chrome(str(style.parent), ["Bench", "Style"]), [])
+        self.assertIn('project / "Chrome", ignore=leave_out_chrome)', text(SHELL / "build_shell.py"))
+
     def test_a_mismatched_export_list_is_seen(self):
         names = csharp_symbols()
         self.assertNotEqual(names[:-1] + ["sa2_device_state"], rust_symbols())
