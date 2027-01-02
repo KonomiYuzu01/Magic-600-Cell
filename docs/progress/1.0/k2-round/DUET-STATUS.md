@@ -61,21 +61,29 @@ Joined means: read by somebody who did not write it, merged into `duet/joined`, 
 - The window still needs: P3.28 to show `finished_on`; `ServiceAnswers.cs` to read the line and cell of a compile problem; P7.39 for the words of the consent sheet.
 - To know: while the solver stands back on the finished trial line itself, `finished_on` is null, by the package's words. P7.43 also refuses the marks place, stop and end, since a piece's number names them, and links in xy and table drawings; the older test that an imported drawing of a piece on the puzzle is shown was changed to that decision. P9 writes `own_views.rs` too.
 
+### `p4-plan`: joined (branch `duet/p4-plan`, 59f410f8)
+
+- Done: P4.1, P4.2, P4.3, P4.19, as models without a window (`Model/OrbitPlan.cs`). Not done: the other numbers of P4.
+- Ran on its branch: its 23 tests; the window tests, 2471 run, the 12 of the base red. No Rust changed.
+- Read by a fresh reader: five findings, three of them lost text; all repaired with tests, and looked at again.
+- The window still needs: an adapter for `IPlanHost` (`Send` with `Expect`, the shared `Unsent`); calls of `Take`, `Step` and `Close`; `Unsaved` in the question before closing; no blank field to write in while `Stored` is null; counts only through `Tile`, `Next` and `SecondsElsewhere`. `K2InsteadNamed` holds `solve.plan.set` and `solve.plan.take` until P4.21. The tool in the receipt of `solve.plan.take` is not read yet (P4.14).
+- For the list of stage 3: typing the old text back during the settling of the keys, or during the reading before a save, loses that step back (shown only with the fake host); a note with half a surrogate pair stays "unsaved".
+
 ### Not joined yet
 
 | Piece | Branch | State |
 | --- | --- | --- |
 | `p6-last-buffer` | `duet/p6-last-buffer` | being finished |
-| `p4-plan` | `duet/p4-plan` | being finished |
 
 ### After the joins
 
 On Linux, each join after the one before, on `claude/k2-round` up to `001744d3`:
 
-- The window tests: 2468 with `p7-notebook`, 2507 with `p3-tree`, 2507 with `small-engine`; each time 12 failed, the same 12 as in the base. (The base had 2504 because some ran three times.)
+- The window tests: 2468 with `p7-notebook`, 2507 with `p3-tree`, 2507 with `small-engine`, 2530 with `p4-plan`; each time 12 failed, the same 12 as in the base. (The base had 2504 because some ran three times.)
 - `tests/test_renderer_shell.py`: 2 errors after each join, `D02Launch.test_a_d02_launch_shows_without_activation_and_records_no_private_path` and `K2P2Lifecycle.test_a_solver_s_start_brings_no_session`; the builders of `p7-notebook` saw both without the piece too.
 - `python tools/ci/renew.py`: up to date. `--answers`, which needs cargo, did not run yet.
-- The Rust tests of the changed crates in the joined tree: still to run.
+- `c600-shell-editor` whole, with `p7-notebook` and `p3-tree` joined: 1 red, `mixed_answers`, whose kept answer holds how far a computation had come when it was asked (`done` 0 against 379). Run alone it passed three times: it depends on how busy the machine is.
+- The other Rust tests of the changed crates in the joined tree: still to run, after `p6-last-buffer`.
 
 ## Findings in the day's change on `claude/k2-round`
 
