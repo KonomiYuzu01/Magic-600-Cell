@@ -51,6 +51,7 @@ internal static class ShellParts
         new(Parts.Box, chrome => ShellAdapters.Box.Part(chrome.Frame), "workspace.reference"),
         new(Parts.Claim, chrome => ShellAdapters.Research.Part(chrome.Frame), "workspace.analyse"),
         new(Parts.Stops, chrome => ShellPreview.PartsOf(chrome.Frame)?.Stops), new(Parts.Commit, chrome => ShellPreview.PartsOf(chrome.Frame)?.Commit, PreviewWords.CommitRow),
+        new(Parts.Further, chrome => ShellAdapters.Third.Part(chrome.Frame, chrome.Registry), "kind.read"),
     };
 
     /// <summary>The parts of the packages go into the frame, after everything that the shell hands over itself.</summary>

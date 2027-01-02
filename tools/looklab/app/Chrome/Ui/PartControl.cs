@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Godot;
 
 namespace Magic600.Chrome;
@@ -9,6 +10,13 @@ namespace Magic600.Chrome;
 public interface IPartControl : IPart
 {
     Control Body { get; }
+}
+
+// A part that draws a 3D opening through the core (such as the third pane `further`): the frame cuts its
+// ground mask around Openings() and seats it in Seats.Third while Filled is true.
+public interface IDrawnPart
+{
+    IEnumerable<Rect2> Openings();
 }
 
 // A form that draws itself. It is asked again only when the size, a state or a value of `look` is another one, and never at rest. A form

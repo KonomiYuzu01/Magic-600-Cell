@@ -649,6 +649,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         Events.Drop(lifecycle.Open.Opening);
         ShellAdapters.Services.Switched();
         ShellAdapters.Own.Close();
+        ShellAdapters.Third.CloseSolve();
         seat.Frame.Unsay();
         D02.ShellPick.Retire();
         D02.ShellStatus.Switched(lifecycle.Open.Folder, lifecycle.Open.PracticeOf);
