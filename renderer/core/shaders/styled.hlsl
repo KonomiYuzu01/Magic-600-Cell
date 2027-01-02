@@ -51,6 +51,12 @@ ProductOut sliceVs(uint vi, uint cell, uint style) {
     result.instance = instanceIds[slot];
     return result;
 }
+// D01.10 (viewFlags bit 7): in a preview the inside layer is what its poses put into the cut about the focus pole.
+uint sliceLayer(uint style, uint cell, uint slot, uint local) {
+    if ((viewFlags & 128u) == 0) return style;
+    bool inside = dot(posedPoint(slot, framePoint(cell, centers[local] / radius)), focusPole) > 121.0 / 125.0;
+    return inside ? style | SliceInside : style & ~SliceInside;
+}
 // The band an inside piece keeps: its outline, at least SA2_SLICE_BAND wide.
 bool sliceHole(uint style, float3 corner) {
     if (sliceMode == 0 || (style & SliceInside) == 0) return false;
@@ -101,7 +107,7 @@ uint jumbleStyle(inout uint style, out float capCode) {
 
 StyledOut styledVs(uint vi : SV_VertexID, uint cell : SV_InstanceID) {
     uint slot = cell * 433 + stickerIds[vi];
-    uint style = pieceStyle[slotPieces[slot]];
+    uint style = sliceLayer(pieceStyle[slotPieces[slot]], cell, slot, stickerIds[vi]);
     ProductOut p;
 #ifdef M600_CACHED
     VertexOut cached = m600_pass_vs(vi, cell);

@@ -864,14 +864,14 @@ struct Scene::Impl {
         const uint64_t size = lattice_at + pose.lattice.size() * sizeof(int32_t);
         if (copy.upload.size < size)
             copy.upload = buffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
-        if (copy.version != preview.version) {
+        if (copy.version != preview.words) {
             auto* data = map(copy.upload);
             std::memcpy(data, pose.pose_index.data(), size_t(style_at));
             std::memcpy(data + style_at, preview.style.data(), size_t(rows_at - style_at));
             std::memcpy(data + rows_at, pose.poses.data(), size_t(lattice_at - rows_at));
             std::memcpy(data + lattice_at, pose.lattice.data(), size_t(size - lattice_at));
             copy.upload.resource->Unmap(0, nullptr);
-            copy.version = preview.version;
+            copy.version = preview.words;
         }
         const auto base = copy.upload.resource->GetGPUVirtualAddress();
         return {{base, base + rows_at, base + lattice_at}, base + style_at};
@@ -930,6 +930,7 @@ struct Scene::Impl {
         if (view.focus_cell != SA2_FOCUS_NONE) {
             const auto pole = cell_centre(view.focus_cell);
             c.viewFlags |= 2u; c.focusPole = pole; c.focusCos = view.focus_cos;
+            if (view.by_place) c.viewFlags |= 128u;
             // The rotation T taking the pole to +w (Look Lab's LocalShape.Frame), then the camera: Q' = camera * T.
             std::array<double, 16> t{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
             const double dot = pole[3];

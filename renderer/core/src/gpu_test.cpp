@@ -1787,6 +1787,46 @@ void product_preview_picks(const Options& options) {
     const auto stale = pick(harness, replaced, harness.width / 2, harness.height / 2);
     expect(stale.state == SA2_PICK_STALE && stale.stale == SA2_PICK_STALE_ENGINE, "a pick reads another preview than its frame");
     std::cout << "preview picks: " << before.size() << " points at each of three stops as the states themselves" << std::endl;
+    // Never: a view shows another part of the puzzle, or pieces that it leaves out, because a preview stands in it. In each look
+    // of a view the preview's picture is that of a state with the same poses.
+    std::vector<uint8_t> left_out(SA2_PIECES, 0);
+    for (uint32_t piece = 0; piece < SA2_PIECES; piece += 3) left_out[piece] = SA2_STYLE_DIM;
+    sa2_view_style look{sizeof(sa2_view_style)};
+    look.matrix[0] = look.matrix[4] = look.matrix[8] = 1;
+    look.dim_mode = SA2_STYLE_HIDE_MARKED;
+    look.shell_max = 0.6f; look.slice_shrink = 1;
+    const sa2_view_focus near_cap{sizeof(sa2_view_focus), SA2_PROJECTION_ORTHOGRAPHIC, 150, 0.8f, 1.3f, 0};
+    api(ctx, sa2_view_focus_set(ctx, 1, &near_cap));
+    const auto picture = [&](uint64_t revision, uint32_t flags) {
+        api(ctx, sa2_view_style_set(ctx, 1, &look));
+        auto pane = make(1, 0, 0, 0, harness.width, harness.height, Q);
+        pane.flags = flags; pane.style = 1;
+        return frames.draw_panes(revision, {pane}, nullptr, {}, flags == SA2_PANE_PREVIEW ? 7 : 0);
+    };
+    const auto covered = [](const std::vector<uint32_t>& image) { return std::count_if(image.begin(), image.end(), [&](uint32_t pixel) { return pixel != image[0]; }); };
+    std::vector<uint8_t> nothing(SA2_PIECES, 0);
+    api(ctx, sa2_preview_poses_set(ctx, 3, posed.data(), SA2_PIECES, table.data(), lattice, 2, nothing.data()));
+    api(ctx, sa2_style_set(ctx, 3, left_out.data(), SA2_STYLE_CHANNEL_FILL));
+    const auto seen = picture(3, SA2_PANE_PREVIEW), seen_before = picture(3, SA2_PANE_PREVIEW | SA2_PANE_PREVIEW_BEFORE), stands = picture(3, 0);
+    // The slice's inside layer goes by where the pieces are in the preview: inside the cut nothing is of the outside layer.
+    look.slice_mode = SA2_SLICE_OUTSIDE; look.shell_max = 0.25f;
+    const auto outside = covered(picture(3, SA2_PANE_PREVIEW));
+    look.slice_mode = SA2_SLICE_INSIDE;
+    const auto inside = covered(picture(3, SA2_PANE_PREVIEW));
+    look.slice_mode = SA2_SLICE_OFF; look.shell_max = 0.6f;
+    adopt_poses(harness, 4, posed, turned(0.7), {0, -1});
+    api(ctx, sa2_style_set(ctx, 4, left_out.data(), SA2_STYLE_CHANNEL_FILL));
+    const auto state = picture(4, 0);
+    api(ctx, sa2_style_set(ctx, 4, nullptr, SA2_STYLE_CHANNEL_FILL));
+    const auto full = picture(4, 0);
+    std::cout << "preview picture: covered " << covered(seen) << " as the state's " << covered(state) << " of " << covered(full)
+              << "; in the cut: outside layer " << outside << ", inside layer " << inside << std::endl;
+    expect(covered(state) > 2000 && covered(state) < covered(full) && state != stands, "the fixture tells no picture from another");
+    expect(seen == state, "a preview changes what its view leaves out or where it looks");
+    expect(seen_before == stands, "a preview at Before is not the picture of the state");
+    expect(outside == 0 && inside > 0, "a preview's slice has the layers of the state before it");
+    api(ctx, sa2_view_style_set(ctx, 1, nullptr));
+    api(ctx, sa2_view_focus_set(ctx, 1, nullptr));
     api(ctx, sa2_drain(ctx, harness.wait));
     api(ctx, sa2_scene_unload(ctx));
     harness.finish(options.debug);
