@@ -189,7 +189,6 @@
                   6,
                   {
                     "parts": [
-                      "gauges",
                       "rail"
                     ],
                     "seat": "over",
@@ -244,25 +243,42 @@
                             [
                               42,
                               {
-                                "base": {
-                                  "parts": [
-                                    "dial"
-                                  ],
-                                  "seat": "hand",
-                                  "shape": "round"
-                                },
-                                "on": [
-                                  {
-                                    "at": "dial.cap",
-                                    "node": {
+                                "col": [
+                                  [
+                                    7,
+                                    {
                                       "parts": [
-                                        "local"
+                                        "gauges"
                                       ],
-                                      "seat": "views",
-                                      "shape": "one"
-                                    },
-                                    "z": -1
-                                  }
+                                      "seat": "over",
+                                      "shape": "line"
+                                    }
+                                  ],
+                                  [
+                                    93,
+                                    {
+                                      "base": {
+                                        "parts": [
+                                          "dial"
+                                        ],
+                                        "seat": "hand",
+                                        "shape": "round"
+                                      },
+                                      "on": [
+                                        {
+                                          "at": "dial.cap",
+                                          "node": {
+                                            "parts": [
+                                              "local"
+                                            ],
+                                            "seat": "views",
+                                            "shape": "one"
+                                          },
+                                          "z": -1
+                                        }
+                                      ]
+                                    }
+                                  ]
                                 ]
                               }
                             ],
@@ -271,14 +287,19 @@
                               {
                                 "parts": [
                                   "repairs",
-                                  "commit",
                                   "stops",
+                                  "commit",
                                   "capmap",
                                   "piece",
                                   "locks"
                                 ],
                                 "seat": "aside",
-                                "shape": "wide"
+                                "shape": "wide",
+                                "together": [
+                                  "repairs",
+                                  "stops",
+                                  "commit"
+                                ]
                               }
                             ]
                           ]
@@ -358,10 +379,15 @@
                   15,
                   {
                     "parts": [
-                      "box"
+                      "box",
+                      "functions"
                     ],
                     "seat": "lookup",
-                    "shape": "column"
+                    "shape": "column",
+                    "together": [
+                      "box",
+                      "functions"
+                    ]
                   }
                 ],
                 [
@@ -901,13 +927,18 @@
                         {
                           "parts": [
                             "repairs",
-                            "commit",
                             "stops",
+                            "commit",
                             "piece",
                             "locks"
                           ],
                           "seat": "aside",
-                          "shape": "narrow"
+                          "shape": "narrow",
+                          "together": [
+                            "repairs",
+                            "stops",
+                            "commit"
+                          ]
                         }
                       ],
                       [

@@ -442,5 +442,61 @@
         "classes": 8
       }
     }
+  ],
+  "styles": [
+    {
+      "id": "graphite",
+      "name": "Graphite",
+      "family": "graphite",
+      "colours": ["#ffaf6a", "#979027", "#84db98", "#2d9e9e", "#70ceff", "#8480d6", "#f3a5eb", "#ce6973"],
+      "darkest": 0.78,
+      "edge": null,
+      "ground": "#050607"
+    },
+    {
+      "id": "graphite-expanded",
+      "name": "Graphite, expanded",
+      "family": "graphite",
+      "colours": ["#ffb671", "#aaa33e", "#8be29e", "#45b1b1", "#77d5ff", "#9693ea", "#faabf2", "#e37c85"],
+      "darkest": 0.77,
+      "edge": {"px": 0.6, "light": 0.8},
+      "ground": "#0a1114"
+    },
+    {
+      "id": "graphite-bold",
+      "name": "Graphite, bold",
+      "family": "graphite",
+      "colours": ["#ffaf6a", "#979027", "#84db98", "#2d9e9e", "#70ceff", "#8480d6", "#f3a5eb", "#ce6973"],
+      "darkest": 0.78,
+      "edge": null,
+      "ground": "#050607"
+    },
+    {
+      "id": "paper",
+      "name": "Paper",
+      "family": "paper",
+      "colours": ["#9a2531", "#a45513", "#7d8d40", "#1a7a68", "#215380", "#5381dc", "#7a4ea9", "#be648f"],
+      "darkest": 0.86,
+      "edge": null,
+      "ground": "#dfe7ee"
+    },
+    {
+      "id": "paper-expanded",
+      "name": "Paper, expanded",
+      "family": "paper",
+      "colours": ["#efa869", "#cdb04a", "#95cf92", "#58a9a0", "#7cc3e8", "#938fd6", "#e2a4d2", "#d97a74"],
+      "darkest": 0.8,
+      "edge": {"px": 0.6, "light": 0.8},
+      "ground": "#e7e4db"
+    },
+    {
+      "id": "paper-bold",
+      "name": "Paper, bold",
+      "family": "paper",
+      "colours": ["#f9a964", "#8f8a3d", "#7ed591", "#439595", "#68c8ff", "#7f7acf", "#eb9fe4", "#c7636e"],
+      "darkest": 0.78,
+      "edge": null,
+      "ground": "#e6ecee"
+    }
   ]
 }

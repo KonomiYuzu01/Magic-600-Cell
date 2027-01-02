@@ -441,6 +441,7 @@
     "notebook.find": "el.field",
     "console": null,
     "box": "el.list",
+    "functions": "el.list",
     "timeline": null,
     "timeline.step": "timeline",
     "timeline.goal": "timeline",

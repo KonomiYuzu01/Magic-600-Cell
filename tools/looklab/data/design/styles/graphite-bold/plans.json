@@ -257,7 +257,7 @@
                   {
                     "col": [
                       [
-                        44,
+                        46,
                         {
                           "parts": [
                             "global"
@@ -267,7 +267,7 @@
                         }
                       ],
                       [
-                        56,
+                        54,
                         {
                           "parts": [
                             "capmap"
@@ -309,13 +309,18 @@
                   {
                     "parts": [
                       "repairs",
-                      "commit",
                       "stops",
+                      "commit",
                       "piece",
                       "locks"
                     ],
                     "seat": "aside",
-                    "shape": "wide"
+                    "shape": "wide",
+                    "together": [
+                      "repairs",
+                      "stops",
+                      "commit"
+                    ]
                   }
                 ]
               ]
@@ -443,10 +448,15 @@
                         73,
                         {
                           "parts": [
+                            "functions",
                             "console"
                           ],
                           "seat": "aside",
-                          "shape": "column"
+                          "shape": "column",
+                          "together": [
+                            "functions",
+                            "console"
+                          ]
                         }
                       ]
                     ]
@@ -954,7 +964,7 @@
                   {
                     "col": [
                       [
-                        55,
+                        57,
                         {
                           "parts": [
                             "local"
@@ -964,7 +974,7 @@
                         }
                       ],
                       [
-                        44,
+                        42,
                         {
                           "parts": [
                             "shelf"
@@ -1124,13 +1134,18 @@
                         {
                           "parts": [
                             "repairs",
-                            "commit",
                             "stops",
+                            "commit",
                             "piece",
                             "locks"
                           ],
                           "seat": "aside",
-                          "shape": "narrow"
+                          "shape": "narrow",
+                          "together": [
+                            "repairs",
+                            "stops",
+                            "commit"
+                          ]
                         }
                       ],
                       [

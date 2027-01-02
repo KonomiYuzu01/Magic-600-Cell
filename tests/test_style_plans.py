@@ -44,7 +44,7 @@ KNOWN_PARTS = frozenset(
     (
         "global local further rail map gauges steps commit stops piece locks shelf "
         "source stencil timeline notebook box claim examples dial repairs capmap "
-        "finish day handover help keymap console settings bar tools band keys "
+        "finish day handover help keymap console settings bar tools band keys functions "
         "history problems tasks script_panel"
     ).split()
 )

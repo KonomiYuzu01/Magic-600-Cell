@@ -97,7 +97,11 @@
                             "console"
                           ],
                           "seat": "page",
-                          "shape": "strip"
+                          "shape": "strip",
+                          "together": [
+                            "source",
+                            "console"
+                          ]
                         }
                       ]
                     ]
@@ -245,8 +249,7 @@
                         9,
                         {
                           "parts": [
-                            "gauges",
-                            "rail"
+                            "gauges"
                           ],
                           "seat": "over",
                           "shape": "line"
@@ -283,15 +286,37 @@
                 [
                   22,
                   {
-                    "parts": [
-                      "repairs",
-                      "commit",
-                      "stops",
-                      "piece",
-                      "locks"
-                    ],
-                    "seat": "aside",
-                    "shape": "wide"
+                    "col": [
+                      [
+                        82,
+                        {
+                          "parts": [
+                            "repairs",
+                            "stops",
+                            "commit",
+                            "piece",
+                            "locks"
+                          ],
+                          "seat": "aside",
+                          "shape": "wide",
+                          "together": [
+                            "repairs",
+                            "stops",
+                            "commit"
+                          ]
+                        }
+                      ],
+                      [
+                        18,
+                        {
+                          "parts": [
+                            "rail"
+                          ],
+                          "seat": "over",
+                          "shape": "card"
+                        }
+                      ]
+                    ]
                   }
                 ],
                 [
@@ -417,10 +442,15 @@
                   25,
                   {
                     "parts": [
-                      "console"
+                      "console",
+                      "functions"
                     ],
                     "seat": "aside",
-                    "shape": "column"
+                    "shape": "column",
+                    "together": [
+                      "console",
+                      "functions"
+                    ]
                   }
                 ],
                 [
@@ -766,6 +796,10 @@
         250,
         150
       ],
+      "card": [
+        180,
+        120
+      ],
       "line": [
         350,
         30
@@ -908,13 +942,18 @@
                         {
                           "parts": [
                             "repairs",
-                            "commit",
                             "stops",
+                            "commit",
                             "piece",
                             "locks"
                           ],
                           "seat": "aside",
-                          "shape": "narrow"
+                          "shape": "narrow",
+                          "together": [
+                            "repairs",
+                            "stops",
+                            "commit"
+                          ]
                         }
                       ],
                       [

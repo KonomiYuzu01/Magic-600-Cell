@@ -20,6 +20,9 @@ internal static class ShellScene
     private static Action<string> setLook = null!;
     private static SceneLookValues? sceneLook;
     private static StickerPalette? chosenPalette;
+    // K2 S5.15: the style's own palette, while the person has chosen none.
+    private static PuzzleColours colours = null!;
+    private static bool followingStyles;
     private static float[]? colourTable;
     private static string? tableDigest;
     private static int? sceneStatus, paletteStatus;
@@ -36,17 +39,25 @@ internal static class ShellScene
         SceneHandoff?.Invoke(scene);
     }
 
-    public static void Load(ChromeFrame frame, IReadOnlyList<StickerPalette> palettes,
+    public static void Load(ChromeFrame frame, IReadOnlyList<StickerPalette> palettes, IReadOnlyList<StylePalette> ofStyles,
         Func<(ThemeFamily Theme, string Look)> currentLook, Action<string> changeLook)
     {
         host = frame;
         palette = new StickerPaletteChoice(palettes, Settings);
         chosenPalette = palette.Selected;
+        colours = new PuzzleColours(ofStyles, Safe.Report);
+        colours.Choose(chosenPalette);
+        if (!followingStyles)
+        {
+            PartStyles.Changed += FollowStyle;
+            followingStyles = true;
+        }
         colourTable = null;
         tableDigest = null;
         sceneStatus = paletteStatus = null;
         sceneNotice = paletteNotice = null;
         handedScene = null;
+        FollowStyle();
         appearance = currentLook;
         setLook = changeLook;
         if (!followingExplore)
@@ -56,6 +67,15 @@ internal static class ShellScene
         }
         FollowExplore();
         Refresh();
+    }
+
+    // Another style has its colours from the first step after a move, by the same call as a chosen palette.
+    private static void FollowStyle()
+    {
+        if (!PartStyles.Stands || !colours.Follow(PartStyles.Now)) return;
+        colourTable = null;
+        tableDigest = null;
+        paletteStatus = null;
     }
 
     public static bool Handles(string command) => command is PaletteCommand or SceneCommand;
@@ -85,6 +105,7 @@ internal static class ShellScene
         if (chosenPalette?.Id != id)
         {
             chosenPalette = palette.Current;
+            colours.Choose(chosenPalette);
             colourTable = null;
             tableDigest = null;
             paletteStatus = null;
@@ -116,11 +137,12 @@ internal static class ShellScene
             sceneNotice = null;
         }
 
-        if (paletteStatus != HostLibrary.Ok)
+        if (colours.Due(paletteStatus == HostLibrary.Ok, ShellMotion.Keys.Active != null))
         {
-            if (chosenPalette is { } choice)
+            if (colours.Now is { } choice)
                 colourTable ??= StickerColouring.Table(File.ReadAllText(ShellHopf.RingsPath()), choice);
             paletteStatus = library.SetStickerColours(handle, colourTable);
+            if (paletteStatus == HostLibrary.Ok) colours.Sent();
             if (paletteStatus == HostLibrary.Ok && colourTable is { } table)
                 tableDigest = Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(table.AsSpan()))).ToLowerInvariant();
         }
@@ -159,7 +181,7 @@ internal static class ShellScene
         json.WriteEndArray();
         json.WriteEndObject();
 
-        StickerPalette current = chosenPalette ?? palette.Current;
+        StickerPalette current = colours.Now ?? palette.Current;
         json.WriteStartObject("sticker_palette");
         json.WriteString("id", current.Id);
         json.WriteString("name", current.Name);
@@ -168,7 +190,7 @@ internal static class ShellScene
         foreach (Rgb colour in current.Colours) json.WriteStringValue(colour.Hex);
         json.WriteEndArray();
         WriteStatus(json, SceneExports.StickerColours, paletteStatus);
-        json.WriteString("table", chosenPalette?.Id ?? "core default");
+        json.WriteString("table", colours.Now?.Id ?? "core default");
         if (tableDigest is { } digest) json.WriteString("table_sha256", digest);
         json.WriteEndObject();
     }

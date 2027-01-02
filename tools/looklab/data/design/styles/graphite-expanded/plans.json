@@ -255,8 +255,7 @@
                                     8,
                                     {
                                       "parts": [
-                                        "gauges",
-                                        "rail"
+                                        "gauges"
                                       ],
                                       "seat": "over",
                                       "shape": "line"
@@ -309,16 +308,38 @@
                 [
                   23,
                   {
-                    "parts": [
-                      "repairs",
-                      "commit",
-                      "stops",
-                      "capmap",
-                      "piece",
-                      "locks"
-                    ],
-                    "seat": "aside",
-                    "shape": "wide"
+                    "col": [
+                      [
+                        85,
+                        {
+                          "parts": [
+                            "repairs",
+                            "stops",
+                            "commit",
+                            "capmap",
+                            "piece",
+                            "locks"
+                          ],
+                          "seat": "aside",
+                          "shape": "wide",
+                          "together": [
+                            "repairs",
+                            "stops",
+                            "commit"
+                          ]
+                        }
+                      ],
+                      [
+                        15,
+                        {
+                          "parts": [
+                            "rail"
+                          ],
+                          "seat": "over",
+                          "shape": "card"
+                        }
+                      ]
+                    ]
                   }
                 ]
               ]
@@ -440,10 +461,15 @@
                   24,
                   {
                     "parts": [
-                      "box"
+                      "box",
+                      "functions"
                     ],
                     "seat": "lookup",
-                    "shape": "column"
+                    "shape": "column",
+                    "together": [
+                      "box",
+                      "functions"
+                    ]
                   }
                 ]
               ]
@@ -791,6 +817,10 @@
       ]
     },
     "over": {
+      "card": [
+        180,
+        120
+      ],
       "line": [
         350,
         30
@@ -1106,13 +1136,18 @@
                         {
                           "parts": [
                             "repairs",
-                            "commit",
                             "stops",
+                            "commit",
                             "piece",
                             "locks"
                           ],
                           "seat": "aside",
-                          "shape": "narrow"
+                          "shape": "narrow",
+                          "together": [
+                            "repairs",
+                            "stops",
+                            "commit"
+                          ]
                         }
                       ],
                       [

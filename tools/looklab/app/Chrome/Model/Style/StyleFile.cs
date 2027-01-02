@@ -58,6 +58,8 @@ public sealed class StyleFile
     public (IReadOnlyList<string> Below, IReadOnlyList<string> Above)? Layers { get; private init; }
     public string? Sounds { get; private init; }
     public IReadOnlyDictionary<string, IReadOnlyList<string>> Swaps { get; private init; } = new Dictionary<string, IReadOnlyList<string>>();
+    // The palette of the stickers by its name, and how the filter leaves out. Null: as in plain.
+    public StylePuzzle? Puzzle { get; private init; }
     public StyleWords? Words { get; private init; }
 
     // The most characters or bytes that a file may have; `plain`, which has the most to say, has a tenth of it.
@@ -72,7 +74,7 @@ public sealed class StyleFile
     private sealed class Reader
     {
         private static readonly string[] Always = { "format", "version", "id", "about", "family", "scheme" }, Looks = { "inks", "metrics", "corner", "lines", "type", "moves" },
-            Besides = { "fallback", "high", "materials", "forms", "plays", "layers", "sounds", "swaps" }, PlainOnly = { "tokens", "steps", "parts" };
+            Besides = { "fallback", "high", "materials", "forms", "plays", "layers", "sounds", "swaps", "puzzle" }, PlainOnly = { "tokens", "steps", "parts" };
         private static readonly IReadOnlyDictionary<string, PartStates> States = Enum.GetValues<PartStates>().ToDictionary(state => state.ToString().ToLowerInvariant(), state => state, StringComparer.Ordinal);
         private readonly string id; private readonly DesignSystem system; private readonly IReadOnlyList<ThemeFamily> themes;
         // `plain` has the names that exist, and says them itself while it is read.
@@ -109,6 +111,7 @@ public sealed class StyleFile
                     Plays = Block("plays").ToDictionary(one => Enum.GetNames<SolveKind>().Contains(one.Key) ? Enum.Parse<SolveKind>(one.Key) : throw No("there is no event " + one.Key), one => Scene(one.Key, one.Value)),
                     Layers = At("layers") is { } layers ? Layers(layers) : null, Sounds = At("sounds") is { } sounds ? Plain(sounds, "sounds") : null,
                     Swaps = Each(Block("swaps"), (part, value) => { Known(words!.Kin.ContainsKey(part), "part", part); return Plains(value, "swaps." + part); }),
+                    Puzzle = At("puzzle") is { } puzzle ? Stickers(puzzle) : null,
                 };
                 if (isPlain) Whole(file);
                 return file;
@@ -225,6 +228,17 @@ public sealed class StyleFile
             if (kind is not ("nine" or "vector" or "code" or "layer")) throw No($"the form of {name} is {kind}, and a form is nine, vector, code or layer");
             var states = (says.TryGetValue("states", out JsonElement named) ? Map(named, name) : new()).ToDictionary(one => States.TryGetValue(one.Key, out PartStates state) ? state : throw No($"there is no state {one.Key}"), one => one.Value.Clone());
             return new StyleForm(kind, says.TryGetValue("make", out JsonElement make) ? Plain(make, name) : null, says.TryGetValue("material", out JsonElement material) ? Name(material, name) : null, states, says.TryGetValue("with", out JsonElement with) ? with.Clone() : null);
+        }
+
+        // No colour stands here: a palette has a name, and everything else is a number [D01.49].
+        private static StylePuzzle Stickers(JsonElement value)
+        {
+            Dictionary<string, JsonElement> says = Map(value, "puzzle", "palette", "left_out", "grow");
+            return new StylePuzzle(Plain(Need(says, "palette", "puzzle"), "puzzle.palette"), says.TryGetValue("left_out", out JsonElement ways) ? Map(ways, "puzzle.left_out", StylePuzzle.Ways.ToArray()).ToDictionary(way => way.Key, way =>
+            {
+                string name = "puzzle.left_out." + way.Key; Dictionary<string, JsonElement> of = Map(way.Value, name, "strength", "width", "grey"); double Of(string key, double most) => Number(Need(of, key, name), name + "." + key, 0, most);
+                return new LeftOut(Of("strength", 1), Of("width", 4), Of("grey", 1));
+            }, StringComparer.Ordinal) : new Dictionary<string, LeftOut>(), says.TryGetValue("grow", out JsonElement grow) ? Number(grow, "puzzle.grow", 1, 4) : 1);
         }
 
         private string Scene(string name, JsonElement value) => Name(value, name) is var path && Regex.IsMatch(path, @"\Ascenes/[a-z0-9_-]+\.json\z") ? path : throw No($"the play of {name} is {path} and not scenes/<name>.json");

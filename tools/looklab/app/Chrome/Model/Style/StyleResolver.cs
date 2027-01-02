@@ -209,8 +209,11 @@ public sealed class StyleLook : IPartStyle
         this.resolver = resolver; this.plain = plain; this.source = source; this.steps = steps.ToArray(); this.swapped = swapped; Tokens = tokens; this.showing = showing; this.built = built;
         owned = tokens.Colours.Values.Any(colour => colour.Overridden); density = tokens.System.Densities.ToList().IndexOf(tokens.Density); bool dark = tokens.Theme.Scheme == "dark" != tokens.OtherCharacter;
         Corner = (steps.FirstOrDefault(step => step.Corner != null)?.Corner ?? plain?.Corner)?.Of(dark) ?? (tokens.Lines ? "square" : "round"); Lines = (steps.FirstOrDefault(step => step.Lines != null)?.Lines ?? plain?.Lines)?.Of(dark) ?? tokens.Lines;
-        (Below, Above) = steps.FirstOrDefault(step => step.Layers != null)?.Layers ?? (Array.Empty<string>(), Array.Empty<string>()); Sounds = steps.FirstOrDefault(step => step.Sounds != null)?.Sounds; Swaps = steps.Count > 0 ? steps[0].Swaps : NoSwaps;
+        (Below, Above) = steps.FirstOrDefault(step => step.Layers != null)?.Layers ?? (Array.Empty<string>(), Array.Empty<string>()); Sounds = steps.FirstOrDefault(step => step.Sounds != null)?.Sounds; Swaps = steps.Count > 0 ? steps[0].Swaps : NoSwaps; Puzzle = steps.FirstOrDefault(step => step.Puzzle != null)?.Puzzle;
     }
+
+    // The sticker palette by its name, and how the filter leaves out: the style's own, or that of the style which it falls back to.
+    public StylePuzzle? Puzzle { get; }
 
     public string Name => steps.Length > 0 ? steps[0].Id : PlainStyle.Id;
     // What the user has on, in the theme that the style stands in.

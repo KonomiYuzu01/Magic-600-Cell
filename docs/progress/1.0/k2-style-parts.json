@@ -839,6 +839,18 @@
    "paper": "drawn: write",
    "paper-expanded": "drawn: write",
    "paper-bold": "drawn: write"}},
+  {"id": "functions", "name": "The functions and libraries that a script can use",
+   "kind": "part", "seat": "aside", "today": "nothing yet", "shown": "in Write", "count": "0 to 1", "lane": "L6", "kin": "el.list",
+   "drawn_by": [],
+   "states": ["rest", "hover", "chosen", "focus", "waiting", "busy"], "text": ["title", "label", "number"], "forms": ["nine"],
+   "least": [200, 140], "wants": [300, 300], "points": [], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "drawn: write",
+   "graphite-expanded": "drawn: write",
+   "graphite-bold": "drawn: write",
+   "paper": "drawn: write",
+   "paper-expanded": "drawn: write",
+   "paper-bold": "drawn: write"}},
   {"id": "timeline", "name": "The solve from its start: steps, goals, branches",
    "kind": "part", "seat": "under", "today": "theme", "shown": "always", "count": "1", "lane": "L3", "kin": null,
    "drawn_by": ["U/SolveHistoryPanel.cs:13 SolveHistoryPanel", "U/SessionPanels.cs:627 HistoryPanel"],
@@ -1809,7 +1821,7 @@
   "views": {"row": [402, 128], "col": [200, 258], "one": [200, 128], "beside": [402, 258]},
   "third": {"view": [200, 128]},
   "corner": {"view": [200, 100]},
-  "over": {"line": [350, 30], "block": [250, 150], "grid": [146, 240], "pit": [460, 460], "ring": [340, 340], "ring.quiet": [240, 240], "leaf": [180, 260], "leaf.narrow": [80, 260]},
+  "over": {"line": [350, 30], "block": [250, 150], "grid": [146, 240], "pit": [460, 460], "ring": [340, 340], "ring.quiet": [240, 240], "leaf": [180, 260], "leaf.narrow": [80, 260], "card": [180, 120]},
   "aside": {"wide": [310, 220], "column": [240, 150], "narrow": [180, 150]},
   "lookup": {"column": [150, 120], "wide": [420, 120], "row": [300, 52], "line": [300, 26], "drawer": [0, 0]},
   "under": {"line": [320, 44], "rim": [420, 420], "rim.small": [230, 260]},
@@ -1932,8 +1944,8 @@
          26,
          {
           "col": [
-           [55, {"seat": "views", "shape": "one", "parts": ["local"]}],
-           [44, {"seat": "lookup", "shape": "column", "parts": ["shelf"]}],
+           [57, {"seat": "views", "shape": "one", "parts": ["local"]}],
+           [42, {"seat": "lookup", "shape": "column", "parts": ["shelf"]}],
            [1, {"seat": "page", "shape": "drawer", "parts": ["source", "console"]}]
           ]
          }
@@ -2134,7 +2146,7 @@
       {
        "row": [
         [69, {"seat": "views", "shape": "row", "parts": ["global", "local"]}],
-        [31, {"col": [[62, {"seat": "aside", "shape": "narrow", "parts": ["repairs", "commit", "stops", "piece", "locks"]}], [38, {"seat": "hand", "shape": "dial", "parts": ["dial"]}]]}]
+        [31, {"col": [[62, {"seat": "aside", "shape": "narrow", "parts": ["repairs", "stops", "commit", "piece", "locks"], "together": ["repairs", "stops", "commit"]}], [38, {"seat": "hand", "shape": "dial", "parts": ["dial"]}]]}]
        ]
       }
      ],
@@ -2159,11 +2171,11 @@
  "open": [
   {"id": "third", "styles": ["graphite", "graphite-expanded", "graphite-bold", "paper", "paper-expanded", "paper-bold"], "what": "The third view has a place of its own; K0 gives it half of the pair's place", "change": "The plan says where: `third` with seat, side and share. K0's `Beside` takes the three from there; without them it does what it does now"},
   {"id": "band", "styles": ["graphite", "graphite-expanded", "graphite-bold", "paper", "paper-expanded", "paper-bold"], "what": "The band has a line of its own that stays free; K0 lays it over the upper edge of the views", "change": "Its shape `row` takes room like any leaf, `line` lies over the views as now. The plans say `row`; until then K0 lays it over the views, and with Jumble over the gauges too"},
-  {"id": "together", "styles": ["graphite", "graphite-expanded", "graphite-bold", "paper", "paper-expanded", "paper-bold"], "what": "Parts of one seat stand at once and not as tabs: script beside console in Solve (paper, paper-expanded); repairs, slider and Commit (all)", "change": "A leaf may have `together`, a list of its parts that share the front"},
-  {"id": "seat.two", "styles": ["graphite", "graphite-expanded", "paper", "paper-expanded", "paper-bold"], "what": "The rail stands as a quiet card while the gauges stand elsewhere", "change": "`over` may have two leaves, as `views` has; until then the rail is the tab beside the gauges"},
+  {"id": "together", "styles": ["graphite", "graphite-expanded", "graphite-bold", "paper", "paper-expanded", "paper-bold"], "what": "Parts of one seat stand at once and not as tabs: script beside console in Solve (paper, paper-expanded); repairs, slider and Commit (all)", "change": "Taken: `together` in a leaf lists the parts that share the front. The list of files over the disc of paper-bold, Review, stays a seat of its own"},
+  {"id": "seat.two", "styles": ["graphite", "graphite-expanded", "paper", "paper-expanded", "paper-bold"], "what": "The rail stands as a quiet card while the gauges stand elsewhere", "change": "Taken with Jumble: `over` has two leaves, as `views` has. The card of the orbit in hand and the cells in Review are no part of their own"},
   {"id": "around", "styles": ["graphite", "paper-bold"], "what": "A seat lies round an opening that stands on another seat: the gauges round the dial that holds Local", "change": "`Places.Faults` asks only whether the form leaves the opening free, and no longer on which seat the opening stands"},
   {"id": "curve", "styles": ["graphite-expanded", "paper-bold"], "what": "Panes fit each other along a circle, so their boxes overlap", "change": "None asked: the wheel of paper-bold is drawn smaller, as large as its column"},
-  {"id": "functions", "styles": ["graphite", "graphite-expanded", "graphite-bold", "paper", "paper-expanded", "paper-bold"], "what": "The list of functions in Write has no part", "change": "A part `functions` with the seat `aside`; until then it is a second block of `console` or of `box`"},
+  {"id": "functions", "styles": ["graphite", "graphite-expanded", "graphite-bold", "paper", "paper-expanded", "paper-bold"], "what": "The list of functions in Write has no part", "change": "Taken: the part `functions`, which stands with the console or with the files, where each still has it"},
   {"id": "key", "styles": ["paper-bold"], "what": "The key that ends a page (Run, Check, Export) stands outside its page", "change": "None asked: it stands at the lower right corner within the page"},
   {"id": "pair", "styles": ["graphite", "graphite-expanded", "graphite-bold", "paper", "paper-expanded", "paper-bold"], "what": "Stills that leave Global or Local out: Review in all six, Research in paper-expanded and paper-bold", "change": "None: ADR-D01.36 keeps the pair in every room. The plans place both; where is a question for the owner"},
   {"id": "focus", "styles": ["graphite-bold"], "what": "K0 has no tree for the focus mode yet", "change": "It looks for the small plan `<style>.focus`; without one the views take every seat"}
@@ -2244,13 +2256,14 @@
             82,
             {
              "row": [
-              [25, {"col": [[50, {"seat": "views", "shape": "one", "parts": ["global"]}], [50, {"seat": "over", "shape": "block", "parts": ["gauges", "rail"]}]]}],
+              [25, {"col": [[50, {"seat": "views", "shape": "one", "parts": ["global"]}], [50, {"seat": "over", "shape": "block", "parts": ["rail"]}]]}],
               [
                75,
                {
                 "col": [
                  [3, {"seat": "band", "shape": "row", "parts": ["band"]}],
-                 [97, {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}]
+                 [6, {"seat": "over", "shape": "line", "parts": ["gauges"]}],
+                 [91, {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}]
                 ]
                }
               ]
@@ -2261,7 +2274,7 @@
           ]
          }
         ],
-        [19, {"seat": "aside", "shape": "wide", "parts": ["repairs", "commit", "stops", "capmap", "piece", "locks"]}],
+        [19, {"seat": "aside", "shape": "wide", "parts": ["repairs", "stops", "commit", "capmap", "piece", "locks"], "together": ["repairs", "stops", "commit"]}],
         [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
        ]
       }
@@ -2276,7 +2289,7 @@
      "global": [21, 74, 342, 342],
      "local": [721, 247, 428, 428],
      "hand": [569, 95, 732, 732],
-     "over": [21, 673, 342, 150],
+     "rail": [21, 673, 342, 150],
      "aside": [1507, 74, 342, 956],
      "tools": [1862, 74, 38, 494],
      "under": [21, 885, 1465, 155],
@@ -2302,7 +2315,7 @@
        "row": [
         [20, {"col": [[24, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [76, {"seat": "lookup", "shape": "column", "parts": ["box"]}]]}],
         [58, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
-        [19, {"seat": "aside", "shape": "column", "parts": ["console"]}],
+        [19, {"seat": "aside", "shape": "column", "parts": ["console", "functions"], "together": ["console", "functions"]}],
         [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
        ]
       }
@@ -2318,11 +2331,11 @@
      "lookup": [21, 284, 342, 750],
      "page": [384, 42, 1102, 998],
      "aside": [1507, 42, 342, 580],
+     "functions": [1507, 640, 342, 400],
      "tools": [1862, 74, 38, 494],
      "keys": [0, 1049, 1920, 31]
     }
-   },
-   "beside": {"functions": {"place": [1507, 640, 342, 400], "why": "functions"}}
+   }
   },
   {
    "style": "graphite",
@@ -2501,7 +2514,7 @@
                {
                 "col": [
                  [3, {"seat": "band", "shape": "row", "parts": ["band"]}],
-                 [8, {"seat": "over", "shape": "line", "parts": ["gauges", "rail"]}],
+                 [8, {"seat": "over", "shape": "line", "parts": ["gauges"]}],
                  [89, {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}]
                 ]
                }
@@ -2513,7 +2526,7 @@
           ]
          }
         ],
-        [23, {"seat": "aside", "shape": "wide", "parts": ["repairs", "commit", "stops", "capmap", "piece", "locks"]}]
+        [23, {"col": [[85, {"seat": "aside", "shape": "wide", "parts": ["repairs", "stops", "commit", "capmap", "piece", "locks"], "together": ["repairs", "stops", "commit"]}], [15, {"seat": "over", "shape": "card", "parts": ["rail"]}]]}]
        ],
        "mount": "flow"
       }
@@ -2527,15 +2540,15 @@
      "bar": [8, 6, 1904, 38],
      "tools": [670, 6, 390, 36],
      "global": [30, 112, 284, 284],
-     "over": [384, 98, 1078, 60],
+     "gauges": [384, 98, 1078, 60],
+     "rail": [1714, 902, 198, 142],
      "hand": [566, 174, 680, 680],
      "local": [706, 314, 400, 400],
      "aside": [1488, 52, 424, 650],
      "under": [8, 890, 1464, 156],
      "keys": [0, 1050, 1920, 30]
     }
-   },
-   "beside": {"rail": {"place": [1714, 902, 198, 142], "why": "seat.two"}}
+   }
   },
   {
    "style": "graphite-expanded",
@@ -2554,7 +2567,7 @@
        "row": [
         [22, {"col": [[24, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [76, {"seat": "aside", "shape": "column", "parts": ["console"]}]]}],
         [54, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
-        [24, {"seat": "lookup", "shape": "column", "parts": ["box"]}]
+        [24, {"seat": "lookup", "shape": "column", "parts": ["box", "functions"], "together": ["box", "functions"]}]
        ],
        "mount": "flow"
       }
@@ -2571,10 +2584,10 @@
      "aside": [8, 340, 392, 704],
      "page": [496, 88, 944, 908],
      "lookup": [1478, 52, 434, 546],
+     "functions": [1478, 612, 434, 384],
      "keys": [0, 1050, 1920, 30]
     }
-   },
-   "beside": {"functions": {"place": [1478, 612, 434, 384], "why": "functions"}}
+   }
   },
   {
    "style": "graphite-expanded",
@@ -2725,9 +2738,9 @@
       69,
       {
        "row": [
-        [22, {"col": [[44, {"seat": "views", "shape": "one", "parts": ["global"]}], [56, {"seat": "third", "shape": "view", "parts": ["capmap"]}]]}],
+        [22, {"col": [[46, {"seat": "views", "shape": "one", "parts": ["global"]}], [54, {"seat": "third", "shape": "view", "parts": ["capmap"]}]]}],
         [48, {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}],
-        [30, {"seat": "aside", "shape": "wide", "parts": ["repairs", "commit", "stops", "piece", "locks"]}]
+        [30, {"seat": "aside", "shape": "wide", "parts": ["repairs", "stops", "commit", "piece", "locks"], "together": ["repairs", "stops", "commit"]}]
        ]
       }
      ],
@@ -2769,7 +2782,7 @@
        "row": [
         [14, {"seat": "lookup", "shape": "column", "parts": ["box"]}],
         [63, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
-        [23, {"col": [[27, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [73, {"seat": "aside", "shape": "column", "parts": ["console"]}]]}]
+        [23, {"col": [[27, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [73, {"seat": "aside", "shape": "column", "parts": ["functions", "console"], "together": ["functions", "console"]}]]}]
        ]
       }
      ],
@@ -2785,10 +2798,10 @@
      "page": [290, 56, 1170, 984],
      "corner": [1480, 56, 428, 240],
      "aside": [1480, 590, 428, 450],
+     "functions": [1480, 308, 428, 270],
      "keys": [0, 1045, 1920, 35]
     }
-   },
-   "beside": {"functions": {"place": [1480, 308, 428, 270], "why": "functions"}}
+   }
   },
   {
    "style": "graphite-bold",
@@ -2871,7 +2884,7 @@
           "col": [
            [3, {"seat": "band", "shape": "row", "parts": ["band"]}],
            [73, {"seat": "views", "shape": "row", "parts": ["global", "local"]}],
-           [24, {"seat": "page", "shape": "strip", "parts": ["source", "console"]}]
+           [24, {"seat": "page", "shape": "strip", "parts": ["source", "console"], "together": ["source", "console"]}]
           ]
          }
         ],
@@ -2922,12 +2935,12 @@
          {
           "col": [
            [3, {"seat": "band", "shape": "row", "parts": ["band"]}],
-           [9, {"seat": "over", "shape": "line", "parts": ["gauges", "rail"]}],
+           [9, {"seat": "over", "shape": "line", "parts": ["gauges"]}],
            [88, {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}]
           ]
          }
         ],
-        [22, {"seat": "aside", "shape": "wide", "parts": ["repairs", "commit", "stops", "piece", "locks"]}],
+        [22, {"col": [[82, {"seat": "aside", "shape": "wide", "parts": ["repairs", "stops", "commit", "piece", "locks"], "together": ["repairs", "stops", "commit"]}], [18, {"seat": "over", "shape": "card", "parts": ["rail"]}]]}],
         [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
        ]
       }
@@ -2942,7 +2955,8 @@
      "bar": [0, 0, 1920, 44],
      "global": [30, 60, 362, 390],
      "third": [30, 480, 362, 390],
-     "over": [436, 80, 990, 60],
+     "gauges": [436, 80, 990, 60],
+     "rail": [1478, 750, 354, 130],
      "hand": [601, 200, 660, 660],
      "local": [717, 316, 428, 428],
      "aside": [1478, 50, 354, 620],
@@ -2950,8 +2964,7 @@
      "under": [96, 900, 1674, 130],
      "keys": [0, 1044, 1920, 36]
     }
-   },
-   "beside": {"rail": {"place": [1478, 750, 354, 130], "why": "seat.two"}}
+   }
   },
   {
    "style": "paper",
@@ -2970,7 +2983,7 @@
        "row": [
         [21, {"col": [[24, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [76, {"seat": "lookup", "shape": "column", "parts": ["box"]}]]}],
         [51, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
-        [25, {"seat": "aside", "shape": "column", "parts": ["console"]}],
+        [25, {"seat": "aside", "shape": "column", "parts": ["console", "functions"], "together": ["console", "functions"]}],
         [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
        ]
       }
@@ -2986,11 +2999,11 @@
      "lookup": [30, 300, 362, 740],
      "page": [434, 60, 938, 970],
      "aside": [1420, 50, 410, 580],
+     "functions": [1420, 650, 410, 390],
      "tools": [1852, 90, 48, 770],
      "keys": [0, 1044, 1920, 36]
     }
-   },
-   "beside": {"functions": {"place": [1420, 650, 410, 390], "why": "functions"}}
+   }
   },
   {
    "style": "paper",
@@ -3105,7 +3118,7 @@
                {
                 "col": [
                  [65, {"seat": "views", "shape": "row", "parts": ["global", "local"]}],
-                 [29, {"seat": "page", "shape": "strip", "parts": ["source", "console"]}],
+                 [29, {"seat": "page", "shape": "strip", "parts": ["source", "console"], "together": ["source", "console"]}],
                  [6, {"seat": "tools", "shape": "plates", "parts": ["tools"]}]
                 ]
                }
@@ -3166,7 +3179,7 @@
             87,
             {
              "row": [
-              [30, {"col": [[48, {"seat": "lookup", "shape": "column", "parts": ["shelf"]}], [52, {"seat": "third", "shape": "view", "parts": ["capmap"]}]]}],
+              [30, {"col": [[27, {"seat": "over", "shape": "block", "parts": ["rail"]}], [22, {"seat": "lookup", "shape": "column", "parts": ["shelf"]}], [51, {"seat": "third", "shape": "view", "parts": ["capmap"]}]]}],
               [
                70,
                {
@@ -3180,7 +3193,7 @@
                      68,
                      {
                       "col": [
-                       [15, {"seat": "over", "shape": "line", "parts": ["gauges", "rail"]}],
+                       [15, {"seat": "over", "shape": "line", "parts": ["gauges"]}],
                        [
                         85,
                         {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}
@@ -3202,7 +3215,7 @@
           ]
          }
         ],
-        [24, {"seat": "aside", "shape": "wide", "parts": ["repairs", "commit", "stops", "piece", "locks"]}]
+        [24, {"seat": "aside", "shape": "wide", "parts": ["repairs", "stops", "commit", "piece", "locks"], "together": ["repairs", "stops", "commit"]}]
        ],
        "mount": "tape"
       }
@@ -3218,7 +3231,8 @@
      "lookup": [16, 310, 400, 180],
      "third": [8, 498, 396, 432],
      "global": [452, 112, 300, 372],
-     "over": [766, 112, 680, 90],
+     "gauges": [766, 112, 680, 90],
+     "rail": [0, 44, 404, 240],
      "hand": [780, 212, 636, 636],
      "local": [870, 302, 456, 456],
      "tools": [452, 886, 984, 32],
@@ -3226,8 +3240,7 @@
      "under": [0, 936, 1470, 116],
      "keys": [0, 1053, 1920, 27]
     }
-   },
-   "beside": {"rail": {"place": [0, 44, 404, 240], "why": "seat.two"}}
+   }
   },
   {
    "style": "paper-expanded",
@@ -3244,7 +3257,7 @@
       85,
       {
        "row": [
-        [23, {"seat": "lookup", "shape": "column", "parts": ["box"]}],
+        [23, {"seat": "lookup", "shape": "column", "parts": ["box", "functions"], "together": ["box", "functions"]}],
         [52, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
         [25, {"col": [[23, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [77, {"seat": "aside", "shape": "column", "parts": ["console"]}]]}]
        ],
@@ -3261,14 +3274,14 @@
      "bar": [0, 0, 1920, 44],
      "band": [436, 45, 1472, 22],
      "lookup": [8, 76, 396, 372],
+     "functions": [8, 456, 396, 306],
      "page": [452, 88, 984, 896],
      "corner": [1448, 76, 460, 206],
      "aside": [1448, 290, 460, 694],
      "tools": [452, 1002, 984, 32],
      "keys": [0, 1053, 1920, 27]
     }
-   },
-   "beside": {"functions": {"place": [8, 456, 396, 306], "why": "functions"}}
+   }
   },
   {
    "style": "paper-expanded",
@@ -3431,7 +3444,7 @@
       93,
       {
        "row": [
-        [6, {"seat": "over", "shape": "leaf.narrow", "parts": ["gauges", "rail"]}],
+        [6, {"seat": "over", "shape": "leaf.narrow", "parts": ["rail"]}],
         [
          94,
          {
@@ -3450,8 +3463,8 @@
                 ]
                }
               ],
-              [42, {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}],
-              [34, {"seat": "aside", "shape": "wide", "parts": ["repairs", "commit", "stops", "capmap", "piece", "locks"]}]
+              [42, {"col": [[7, {"seat": "over", "shape": "line", "parts": ["gauges"]}], [93, {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}]]}],
+              [34, {"seat": "aside", "shape": "wide", "parts": ["repairs", "stops", "commit", "capmap", "piece", "locks"], "together": ["repairs", "stops", "commit"]}]
              ]
             }
            ],
@@ -3465,7 +3478,7 @@
      [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
     ]
    },
-   "drawn": {"at": [1920, 1080], "places": {"bar": [0, 0, 1920, 44], "over": [4, 60, 110, 964], "tools": [120, 1003, 1400, 37], "keys": [0, 1044, 1920, 36]}},
+   "drawn": {"at": [1920, 1080], "places": {"bar": [0, 0, 1920, 44], "rail": [4, 60, 110, 964], "tools": [120, 1003, 1400, 37], "keys": [0, 1044, 1920, 36]}},
    "beside": {
     "hand": {"place": [393, 125, 934, 934], "why": "curve"},
     "local": {"place": [650, 382, 420, 420], "why": "curve"},
@@ -3491,7 +3504,7 @@
       86,
       {
        "row": [
-        [15, {"seat": "lookup", "shape": "column", "parts": ["box"]}],
+        [15, {"seat": "lookup", "shape": "column", "parts": ["box", "functions"], "together": ["box", "functions"]}],
         [59, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
         [26, {"col": [[27, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [73, {"seat": "aside", "shape": "column", "parts": ["console"]}]], "mount": "disc"}]
        ]
@@ -3506,6 +3519,7 @@
     "places": {
      "bar": [0, 0, 1920, 44],
      "lookup": [10, 58, 278, 894],
+     "functions": [10, 460, 278, 492],
      "page": [300, 50, 1110, 912],
      "corner": [1524, 84, 384, 186],
      "aside": [1500, 312, 408, 540],
@@ -3513,7 +3527,7 @@
      "keys": [0, 1044, 1920, 36]
     }
    },
-   "beside": {"functions": {"place": [10, 460, 278, 492], "why": "functions"}, "run": {"place": [1400, 935, 270, 70], "why": "key"}}
+   "beside": {"run": {"place": [1400, 935, 270, 70], "why": "key"}}
   },
   {
    "style": "paper-bold",

@@ -106,7 +106,11 @@
                                         "console"
                                       ],
                                       "seat": "page",
-                                      "shape": "strip"
+                                      "shape": "strip",
+                                      "together": [
+                                        "source",
+                                        "console"
+                                      ]
                                     }
                                   ],
                                   [
@@ -243,7 +247,17 @@
                               {
                                 "col": [
                                   [
-                                    48,
+                                    27,
+                                    {
+                                      "parts": [
+                                        "rail"
+                                      ],
+                                      "seat": "over",
+                                      "shape": "block"
+                                    }
+                                  ],
+                                  [
+                                    22,
                                     {
                                       "parts": [
                                         "shelf"
@@ -253,7 +267,7 @@
                                     }
                                   ],
                                   [
-                                    52,
+                                    51,
                                     {
                                       "parts": [
                                         "capmap"
@@ -291,8 +305,7 @@
                                                 15,
                                                 {
                                                   "parts": [
-                                                    "gauges",
-                                                    "rail"
+                                                    "gauges"
                                                   ],
                                                   "seat": "over",
                                                   "shape": "line"
@@ -363,13 +376,18 @@
                   {
                     "parts": [
                       "repairs",
-                      "commit",
                       "stops",
+                      "commit",
                       "piece",
                       "locks"
                     ],
                     "seat": "aside",
-                    "shape": "wide"
+                    "shape": "wide",
+                    "together": [
+                      "repairs",
+                      "stops",
+                      "commit"
+                    ]
                   }
                 ]
               ]
@@ -438,10 +456,15 @@
                   23,
                   {
                     "parts": [
-                      "box"
+                      "box",
+                      "functions"
                     ],
                     "seat": "lookup",
-                    "shape": "column"
+                    "shape": "column",
+                    "together": [
+                      "box",
+                      "functions"
+                    ]
                   }
                 ],
                 [
@@ -963,13 +986,18 @@
                         {
                           "parts": [
                             "repairs",
-                            "commit",
                             "stops",
+                            "commit",
                             "piece",
                             "locks"
                           ],
                           "seat": "aside",
-                          "shape": "narrow"
+                          "shape": "narrow",
+                          "together": [
+                            "repairs",
+                            "stops",
+                            "commit"
+                          ]
                         }
                       ],
                       [
