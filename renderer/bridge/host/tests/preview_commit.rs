@@ -2460,6 +2460,47 @@ fn no_frame_waits_for_a_question_about_macros() {
     }
 }
 
+/// Never: an answer about macros stands as current once one of them has another version, or reads as outdated because the puzzle
+/// was turned, also while the worker was at it.
+#[test]
+fn an_answer_about_macros_is_stale_with_them_and_not_with_the_state() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    let save = |turns: &str| {
+        let args = format!(
+            r#"{{"confirm": true, "name": "m", "word": {{"recipe": [{{"kind": "word", "moves": {turns}}}]}}}}"#
+        );
+        let made = run.invoke("macro.save", &json::parse(args.as_bytes()).unwrap()).expect("a macro");
+        assert_eq!(member(&made, &["status", "name"]).as_str(), Some("completed"), "{}", made.canonical());
+    };
+    save("[6, 7]");
+    let inverse = r#"{"macro": {"record": "macro/m", "version": 1}, "transform": "inverse"}"#;
+    run.invoke("macro.variant.create", &json::parse(inverse.as_bytes()).unwrap()).expect("a variant");
+    let stale = |sent: &[(&'static str, Value)]| -> Vec<bool> {
+        sent.iter().map(|(_, sent)| member(&run.result(sent), &["stale"]) == &Value::Bool(true)).collect()
+    };
+
+    let hand = Hand::on(&run, |step| matches!(step, PreviewStep::Macros));
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.asks_of_macros();
+    clock::recv_before(&hand.reached, "the worker comes to the question");
+    let turn = || {
+        let head = run.head();
+        run.first(false);
+        run.wait();
+        assert_eq!(run.press("Ctrl+Enter"), M6H_PRESS_OTHER, "{}", run.receipt().canonical());
+        run.install();
+        assert_ne!(run.head(), head);
+    };
+    turn();
+    hand.go();
+    run.until_no(&ABOUT_MACROS);
+    assert_eq!(stale(&sent), [false; 3], "a turn came while they were computed");
+    turn();
+    assert_eq!(stale(&sent), [false; 3], "a turn came after them");
+    save("[6, 8]");
+    assert_eq!(stale(&sent), [true; 3], "the macro that they are about has other turns");
+}
+
 /// Never: a frame waits for the check of a construction. The worker stands before it while the window draws and previews.
 /// A worker that panics fails that check alone, and the next one is computed.
 #[test]
