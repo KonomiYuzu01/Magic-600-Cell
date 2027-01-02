@@ -198,7 +198,7 @@
   "MacroBlocksView": "shown",
   "MacroFiles": "Importing Shown checkingJob checkingOpening existing leaveOut rename",
   "MacroFilesSheet": "built",
-  "MacrosAdapter": "_seat",
+  "MacrosAdapter": "_asked _change _put _seat",
   "MeetingCaps": "caps",
   "MotionQueue": "Active",
   "MoveHistory": "Asking Revision askedAt",
@@ -289,7 +289,6 @@
   "SolveList": "Place Shown Untold changes due last making more tries",
   "SolveMacroList": "Shown Untold changes due last making older tries",
   "SolveMacros": "Active Asked Present Refused early held marked matched needed watched",
-  "SolveMacrosPanel": "askedFor built namedIn stale",
   "SolveRecordings": "CapturedSteps Capturing Focus Items TypedName discarded",
   "SolveOne": "Shown Untold again due",
   "SolveOrbit": "Chosen Left Lines Orbit changes cursor due making part present untold",
@@ -310,7 +309,12 @@
   "TwistStretch": "over",
   "UnitSignals": "_recorded",
   "TimerCell": "live",
-  "ViewsAdapter": "_line _picked _wish"
+  "ViewsAdapter": "_line _picked _wish",
+  "ShelfPages": "noted",
+  "ShelfTiles": "Lifted brought items thing under",
+  "ShelfView": "asked kept namedIn told",
+  "SourceLines": "lines live whole",
+  "SourceView": "told why"
  },
  "window": {
   "ChromeFrame.MoveGround": "now",
@@ -542,7 +546,6 @@
   "Lx4Module": "_exports _handle _library _poisonReported _rerunRunning _rerunTicket _sample _selects",
   "MacroBlocksView": "cell gap size t",
   "MacroFilesSheet": "measured tall",
-  "MacrosAdapter": "_macros",
   "MarkedViews": "_global _local _mark",
   "ModuleDesk": "List asked",
   "ModuleRow": "Words",
@@ -688,7 +691,6 @@
   "SolveFolders": "Before Why home look open picked solves stands stood told total waits",
   "SolveHistoryPanel": "measured places tall",
   "SolveMacros": "Filter Phases Whole asked names",
-  "SolveMacrosPanel": "measured narrow order tall tiles",
   "SolveListPanel": "shown",
   "SolveRecordings": "starts",
   "SolveTime": "lastNow",
@@ -740,7 +742,14 @@
   "SeatStand": "Came behind front",
   "WhenSeen": "Due Times",
   "Quiet": "rests waits",
-  "OwnPicture": "waited wrote"
+  "OwnPicture": "waited wrote",
+  "MacroRecorder": "dress",
+  "MacrosAdapter": "_desk _window",
+  "PageRows": "acts drawn",
+  "ShelfTiles": "Keys effects laid order",
+  "ShelfView": "Front Pages anew due on",
+  "SourceLines": "face high letter",
+  "SourceView": "anew due"
  },
  "texts": {
   "ClaimPages": "typing",

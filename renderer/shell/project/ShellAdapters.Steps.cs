@@ -106,6 +106,7 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
     {
         if (_model is not { } model || _view is null || seat.Library is null || seat.Host == IntPtr.Zero) return;
         _seat = seat;
+        _view.Drops = ShellAdapters.Macros.Drop;
         seat.Feed.Received += Take;
         seat.Feed.Closed += Closed;
         // The key that shows the row again is no key while a text has the focus.
