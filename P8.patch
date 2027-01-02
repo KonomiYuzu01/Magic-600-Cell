@@ -1,0 +1,1495 @@
+diff --git a/tools/looklab/app/Chrome/Model/CapFacts.cs b/tools/looklab/app/Chrome/Model/CapFacts.cs
+index 59faaa0eb..20ab6cb62 100644
+--- a/tools/looklab/app/Chrome/Model/CapFacts.cs
++++ b/tools/looklab/app/Chrome/Model/CapFacts.cs
+@@ -143,6 +143,10 @@ public sealed class CapFactsModel
+         : OfCap(kind) && Named == null ? new(kind, CapFactState.Ended, NoCap)
+         : pages.GetValueOrDefault(KeyOf(kind)) ?? new(kind, CapFactState.Waiting);
+ 
++    // The pieces across the named cap's cut that were fetched, whether or not their page is open; null where nobody asked for them.
++    public IReadOnlyList<int>? Crossing => At != null && Named != null && pages.GetValueOrDefault(KeyOf(CapFactKind.Straddlers)) is { State: CapFactState.Here } page
++        ? page.Straddlers.Select(one => one.Piece).ToArray() : null;
++
+     private (CapFactKind, int) KeyOf(CapFactKind kind) => (kind, kind == CapFactKind.Seat ? Seat : 0);
+ 
+     // Once a frame. True when there is something new. `busy`: the window's own count at the named cap is still on its way.
+@@ -173,6 +177,12 @@ public sealed class CapFactsModel
+         CapFactKind.Straddlers => "straddlers", CapFactKind.Covers => "covers", CapFactKind.Nu => "nu", CapFactKind.Seat => "seat_checks", _ => "exit_pieces",
+     };
+ 
++    // The head of a fact in the window.
++    public static string Title(CapFactKind kind) => kind switch
++    {
++        CapFactKind.Straddlers => "Across the cut", CapFactKind.Covers => "Covers", CapFactKind.Nu => "ν", CapFactKind.Seat => "Seat checks", _ => "Jumble off",
++    };
++
+     private static string Request(CapFactKind kind, int? cap, int seat, long? after) => FormattableString.Invariant($"{{\"kind\":\"{Name(kind)}\"")
+         + (cap is int c ? FormattableString.Invariant($",\"cap\":{c}") : "") + (kind == CapFactKind.Seat ? FormattableString.Invariant($",\"seat\":{seat}") : "")
+         + (after is long a ? FormattableString.Invariant($",\"after\":{a}") : "") + "}";
+diff --git a/tools/looklab/app/Chrome/Model/JumbleReadouts.cs b/tools/looklab/app/Chrome/Model/JumbleReadouts.cs
+index ba859fd57..22ff0e8b1 100644
+--- a/tools/looklab/app/Chrome/Model/JumbleReadouts.cs
++++ b/tools/looklab/app/Chrome/Model/JumbleReadouts.cs
+@@ -180,14 +180,14 @@ public sealed class JumbleGauges
+     public Gauge Blocked { get; private set; } = new("blocked caps", Numeral.Pending, null, CapLayout.Caps);
+     public Gauge Across { get; private set; } = new("pieces across the named cap", Numeral.Pending, null, null, NoCap);
+ 
+-    // From the state on the screen. A record, a line or a preview of any other state gives nothing, whatever it holds.
+-    public void Read(JumbleHead? at, LiveJumble live, int? named, JumbleTrend line, RepairCompare compare)
++    // From the state on the screen; `why` says why there is none. A record, a line or a preview of any other state gives nothing, whatever it holds.
++    public void Read(JumbleHead? at, LiveJumble live, int? named, JumbleTrend line, RepairCompare compare, string why = LiveJumble.Off)
+     {
+         if (at?.Opening != opening) { (opening, largest) = (at?.Opening, null); across.Clear(); }
+         if (at == null)
+         {
+-            N = new("N", Numeral.Pending, null, null, LiveJumble.Off); Blocked = new("blocked caps", Numeral.Pending, null, CapLayout.Caps, LiveJumble.Off);
+-            Across = new("pieces across the named cap", Numeral.Pending, null, null, LiveJumble.Off);
++            N = new("N", Numeral.Pending, null, null, why); Blocked = new("blocked caps", Numeral.Pending, null, CapLayout.Caps, why);
++            Across = new("pieces across the named cap", Numeral.Pending, null, null, why);
+             return;
+         }
+         LiveJumble? own = (live.Digest, live.Revision) == (at.Digest, at.Revision) ? live : null;
+diff --git a/tools/looklab/app/Chrome/Model/JumbleTable.cs b/tools/looklab/app/Chrome/Model/JumbleTable.cs
+new file mode 100644
+index 000000000..954149a75
+--- /dev/null
++++ b/tools/looklab/app/Chrome/Model/JumbleTable.cs
+@@ -0,0 +1,165 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Text.Json;
++
++namespace Magic600.Chrome;
++
++// The turns of the one preview that stands, as its result names them (value.letters, preview.rs). Null where the result is of another
++// preview, of another state, hidden (a scramble names no turn), or of turns that are not of the menu.
++public static class PreviewTurns
++{
++    public static IReadOnlyList<(int Cap, int Item)>? Read(string answer, ulong id, string digest)
++    {
++        try
++        {
++            using JsonDocument document = JsonDocument.Parse(answer);
++            JsonElement root = document.RootElement, value = root.GetProperty("value");
++            if (root.GetProperty("stale").GetBoolean() || value.GetProperty("id").GetUInt64() != id || value.GetProperty("base").GetString() != digest) return null;
++            if (!value.TryGetProperty("letters", out JsonElement letters) || letters.ValueKind != JsonValueKind.Array) return null;
++            return letters.EnumerateArray().Select(turn => (turn.GetProperty("cap").GetInt32(), ItemOf(turn.GetProperty("letter").GetProperty("request").GetString()!))).ToArray();
++        }
++        catch (Exception wrong) when (HostAnswer.Unreadable(wrong)) { return null; }
++    }
++
++    // LX9B1|M|set|order|item, as TwistDial.WriteLetter writes it.
++    private static int ItemOf(string request)
++    {
++        string[] parts = request.TrimEnd('\n').Split('|');
++        return parts is ["LX9B1", "M", PinnedMenu.Identity, PinnedMenu.Pin, var item] && int.TryParse(item, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int at)
++            ? at : throw new FormatException("the turn is not of the menu");
++    }
++}
++
++// The Jumble room in one hand: the dial, the three gauges, the line of N, the rows side by side and the facts of the named cap, and the
++// order in which a frame feeds them. All of them stand on one head, so no two of them show two states. Nothing is asked for a part that is
++// not on the screen.
++public sealed class JumbleTable
++{
++    public const string NoRow = "There is no row of steps in this window.";
++    // The line of N has no part of its own: it is a lane of the time line.
++    public const string LinePart = Parts.Timeline;
++
++    private sealed class NoSteps : IStepsHost
++    {
++        public StepsRow Row => StepsRow.Empty;
++        public event Action? Changed { add { } remove { } }
++        public string? Put(RowStep turn, UserEvent asked) => NoRow;
++        public string? Lead(RowStep turn, UserEvent asked) => NoRow;
++        public string? Add(RowStep macro, UserEvent asked) => NoRow;
++    }
++
++    private readonly HashSet<string> shown = new(StringComparer.Ordinal);
++    private IStepsHost steps = new NoSteps();
++    private string opening = "";
++    private (ulong? Id, JumbleHead? At) preview;
++    private IReadOnlyList<(int Cap, int Item)>? word;
++    private bool measure = true, fact = true;
++    private (LiveJumble? Live, JumbleHead? At, int? Named, bool Counted, string? Why) measured;
++    private (JumbleHead? At, int? Named, CapClass Of) classed;
++
++    public TwistDial Dial { get; }
++    public JumbleTrend Line { get; } = new();
++    public RepairCompare Compare { get; } = new();
++    public CapFactsModel Facts { get; } = new();
++    public JumbleGauges Gauges { get; } = new();
++    // The gauges may show other numbers now.
++    public event Action? Measured;
++    // The row has other steps, or is another one: what the dial says of its checks depends on it.
++    public event Action? RowChanged;
++
++    public JumbleTable(SeatKeys? keys)
++    {
++        Dial = new TwistDial(keys);
++        Line.Changed += () => measure = true; Compare.Changed += () => measure = true; Facts.Changed += () => fact = true;
++    }
++
++    // The row of steps that takes the turns, or null while the window has none. The dial then says so, and lays nothing anywhere else.
++    public IStepsHost? Steps
++    {
++        get => steps is NoSteps ? null : steps;
++        set
++        {
++            IStepsHost next = value ?? new NoSteps();
++            if (ReferenceEquals(next, steps)) return;
++            steps.Changed -= Told; steps = next; steps.Changed += Told; Told();
++        }
++    }
++    private void Told() => Safe.Raise(RowChanged);
++    public StepsRow Row => steps.Row;
++
++    // Why there is no state to speak of, or null: Jumble is off, or the first answer about it is not there.
++    public string? Why { get; private set; } = LiveJumble.Off;
++
++    public void Shown(string part, bool on) { if (on ? shown.Add(part) : shown.Remove(part)) measure |= on && part == Parts.Gauges; }
++    private bool On(string part) => shown.Contains(part);
++
++    // First in a frame: the state on the screen, what the window knows of it, the cap that the solver named and the number of the solve's
++    // locks. `live` names the opening, which stays the same as long as one solve is open.
++    public void Stand(bool jumbled, string digest, ulong revision, LiveJumble live, int? named, ulong? locks)
++    {
++        if (live.Opening.Length > 0) opening = live.Opening;
++        JumbleHead? at = jumbled && digest.Length > 0 && opening.Length > 0 ? new(opening, revision, digest) : null;
++        Why = at != null ? null : jumbled ? LiveJumble.NotYet : LiveJumble.Off;
++        Dial.Stand(named, at, locks); Line.Stand(at); Compare.Stand(at); Facts.Stand(at, named);
++    }
++
++    // Then the one preview that stands, by its number, or null. Its result is read once for each state; one that the host does not give
++    // now is asked for again.
++    public void Preview(ulong? id, Func<ulong, string?> result)
++    {
++        if (preview != (id, Compare.At)) { preview = (null, null); word = null; }
++        if (preview.At == null && Compare.At is { } at && id is ulong of && result(of) is { } answer) { preview = (id, at); word = PreviewTurns.Read(answer, of, at.Digest); }
++        Compare.Show(word, Dial.Cap);
++    }
++
++    // Last the questions. The window's own count at the named cap goes before the facts of that cap.
++    public void Follow(Func<string, string?> observe, LiveJumble live)
++    {
++        JumbleHead? at = Compare.At; int? named = Dial.Cap;
++        CapMapModel? caps = at != null && (live.Digest, live.Revision) == (at.Digest, at.Revision) ? live.Facts?.Caps : null;
++        bool gauges = On(Parts.Gauges), repairs = On(Parts.Repairs);
++        if (at != null)
++        {
++            if (gauges || repairs) Compare.Follow(observe, repairs);
++            if (gauges || On(LinePart)) Line.Follow(observe);
++            if (repairs) Facts.Follow(observe, caps != null && named is int counting && caps.Class(counting) == CapClass.Blocked && !caps.Counted(counting));
++        }
++        if (at != null && named is int cap && On(Parts.Dial) && (fact || classed != (at, named, caps?.Class(cap) ?? CapClass.Pending)))
++        {
++            (fact, classed) = (false, (at, named, caps?.Class(cap) ?? CapClass.Pending));
++            Dial.Read(cap, at, classed.Of, Facts.Crossing); Dial.Read(Facts);
++        }
++        var now = (live, at, named, named is int of && caps?.Counted(of) == true, Why);
++        if (!gauges || !measure && ReferenceEquals(measured.Live, live) && (measured.At, measured.Named, measured.Counted, measured.Why) == (at, named, now.Item4, Why)) return;
++        (measure, measured) = (false, now);
++        Gauges.Read(at, live, named, Line, Compare, Why ?? LiveJumble.Off);
++        Safe.Raise(Measured);
++    }
++
++    // A press on the head of a fact. One section of the part is open at a time: `section` is the list that is open, and `close` shuts it. The
++    // same press again closes the fact.
++    public void Fact(CapFactKind kind, string? section, Action<string> close, UserEvent asked)
++    {
++        bool seen = Facts.Open == kind && section == null;
++        if (section != null) close(section);
++        if (seen || Facts.Open != kind) Facts.Press(kind, asked);
++    }
++    // "Look" on a blocked place: the pieces across the cut are open from then on.
++    public void Pieces(string? section, Action<string> close, UserEvent asked)
++    {
++        if (Facts.Open != CapFactKind.Straddlers || section != null) Fact(CapFactKind.Straddlers, section, close, asked);
++    }
++
++    // Another solve, or none.
++    public void Forget()
++    {
++        (opening, preview, word, measure, fact) = ("", (null, null), null, true, true);
++        Stand(false, "", 0, LiveJumble.Unknown, null, null);
++    }
++
++    // The ways to take a turn on the dial. Null when the row took it, else the sentence that says why not.
++    public string? Take(UserEvent asked) => Why is { } why ? why + "." : Dial.Take(asked, steps);
++    public string? Press(int place, UserEvent asked) { Dial.Choose(place, asked); return Take(asked); }
++    public string? Key(string? held, string key, UserEvent asked) => Dial.ItemOf(held, key) is int item ? Press(Dial.PlaceOf(item), asked) : null;
++}
+diff --git a/tools/looklab/app/Chrome/Model/JumbleViews.cs b/tools/looklab/app/Chrome/Model/JumbleViews.cs
+index 16e191f7c..6d66d9f68 100644
+--- a/tools/looklab/app/Chrome/Model/JumbleViews.cs
++++ b/tools/looklab/app/Chrome/Model/JumbleViews.cs
+@@ -124,7 +124,7 @@ public sealed class CutSlice
+     // K2 P7: the turn that was let go and has no verdict yet. It stays in the air where it was let go; Local's line says that
+     // it is checked once that lasts.
+     public const long SaysAfter = 150;
+-    public const string NoCheck = "Twist check unavailable.";
++    public const string NoCheck = "Twist check unavailable.", Undecided = "Undecided: " + CapStraddlers.AtLimit + ".";
+     // The check says yes, and the session names no state that Enter could hold it against.
+     public static string NoState(int cap, int item) => $"{PinnedMenu.Turn(cap, item)} is clear, but the session named no state for it: hold {PreviewKey} again.";
+     public LetGo? Checking { get; private set; }
+@@ -268,7 +268,7 @@ public sealed class CutSlice
+         }
+         Ready = null;
+         kept?.Cancel(turn.Release);
+-        if (answer.State != SliceState.Gone) Refuse(NoCheck, turn.Twist.Cap, revision);
++        if (answer.State != SliceState.Gone) Refuse(answer.State == SliceState.Undecided ? Undecided : NoCheck, turn.Twist.Cap, revision);
+         return true;
+     }
+ 
+diff --git a/tools/looklab/app/Chrome/Model/RepairCompare.cs b/tools/looklab/app/Chrome/Model/RepairCompare.cs
+index 4684ce6f4..cca3c0e7e 100644
+--- a/tools/looklab/app/Chrome/Model/RepairCompare.cs
++++ b/tools/looklab/app/Chrome/Model/RepairCompare.cs
+@@ -130,13 +130,14 @@ public sealed class RepairCompare
+     }
+ 
+     // Once a frame: every word without an answer is asked for again, at most four, the preview at the end, because the host works out
+-    // the word first that was asked for last. True when there is something new.
+-    public bool Follow(Func<string, string?> observe)
++    // the word first that was asked for last. rows: false while the rows are not on the screen; then only the preview is asked for. True when
++    // there is something new.
++    public bool Follow(Func<string, string?> observe, bool rows = true)
+     {
+         if (At is not { } at) return false;
+         bool news = false;
+-        for (int i = 0; i < rows.Count; i++)
+-            if (Ask(observe, rows[i].Word, at, rows[i].Row.DeltaN) is { } word) { rows[i] = rows[i] with { Word = word }; news = true; }
++        for (int i = 0; rows && i < this.rows.Count; i++)
++            if (Ask(observe, this.rows[i].Word, at, this.rows[i].Row.DeltaN) is { } word) { this.rows[i] = this.rows[i] with { Word = word }; news = true; }
+         if (Preview is { } shown && Ask(observe, shown, at, null) is { } answered) { Preview = answered; news = true; }
+         if (news) Safe.Raise(Changed);
+         return news;
+diff --git a/tools/looklab/app/Chrome/Model/TwistChecks.cs b/tools/looklab/app/Chrome/Model/TwistChecks.cs
+index e7089585e..dc5bac2af 100644
+--- a/tools/looklab/app/Chrome/Model/TwistChecks.cs
++++ b/tools/looklab/app/Chrome/Model/TwistChecks.cs
+@@ -47,6 +47,9 @@ public sealed record SliceAnswer(SliceState State, TwistCheck? Check = null, boo
+ {
+     public static readonly SliceAnswer Pending = new(SliceState.Pending), Gone = new(SliceState.Gone), Failed = new(SliceState.Failed), Undecided = new(SliceState.Undecided);
+ 
++    // The answer in one word, where there is no room for more. "undecided" is no yes, no no, and no failure either.
++    public string Word => State switch { SliceState.Checked => Allowed ? "possible" : "blocked", SliceState.Undecided => "undecided", SliceState.Pending => "checking", _ => "no answer" };
++
+     public static SliceAnswer Read(string json, int item)
+     {
+         try
+diff --git a/tools/looklab/app/Chrome/Model/TwistDial.cs b/tools/looklab/app/Chrome/Model/TwistDial.cs
+index c9dba36e8..b5ca36253 100644
+--- a/tools/looklab/app/Chrome/Model/TwistDial.cs
++++ b/tools/looklab/app/Chrome/Model/TwistDial.cs
+@@ -177,6 +177,9 @@ public sealed class TwistDial
+         Chosen = at; Safe.Raise(Changed);
+     }
+ 
++    // Whether a key is a seat's: held, it gives a second key its twist.
++    public bool IsSeat(string key) => seats?.OfKey(key) != null;
++
+     // The item of a twist key, with a seat's key held or none; null where the key is no twist.
+     public int? ItemOf(string? held, string key) => seats == null ? null
+         : held == null ? seats.Retained.FirstOrDefault(r => r.Key == key)?.Item : seats.OfKey(held)?.Twists.FirstOrDefault(t => t.With == key)?.Item;
+@@ -216,6 +219,22 @@ public sealed class TwistDial
+     // The place for a reader of the screen and for its tip.
+     public string Words(DialPlace place) => $"{place.Item.ToString(CultureInfo.InvariantCulture)} · {Name(place)}" + (place.State == DialState.Rest ? "" : " · " + place.Word);
+ 
++    // The checks are of the state on the screen. A turn after kept steps begins at another one, so what the dial says names its state then.
++    public static string? Speaks(StepsRow row) => row.Steps.Count switch { 0 => null, 1 => "Before your kept step", var n => $"Before your {n.ToString(CultureInfo.InvariantCulture)} kept steps" };
++    public string Words(DialPlace place, StepsRow row) => Words(place) + (Speaks(row) is { } of && place.State is not (DialState.Rest or DialState.Unknown) ? " " + char.ToLowerInvariant(of[0]) + of[1..] : "");
++    // The state's own word with the same addition, for the middle of the dial.
++    public static string Says(DialPlace place, StepsRow row) => place.State == DialState.Rest ? Resting : place.Word + (Speaks(row) is { } of && place.State != DialState.Unknown ? " " + char.ToLowerInvariant(of[0]) + of[1..] : "");
++
++    // The place of the loose step that lies in the row, where it is a twist of the named cap.
++    public int? Loose(StepsRow row) => StepTurns.Read(row.Loose?.Word, true) is var (cap, item) && cap == Cap ? placeOf[item] : null;
++
++    // Every how many places a number has room on a ring, so that no two numbers touch: 1 where all 60 have it.
++    public static int Every(double radius, double wide)
++    {
++        foreach (int step in new[] { 1, 2, 3, 4, 6 }) if (2 * radius * Math.Sin(Math.PI * step / Count) >= wide) return step;
++        return GroupSize;
++    }
++
+     // One letter of a word as the host's preview and its question `after` take it (renderer/bridge/host/tests/jumble_observe.rs,
+     // letters_json): the turn of the session's own menu by its item.
+     internal static void WriteLetter(Utf8JsonWriter to, int cap, int item, string menu = PinnedMenu.Identity, string pin = PinnedMenu.Pin)
+diff --git a/tools/looklab/app/Chrome/Model/TwistStretch.cs b/tools/looklab/app/Chrome/Model/TwistStretch.cs
+index 59e2a358a..9db22c0cd 100644
+--- a/tools/looklab/app/Chrome/Model/TwistStretch.cs
++++ b/tools/looklab/app/Chrome/Model/TwistStretch.cs
+@@ -85,6 +85,6 @@ public sealed class TwistStretch
+     {
+         string number = Items[at].ToString(CultureInfo.InvariantCulture), turn = PinnedMenu.Turn(Cap!.Value, Items[at]);
+         if (at < answers.Count && answers[at].Check is { } check) return KeptChecks.Cells(new CheckRow(0, 0, Cap.Value, Items[at], check)).Skip(2).Prepend(turn).Prepend(number).ToArray();
+-        return new[] { number, turn, at < answers.Count ? "no answer" : Running ? "…" : "missing" };
++        return new[] { number, turn, at < answers.Count ? answers[at].Word : Running ? "…" : "missing" };
+     }
+ }
+diff --git a/tools/looklab/app/Chrome/Ui/Gauges.cs b/tools/looklab/app/Chrome/Ui/Gauges.cs
+new file mode 100644
+index 000000000..391cc4549
+--- /dev/null
++++ b/tools/looklab/app/Chrome/Ui/Gauges.cs
+@@ -0,0 +1,81 @@
++using System;
++using System.Linq;
++using Godot;
++
++namespace Magic600.Chrome;
++
++// The three gauges over the puzzle (package P8): N, the blocked caps and the pieces across the named cap. Each is a scale with a solid needle for
++// the state on the screen and a dashed one for the state after the preview. A number that is not known has no needle, and its words say why.
++// Neither end of a scale says more than its number.
++public sealed partial class Gauges : JumblePart, IKeepsKeys
++{
++    private static readonly string[] Short = { "N", "Blocked", "Across" };
++    private readonly Action<string> say;
++    private int chosen;
++
++    public Gauges(JumbleHost host, JumbleTable table, Func<TokenSet> tokens, Action<string> say) : base(Parts.Gauges, host, table, tokens)
++    {
++        this.say = say; table.Measured += Hear;
++    }
++
++    public bool Keeps(string key) => key is "Left" or "Right" or "Enter";
++    private Gauge[] All => new[] { Table.Gauges.N, Table.Gauges.Blocked, Table.Gauges.Across };
++    private float Wide => Size.X / Short.Length;
++
++    protected override void Refresh() { }
++
++    public override string _GetTooltip(Vector2 at) => All[Math.Clamp((int)(at.X / Math.Max(1, Wide)), 0, Short.Length - 1)].Words;
++
++    public override void _GuiInput(InputEvent e)
++    {
++        switch (e)
++        {
++            case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } press:
++                GrabFocus(); Choose((int)(press.Position.X / Math.Max(1, Wide))); AcceptEvent(); break;
++            case InputEventKey { Pressed: true, CtrlPressed: false, AltPressed: false, MetaPressed: false } key:
++                if (key.Keycode is Key.Left or Key.Right) Choose(chosen + (key.Keycode == Key.Left ? -1 : 1));
++                else if (key.Keycode is not (Key.Enter or Key.KpEnter)) return;
++                // What the pointer has as a tip, the keyboard has as a line.
++                say(All[chosen].Words); AcceptEvent(); break;
++        }
++    }
++
++    private void Choose(int at) { chosen = Math.Clamp(at, 0, Short.Length - 1); QueueRedraw(); }
++
++    public override void _Draw()
++    {
++        if (!PartStyles.Stands) return;
++        Gauge[] all = All; Metrics size = PartStyles.Now.Of(Id); var (name, number) = (PartLooks.Type(Look, Id, TextRole.Label), PartLooks.Type(Look, Id, TextRole.Number));
++        float line = Math.Max(1, Look.Px("border.width")), inset = size.Inset;
++        Color ink = PartLooks.Ink(Id, "ink.primary"), dim = PartLooks.Ink(Id, "ink.secondary"), grid = PartLooks.Ink(Id, "line.strong"), after = PartLooks.Ink(Id, "compare.after");
++        for (int i = 0; i < all.Length; i++)
++        {
++            Gauge gauge = all[i]; float left = i * Wide + inset, wide = Math.Max(1, Wide - 2 * inset), high = PartLooks.High(number), foot = Size.Y - line * 3;
++            // The words: the name while it has room, then the number of now, and the one of then behind it.
++            string now = gauge.NowText; string? then = gauge.ThenText; float x = left, room = wide;
++            float Needs(string text, (Font Font, int Size) type) => PartLooks.Wide(type, text) + size.Gap;
++            bool named = Needs(Short[i], name) + Needs(now, number) + (then == null ? 0 : Needs("→ " + then, number)) <= room;
++            if (named) { PartLooks.Write(this, name, new Vector2(x, (high - PartLooks.High(name)) / 2), Short[i], dim); x += Needs(Short[i], name); }
++            PartLooks.Write(this, number, new Vector2(x, 0), now, gauge.Empty == null && gauge.Needle != null ? ink : dim); x += Needs(now, number);
++            if (then != null && x + Needs("→ " + then, number) <= left + room + size.Gap) PartLooks.Write(this, number, new Vector2(x, 0), "→ " + then, after);
++            // The scale, from nothing to its end.
++            DrawLine(new Vector2(left, foot), new Vector2(left + wide, foot), grid, line);
++            foreach (float end in new[] { 0f, 1f }) DrawLine(new Vector2(left + wide * end, foot - line * 3), new Vector2(left + wide * end, foot), grid, line);
++            if (gauge.EndText is { } last && Size.Y >= high + PartLooks.High(name) + line * 6)
++                PartLooks.Write(this, name, new Vector2(left + wide - PartLooks.Wide(name, last), foot - PartLooks.High(name) - line * 3), last, dim);
++            float top = Math.Min(high, foot - line * 6);
++            if (gauge.Second is double second) Needle(left + (float)second * wide, top, foot, after, line, true, gauge.ThenBeyond);
++            if (gauge.Needle is double first) Needle(left + (float)first * wide, top, foot, ink, line, false, gauge.NowBeyond);
++            if (HasFocus() && i == chosen) DrawRect(new Rect2(i * Wide + line, line, Wide - 2 * line, Size.Y - 2 * line), PartLooks.Ink(Id, "mark.selected"), false, line);
++        }
++        FocusRing();
++    }
++
++    // A number beyond the end stands at the end, with a point that goes on.
++    private void Needle(float x, float top, float foot, Color ink, float line, bool dashed, bool beyond)
++    {
++        Vector2 from = new(x, top), to = new(x, foot);
++        if (dashed) DrawDashedLine(from, to, ink, line * 2, line * 3); else DrawLine(from, to, ink, line * 2);
++        if (beyond) DrawPolyline(new[] { new Vector2(x - line * 3, (top + foot) / 2 - line * 3), new Vector2(x, (top + foot) / 2), new Vector2(x - line * 3, (top + foot) / 2 + line * 3) }, ink, line);
++    }
++}
+diff --git a/tools/looklab/app/Chrome/Ui/JumbleHost.cs b/tools/looklab/app/Chrome/Ui/JumbleHost.cs
+index a9981e4fb..a7150286f 100644
+--- a/tools/looklab/app/Chrome/Ui/JumbleHost.cs
++++ b/tools/looklab/app/Chrome/Ui/JumbleHost.cs
+@@ -147,6 +147,10 @@ public sealed partial class JumbleHost
+     public Func<string?> FactsLine { get; set; } = () => null;
+     public Func<(string Words, string Pieces)?> ExitLine { get; set; } = () => null;
+ 
++    // P8: the models of the dial, the gauges, the line of N, the rows side by side and the facts of the named cap. Only a live solve has them.
++    public JumbleTable? Table { get; private set; }
++    public void Sit(JumbleTable table) { if (!Samples) Table ??= table; }
++
+     public JumbleHost(ChromeFrame frame, IJumbleSource source, IReadOnlyDictionary<string, string> names, string emptySentence, string emptyBody,
+         string unit = "seams", string above = "above 6", bool samples = true)
+     {
+@@ -159,7 +163,8 @@ public sealed partial class JumbleHost
+         Stage = new RepairStage(Ledger, () => Source.State.SessionKind == JumbleSessionKind.Solving);
+         if (samples) Surface.AddChild(new RepairStageBar(Stage, () => frame.Tokens));
+         string title = names.TryGetValue("cap_map", out string? name) ? name : "Cap map";
+-        CapMap = new CapMapPanel(Settings, () => frame.Tokens, title);
++        CapMap = new CapMapPanel(Settings, () => frame.Tokens, title, scrolls: !samples);
++        CapMap.Seated += Place;
+         CapMap.Why = NoNumbers;
+         Jobs = new CapJobs(Naming);
+         CapMap.Map.Naming = Naming;
+@@ -550,6 +555,7 @@ public sealed partial class JumbleHost
+         LiveRepairs?.ForgetSolve();
+         Stage.Forget();
+         Corrections.Model?.Forget();
++        Table?.Forget();
+         FollowLocal();
+         Place();
+     }
+@@ -689,6 +695,7 @@ public sealed partial class JumbleHost
+     private void FocusRepair(string? argument)
+     {
+         if (Repair == null) return;
++        if (Table != null) frame.ShowPart(Parts.Repairs);
+         if (Local.Open != "repair_list") Local.Toggle("repair_list");
+         if (argument != null && RepairPlace(argument) is (int row, int step) && Repair.Focus(row, UserEvent.Key("palette Enter")))
+         {
+@@ -789,9 +796,13 @@ public sealed partial class JumbleHost
+             ViewLine.Set(frame.Local, "JumbleStraddlers", Source.State.Mode && Naming.Named is int at ? CapStraddlers.Line(map, at) : null, null, frame.Tokens.C("text.dim"));
+         }
+         Legends();
+-        Border(frame.Global, Source.State.Mode && CapThreshold.OnGlobalBorder(frame.Model.Docks[DockSide.Bottom].Open));
++        Border(frame.Global, Source.State.Mode && CapThreshold.OnGlobalBorder(MapOpen));
+     }
+ 
++    // P8: the threshold's field stands on Global's border only while the map is not shown. A seat tells the map itself whether it is; the dock of a
++    // watched start has its open panel.
++    private string? MapOpen => CapMap.OnScreen is { } seated ? seated ? EntrySlot.CapMapPanel : null : frame.Model.Docks[DockSide.Bottom].Open;
++
+     // Local's readout while it draws a cap that is not named: it says so, with the hint, which its tooltip repeats.
+     // K2 P7: a live solve's hint names a key, which stands there as a key cap, and its tooltip has the rest.
+     private void DefaultLine(ViewFrame view)
+@@ -909,7 +920,7 @@ public sealed partial class JumbleHost
+         if (GodotObject.IsInstanceValid(CapMap))
+         {
+             bool flipped = CapMap.State.Mode != state.Mode;
+-            CapMap.State = state;
++            CapMap.Follow(state);
+             if (flipped) CapMap.Refresh();
+         }
+         bool undefined = JumbleNumerals.Undefined(state);
+diff --git a/tools/looklab/app/Chrome/Ui/JumbleLists.cs b/tools/looklab/app/Chrome/Ui/JumbleLists.cs
+index 02d7118be..1dff0ce1d 100644
+--- a/tools/looklab/app/Chrome/Ui/JumbleLists.cs
++++ b/tools/looklab/app/Chrome/Ui/JumbleLists.cs
+@@ -187,9 +187,15 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
+     internal RepairListModel Model => list;
+     // The solver picked a row: by a digit, Enter or its preview button, with the event that did it.
+     public event Action<RepairRow, UserEvent>? Picked;
++    // P8: the rows that stand side by side, or null where the window compares none; and the press that puts one there or takes it out.
++    private readonly RepairCompare? compare;
++    public event Action<RepairRow, UserEvent>? Compared;
++    // Esc where no row has the focus.
++    public Action? Leaves { get; init; }
+ 
+-    public RepairListControl(RepairListModel list, RepairSteps steps, RepairScrub scrub, bool expanded, Action<bool> expand, Func<TokenSet> tokens, bool stale = false, Action<UserEvent>? reload = null)
++    public RepairListControl(RepairListModel list, RepairSteps steps, RepairScrub scrub, bool expanded, Action<bool> expand, Func<TokenSet> tokens, bool stale = false, Action<UserEvent>? reload = null, RepairCompare? compare = null)
+     {
++        this.compare = compare;
+         Name = "RepairList"; this.list = list; this.steps = steps; this.scrub = scrub; this.tokens = tokens; this.stale = stale;
+         FocusMode = FocusModeEnum.All; MouseFilter = MouseFilterEnum.Stop;
+         TokenSet t = tokens();
+@@ -214,7 +220,7 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
+         {
+             AddChild(Line(JumbleRepairs.NeutralCaption, "text.dim", "RepairOrder"));
+             AddChild(Line(HeadHint, "text.dim", "RepairHint"));
+-            AddChild(Row(RepairListModel.Columns, "MicroLabel", t.C("text.dim"), "RepairColumns"));
++            AddChild(compare != null ? Narrow(RepairListModel.Columns, "MicroLabel", t.C("text.dim"), "RepairColumns") : Row(RepairListModel.Columns, "MicroLabel", t.C("text.dim"), "RepairColumns"));
+             GetNode<HBoxContainer>("RepairColumns").AddChild(ScriptList.StateGlyph(t, stale ? DiagnosticState.Pending : list.CheckState));
+             scroll.AddChild(rows);
+             scroll.CustomMinimumSize = new Vector2(0, Math.Min(list.Rows.Count, 10) * rowHeight);
+@@ -232,6 +238,7 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
+         }
+         TreeEntered += () => { list.Changed += Refill; scrub.Changed += Refill; Refill(); };
+         TreeExiting += () => { list.Changed -= Refill; scrub.Changed -= Refill; };
++        if (compare != null) { TreeEntered += () => compare.Changed += Refill; TreeExiting += () => compare.Changed -= Refill; }
+     }
+ 
+     internal static UserEvent Click(string target) => UserEvent.Click(target);
+@@ -307,6 +314,22 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
+         return line;
+     }
+ 
++    // P8: the same cells in the same order in a narrow part. The turns share one cell, whose tip and whose column beside the others have them in full.
++    private static HBoxContainer Narrow(IReadOnlyList<string> cells, string variation, Color colour, string name)
++    {
++        var line = new HBoxContainer { Name = name, MouseFilter = MouseFilterEnum.Pass };
++        void Add(string text, int wide, HorizontalAlignment at)
++        {
++            Label cell = ChromeWidgets.Text(text, variation, clip: wide == 0); cell.AddThemeColorOverride("font_color", colour); cell.HorizontalAlignment = at; cell.MouseFilter = MouseFilterEnum.Pass;
++            if (wide > 0) cell.CustomMinimumSize = new Vector2(wide, 0);
++            line.AddChild(cell);
++        }
++        Add(cells[0], Widths[0], HorizontalAlignment.Right);
++        Add(string.Join(" · ", cells.Skip(1).Take(cells.Count - 2).Where(turn => turn.Length > 0)), 0, HorizontalAlignment.Left);
++        Add(cells[^1], Widths[^1], HorizontalAlignment.Right);
++        return line;
++    }
++
+     // Virtual window: materialize only the rows in sight (with a small spare margin).
+     private void RebuildWindow(bool force = false)
+     {
+@@ -323,7 +346,8 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
+             RepairRow row = list.Rows[i];
+             bool focused = list.Focused == row.Number;
+             IReadOnlyList<string> cells = list.Cells(row);
+-            HBoxContainer line = Row(cells, "ReadoutLabel", t.C(stale ? "text.dim" : focused ? "state.selected" : "text"), "RepairRow" + row.Number);
++            Color ink = t.C(stale ? "text.dim" : focused ? "state.selected" : "text");
++            HBoxContainer line = compare != null ? Narrow(cells, "ReadoutLabel", ink, "RepairRow" + row.Number) : Row(cells, "ReadoutLabel", ink, "RepairRow" + row.Number);
+             line.CustomMinimumSize = new Vector2(0, rowHeight);
+             line.MouseFilter = MouseFilterEnum.Stop;
+             line.TooltipText = RowTip(row, cells);
+@@ -341,6 +365,14 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
+                 () => { if (canStage) Picked?.Invoke(row, UserEvent.Click("repair list")); }, "RepairStage" + row.Number);
+             preview.Disabled = !canStage;
+             line.AddChild(preview);
++            if (compare != null)
++            {
++                bool beside = compare.Holds(list, row);
++                Button put = ChromeWidgets.Tool("", beside ? "Take this row out of the comparison (C)" : "Put this row beside the others (C)", true);
++                put.Name = "RepairCompare" + row.Number; ChromeIcons.Apply(put, "pair.side", t.Px("icon.small")); put.SetPressedNoSignal(beside); put.Disabled = stale;
++                put.Pressed += () => Compared?.Invoke(row, UserEvent.Click("repair list"));
++                line.AddChild(put);
++            }
+             rows.AddChild(line);
+         }
+         int below = Math.Max(0, list.Rows.Count - window.First - window.Count);
+@@ -382,7 +414,9 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
+             // The preview's step keys (view.preview.scrub: Left back, Right forward).
+             case Key.Left: scrub.Scrub("back"); break;
+             case Key.Right: scrub.Scrub("forward"); break;
++            case Key.Escape when list.Focused == null && Leaves != null: Leaves(); break;
+             case Key.Escape: list.Unfocus(); break;
++            case Key.C when compare != null && !stale && plain && list.Focused is int beside: Compared?.Invoke(list.Rows[beside - 1], UserEvent.Key("C")); break;
+             case Key.Enter or Key.KpEnter when !stale && plain && list.Enter(contexts) is RepairRow focused: Picked?.Invoke(focused, UserEvent.Key("Enter")); break;
+             case var _ when !stale && plain && digit >= 0 && list.Digit(digit, contexts) is RepairRow row: Picked?.Invoke(row, UserEvent.Key(digit.ToString(System.Globalization.CultureInfo.InvariantCulture))); break;
+             default: return;
+diff --git a/tools/looklab/app/Chrome/Ui/JumblePart.cs b/tools/looklab/app/Chrome/Ui/JumblePart.cs
+new file mode 100644
+index 000000000..0ec08a515
+--- /dev/null
++++ b/tools/looklab/app/Chrome/Ui/JumblePart.cs
+@@ -0,0 +1,112 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using Godot;
++
++namespace Magic600.Chrome;
++
++// What the parts of the Jumble room share (ADR-D01, revision 7, package P8). Each is one control that stands from the start, is filled while
++// Jumble is on, and works nothing out while it is off the screen. All of them read the one table (JumbleTable).
++
++// The looks that the style gives a part, in the forms that Godot draws with.
++internal static class PartLooks
++{
++    private static readonly Dictionary<(string Face, bool Bold), Font> Faces = new();
++    private static TokenSet? of;
++
++    public static Color Ink(string part, string role) { Rgb ink = PartStyles.Now.Ink(part, role); return new Color((float)ink.R, (float)ink.G, (float)ink.B); }
++    public static Vector2 Point(string part, string name, Vector2 size) { PartPoint at = PartStyles.Now.Form(part).Point(name, new PartSize((int)size.X, (int)size.Y)); return new Vector2(at.X, at.Y); }
++
++    // The style names a face of the design system; the theme that is on has the font for it.
++    public static (Font Font, int Size) Type(TokenSet tokens, string part, TextRole role)
++    {
++        TextLook look = PartStyles.Now.Of(part).Type[role]; var key = (look.Face, look.Weight >= 600);
++        if (!ReferenceEquals(of, tokens)) { Faces.Clear(); of = tokens; }
++        if (!Faces.TryGetValue(key, out Font? font)) Faces[key] = font = ChromeTheme.Face(tokens, look.Face, key.Item2);
++        return (font, Math.Max(1, (int)Math.Round(look.Size)));
++    }
++
++    public static Label Dress(Label label, TokenSet tokens, string part, TextRole role, string ink)
++    {
++        var (font, size) = Type(tokens, part, role);
++        label.AddThemeFontOverride("font", font); label.AddThemeFontSizeOverride("font_size", size); label.AddThemeColorOverride("font_color", Ink(part, ink));
++        return label;
++    }
++
++    public static Label Text(TokenSet tokens, string part, TextRole role, string ink, string text, string name = "")
++    {
++        var label = new Label { Text = text, VerticalAlignment = VerticalAlignment.Center };
++        if (name.Length > 0) label.Name = name;
++        return Dress(label, tokens, part, role, ink);
++    }
++
++    // A control of a part: an icon with its short name and a tip. It takes the keyboard with Tab.
++    public static Button Tool(TokenSet tokens, string name, string icon, string word, string tip, Action pressed)
++    {
++        var button = new OwnedButton(name, "", tip); ChromeIcons.Named(button, icon, tokens, tokens.Px("icon.small"), icon, word);
++        button.Pressed += () => { tokens.ButtonNames.Use(icon); pressed(); };
++        return button;
++    }
++
++    public static float Wide((Font Font, int Size) type, string text) => type.Font.GetStringSize(text, HorizontalAlignment.Left, -1, type.Size).X;
++    // The text's line box begins at `top`.
++    public static void Write(CanvasItem on, (Font Font, int Size) type, Vector2 top, string text, Color ink) =>
++        on.DrawString(type.Font, top + new Vector2(0, type.Font.GetAscent(type.Size)), text, HorizontalAlignment.Left, -1, type.Size, ink);
++    public static float High((Font Font, int Size) type) => type.Font.GetHeight(type.Size);
++}
++
++public abstract partial class JumblePart : Control, IPartControl
++{
++    protected JumbleHost Host { get; }
++    protected JumbleTable Table { get; }
++    protected TokenSet Look => tokens();
++    private readonly Func<TokenSet> tokens;
++    private bool due = true, posted, filled;
++
++    protected JumblePart(string id, JumbleHost host, JumbleTable table, Func<TokenSet> tokens)
++    {
++        (Id, Host, Table, this.tokens) = (id, host, table, tokens);
++        Name = "Part_" + id; FocusMode = FocusModeEnum.All; MouseFilter = MouseFilterEnum.Stop; ClipContents = true;
++        filled = Filled; FocusEntered += QueueRedraw; FocusExited += QueueRedraw; Resized += Due;
++        TreeEntered += () => { PartStyles.Changed += Due; host.Source.Changed += Follow; Follow(host.Source.State); Due(); }; TreeExiting += () => { PartStyles.Changed -= Due; host.Source.Changed -= Follow; };
++    }
++
++    public string Id { get; }
++    public string Title => Parts.Of(Id)!.Name;
++    public Control Body => this;
++    public bool Filled => Host.Source.State.Mode;
++    public PartNeed Need => PartNeed.FromTheStart;
++    public bool MayLeave => Parts.UnitOf(Id) != null;
++    public event Action? Changed;
++    protected bool OnScreen { get; private set; }
++
++    public void Shown(bool on)
++    {
++        if (on == OnScreen) return;
++        OnScreen = on; Table.Shown(Id, on);
++        if (on && due) Due();
++    }
++
++    private void Follow(JumbleState state) { if (filled == Filled) return; filled = Filled; Safe.Raise(Changed); }
++
++    // Something that it shows is another one. It looks again once, at the end of the frame, and not while nobody sees it.
++    protected void Due()
++    {
++        due = true;
++        if (posted || !OnScreen || !IsInsideTree()) return;
++        posted = true; Callable.From(Again).CallDeferred();
++    }
++    private void Again() { posted = false; if (!IsInstanceValid(this) || !due || !OnScreen) return; due = false; Refresh(); QueueRedraw(); }
++
++    protected abstract void Refresh();
++    // A model told something. A closed window hears nothing.
++    protected void Hear() { if (IsInstanceValid(this)) Due(); }
++
++    // Nothing is typed here that the solve must keep, and the part stands in no other window by itself.
++    public virtual void Settle() { }
++    public void Leave() => GetParent()?.RemoveChild(this);
++    public bool Home() => IsInsideTree();
++
++    protected void FocusRing() { if (HasFocus()) DrawStyleBox(GetThemeStylebox("focus", "Button"), new Rect2(Vector2.Zero, Size)); }
++    protected static int? DigitOf(InputEventKey key) => key.Keycode is >= Key.Key0 and <= Key.Key9 ? (int)(key.Keycode - Key.Key0) : key.Keycode is >= Key.Kp0 and <= Key.Kp9 ? (int)(key.Keycode - Key.Kp0) : null;
++}
+diff --git a/tools/looklab/app/Chrome/Ui/JumbleSurface.cs b/tools/looklab/app/Chrome/Ui/JumbleSurface.cs
+index a261817f1..30080d2ee 100644
+--- a/tools/looklab/app/Chrome/Ui/JumbleSurface.cs
++++ b/tools/looklab/app/Chrome/Ui/JumbleSurface.cs
+@@ -47,6 +47,15 @@ public sealed partial class JumbleSurface : VBoxContainer
+     public event Action<UserEvent>? RepairSectionOpened;
+     public event Action<UserEvent>? RepairRequested;
+     public event Action<UserEvent>? RepairStopped;
++    // P8: the rows that stand side by side, where the window has them (a live solve); and the solver's press that puts one there.
++    private RepairCompare? compare;
++    public event Action<RepairRow, UserEvent>? CompareRequested;
++    // The heads that stand now, in their order, and the word that they were built anew.
++    public IReadOnlyList<Button> Heads => heads;
++    private readonly List<Button> heads = new();
++    public event Action? Built;
++    // Esc in the list, where no row has the focus.
++    public Action? LeavesList { get; set; }
+ 
+     public JumbleSurface(LocalAccordion accordion, Func<TokenSet> tokens, IReadOnlyDictionary<string, string> names, string emptySentence, string emptyBody)
+     {
+@@ -64,6 +73,14 @@ public sealed partial class JumbleSurface : VBoxContainer
+         Refresh();
+     }
+ 
++    // P8: in a live solve the sections stand in the part of the repairs, and Local keeps the cap and its cut. This control goes on filling them.
++    public Control HandOut(RepairCompare compare)
++    {
++        this.compare = compare;
++        if (sections.GetParent() == this) RemoveChild(sections);
++        return sections;
++    }
++
+     // The height the view's marks take at the top of Local: their offset and one control's height.
+     public static int MarksRoom(TokenSet t) => t.Px("space.3") + t.Px("control.height");
+ 
+@@ -170,6 +187,7 @@ public sealed partial class JumbleSurface : VBoxContainer
+         Control? held = stretch != null && GetViewport()?.GuiGetFocusOwner() is { } focus && stretch.IsAncestorOf(focus) ? focus : null;
+         stretch?.GetParent()?.RemoveChild(stretch);
+         foreach (Node child in sections.GetChildren()) { sections.RemoveChild(child); child.QueueFree(); }
++        heads.Clear();
+         foreach (string section in Accordion.Shown)
+         {
+             bool open = Accordion.Open == section;
+@@ -181,7 +199,7 @@ public sealed partial class JumbleSurface : VBoxContainer
+                 Accordion.Toggle(id);
+                 if (opening && id == "repair_list" && liveRepairs != null) RepairSectionOpened?.Invoke(RepairListControl.Click("repair section"));
+             };
+-            sections.AddChild(header);
++            sections.AddChild(header); heads.Add(header);
+             if (open && section == "named_cap" && facts != null)
+             {
+                 var grid = new GridContainer { Name = "LocalBody_" + section, Columns = 2 };
+@@ -206,8 +224,9 @@ public sealed partial class JumbleSurface : VBoxContainer
+             else if (open && section == "repair_list" && repair != null && repairSteps != null && scrub != null && repair.End != JobEnd.Cancelled)
+             {
+                 var control = new RepairListControl(repair, repairSteps, scrub, repairCoverage, wide => { repairCoverage = wide; Refresh(); }, tokens,
+-                    stale: liveRepairs?.IsStale == true, reload: liveRepairs != null ? asked => RepairRequested?.Invoke(asked) : null) { Name = "LocalBody_" + section };
++                    stale: liveRepairs?.IsStale == true, reload: liveRepairs != null ? asked => RepairRequested?.Invoke(asked) : null, compare: compare) { Name = "LocalBody_" + section, Leaves = LeavesList };
+                 control.Picked += (row, asked) => RepairPicked?.Invoke(row, asked);
++                control.Compared += (row, asked) => CompareRequested?.Invoke(row, asked);
+                 sections.AddChild(control);
+                 if (restoreRepairFocus && control.IsVisibleInTree()) control.GrabFocus();
+             }
+@@ -221,13 +240,32 @@ public sealed partial class JumbleSurface : VBoxContainer
+         }
+         // While its section is closed it waits here, out of sight.
+         if (stretch != null && stretch.GetParent() == null) { stretch.Visible = false; AddChild(stretch); }
++        Safe.Raise(Built);
+     }
+ }
+ 
+ // The cap map's panel in Solve's bottom dock, which the entry slot opens (ADR-D02.12, .13): its head, the map (B8),
+ // the legend of the classes with their counts, and the legend of what the entry armed.
+-public sealed partial class CapMapPanel : VBoxContainer
++public sealed partial class CapMapPanel : VBoxContainer, IPartControl
+ {
++    // P8: the cap map as a part of the window. It has something to show while Jumble is on.
++    public string Id => Parts.CapMap;
++    public string Title => title;
++    public Control Body => this;
++    public bool Filled => State.Mode;
++    public PartNeed Need => PartNeed.FromTheStart;
++    public bool MayLeave => Parts.UnitOf(Id) != null;
++    public event Action? Changed;
++    // Whether it is on the screen, as its seat tells it; null while no seat told it anything (the dock of a watched start).
++    public bool? OnScreen { get; private set; }
++    public void Shown(bool on) { if (OnScreen == on) return; OnScreen = on; if (on) Refresh(); Safe.Raise(Seated); }
++    public event Action? Seated;
++    public void Settle() { }
++    public void Leave() => GetParent()?.RemoveChild(this);
++    public bool Home() => IsInsideTree();
++    // The adopted state has Jumble on, or off.
++    public void Follow(JumbleState state) { bool was = Filled; State = state; if (was != Filled) Safe.Raise(Changed); }
++
+     public CapMapControl Map { get; }
+     private readonly ChromeSettings settings;
+     private readonly Func<TokenSet> tokens;
+@@ -243,12 +281,15 @@ public sealed partial class CapMapPanel : VBoxContainer
+     // K2 P7: why the map of a live solve has no facts now, or null.
+     public Func<string?> Why { get; set; } = () => null;
+ 
+-    public CapMapPanel(ChromeSettings settings, Func<TokenSet> tokens, string title)
++    // scrolls: the map stands in a part whose size it does not decide, so it scrolls there.
++    public CapMapPanel(ChromeSettings settings, Func<TokenSet> tokens, string title, bool scrolls = false)
+     {
+         this.settings = settings; this.tokens = tokens; this.title = title; Name = "CapMapPanel";
+         head = ChromeWidgets.Text(title, "DimLabel"); head.Name = "CapMapState"; AddChild(head);
+         // The map on the left and its words beside it, so the dock stays one map high and Global keeps its opening.
+-        var body = new HBoxContainer { Name = "CapMapBody" }; AddChild(body);
++        var body = new HBoxContainer { Name = "CapMapBody" };
++        if (!scrolls) AddChild(body);
++        else { var window = new ScrollContainer { Name = "CapMapScroll", SizeFlagsVertical = SizeFlags.ExpandFill }; body.SizeFlagsHorizontal = SizeFlags.ExpandFill; AddChild(window); window.AddChild(body); }
+         Map = new CapMapControl(tokens); body.AddChild(Map);
+         var side = new VBoxContainer { Name = "CapMapSide", SizeFlagsHorizontal = SizeFlags.ExpandFill }; body.AddChild(side);
+         var line = new HBoxContainer { Name = "CapMapThreshold" }; side.AddChild(line);
+diff --git a/tools/looklab/app/Chrome/Ui/RepairCompareView.cs b/tools/looklab/app/Chrome/Ui/RepairCompareView.cs
+new file mode 100644
+index 000000000..bb0bd614b
+--- /dev/null
++++ b/tools/looklab/app/Chrome/Ui/RepairCompareView.cs
+@@ -0,0 +1,188 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using Godot;
++
++namespace Magic600.Chrome;
++
++// The part of the repairs (package P8): on top up to three rows of the list side by side, in the order in which the solver put them there, then the
++// sections that Local had (the named cap, the kept checks, the list), then the facts that are asked for one by one. One section is open at a
++// time. Nothing here orders, sums or marks a row, and no row is laid by itself.
++public sealed partial class RepairCompareView : VBoxContainer, IPartControl, IKeepsKeys
++{
++    private readonly JumbleHost host;
++    private readonly JumbleTable table;
++    private readonly Func<TokenSet> tokens;
++    private readonly Action<string> say;
++    private readonly GridContainer beside = new() { Name = "CompareRows" };
++    private readonly ScrollContainer scroll = new() { Name = "RepairsScroll", SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
++    private readonly VBoxContainer facts = new() { Name = "CapFacts", SizeFlagsHorizontal = SizeFlags.ExpandFill };
++    private readonly List<Button> heads = new();
++    private bool onScreen, filled, due = true, posted, table80;
++    private int at;
++
++    public RepairCompareView(JumbleHost host, JumbleTable table, Func<TokenSet> tokens, Action<string> say)
++    {
++        (this.host, this.table, this.tokens, this.say) = (host, table, tokens, say);
++        Name = "Part_" + Id; FocusMode = FocusModeEnum.All; filled = Filled;
++        var column = new VBoxContainer { Name = "RepairsColumn", SizeFlagsHorizontal = SizeFlags.ExpandFill };
++        Control sections = host.Surface.HandOut(table.Compare); sections.SizeFlagsHorizontal = SizeFlags.ExpandFill;
++        AddChild(beside); AddChild(scroll); scroll.AddChild(column); column.AddChild(sections); column.AddChild(facts);
++        host.Surface.LeavesList = () => { if (IsInstanceValid(this)) GrabFocus(); };
++        host.Surface.CompareRequested += (row, asked) => Put(host.Repair, row, asked);
++        host.Surface.Built += Mark; host.Local.Changed += Hear; table.Compare.Changed += Hear; table.Facts.Changed += Hear; host.Inspect.Changed += Hear;
++        FocusEntered += Mark; FocusExited += Mark;
++        TreeEntered += () => { PartStyles.Changed += Hear; host.Source.Changed += Follow; Follow(host.Source.State); Hear(); };
++        TreeExiting += () => { PartStyles.Changed -= Hear; host.Source.Changed -= Follow; };
++        host.Surface.Refresh();
++    }
++
++    public string Id => Parts.Repairs;
++    public string Title => Parts.Of(Id)!.Name;
++    public Control Body => this;
++    public bool Filled => host.Source.State.Mode;
++    public PartNeed Need => PartNeed.FromTheStart;
++    public bool MayLeave => Parts.UnitOf(Id) != null;
++    public event Action? Changed;
++    public void Shown(bool on) { if (on == onScreen) return; onScreen = on; table.Shown(Id, on); if (on) Hear(); }
++    public void Settle() { }
++    public void Leave() => GetParent()?.RemoveChild(this);
++    public bool Home() => IsInsideTree();
++    private void Follow(JumbleState state) { if (filled == Filled) return; filled = Filled; Safe.Raise(Changed); }
++
++    private void Hear()
++    {
++        if (!IsInstanceValid(this)) return;
++        due = true;
++        if (posted || !onScreen || !IsInsideTree()) return;
++        posted = true; Callable.From(Again).CallDeferred();
++    }
++    private void Again() { posted = false; if (!IsInstanceValid(this) || !due || !onScreen) return; due = false; Columns(); Facts(); Mark(); }
++
++    private void Put(RepairListModel? list, RepairRow row, UserEvent asked)
++    {
++        if ((list == null ? RepairCompare.NoList : table.Compare.Press(list, row, asked)) is { } why) say(why);
++    }
++
++    // The rows side by side: one column each, the same line of each in one height.
++    private void Columns()
++    {
++        TokenSet t = tokens(); IReadOnlyList<CompareRow> rows = table.Compare.Rows;
++        foreach (Node old in beside.GetChildren()) { beside.RemoveChild(old); old.QueueFree(); }
++        beside.Visible = rows.Count > 0; if (rows.Count == 0) return;
++        beside.Columns = rows.Count; beside.AddThemeConstantOverride("h_separation", PartStyles.Now.Of(Id).Gap * 2);
++        Label Cell(string text, TextRole role, string ink)
++        {
++            Label cell = PartLooks.Text(t, Id, role, ink, text); cell.SizeFlagsHorizontal = SizeFlags.ExpandFill; cell.VerticalAlignment = VerticalAlignment.Top;
++            cell.AutowrapMode = TextServer.AutowrapMode.WordSmart; cell.TooltipText = text; cell.MouseFilter = MouseFilterEnum.Pass; return cell;
++        }
++        foreach (CompareRow row in rows) beside.AddChild(Cell("Row " + row.Row.Number, TextRole.Heading, "ink.primary"));
++        foreach (CompareRow row in rows) beside.AddChild(Cell(string.Join("\n", row.Turns), TextRole.Value, "ink.primary"));
++        int lines = rows.Max(row => row.Cells.Count);
++        for (int line = 0; line < lines; line++)
++            foreach (CompareRow row in rows) beside.AddChild(Cell(line < row.Cells.Count ? row.Cells[line] : "", TextRole.Label, row.Word.Numbers == null ? "ink.secondary" : "ink.primary"));
++        foreach (CompareRow row in rows)
++        {
++            var acts = new HFlowContainer { Name = "CompareActs" + row.Row.Number }; CompareRow of = row;
++            acts.AddChild(PartLooks.Tool(t, "ComparePreview" + row.Row.Number, "glyph.preview", "Preview", "Make this row the preview", () => Take(of)));
++            acts.AddChild(PartLooks.Tool(t, "CompareOut" + row.Row.Number, "preview.discard", "Take out", "Take this row out of the comparison", () => Put(host.Repair, of.Row, UserEvent.Click("compare"))));
++            beside.AddChild(acts);
++        }
++    }
++
++    // The row becomes the one preview, in the way that the list takes one (JumbleHost.Pick).
++    private void Take(CompareRow row)
++    {
++        if (host.Repair is not { } list || list.Cap != row.Cap || !list.Rows.Contains(row.Row)) { say(RepairCompare.NoRow); return; }
++        host.Pick(row.Row, UserEvent.Click("compare"));
++    }
++
++    private static readonly CapFactKind[] Kinds = { CapFactKind.Straddlers, CapFactKind.Covers, CapFactKind.Seat, CapFactKind.Nu, CapFactKind.Exit };
++
++    // The facts that the host gives only when somebody asks: a head each, and the page of the open one.
++    private void Facts()
++    {
++        TokenSet t = tokens(); CapFactsModel model = table.Facts; CapFactKind? open = host.Local.Open == null ? model.Open : null;
++        foreach (Node old in facts.GetChildren()) { facts.RemoveChild(old); old.QueueFree(); }
++        heads.Clear();
++        foreach (CapFactKind kind in Kinds.Where(kind => model.Named != null || !CapFactsModel.OfCap(kind)))
++        {
++            CapFactKind of = kind; bool shown = open == kind;
++            Button head = ChromeWidgets.Tool((shown ? "▾ " : "▸ ") + CapFactsModel.Title(kind), shown ? "Close this section" : "Open this section; the open one closes", true);
++            head.Name = "CapFact_" + CapFactsModel.Name(kind); head.Alignment = HorizontalAlignment.Left; head.SetPressedNoSignal(shown);
++            head.Pressed += () => table.Fact(of, host.Local.Open, host.Local.Toggle, UserEvent.Click("cap fact"));
++            facts.AddChild(head); heads.Add(head);
++            if (shown && model.Page is { } page) facts.AddChild(Page(t, model, page));
++        }
++    }
++
++    private Control Page(TokenSet t, CapFactsModel model, CapFactPage page)
++    {
++        var body = new VBoxContainer { Name = "CapFactBody" };
++        if (page.Kind == CapFactKind.Seat)
++        {
++            var seats = new HBoxContainer { Name = "CapFactSeats" }; body.AddChild(seats);
++            for (int seat = 1; seat <= SeatKeys.Seats; seat++)
++            {
++                int of = seat; var one = new OwnedButton("CapFactSeat" + seat, seat.ToString(), "The twelve twists of seat " + seat, toggle: true); one.SetPressedNoSignal(seat == model.Seat);
++                one.Pressed += () => model.PressSeat(of, UserEvent.Click("seat checks")); seats.AddChild(one);
++            }
++        }
++        Label line = PartLooks.Text(t, Id, TextRole.Label, page.State == CapFactState.Here ? "ink.primary" : "ink.secondary", model.Line ?? "", "CapFactLine");
++        line.AutowrapMode = TextServer.AutowrapMode.WordSmart; body.AddChild(line);
++        if (page.State != CapFactState.Here) return body;
++        if (page.Covers is { } covers)
++            body.AddChild(new CapCoversList(covers, host.Inspect, () => host.CapMap.Map.Map, table80, wide => { table80 = wide; Hear(); }, tokens) { Name = "CapFactCovers" });
++        string[] rows = page.Straddlers.Select(one => $"piece {one.Piece} · orbit {one.Orbit} · {one.Below} … {one.Above}").Concat(page.Pieces.Select(piece => "piece " + piece))
++            .Concat(page.Checks.Select(one => $"{one.Item} · {(model.Named is int cap ? PinnedMenu.Turn(cap, one.Item) : "")} · {one.Check.Word}")).ToArray();
++        if (rows.Length > 0)
++        {
++            var (font, size) = PartLooks.Type(t, Id, TextRole.Number);
++            var list = new ItemList { Name = "CapFactRows", AutoHeight = rows.Length <= 12, CustomMinimumSize = new Vector2(0, Math.Min(rows.Length, 12) * (PartLooks.High((font, size)) + PartStyles.Now.Of(Id).Gap)) };
++            list.AddThemeFontOverride("font", font); list.AddThemeFontSizeOverride("font_size", size); list.AddThemeColorOverride("font_color", PartLooks.Ink(Id, "ink.primary"));
++            foreach (string row in rows) list.AddItem(row);
++            body.AddChild(list);
++        }
++        if (page.More) body.AddChild(PartLooks.Tool(t, "CapFactMore", "fold.open", "More", "Show more of them", () => model.PressMore(UserEvent.Click("cap fact"))));
++        return body;
++    }
++
++    // ----- the keyboard: the heads are one list, whatever control holds them -----
++
++    private Button[] All => host.Surface.Heads.Concat(heads).Where(head => IsInstanceValid(head) && head.IsInsideTree()).ToArray();
++    public bool Keeps(string key) => key is "Up" or "Down" or "Enter" or "Space";
++
++    // The head that the keyboard is on has a frame. A head that is built anew has it at once.
++    private void Mark()
++    {
++        if (!IsInstanceValid(this) || !PartStyles.Stands) return;
++        Button[] all = All; if (all.Length > 0) at = Math.Clamp(at, 0, all.Length - 1);
++        for (int i = 0; i < all.Length; i++)
++            if (HasFocus() && i == at) all[i].AddThemeColorOverride("font_color", PartLooks.Ink(Id, "mark.selected")); else all[i].RemoveThemeColorOverride("font_color");
++        QueueRedraw();
++    }
++
++    public override void _GuiInput(InputEvent e)
++    {
++        if (e is not InputEventKey { Pressed: true, CtrlPressed: false, AltPressed: false, MetaPressed: false } key || All is not { Length: > 0 } all) return;
++        switch (key.Keycode)
++        {
++            case Key.Up: at = Math.Max(0, at - 1); Mark(); break;
++            case Key.Down: at = Math.Min(all.Length - 1, at + 1); Mark(); break;
++            case Key.Enter or Key.KpEnter or Key.Space when !key.Echo:
++                all[at].EmitSignal(BaseButton.SignalName.Pressed);
++                // Into the list that this opened: its own keys work there, and Esc comes back.
++                if (host.Local.Open == "repair_list") host.Surface.FocusRepair();
++                break;
++            default: return;
++        }
++        AcceptEvent();
++    }
++
++    public override void _Draw()
++    {
++        if (!HasFocus() || All is not { Length: > 0 } all || at >= all.Length) return;
++        Rect2 head = all[at].GetGlobalRect(), mine = GetGlobalRect();
++        DrawStyleBox(GetThemeStylebox("focus", "Button"), new Rect2(head.Position - mine.Position, head.Size));
++    }
++}
+diff --git a/tools/looklab/app/Chrome/Ui/TrendLine.cs b/tools/looklab/app/Chrome/Ui/TrendLine.cs
+new file mode 100644
+index 000000000..4d2bd332f
+--- /dev/null
++++ b/tools/looklab/app/Chrome/Ui/TrendLine.cs
+@@ -0,0 +1,104 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using Godot;
++
++namespace Magic600.Chrome;
++
++// The line of N since Jumble went on, with the heights of the pieces off the lattice (package P8). A step that is not known is a gap in it. N at
++// nothing is a line on the ground of the picture and its number, which is not the same as no line. It is a lane of the time line; until that part
++// takes it in, it stands alone in the seat below (ShellParts).
++public sealed partial class TrendLine : JumblePart, IKeepsKeys
++{
++    private static readonly (TrendMeasure Of, string Role, string Name, int Dash)[] Lines =
++        { (TrendMeasure.Above6, "height.above", ">6", 8), (TrendMeasure.Height6, "height.6", "6", 6), (TrendMeasure.Height4, "height.4", "4", 4), (TrendMeasure.Height2, "height.2", "2", 2), (TrendMeasure.N, "ink.primary", "N", 0) };
++    private IReadOnlyList<TrendColumn> columns = Array.Empty<TrendColumn>();
++    private bool held;
++
++    public TrendLine(JumbleHost host, JumbleTable table, Func<TokenSet> tokens) : base(JumbleTable.LinePart, host, table, tokens) { table.Line.Changed += Hear; }
++
++    public bool Keeps(string key) => key is "Left" or "Right" or "Home" or "End" or "Shift+Left" or "Shift+Right";
++
++    private (Font Font, int Size) Hint => PartLooks.Type(Look, Id, TextRole.Hint);
++    // The picture: below its line of words, and left of the names at the ends of the lines.
++    private Rect2 Picture()
++    {
++        Metrics size = PartStyles.Now.Of(Id); float high = PartLooks.High(Hint), names = PartLooks.Wide(Hint, ">6") + size.Gap;
++        return new Rect2(size.Inset, high, Math.Max(1, Size.X - 2 * size.Inset - names), Math.Max(1, Size.Y - high - size.Gap));
++    }
++
++    // One column for each pixel at most, worked out again only for another line or another width.
++    protected override void Refresh() => columns = PartStyles.Stands ? Table.Line.Thin((int)Picture().Size.X) : Array.Empty<TrendColumn>();
++
++    public override string _GetTooltip(Vector2 at) => Row(at)?.Words ?? Table.Line.Line ?? "";
++    private TrendRow? Row(Vector2 at) { Rect2 picture = Picture(); return Table.Line.Under(Math.Clamp(at.X - picture.Position.X, 0, picture.Size.X), picture.Size.X); }
++
++    public override void _GuiInput(InputEvent e)
++    {
++        JumbleTrend line = Table.Line;
++        switch (e)
++        {
++            case InputEventMouseButton { ButtonIndex: MouseButton.Left } press:
++                held = press.Pressed; if (held) { GrabFocus(); line.Choose(Row(press.Position)?.Step, UserEvent.Click("line of N")); }
++                AcceptEvent(); break;
++            case InputEventMouseMotion motion when held: line.Choose(Row(motion.Position)?.Step, UserEvent.Click("line of N")); AcceptEvent(); break;
++            case InputEventKey { Pressed: true, CtrlPressed: false, AltPressed: false, MetaPressed: false } key when line.Rows.Count > 0:
++                UserEvent asked = UserEvent.Key(key.Keycode.ToString());
++                switch (key.Keycode)
++                {
++                    case Key.Left: line.Move(key.ShiftPressed ? -10 : -1, asked); break;
++                    case Key.Right: line.Move(key.ShiftPressed ? 10 : 1, asked); break;
++                    case Key.Home: line.Choose(line.Rows[0].Step, asked); break;
++                    case Key.End: line.Choose(line.Rows[^1].Step, asked); break;
++                    default: return;
++                }
++                AcceptEvent(); break;
++        }
++    }
++
++    public override void _Draw()
++    {
++        if (!PartStyles.Stands) return;
++        JumbleTrend model = Table.Line; Rect2 picture = Picture(); float line = Math.Max(1, Look.Px("border.width")), foot = picture.End.Y - line * 2;
++        Color ink = PartLooks.Ink(Id, "ink.primary"), dim = PartLooks.Ink(Id, "ink.secondary");
++        DrawLine(new Vector2(picture.Position.X, foot + line * 2), new Vector2(picture.End.X, foot + line * 2), PartLooks.Ink(Id, "line.grid"), line);
++        string words = Table.Why is { } why ? why : model.Chosen?.Words ?? model.Line ?? (model.Rows.Count > 0 ? model.Rows[^1].Words : "");
++        PartLooks.Write(this, Hint, new Vector2(picture.Position.X, 0), words, model.Chosen != null ? ink : dim);
++        long most = Math.Max(1, columns.SelectMany(column => column.Measures).Max(one => one.Most) ?? 1);
++        float X(int column) => picture.Position.X + (column + .5f) * picture.Size.X / columns.Count;
++        float Y(long value) => foot - (foot - picture.Position.Y) * value / most;
++        var ends = new List<float>();
++        foreach (var (of, role, name, dash) in Lines)
++        {
++            Color colour = PartLooks.Ink(Id, role) with { A = model.Behind ? .5f : 1 }; float thick = of == TrendMeasure.N ? line * 2 : line; long? before = null;
++            for (int at = 0; at < columns.Count; at++)
++            {
++                TrendStretch one = columns[at][of];
++                // Steps that are not known break the line, and a single step is a point.
++                if (before is long from && one.First is long to) Stroke(new Vector2(X(at - 1), Y(from)), new Vector2(X(at), Y(to)), colour, thick, dash);
++                if (one is { Least: long least, Most: long top }) DrawLine(new Vector2(X(at), Y(least) + thick / 2), new Vector2(X(at), Y(top) - thick / 2), colour, thick);
++                before = one.Missing ? null : one.Last;
++            }
++            if (columns.Count == 0 || columns[^1][of].Last is not long end) continue;
++            // The name at the end of its line, where no other name stands yet.
++            float y = Math.Clamp(Y(end) - PartLooks.High(Hint) / 2, 0, Math.Max(0, Size.Y - PartLooks.High(Hint)));
++            if (of != TrendMeasure.N && ends.Any(other => Math.Abs(other - y) < PartLooks.High(Hint))) continue;
++            if (of == TrendMeasure.N && ends.Any(other => Math.Abs(other - y) < PartLooks.High(Hint))) y = Math.Max(0, ends.Min() - PartLooks.High(Hint));
++            ends.Add(y); PartLooks.Write(this, Hint, new Vector2(picture.End.X + line * 2, y), name, colour);
++        }
++        if (model.ChosenStep is long step && model.Rows.Count > 0)
++        {
++            int column = -1; for (int at = 0; at < columns.Count && column < 0; at++) if (step <= model.Rows[Math.Min(columns[at].To, model.Rows.Count - 1)].Step) column = at;
++            if (column >= 0) DrawLine(new Vector2(X(column), picture.Position.Y), new Vector2(X(column), foot), PartLooks.Ink(Id, "mark.selected"), line);
++        }
++        FocusRing();
++    }
++
++    private void Stroke(Vector2 from, Vector2 to, Color ink, float thick, int dash)
++    {
++        // Strokes shorter than a dash make a dashed line together: each one is drawn or left out by where it stands.
++        if (dash == 0) DrawLine(from, to, ink, thick);
++        else if (from.DistanceTo(to) >= dash * 2) DrawDashedLine(from, to, ink, thick, dash);
++        else if ((int)from.X / dash % 2 == 0) DrawLine(from, to, ink, thick);
++    }
++}
+diff --git a/tools/looklab/app/Chrome/Ui/TwistDialView.cs b/tools/looklab/app/Chrome/Ui/TwistDialView.cs
+new file mode 100644
+index 000000000..a4cb62556
+--- /dev/null
++++ b/tools/looklab/app/Chrome/Ui/TwistDialView.cs
+@@ -0,0 +1,210 @@
++using System;
++using System.Linq;
++using Godot;
++
++namespace Magic600.Chrome;
++
++// The dial of turns (package P8): the named cap in the middle and its 60 places round it, which never move. A press on a place, a twist key, or
++// a number and Enter lays that twist as the loose step of the row; the same again is the row's yes. What a place is said to be comes from the
++// state on the screen, and with kept steps in the row the middle says so. The kind of a twist is the shape on its place, and no state
++// is told by a colour alone.
++public sealed partial class TwistDialView : JumblePart, IOwnKeys
++{
++    // The dial's own measures, as parts of its radius: the ring of the places, the ring of the numbers within it, and the middle.
++    private const float Outer = 1f, Inner = .74f, Numbers = .64f, Middle = .55f;
++    private readonly TwistStretch stretch;
++    private readonly Func<string?> check;
++    private readonly Action<string> say;
++    private readonly Action<string> run;
++    private readonly Action<string> show;
++    private readonly VBoxContainer words = new() { Name = "DialWords", MouseFilter = MouseFilterEnum.Ignore, Alignment = BoxContainer.AlignmentMode.Center };
++    private readonly Label cap = new() { Name = "DialCap" }, twist = new() { Name = "DialTwist" }, says = new() { Name = "DialSays" };
++    private Button? checks, stops, looks, names;
++    private TokenSet? dressed;
++    private int? over;
++    // The seat's key that is down, by its name in the key map.
++    private string? held;
++
++    public TwistDialView(JumbleHost host, JumbleTable table, Func<TokenSet> tokens, TwistStretch stretch, Func<string?> check, Action<string> say, Action<string> run, Action<string> show)
++        : base(Parts.Dial, host, table, tokens)
++    {
++        (this.stretch, this.check, this.say, this.run, this.show) = (stretch, check, say, run, show);
++        AddChild(words);
++        foreach (Label line in new[] { cap, twist, says })
++        {
++            (line.HorizontalAlignment, line.AutowrapMode, line.MouseFilter) = (HorizontalAlignment.Center, TextServer.AutowrapMode.WordSmart, MouseFilterEnum.Ignore);
++            words.AddChild(line);
++        }
++        table.Dial.Changed += Hear; table.RowChanged += Hear; stretch.Changed += Hear;
++        TreeExiting += () => held = null; FocusExited += () => held = null;
++    }
++
++    private float Radius(Vector2 middle) => Math.Max(1, Math.Min(Math.Min(middle.X, Size.X - middle.X), Math.Min(middle.Y, Size.Y - middle.Y)) - PartStyles.Now.Of(Id).Gap);
++    private Vector2 Centre => PartLooks.Point(Id, "cap", Size);
++
++    protected override void Refresh()
++    {
++        TokenSet t = Look;
++        if (!ReferenceEquals(dressed, t)) Dress(t);
++        TwistDial dial = Table.Dial; Vector2 middle = Centre; float radius = Radius(middle), wide = radius * Middle * 1.6f;
++        PartLooks.Dress(cap, t, Id, TextRole.Heading, "ink.primary"); PartLooks.Dress(twist, t, Id, TextRole.Value, "ink.primary"); PartLooks.Dress(says, t, Id, TextRole.Hint, "ink.secondary");
++        cap.Text = dial.Cap is int named ? CapNaming.Cell(named) : "No cap"; DialPlace? choice = dial.Choice;
++        twist.Text = Table.Why is { } why ? why : dial.Cap == null ? "" : choice == null ? "" : dial.Typed.Length > 0 && choice.Item.ToString() != dial.Typed ? dial.Typed : $"{choice.Item} · {dial.Name(choice)}";
++        says.Text = Table.Why != null || dial.Cap == null ? "" : choice != null ? TwistDial.Says(choice, Table.Row)
++            : stretch.Running ? $"checking {stretch.Answers.Count} / {stretch.Items.Count}" : TwistDial.Speaks(Table.Row) ?? "";
++        twist.Visible = twist.Text.Length > 0; says.Visible = says.Text.Length > 0;
++        words.Size = new Vector2(wide, radius * Middle * 1.5f); words.Position = middle - words.Size / 2;
++        bool ready = Table.Why == null && dial.Cap != null;
++        checks!.Visible = !stretch.Running; checks.Disabled = !ready; stops!.Visible = stretch.Running; looks!.Visible = ready && choice?.State == DialState.Blocked; names!.Disabled = Table.Why != null;
++        Corner(checks, 0, 0); Corner(stops, 0, 0); Corner(names, 1, 0); Corner(looks, 1, 1);
++    }
++
++    // The corners of the box lie outside the circle.
++    private void Corner(Button button, int right, int down)
++    {
++        Vector2 size = button.GetCombinedMinimumSize(); button.Size = size; button.Position = new Vector2(right * (Size.X - size.X), down * (Size.Y - size.Y));
++    }
++
++    private void Dress(TokenSet t)
++    {
++        dressed = t;
++        foreach (Button? old in new[] { names, checks, stops, looks }) if (old != null) { RemoveChild(old); old.QueueFree(); }
++        names = PartLooks.Tool(t, "DialName", "panel.capmap", "Name cap", "Name another cap", () => run("jumble.cap.name"));
++        checks = PartLooks.Tool(t, "DialCheck", "task.running", "Check", "Check every twist of this cap, in the menu's order. No turn is made.", () => { stretch.Mark(1, TwistStretch.Last); Tell(check()); });
++        stops = PartLooks.Tool(t, "DialStop", "task.cancel", "Stop", "Stop here and keep what is checked", stretch.Stop);
++        looks = PartLooks.Tool(t, "DialLook", "panel.inspector", "Look", "Show the pieces that lie across the cut", Pieces);
++        foreach (Button one in new[] { names, checks, stops, looks }) AddChild(one);
++    }
++
++    private void Tell(string? why) { if (why != null) say(why); }
++
++    // "Look" on a blocked place: the pieces across the cut, in the part of the repairs.
++    private void Pieces()
++    {
++        Table.Pieces(Host.Local.Open, Host.Local.Toggle, UserEvent.Click("dial look"));
++        show(Parts.Repairs);
++    }
++
++    // The place under a point: on the rings, not in the middle and not in a corner.
++    private int? Under(Vector2 at)
++    {
++        Vector2 from = at - Centre; float far = from.Length(), radius = Radius(Centre);
++        return far < radius * Middle || far > radius * Outer + PartStyles.Now.Of(Id).Gap ? null : TwistDial.Under(from.X, from.Y);
++    }
++
++    public override string _GetTooltip(Vector2 at)
++    {
++        if (Under(at) is not int place) return (at - Centre).Length() < Radius(Centre) * Middle ? "1 to 59 and Enter takes a twist; so do the arrows, and a seat key with a second key" : "";
++        DialPlace one = Table.Dial.Place(place);
++        return string.Join("\n", new[] { Table.Dial.Words(one, Table.Row), one.GroupName, Table.Dial.Blocks(one) }.Where(line => !string.IsNullOrEmpty(line)));
++    }
++
++    public override void _Notification(int what) { if (what == NotificationMouseExit && over != null) { over = null; QueueRedraw(); } }
++
++    public override void _GuiInput(InputEvent e)
++    {
++        switch (e)
++        {
++            case InputEventMouseMotion motion:
++                if (Under(motion.Position) is var now && now != over) { over = now; MouseDefaultCursorShape = now == null ? CursorShape.Arrow : CursorShape.PointingHand; QueueRedraw(); }
++                break;
++            case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } press:
++                GrabFocus(); AcceptEvent();
++                if (Under(press.Position) is int place) Tell(Table.Press(place, UserEvent.Click("dial")));
++                break;
++            case InputEventKey key when Keyed(key): AcceptEvent(); break;
++        }
++    }
++
++    private bool Keyed(InputEventKey key)
++    {
++        string name = OS.GetKeycodeString(key.PhysicalKeycode != Key.None ? key.PhysicalKeycode : key.Keycode);
++        if (!key.Pressed) { if (name != held) return false; held = null; return true; }
++        if (key.CtrlPressed || key.AltPressed || key.MetaPressed) return false;
++        TwistDial dial = Table.Dial;
++        int by = key.Keycode switch { Key.Right => 1, Key.Left => -1, Key.Down => TwistDial.GroupSize, Key.Up => -TwistDial.GroupSize, _ => 0 };
++        if (by != 0) { dial.Move(by, UserEvent.Key(key.Keycode.ToString())); return true; }
++        // One press is one turn: a key that repeats lays nothing.
++        if (key.Echo) return key.Keycode is not (Key.Tab or Key.Backtab);
++        if (DigitOf(key) is int digit) { dial.Digit(digit, UserEvent.Key(name)); return true; }
++        if (key.Keycode is Key.Enter or Key.KpEnter) { Tell(Table.Take(UserEvent.Key("Enter"))); return true; }
++        if (key.Keycode == Key.Escape) { ReleaseFocus(); return true; }
++        if (held == null && dial.IsSeat(name)) { held = name; return true; }
++        if (dial.ItemOf(held, name) == null) return false;
++        Tell(Table.Key(held, name, UserEvent.Key(held == null ? name : held + " " + name)));
++        return true;
++    }
++
++    public override void _Draw()
++    {
++        if (!PartStyles.Stands) return;
++        TwistDial dial = Table.Dial; Vector2 middle = Centre; float radius = Radius(middle), arc = radius * (Outer + Inner) / 2 * Mathf.Tau / TwistDial.Count, line = Math.Max(1, Look.Px("border.width"));
++        Color ink = PartLooks.Ink(Id, "ink.primary"), dim = PartLooks.Ink(Id, "ink.secondary"), grid = PartLooks.Ink(Id, "line.grid"), strong = PartLooks.Ink(Id, "line.strong");
++        DrawArc(middle, radius * Middle, 0, Mathf.Tau, 96, grid, line, true); DrawArc(middle, radius * Outer, 0, Mathf.Tau, 120, grid, line, true);
++        bool live = Table.Why == null && dial.Cap != null; int? loose = dial.Loose(Table.Row); var type = PartLooks.Type(Look, Id, TextRole.Hint);
++        int every = TwistDial.Every(radius * Numbers, PartLooks.Wide(type, "59") + Look.Px("border.width") * 2);
++        foreach (DialPlace place in dial.Places)
++        {
++            float turned = (float)TwistDial.Turned(place.At) - Mathf.Pi / 2; Vector2 way = Vector2.FromAngle(turned); Vector2 at = middle + way * radius * (Outer + Inner) / 2;
++            bool shown = live && place.State != DialState.Unknown; Color mark = shown ? ink : dim;
++            if (place.At % TwistDial.GroupSize == 0) { Vector2 edge = Vector2.FromAngle(turned - Mathf.Pi / TwistDial.Count); DrawLine(middle + edge * radius * Inner, middle + edge * radius * Outer, strong, line, true); }
++            if (live && place.State == DialState.Blocked) Sector(middle, radius, turned, PartLooks.Ink(Id, "ground.cap_blocked"), true, line);
++            if (over == place.At) Sector(middle, radius, turned, PartLooks.Ink(Id, "mark.hovered"), false, line);
++            if (loose == place.At) Dashed(middle, radius, turned, PartLooks.Ink(Id, "state.preview"), line * 2);
++            if (dial.Chosen == place.At) Sector(middle, radius, turned, PartLooks.Ink(Id, "mark.selected"), false, line * 2);
++            Kind(at, way, place, Math.Min(arc, radius * (Outer - Inner)) * .36f, mark, live && place.State == DialState.Possible, line);
++            if (live) Sign(middle, way, radius, place.State, mark, line);
++            // A number between two that stand would lie on them: the middle and the tip say it then.
++            if (place.At % every == 0) Number(type, middle + way * radius * Numbers, place, dial.Chosen == place.At ? ink : dim);
++        }
++        FocusRing();
++    }
++
++    private void Number((Font Font, int Size) type, Vector2 at, DialPlace place, Color ink)
++    {
++        string text = place.Item.ToString(); PartLooks.Write(this, type, at - new Vector2(PartLooks.Wide(type, text), PartLooks.High(type)) / 2, text, ink);
++    }
++
++    private static Vector2[] Box(Vector2 middle, float radius, float turned)
++    {
++        float half = Mathf.Pi / TwistDial.Count;
++        return new[] { middle + Vector2.FromAngle(turned - half) * radius * Inner, middle + Vector2.FromAngle(turned - half) * radius * Outer, middle + Vector2.FromAngle(turned + half) * radius * Outer, middle + Vector2.FromAngle(turned + half) * radius * Inner };
++    }
++
++    private void Sector(Vector2 middle, float radius, float turned, Color ink, bool filled, float line)
++    {
++        Vector2[] box = Box(middle, radius, turned);
++        if (filled) { DrawColoredPolygon(box, ink); DrawLine(box[0], box[2], PartLooks.Ink(Id, "ink.secondary"), line, true); }
++        else DrawPolyline(box.Append(box[0]).ToArray(), ink, line, true);
++    }
++
++    private void Dashed(Vector2 middle, float radius, float turned, Color ink, float line)
++    {
++        Vector2[] box = Box(middle, radius, turned);
++        for (int i = 0; i < box.Length; i++) DrawDashedLine(box[i], box[(i + 1) % box.Length], ink, line, line * 2);
++    }
++
++    // Rest is a ring, a half turn a bar, a third a triangle, a fifth a pentagon, and two fifths one with a point in it. Full where the twist is possible.
++    private void Kind(Vector2 at, Vector2 way, DialPlace place, float size, Color ink, bool full, float line)
++    {
++        if (place.State == DialState.Rest) { DrawArc(at, size, 0, Mathf.Tau, 16, ink, line, true); return; }
++        int corners = place.Angle switch { 180 => 4, 120 => 3, _ => 5 };
++        var shape = new Vector2[corners];
++        for (int i = 0; i < corners; i++)
++        {
++            Vector2 corner = Vector2.FromAngle(way.Angle() + i * Mathf.Tau / corners) * size;
++            shape[i] = at + (corners == 4 && i % 2 == 1 ? corner * .45f : corner);
++        }
++        if (full) DrawColoredPolygon(shape, ink);
++        DrawPolyline(shape.Append(shape[0]).ToArray(), ink, line, true);
++        if (place.Angle == 144) DrawCircle(at, Math.Max(1, size * .28f), full ? PartLooks.Ink(Id, "ground.read") : ink);
++    }
++
++    // On the outer edge: one point while the check is on its way, two where the exact check stopped at its limit.
++    private void Sign(Vector2 middle, Vector2 way, float radius, DialState state, Color ink, float line)
++    {
++        if (state is not (DialState.Checking or DialState.Undecided)) return;
++        Vector2 edge = middle + way * radius * (Outer - .03f), side = way.Orthogonal() * line * 2;
++        if (state == DialState.Checking) DrawCircle(edge, line * 1.2f, ink); else { DrawCircle(edge - side, line * 1.2f, ink); DrawCircle(edge + side, line * 1.2f, ink); }
++    }
++}
+diff --git a/tools/looklab/app/Chrome/Ui/TwistStretchView.cs b/tools/looklab/app/Chrome/Ui/TwistStretchView.cs
+index 894930444..34dd63fd1 100644
+--- a/tools/looklab/app/Chrome/Ui/TwistStretchView.cs
++++ b/tools/looklab/app/Chrome/Ui/TwistStretchView.cs
+@@ -69,7 +69,7 @@ public sealed partial class TwistStretchView : VBoxContainer
+     private Control Answer(int at)
+     {
+         TokenSet t = tokens(); SliceAnswer? answer = at < model.Answers.Count ? model.Answers[at] : null;
+-        Label? state = answer == null ? null : answer.State != SliceState.Checked ? ScriptList.StateGlyph(t, "failed", "No answer") : answer.Allowed ? ScriptList.StateGlyph(t, "ok", "OK") : ScriptList.StateGlyph(t, "failed", "Blocked");
++        Label? state = answer == null ? null : answer.State == SliceState.Undecided ? ScriptList.StateGlyph(t, "pending", "Undecided: " + CapStraddlers.AtLimit) : answer.State != SliceState.Checked ? ScriptList.StateGlyph(t, "failed", "No answer") : answer.Allowed ? ScriptList.StateGlyph(t, "ok", "OK") : ScriptList.StateGlyph(t, "failed", "Blocked");
+         return Row(model.Cells(at), state, answer?.State == SliceState.Checked ? "text" : "text.dim");
+     }
+ 
+diff --git a/tools/looklab/tests/AdrP8Tests.cs b/tools/looklab/tests/AdrP8Tests.cs
+index 81effc1fb..08b825db0 100644
+--- a/tools/looklab/tests/AdrP8Tests.cs
++++ b/tools/looklab/tests/AdrP8Tests.cs
+@@ -40,6 +40,15 @@ internal static partial class Program
+         ("AdrP8OneFactIsAskedForAtATime", AdrP8OneFactIsAskedForAtATime),
+         ("AdrP8NoWordRanks", AdrP8NoWordRanks),
+         ("AdrP8TheFakeHostSpeaksAsTheRealOne", AdrP8TheFakeHostSpeaksAsTheRealOne),
++        ("AdrP8UndecidedHasItsWord", AdrP8UndecidedHasItsWord),
++        ("AdrP8TheDialSaysOfWhichStateItSpeaks", AdrP8TheDialSaysOfWhichStateItSpeaks),
++        ("AdrP8NoTwoNumbersOfTheDialTouch", AdrP8NoTwoNumbersOfTheDialTouch),
++        ("AdrP8TheWholeRoomStandsOnOneHead", AdrP8TheWholeRoomStandsOnOneHead),
++        ("AdrP8NothingIsAskedForWhatIsNotShown", AdrP8NothingIsAskedForWhatIsNotShown),
++        ("AdrP8ThePreviewGivesItsTurnsOnce", AdrP8ThePreviewGivesItsTurnsOnce),
++        ("AdrP8WithoutARowNothingIsLaid", AdrP8WithoutARowNothingIsLaid),
++        ("AdrP8ABlockedCapBarsItsPlacesWithItsPieces", AdrP8ABlockedCapBarsItsPlacesWithItsPieces),
++        ("AdrP8AnotherSolveLeavesNothing", AdrP8AnotherSolveLeavesNothing),
+     };
+ 
+     // The row of steps as IStepsHost has it: the first press puts a loose step, the same turn once more says yes to it.
+@@ -666,7 +675,7 @@ internal static partial class Program
+         var ranks = new Regex(@"\b(best|better|good|great|worse|worst|bad|recommend\w*|suggest\w*|prefer\w*|optimal|ideal|improv\w*|safe\w*|favou?r\w*|winner|rank\w*|progress|should|try this|closer|ahead|warning|danger\w*)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+         Check(ranks.IsMatch("This is the better one") && ranks.IsMatch("Recommended"), "the list of words finds nothing");
+         int read = 0; string readouts = Read("app/Chrome/Model/JumbleReadouts.cs");
+-        foreach (string source in new[] { "TwistDial", "JumbleTrend", "RepairCompare", "CapFacts" }.Select(name => Read("app/Chrome/Model/" + name + ".cs")).Append(readouts[readouts.IndexOf("public sealed record Gauge(", StringComparison.Ordinal)..]))
++        foreach (string source in new[] { "TwistDial", "JumbleTrend", "RepairCompare", "CapFacts", "JumbleTable" }.Select(name => Read("app/Chrome/Model/" + name + ".cs")).Append(readouts[readouts.IndexOf("public sealed record Gauge(", StringComparison.Ordinal)..]))
+             foreach (string row in source.Split('\n').Select(row => row.Trim()).Where(row => !row.StartsWith("//", StringComparison.Ordinal)))
+                 foreach (Match text in Regex.Matches(row, "\"((?:[^\"\\\\]|\\\\.)*)\"")) { read++; Check(!ranks.IsMatch(text.Groups[1].Value), "a word that ranks: " + text.Groups[1].Value); }
+         Check(read > 150, "only " + read + " texts were read");
+@@ -688,4 +697,121 @@ internal static partial class Program
+         string letter = new AfterWord(new[] { (57, 20) }, 17).Request(); Check(tests.Contains("fn letters_json", StringComparison.Ordinal) && tests.Contains("\"menu_direct\"", StringComparison.Ordinal), "the engine's test asks in another way");
+         Equal(letter, $"{{\"kind\":\"after\",\"letters\":[{{\"cap\":57,\"letter\":{{\"request\":\"LX9B1|M|{PinnedMenu.Identity}|{PinnedMenu.Pin}|20\\n\",\"operation\":{{\"kind\":\"menu_direct\"}},\"menu\":{{\"set\":\"{PinnedMenu.Identity}\",\"order\":\"{PinnedMenu.Pin}\"}}}}}}],\"cap\":17}}");
+     }
++
++    // ----- the half with a frame: what its models say -----
++
++    private static void AdrP8UndecidedHasItsWord()
++    {
++        SliceAnswer undecided = SliceAnswer.Read("""{"status":"ok","admissible":false,"failing_status":"uncertain"}""", 2); Equal(undecided, SliceAnswer.Undecided);
++        Equal((undecided.Word, SliceAnswer.Failed.Word, SliceAnswer.Pending.Word, SliceAnswer.Read(K2P7Yes(150), 2).Word, SliceAnswer.Read(K2P7No(150, "7"), 2).Word), ("undecided", "no answer", "checking", "possible", "blocked"));
++        var stretch = new TwistStretch(); stretch.Mark(2, 3); stretch.Start(150, 300, 0); stretch.Step(150, 300, 0, false, (_, _) => undecided); stretch.Step(150, 300, 0, false, (_, _) => SliceAnswer.Failed);
++        Equal((stretch.Cells(0)[^1], stretch.Cells(1)[^1]), ("undecided", "no answer"));
++        // The turn that was let go comes down with the reason, and is no kept check.
++        var window = new K2P7Window { Says = """{"status":"ok","admissible":false,"failing_status":"uncertain"}""" }; window.LetGo(2);
++        Equal((window.Down, window.Kept.Entries.Count, window.Slice.Refusal), (true, 0, "Undecided: the exact check stopped at its limit."));
++        Check(Read("app/Chrome/Ui/TwistStretchView.cs").Contains("answer.State == SliceState.Undecided ? ScriptList.StateGlyph(t, \"pending\", \"Undecided: \"", StringComparison.Ordinal), "the stretch draws an undecided check as a failure");
++    }
++
++    private static void AdrP8TheDialSaysOfWhichStateItSpeaks()
++    {
++        var table = new JumbleTable(AdrP8Seats()); var steps = new AdrP8Steps(); table.Steps = steps; table.Stand(true, AdrP8Digest(4), 9, LiveJumble.Unknown with { Opening = "o1" }, 57, 0);
++        Func<int, int, SliceAnswer> ask = table.Dial.Watching((_, item) => item == 20 ? SliceAnswer.Read(K2P7Yes(57).Replace("\"item\":2", "\"item\":20"), 20) : SliceAnswer.Undecided); ask(57, 30);
++        DialPlace open = table.Dial.Place(table.Dial.PlaceOf(30)), unknown = table.Dial.Place(table.Dial.PlaceOf(40)), rest = table.Dial.Place(0);
++        Equal((table.Dial.Words(open, table.Row), TwistDial.Says(open, table.Row), TwistDial.Speaks(table.Row)), (table.Dial.Words(open), "undecided", null)); Check(table.Dial.Words(open).EndsWith(" · undecided", StringComparison.Ordinal), table.Dial.Words(open));
++        // One kept step, then two: a checked place names the state that it is of. One that nothing is known of has nothing to name.
++        int told = 0; table.RowChanged += () => told++; table.Press(table.Dial.PlaceOf(20), AdrP8Hand); Equal((told, table.Dial.Loose(table.Row)), (1, (int?)table.Dial.PlaceOf(20))); steps.Keep();
++        Equal((TwistDial.Says(open, table.Row), TwistDial.Speaks(table.Row), table.Dial.Loose(table.Row)), ("undecided before your kept step", "Before your kept step", null));
++        Check(table.Dial.Words(open, table.Row).EndsWith(" · undecided before your kept step", StringComparison.Ordinal), table.Dial.Words(open, table.Row));
++        table.Press(table.Dial.PlaceOf(21), AdrP8Hand); steps.Keep(); Equal((TwistDial.Speaks(table.Row), TwistDial.Says(unknown, table.Row), TwistDial.Says(rest, table.Row)), ("Before your 2 kept steps", "not known", TwistDial.Resting));
++        Check(!table.Dial.Words(unknown, table.Row).Contains("before", StringComparison.Ordinal), "nothing is known, and it is of a state");
++        // A loose twist of another cap lies on no place.
++        table.Press(table.Dial.PlaceOf(22), AdrP8Hand); table.Stand(true, AdrP8Digest(4), 9, LiveJumble.Unknown, 58, 0); Equal(table.Dial.Loose(table.Row), null);
++    }
++
++    private static void AdrP8NoTwoNumbersOfTheDialTouch()
++    {
++        foreach (double radius in new[] { 40.0, 70, 95, 120, 160, 400 })
++            foreach (double wide in new[] { 9.0, 12, 16, 24 })
++            {
++                int every = TwistDial.Every(radius, wide); Equal(60 % every, 0); double apart = 2 * radius * Math.Sin(Math.PI * every / 60); Check(apart >= wide || every == 12, $"numbers of {wide} touch at {radius}");
++                Check(every == 1 || 2 * radius * Math.Sin(Math.PI / 60) < wide, "fewer numbers than there is room for");
++            }
++    }
++
++    private static void AdrP8TheWholeRoomStandsOnOneHead()
++    {
++        (LiveReads reads, _) = K2P7Shown(); LiveJumble live = reads.Now; var table = new JumbleTable(AdrP8Seats()); table.Shown(Parts.Gauges, true);
++        JumbleHead?[] heads() => new[] { table.Dial.At, table.Line.At, table.Compare.At, table.Facts.At };
++        table.Stand(true, live.Digest, live.Revision, live, 57, live.Protection); var head = new JumbleHead("o1", live.Revision, live.Digest); Check(heads().All(at => at == head), "two heads"); Equal((table.Why, table.Dial.Cap, table.Facts.Named), (null, (int?)57, (int?)57));
++        table.Follow(_ => throw new InvalidOperationException("the host refused"), live); Equal(table.Gauges.N.NowText, "4,492");
++        // The next state is shown before anything is known of it: the opening is the solve's, and the numbers of the state before are gone in the same frame.
++        table.Stand(true, AdrP8Digest(8), 3, LiveJumble.Unknown, 57, 0); Check(heads().All(at => at == new JumbleHead("o1", 3, AdrP8Digest(8))), "a part stays at the state before"); var host = new AdrP8Host { Head = table.Dial.At! };
++        table.Follow(host.Observe, LiveJumble.Unknown); Equal((table.Gauges.N.NowText, table.Gauges.N.Needle), ("not known yet", null)); table.Follow(host.Observe, live); Equal(table.Gauges.N.Needle, null, "the record of the state before gives a number");
++        // Jumble off and a state that was not read are not the same.
++        table.Stand(false, AdrP8Digest(8), 4, LiveJumble.Unknown, null, 0); table.Follow(host.Observe, LiveJumble.Unknown); Equal((table.Why, table.Gauges.N.NowText, table.Press(3, AdrP8Hand)), ("Jumble is off", "Jumble is off", "Jumble is off.")); Check(heads().All(at => at == null), "a head without Jumble");
++        table.Stand(true, "", 5, LiveJumble.Unknown, 57, 0); table.Follow(host.Observe, LiveJumble.Unknown); Equal((table.Why, table.Gauges.N.NowText, table.Press(3, AdrP8Hand)), (LiveJumble.NotYet, LiveJumble.NotYet, LiveJumble.NotYet + "."));
++    }
++
++    private static void AdrP8NothingIsAskedForWhatIsNotShown()
++    {
++        (LiveReads reads, _) = K2P7Shown(); LiveJumble live = reads.Now; int cap = K2P7Blocked(live.Facts!.Caps); var table = new JumbleTable(AdrP8Seats()); var host = new AdrP8Host { Head = new JumbleHead("o1", live.Revision, live.Digest), Instead = request => request.Contains("\"straddlers\"", StringComparison.Ordinal) ? AdrP8Says("straddlers", "pending", new JumbleHead("o1", live.Revision, live.Digest), cap) : null };
++        host.Way.Add((1, 634)); RepairListModel list = AdrP8List(host, cap);
++        string[] asks() { host.Questions.Clear(); table.Stand(true, live.Digest, live.Revision, live, cap, 0); table.Follow(host.Observe, live); return host.Questions.Select(q => JsonDocument.Parse(q).RootElement.GetProperty("kind").GetString()!).ToArray(); }
++        table.Stand(true, live.Digest, live.Revision, live, cap, 0); foreach (RepairRow row in list.Rows.Take(3)) Equal(table.Compare.Press(list, row, AdrP8Hand), null); table.Preview(7, _ => K2P4Real("menu word", "result", ("value.id", 7UL), ("value.base", live.Digest))); table.Facts.Press(CapFactKind.Straddlers, AdrP8Hand);
++        int measured = 0; table.Measured += () => measured++; Sequence(asks(), Array.Empty<string>(), "no part is shown"); Equal(measured, 0, "the gauges are worked out for nobody");
++        table.Shown(Parts.Dial, true); table.Shown(Parts.CapMap, true); Sequence(asks(), Array.Empty<string>(), "the dial asks nothing of its own");
++        // The line alone wants its page; the gauges want the preview's word and the line, for the end of their scale, and no row of the list.
++        table.Shown(JumbleTable.LinePart, true); Sequence(asks(), new[] { "trend" }); table.Shown(JumbleTable.LinePart, false); table.Shown(Parts.Gauges, true); Sequence(asks().Order(), new[] { "after" }, "the line is whole by now"); Check(measured > 0, "the gauges wait");
++        // With the repairs: three rows and the preview, never more words than four, and one fact. The window's own count at that cap goes first.
++        table.Shown(Parts.Repairs, true); string[] all = asks(); Equal((all.Count(k => k == "after"), all.Count(k => k == "straddlers"), all.Length), (4, 0, 4)); live.Facts.Caps.Count(cap, Numeral.Of(40), null); all = asks(); Equal((all.Count(k => k == "after"), all.Count(k => k == "straddlers"), all.Length), (4, 1, 5));
++        // Nothing new: the gauges are not worked out again, until a number is there.
++        measured = 0; asks(); asks(); Equal(measured, 0, "the gauges are worked out at rest"); host.After = (_, _) => host.Numbers(4492, 4100, cap: (cap, 40, 60)); asks(); Equal(measured, 1); Equal(table.Gauges.N.ThenText, "4,100");
++        table.Shown(Parts.Repairs, false); table.Shown(Parts.Gauges, false); Sequence(asks(), Array.Empty<string>(), "what left the screen goes on");
++    }
++
++    private static void AdrP8ThePreviewGivesItsTurnsOnce()
++    {
++        string digest = AdrP8Digest(5), real = K2P4Real("menu word", "result", ("value.id", 7UL), ("value.base", digest));
++        Sequence(PreviewTurns.Read(real, 7, digest)!, new[] { (0, 1), (3, 2) });
++        foreach (string none in new[] { K2P4Real("menu word", "result", ("value.id", 8UL), ("value.base", digest)), K2P4Real("menu word", "result", ("value.id", 7UL)), K2P4Real("menu word", "result", ("value.id", 7UL), ("value.base", digest), ("value.letters", null)),
++            K2P4Real("menu word", "result", ("value.id", 7UL), ("value.base", digest), ("stale", true)), real.Replace(PinnedMenu.Pin + "|1", "other|1"), "{}", "[]", "", "no" }) Equal(PreviewTurns.Read(none, 7, digest), null, none.Length > 60 ? none[..60] : none);
++        var table = new JumbleTable(AdrP8Seats()); int read = 0; string? gives = null; string? result(ulong id) { read++; return gives; } void stand(string state, ulong revision, int? cap = 57) => table.Stand(true, state, revision, LiveJumble.Unknown with { Opening = "o1" }, cap, 0);
++        stand(digest, 2); table.Preview(null, result); Equal((read, table.Compare.Preview), (0, null)); table.Preview(7, result); table.Preview(7, result); Equal((read, table.Compare.Preview), (2, null), "an answer that is not there is asked for again");
++        gives = real; for (int frame = 0; frame < 5; frame++) table.Preview(7, result); Equal(read, 3, "one result is read once"); Equal(table.Compare.Preview!.Cap, 57); Sequence(table.Compare.Preview!.Letters, new[] { (0, 1), (3, 2) });
++        // Another named cap is another question about the same word. At another state the word is another one's.
++        stand(digest, 2, 58); table.Preview(7, result); Equal((read, table.Compare.Preview!.Cap), (3, (int?)58)); stand(AdrP8Digest(6), 3); table.Preview(7, result); Equal(table.Compare.Preview, null, "the preview of the state before"); table.Preview(7, result); Equal(read, 4);
++        stand(digest, 4); table.Preview(7, result); Check(table.Compare.Preview != null, "back at its state"); table.Preview(null, result); Equal(table.Compare.Preview, null, "the preview was let go");
++    }
++
++    private static void AdrP8WithoutARowNothingIsLaid()
++    {
++        var table = new JumbleTable(AdrP8Seats()); table.Stand(true, AdrP8Digest(4), 9, LiveJumble.Unknown with { Opening = "o1" }, 57, 0); Equal((table.Steps, table.Row), (null, StepsRow.Empty));
++        Equal((table.Press(5, AdrP8Hand), table.Dial.Chosen), (JumbleTable.NoRow, (int?)5)); Equal(table.Key(null, "I", AdrP8Hand), JumbleTable.NoRow); Equal(table.Take(AdrP8Hand), JumbleTable.NoRow);
++        var (first, second) = (new AdrP8Steps(), new AdrP8Steps()); int told = 0; table.RowChanged += () => told++; table.Steps = first; table.Steps = first; Equal(told, 1); Equal(table.Press(5, AdrP8Hand), null); Equal((first.Turns.Count, told), (1, 2));
++        // A row that was taken away tells the dial nothing more.
++        table.Steps = second; Equal(told, 3); first.Put(StepTurns.Of(57, 1), AdrP8Hand); Equal(told, 3, "the row before is still heard"); table.Steps = null; Equal((table.Press(5, AdrP8Hand), second.Turns.Count), (JumbleTable.NoRow, 0));
++        // No named cap: that is said before anything about a row.
++        table.Stand(true, AdrP8Digest(4), 9, LiveJumble.Unknown, null, 0); Equal(table.Press(5, AdrP8Hand), TwistDial.NoCap);
++    }
++
++    private static void AdrP8ABlockedCapBarsItsPlacesWithItsPieces()
++    {
++        (LiveReads reads, _) = K2P7Shown(); LiveJumble live = reads.Now; int cap = K2P7Blocked(live.Facts!.Caps); live.Facts.Caps.Count(cap, Numeral.Of(2), null); var head = new JumbleHead("o1", live.Revision, live.Digest);
++        var table = new JumbleTable(AdrP8Seats()); table.Steps = new AdrP8Steps(); table.Shown(Parts.Dial, true); table.Shown(Parts.Repairs, true); string row(int piece) => $"{{\"h_above\":[1,0,1],\"h_below\":[0,1,2],\"orbit\":3,\"piece\":{piece},\"vertex_above\":1,\"vertex_below\":0}}";
++        string? observe(string request) => AdrP8Says("straddlers", "complete", head, cap, $"{{\"blocked\":true,\"cap\":{cap},\"next\":null,\"rows\":[{row(41)},{row(17)}],\"total\":2}}"); void frame(int? named) { table.Stand(true, live.Digest, live.Revision, live, named, 0); table.Follow(observe, live); }
++        frame(cap); Check(table.Dial.Places.Skip(1).All(place => place.State == DialState.Blocked && place.Pieces.Count == 0) && table.Dial.Place(0).State == DialState.Rest, "a blocked cap has a place that is not blocked"); Check(table.Press(5, AdrP8Hand)!.StartsWith("Blocked: a piece lies across", StringComparison.Ordinal), "why");
++        // "Look" opens the pieces of the cut; from then on every place names them, also with that page closed again.
++        table.Facts.Press(CapFactKind.Straddlers, AdrP8Hand); frame(cap); frame(cap); Sequence(table.Dial.Place(5).Pieces, new[] { 41, 17 }); table.Facts.Press(CapFactKind.Nu, AdrP8Hand); table.Follow(_ => AdrP8Says("nu", "pending", head), live); Sequence(table.Dial.Place(5).Pieces, new[] { 41, 17 }, "the pieces went with their page");
++        // Another cap has nothing of this one. A cap of another class bars none of its twists, and calls none possible.
++        int free = Enumerable.Range(0, 600).First(c => live.Facts.Caps.Class(c) is not (CapClass.Blocked or CapClass.Pending)); frame(free); Check(table.Dial.Places.Skip(1).All(place => place.State == DialState.Unknown && place.Pieces.Count == 0), "a cap's class says something of its twists");
++    }
++
++    private static void AdrP8AnotherSolveLeavesNothing()
++    {
++        (LiveReads reads, _) = K2P7Shown(); LiveJumble live = reads.Now; var table = new JumbleTable(AdrP8Seats()); var host = new AdrP8Host { Head = new JumbleHead("o1", live.Revision, live.Digest) }; host.Way.Add((1, 634)); table.Shown(Parts.Gauges, true);
++        table.Stand(true, live.Digest, live.Revision, live, 57, 0); table.Preview(7, _ => K2P4Real("menu word", "result", ("value.id", 7UL), ("value.base", live.Digest))); table.Follow(host.Observe, live); Check(table.Line.Rows.Count == 1 && table.Compare.Preview != null && table.Gauges.N.End > 0, "the solve has something to leave");
++        table.Forget(); Equal((table.Dial.At, table.Dial.Cap, table.Line.At, table.Line.Rows.Count, table.Compare.Preview, table.Compare.Rows.Count, table.Facts.Named, table.Why), (null, null, null, 0, null, 0, null, LiveJumble.Off));
++        // The next one is at the same state: its opening is its own, and until that is told nothing is asked.
++        host.Questions.Clear(); table.Stand(true, live.Digest, live.Revision, LiveJumble.Unknown, null, 0); table.Follow(host.Observe, LiveJumble.Unknown); Equal((host.Questions.Count, table.Why, table.Gauges.N.End), (0, LiveJumble.NotYet, null));
++    }
+ }
