@@ -24,19 +24,21 @@ public sealed class SolveOne<T> where T : class
     public bool Stands => Shown != null && !due;
     // again: only what the host still works out is read once more, and the answer stands till then.
     private bool due = true, again;
+    // How many readings began, and what ended them. An answer is of no use once another one came under its reading.
+    private long turns;
     internal bool Wants => due || again;
 
     internal void Due() => due = true;
     internal void Again() => again = true;
     internal void Forget() => (Shown, Untold, due) = (null, null, true);
-    internal void Fail(SolveRefusal why) => (Shown, Untold, due, again) = (null, why, false, false);
+    internal void Fail(SolveRefusal why) { turns++; (Shown, Untold, due, again) = (null, why, false, false); }
 
     // Asks the host. Whether there is something else to show. What changed under the reading leaves its answer.
     internal bool Step(ISolveReader reader, SolveMoment present)
     {
-        due = again = false;
+        due = again = false; long turn = ++turns;
         SolveAnswer<T> answer = reader.Read(request, present);
-        if (due) return false;
+        if (due || turns != turn) return false;
         (T? Shown, SolveRefusal? Untold) before = (Shown, Untold);
         (Shown, Untold) = answer is SolveTold<T> told ? (told.Value, null) : ((T?)null, ((SolveUntold<T>)answer).Reason);
         return !Equals(before, (Shown, Untold));

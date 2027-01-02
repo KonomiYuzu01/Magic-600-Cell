@@ -33,15 +33,14 @@ pub const NOTEBOOK_VERSION: i64 = 1;
 /// The steps that can be taken back; the oldest one goes first.
 pub const MAX_STEPS: usize = 1_000;
 
-/// The edits that take one step back, the last one first.
-type Step = Vec<Edit>;
-
 /// A handle: one notebook, and the steps back and forth.
 pub struct ShellNotebook {
     /// The notebook, or why its file does not read.
     held: Result<Notebook, Problem>,
-    back: VecDeque<Step>,
-    again: Vec<Step>,
+    /// The edit that takes each step back, or forth again. What was typed in one stay is one edit too, so a step names each
+    /// cell that it touched once.
+    back: VecDeque<Edit>,
+    again: Vec<Edit>,
     /// The cell whose text the newest step changed, while another change of it may join that step.
     joins: Option<String>,
     answer: String,
@@ -252,24 +251,6 @@ impl ShellNotebook {
         Ok(back)
     }
 
-    /// Makes the edits of `step`, all or none, and gives the step that takes them back. Each was made from this very notebook,
-    /// and only results came between; one that is long can leave no room for what comes back.
-    fn take(&mut self, step: &[Edit], changed: &mut Vec<Json>) -> Result<Step, Failure> {
-        let mut other = Step::new();
-        for edit in step {
-            match self.make(edit.clone(), changed) {
-                Ok(edit) => other.insert(0, edit),
-                Err(why) => {
-                    for edit in other {
-                        self.make(edit, changed).expect("what was made just now can be taken back");
-                    }
-                    return Err(why);
-                }
-            }
-        }
-        Ok(other)
-    }
-
     fn edit(&mut self, asked: &Asked<'_>) -> Result<(), Failure> {
         let what = asked.string("do")?;
         let (mut changed, mut joins) = (Vec::new(), None);
@@ -282,7 +263,7 @@ impl ShellNotebook {
                     let why = if what == "back" { "there is no step back" } else { "there is no step forward" };
                     return Err(problem(&Problem { cell: None, line: 1, why: why.to_owned() }));
                 };
-                let made = self.take(&step, &mut changed);
+                let made = self.make(step.clone(), &mut changed);
                 // A step that was refused stays where it was.
                 let to = if made.is_ok() == (what == "back") { Ok(&mut self.again) } else { Err(&mut self.back) };
                 let (left, why) = made.map_or_else(|why| (step, Some(why)), |other| (other, None));
@@ -309,9 +290,12 @@ impl ShellNotebook {
                 let join = what == "text" && asked.flag("joins")? && cell == self.joins;
                 let back = self.make(edit, &mut changed)?;
                 self.again.clear();
-                match self.back.back_mut().filter(|_| join) {
-                    Some(step) => step.insert(0, back),
-                    None => self.back.push_back(vec![back]),
+                match self.back.pop_back_if(|_| join) {
+                    Some(step) => {
+                        let step = self.joined(step, back);
+                        self.back.push_back(step);
+                    }
+                    None => self.back.push_back(back),
                 }
                 if self.back.len() > MAX_STEPS {
                     self.back.pop_front();
@@ -330,6 +314,37 @@ impl ShellNotebook {
         ]);
         self.answer = answer.canonical();
         Ok(())
+    }
+
+    /// The one edit that does `last` and then `step`, both of the text of one cell, which now has the text that `last` is for.
+    /// It spans what both of them change and what lies between, so a stay never holds more than the cell's text once.
+    fn joined(&self, step: Edit, last: Edit) -> Edit {
+        let (Edit::Text { cell, start: from, end: to, text: mut was }, Edit::Text { start, end, text: before, .. }) =
+            (step, last)
+        else {
+            unreachable!("only a change of a text joins a step, and only one of the same text");
+        };
+        let notebook = self.held.as_ref().expect("an edit was made just now");
+        let at = notebook.place(&cell).expect("an edit that was made has its cell");
+        let (Body::Text { text: now } | Body::Script { text: now, .. }) = &notebook.cells()[at].body else {
+            unreachable!("a cell whose text was changed has one");
+        };
+        // `from` and `to` are places in the text that `last` gives back. What `step` leaves there beside them goes along.
+        let (had, grows) = (start + before.len(), end - start);
+        let between = |a: usize, b: usize| {
+            let mut text = String::new();
+            text.push_str(&now[a.min(start)..b.min(start)]);
+            text.push_str(&before[a.clamp(start, had) - start..b.clamp(start, had) - start]);
+            text.push_str(&now[a.max(had) - had + end..b.max(had) - had + end]);
+            text
+        };
+        if start < from {
+            was.insert_str(0, &between(start, from));
+        }
+        if had > to {
+            was.push_str(&between(to, had));
+        }
+        Edit::Text { cell, start: from.min(start), end: to.max(had) - before.len() + grows, text: was }
     }
 
     /// The edit that the solver made, `what`.
