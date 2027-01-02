@@ -382,6 +382,6 @@ public partial class Shell : ISessionHost
             ShellAdapters.Each(adapter => (adapter as IServicesAdapter)?.Views(views.Global, views.Local));
         }
         var adopted = _adoptedRevision;
-        ShellAdapters.Each(adapter => adapter.Step(adopted));
+        ShellAdapters.Each(adapter => { using var lap = Magic600.Chrome.Laps.On ? Magic600.Chrome.Laps.In(adapter.GetType().Name) : default; adapter.Step(adopted); });
     }
 }

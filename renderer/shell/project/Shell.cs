@@ -109,6 +109,7 @@ public partial class Shell : Control
     private SceneTree? _markedTree;
     private void Note(Mark mark)
     {
+        if (Magic600.Chrome.Laps.On && mark is >= Mark.Shell and <= Mark.Bind) Magic600.Chrome.Laps.Step("after " + mark);
         if (_uiFrames)
         {
             _marks[(int)mark] = EventLog.Now();

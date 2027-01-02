@@ -25,7 +25,7 @@ public static partial class Laps
     private static bool Start(string? path)
     {
         if (On || path is not { Length: > 0 } || File.Exists(path)) return false;
-        file = path; On = true; File.WriteAllText(path, ""); kinds = new Kinds(); began = Stopwatch.GetTimestamp(); Step("input and wait"); return true;
+        file = path; On = true; File.WriteAllText(path, ""); if (Environment.GetEnvironmentVariable(Variable + "_KINDS") == "1") kinds = new Kinds(); began = Stopwatch.GetTimestamp(); Step("input and wait"); return true;
     }
 
     public readonly struct Lap(int depth) : IDisposable { public void Dispose() { if (depth > 0) Close(depth - 1); } }
