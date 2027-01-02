@@ -113,6 +113,8 @@ fn furnish(run: &Run) {
     run.invoke("macro.metadata.set", json::object([("macro", revision("m", 2)), ("metadata", metadata)]));
     let sockets = Value::Array(vec![json::object([("slot", text("target"))])]);
     run.invoke("macro.socket.set", json::object([("macro", revision("m", 2)), ("sockets", sockets)]));
+    let values = r#"{"family": "transfer", "parameters": {"q": [4, 3, 0, 2, 1], "x": 4242}}"#;
+    run.invoke("endgame.configure", json::parse(values.as_bytes()).unwrap());
     run.save_set("Mine", "identity", &[1000, 1001]);
     run.save_set("Other", "position", &[7]);
     run.apply("O30 & !set(\"Mine\")");
@@ -184,6 +186,7 @@ fn a_copy_has_the_things_of_its_solve_and_keeps_its_own_to_itself() {
         ("applied_filter", 1),
         ("arrangement", 1),
         ("grip_map", 1),
+        ("last_buffer", 1),
         ("macro", 1),
         ("macro_note", 1),
         ("macro_sockets", 1),
@@ -236,7 +239,7 @@ fn the_solver_chooses_what_comes_along() {
     let mark = [("name", text("before the fork")), ("revision", at(&run.status(), "revision").clone())];
     run.invoke("session.checkpoint.save", json::object(mark));
     let kinds: [(&str, &[(&str, i64)]); 4] = [
-        ("macros", &[("macro", 1), ("macro_note", 1), ("macro_sockets", 1)]),
+        ("macros", &[("macro", 1), ("macro_note", 1), ("macro_sockets", 1), ("last_buffer", 1)]),
         ("filters", &[("set", 2), ("saved_filter", 1), ("applied_filter", 1)]),
         ("keys", &[("grip_map", 1)]),
         ("layouts", &[("arrangement", 1)]),

@@ -22,6 +22,7 @@ use c600_editor::StageLimits;
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_log::{CursorAction, DocumentIdentity, LayoutAction, Log, MoveAction};
+use c600_module::fork::{versioned, Ingress, Kept, Stand, Stands as Modules};
 use c600_session::disk::MemDisk;
 use c600_session::documents::{
     session_log, Agreed, DocumentStore, Files, Folders, FsFiles, MemFiles, Place, Places, SharedDocuments,
@@ -1336,4 +1337,98 @@ fn a_stage_is_compiled_under_the_limits_of_the_host() {
         assert_eq!(compiled("logs/enough.6nb", &notebook(&stage(3))), None);
         assert_eq!(compiled("logs/less.6nb", &notebook(&stage(2))), refused, "a cell, with the limits: {limited}");
     }
+}
+
+/// A notebook with these scripts, one in each cell after a cell of text.
+fn scripts(cells: &[&str]) -> String {
+    let cell = |(at, script): (usize, &&str)| {
+        let script = text(script).canonical();
+        format!("{{\"id\":\"c{at}\",\"kind\":\"script\",\"module\":\"s{at}\",\"text\":{script}}}")
+    };
+    let cells: Vec<_> = cells.iter().enumerate().map(cell).collect();
+    format!(
+        "{{\"format\":\"600-cell-notebook-1\",\"title\":\"n\",\"cells\":[\n\
+         {{\"id\":\"a\",\"kind\":\"text\",\"text\":\"words\"}},\n{}\n],\"unknown\":{{}}}}\n",
+        cells.join(",\n")
+    )
+}
+
+/// Never (P7.12): a sound script or cell that imports a module is said to have problems, one that imports nothing usable
+/// passes, or a problem stands at another cell or line than its own.
+#[test]
+fn a_compile_reads_the_modules_that_a_script_imports() {
+    let own = |source: &str| {
+        let kept = Kept::own(source.as_bytes(), Ingress::Local).unwrap();
+        Ok(Stand { digest: c600_digest::sha256_hex(source.as_bytes()), kept })
+    };
+    let module = |body: &str| {
+        format!(
+            "edition \"6cs-1\";\nmodule near requires [];\nimport w \"words\";\n\n\
+             export fn twice(x: Word) -> Word effects [] {{\n    return {body};\n}}\n"
+        )
+    };
+    let caller = |import: &str, call: &str| {
+        format!(
+            "edition \"6cs-1\";\nmodule mine requires [];\n\nimport m \"{import}\";\n\n\
+             export fn f() -> Word effects [] {{\n    return {call};\n}}\n"
+        )
+    };
+    let (shipped, mine) = ("m.power(word[1, 3], 2)", "m.twice(word[1, 3])");
+    let stands = Arc::new(std::sync::Mutex::new(Arc::new(Modules::from([
+        (versioned("near", 1), own(&module("w.power(x, 2)"))),
+        (versioned("near", 2), own(&module("w.power(x)"))),
+        (versioned("near", 3), Err("another author wrote it, and you have not agreed to it".to_owned())),
+    ]))));
+    let files = MemFiles::new();
+    let now = stands.clone();
+    let mut f = arranged(&files, |service| {
+        service.set_modules(Arc::new(move || now.lock().unwrap().clone()));
+    });
+    // The problems of a file, each with its cell, its line and its words.
+    let mut count = 0;
+    let mut compiled = |ending: &str, contents: &str| {
+        count += 1;
+        let name = format!("logs/{count}.{ending}");
+        files.put(&name, contents.as_bytes());
+        f.press(DOCUMENT_OPEN_ROW, json::object([("file", text(&name))]));
+        let compiled = f.job(DOCUMENT_COMPILE_ROW, json::object([("document", text(&name))]));
+        let problems = compiled.get("problems").and_then(Value::as_array).unwrap();
+        assert_eq!(compiled.get("passed"), Some(&Value::Bool(problems.is_empty())), "{}", compiled.canonical());
+        let number = |of: &Value, name: &str| of.get(name).expect("the field").as_i64();
+        let all = problems.iter().map(|one| {
+            assert_eq!(one.get("cell").is_some(), ending == "6nb", "{}", one.canonical());
+            let message = one.get("message").and_then(Value::as_str).unwrap().to_owned();
+            (one.get("cell").and_then(Value::as_i64), number(one, "line"), message)
+        });
+        all.collect::<Vec<_>>()
+    };
+
+    for (import, call) in [("words", shipped), ("near@1", mine)] {
+        let source = caller(import, call);
+        assert_eq!(compiled("6cs", &source), [], "{import}");
+        assert_eq!(compiled("6cs", &source.replace('\n', "\r\n")), [], "{import}, with the line ends of Windows");
+        assert_eq!(compiled("6nb", &scripts(&[&source])), [], "{import} in a cell");
+    }
+    // What is wrong stands at the line of the import, or of its use, in the solver's own text.
+    let gone = "there is no version 9 of your module near; the newest is \"near@2\"";
+    let held = "near@3 cannot be used: another author wrote it, and you have not agreed to it";
+    for (source, line, why) in [
+        (caller("near@9", mine), Some(4), gone),
+        (caller("near@3", mine), Some(4), held),
+        (caller("words", "m.powers(word[1, 3], 2)"), Some(7), "powers"),
+        // The fault of an imported text has the name and the line of that one, and no line here.
+        (caller("near@2", mine), None, "near@2, line 6: "),
+    ] {
+        let found = compiled("6cs", &source);
+        assert!(found[0].2.contains(why), "{found:?}");
+        assert_eq!((found[0].0, found[0].1), (None, line), "{found:?}");
+        let in_cells = compiled("6nb", &scripts(&[&caller("words", shipped), &source]));
+        let cell = |(_, line, why): (Option<i64>, Option<i64>, String)| (Some(3), line, why);
+        assert_eq!(in_cells, found.into_iter().map(cell).collect::<Vec<_>>());
+    }
+    // A version that is taken away or given while the service lives counts from the next compile on.
+    *stands.lock().unwrap() = Arc::new(Modules::new());
+    let found = compiled("6cs", &caller("near@1", mine));
+    assert_eq!((found[0].1, found[0].2.as_str()), (Some(4), "you have saved no module near"));
+    assert_eq!(compiled("6cs", &caller("words", shipped)), []);
 }

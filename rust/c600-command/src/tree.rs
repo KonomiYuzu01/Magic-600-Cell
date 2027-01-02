@@ -382,6 +382,12 @@ impl SolveTree {
         Some(Place { line, step: self.lines[&line].head })
     }
 
+    /// Every line of the solve `solve`, the dropped ones among them, each with its last step.
+    pub fn heads_in(&self, solve: u64) -> impl Iterator<Item = Place> + '_ {
+        let of = self.lines.iter().filter(move |(_, line)| line.solve == solve);
+        of.map(|(line, held)| Place { line: *line, step: held.head })
+    }
+
     /// Where the solver is in the solve `solve`, or was when the next one on the way to them began. None for a solve that is
     /// not on that way.
     pub fn place_in(&self, solve: u64) -> Option<Place> {

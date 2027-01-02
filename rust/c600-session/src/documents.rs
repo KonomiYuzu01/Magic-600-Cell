@@ -57,6 +57,7 @@ mod links;
 mod parts;
 mod passing;
 mod pictures;
+mod scripts;
 mod shelves;
 mod summary;
 mod travel;
@@ -94,6 +95,7 @@ use c600_log::{
 };
 
 use self::passing::Passing;
+pub use self::scripts::Modules;
 use crate::admission::holds_session;
 use crate::command_store::HistoryReader;
 use crate::place;
@@ -1782,8 +1784,17 @@ struct Model {
     profile: Option<NativeProfile>,
     /// [`DocumentStore::set_stage_limits`].
     stages: Option<c600_editor::StageLimits>,
+    /// [`DocumentStore::set_modules`].
+    modules: Option<Modules>,
     /// The engine of the steps with Jumble on, under the session's pinned menu.
     jumble: Option<JumbleEngine>,
+}
+
+impl Model {
+    /// What stands for the names of imports now: without a host only the shipped modules.
+    fn stands(&self) -> Arc<c600_module::fork::Stands> {
+        self.modules.as_ref().map_or_else(Arc::default, |modules| modules())
+    }
 }
 
 /// What a log's `workspace` counts, each only where there is any ([`session_log`]).
@@ -1900,7 +1911,7 @@ impl DocumentStore {
     ) -> DocumentStore {
         let _ = place::started();
         DocumentStore {
-            model: Model { kernel, table, profile: None, stages: None, jumble: None },
+            model: Model { kernel, table, profile: None, stages: None, modules: None, jumble: None },
             history: Arc::new(history),
             files: Arc::from(files),
             own: None,
@@ -1951,6 +1962,12 @@ impl DocumentStore {
     /// (RPI.70, RPI.71). Without them a stage is checked as a module is.
     pub fn set_stage_limits(&mut self, limits: c600_editor::StageLimits) {
         self.model.stages = Some(limits);
+    }
+
+    /// Where the compile of a script or a cell finds what its imports name besides the shipped modules: the solver's copies and
+    /// their library, as the host has them at that moment. Without it an import of one is a problem.
+    pub fn set_modules(&mut self, modules: Modules) {
+        self.model.modules = Some(modules);
     }
 
     /// The engine of the pinned twist menu, with which a log that has steps with Jumble on is checked. Without it such a log
@@ -2333,13 +2350,19 @@ fn compiled_json(document: &str, compiled: &Compiled) -> Value {
     filled(answer, compiled.poses().filter(|_| bound).map(|poses| ("poses", text(poses))))
 }
 
+/// A problem of a script as an answer has it.
+fn of_script(found: &scripts::Found) -> [(&'static str, Value); 3] {
+    let line = found.line.map_or(Value::Null, |line| Value::Int(line as i64));
+    [("code", text(found.code)), ("line", line), ("message", text(&found.message))]
+}
+
 /// A script's answer: the editor services diagnose it, a stage under `stages`, and never run it; it binds no state.
 /// `sha256` is of the file's bytes; the services read the text with plain line ends, as the editor's field gives it to them
-/// (LG1.3).
-fn script_json(document: &str, contents: Vec<u8>, stages: Option<c600_editor::StageLimits>) -> Value {
+/// (LG1.3). A problem names its `line` in the text, null where it has none there ([`scripts`]).
+fn script_json(document: &str, contents: Vec<u8>, model: &Model) -> Value {
     let sha256 = sha256_hex(&contents);
-    let (passed, problems) = diagnosed(contents, stages.as_ref());
-    let problems = problems.iter().map(|(c, m)| json::object([("code", text(c)), ("message", text(m))])).collect();
+    let (passed, problems) = scripts::diagnosed(contents, model.stages.as_ref(), &model.stands());
+    let problems = problems.iter().map(|one| json::object(of_script(one))).collect();
     json::object([
         ("document", text(document)),
         ("kind", text(DocumentKind::Script.name())),
@@ -2351,47 +2374,20 @@ fn script_json(document: &str, contents: Vec<u8>, stages: Option<c600_editor::St
     ])
 }
 
-/// Whether the script `contents`, read with plain line ends, passes the editor services' check, a stage under `stages`, and its
-/// problems. It does not run.
-fn diagnosed(contents: Vec<u8>, stages: Option<&c600_editor::StageLimits>) -> (bool, Vec<(&'static str, String)>) {
-    let contents = match String::from_utf8(contents) {
-        Ok(text) => text.replace("\r\n", "\n").into_bytes(),
-        Err(bytes) => bytes.into_bytes(),
-    };
-    let source = c600_editor::Document::open(contents, c600_editor::Units::Utf8);
-    let mut context = c600_editor::ModuleContext::new();
-    context.stage_limits = stages.cloned();
-    match c600_editor::diagnose(&source, source.digest(), &context) {
-        Ok(diagnosis) => {
-            let passed =
-                diagnosis.diagnostics.is_empty() && matches!(diagnosis.verdict, c600_editor::Verdict::Checked(_));
-            let problems = diagnosis.diagnostics.iter().map(|e| (e.code, e.summary.clone())).collect::<Vec<_>>();
-            (passed, problems)
-        }
-        Err(envelope) => (false, vec![(envelope.code, envelope.summary)]),
-    }
-}
-
 /// A notebook's answer: its text is read as one, and each script cell is diagnosed as a script is ([`script_json`]). Nothing
-/// runs, and no state is bound. A problem names its `cell` and the `line` of the file, each null where there is none.
-fn notebook_json(document: &str, contents: Vec<u8>, stages: Option<c600_editor::StageLimits>) -> Value {
-    let sha256 = sha256_hex(&contents);
+/// runs, and no state is bound. A problem names its `cell` and its `line`, each null where there is none: the line in the
+/// cell's script, or in the file where the text is no notebook, which is then the only problem.
+fn notebook_json(document: &str, contents: Vec<u8>, model: &Model) -> Value {
+    let (sha256, stands) = (sha256_hex(&contents), model.stands());
     let problems = match notebook::read(&contents) {
         Err(problem) => vec![pictures::problem_json(&problem)],
         Ok(notebook) => {
             let mut problems = Vec::new();
             for (at, cell) in notebook.cells().iter().enumerate() {
                 let notebook::Body::Script { text: source, .. } = &cell.body else { continue };
-                let (_, found) = diagnosed(source.clone().into_bytes(), stages.as_ref());
-                let at = Value::Int(at as i64 + 1);
-                problems.extend(found.iter().map(|(code, message)| {
-                    json::object([
-                        ("cell", at.clone()),
-                        ("code", text(code)),
-                        ("line", Value::Null),
-                        ("message", text(message)),
-                    ])
-                }));
+                let (_, found) = scripts::diagnosed(source.clone().into_bytes(), model.stages.as_ref(), &stands);
+                let at = json::object([("cell", Value::Int(at as i64 + 1))]);
+                problems.extend(found.iter().map(|one| filled(at.clone(), of_script(one))));
             }
             problems
         }
@@ -3255,8 +3251,8 @@ fn compile_document(held: &mut impl Held, document: &str) -> Result<Value, Error
     let input = held.input(document)?;
     let answer = match input.kind {
         DocumentKind::Log => compiled_json(document, &model.compile(&input.bytes)),
-        DocumentKind::Script => script_json(document, input.bytes, model.stages),
-        DocumentKind::Notebook => notebook_json(document, input.bytes, model.stages),
+        DocumentKind::Script => script_json(document, input.bytes, &model),
+        DocumentKind::Notebook => notebook_json(document, input.bytes, &model),
     };
     Ok(filled(answer, [("edit", input.edit)]))
 }
@@ -3611,6 +3607,11 @@ impl std::ops::Deref for Editor<'_> {
 impl Editor<'_> {
     pub fn edit(&mut self, id: &str, contents: &[u8]) -> Result<(), Error> {
         self.0.edit(id, contents)
+    }
+
+    /// [`DocumentStore::set_modules`], once the host has the session.
+    pub fn set_modules(&mut self, modules: Modules) {
+        self.0.set_modules(modules);
     }
 
     pub fn edit_if(&mut self, id: &str, contents: &[u8], accept: impl FnOnce(Value) -> bool) -> Result<(), Error> {

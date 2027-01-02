@@ -591,6 +591,8 @@ fn typed(
         ("scramble", value.clone())
     } else if let Some(value) = layer.checked(job) {
         ("check", value.clone())
+    } else if let Some(value) = layer.endgame_checked(job) {
+        ("endgame_check", value.clone())
     } else if let Some(value) = layer.document_result(&digest) {
         ("document", value.clone())
     } else {
@@ -1377,6 +1379,7 @@ impl Turns {
     pub(crate) fn begin(&mut self, bench: &programs::Bench, whose: programs::Whose) {
         self.follow();
         self.programs.begin(bench, &self.folder, whose);
+        self.services.use_modules(bench.modules());
         bench.came_back(&self.services.scripts());
         self.services.keep_texts(Pace::default());
     }
@@ -2098,6 +2101,7 @@ impl Turns {
                 self.computing.turn(layer, &self.exact);
                 self.scrambling.turn(layer);
                 self.computing.turn_checks(layer);
+                self.computing.turn_endgames(layer);
                 self.reads.turn(layer, &self.exact);
             }
             layer.run_jobs();

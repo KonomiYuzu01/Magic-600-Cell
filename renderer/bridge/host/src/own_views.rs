@@ -6,7 +6,8 @@
 //!   run's own thread checks the record, fits it and builds its publication ([`Easel::draw`]), so "running" lasts until the
 //!   drawing is complete, a stop ends that work too, and no frame waits for any of it.
 //! - **A drawing is only a drawing.** The run's program gives one record, returns nothing and proposes nothing; any other
-//!   run that draws is refused as a whole, so a view neither changes the puzzle nor stages a preview.
+//!   run that draws is refused as a whole, so a view neither changes the puzzle nor stages a preview. No mark or
+//!   link of another author's names a piece or a place, in any layout.
 //! - **What it is of.** The drawing stands on what its run stood on: the document, session, mode, state, protection and
 //!   profile. The first change of one makes it out of date for good, with the reason in words; its marks stay readable. It
 //!   is gone with its session, after a reset, when its program's next run fails or draws nothing, and when a run's process
@@ -76,6 +77,8 @@ use crate::{
 pub const POSE_TREE_ROW: &str = "jumble.pose_tree";
 /// The author label of the program's own views (never a script's).
 pub const PROGRAM_AUTHOR: &str = "program";
+/// Why a drawing of another author is not shown (owner, 1 January 2027).
+const FOREIGN_PIECE: &str = "A drawing of another author names no piece.";
 const POSE_TREE_STALE: &str = "the tree is of an earlier state; ask again";
 
 /// The version of this module's answers.
@@ -246,6 +249,11 @@ impl Easel {
             decode_sink(&value, &bytes).map_err(|refusal| LayerError::new(refusal.code, malformed(&refusal)))?;
         let checked = validate(record, &SubjectBounds::default(), &self.ctx.tokens)?;
         let resolved = resolve_columns(&checked)?;
+        // A place, a stop and an end are named by a piece too: the one that is at home there.
+        let named = resolved.rows().iter().any(|row| matches!(row.link(), Some(ResolvedLink::Piece(_))));
+        if named && maker.author == "imported" {
+            return Err(LayerError::new(NOT_GRANTED, FOREIGN_PIECE));
+        }
         if jumbled_identity.is_some() && resolved.layout == ViewLayout::Puzzle {
             return Err(ViewRefusal::new(
                 RefusalKind::UnknownLayout,

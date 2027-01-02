@@ -2351,6 +2351,70 @@ fn a_check_that_panics_fails_alone() {
     assert_eq!(number(&run.result(&sent), &["value", "letters"]), LONG as i64);
 }
 
+impl Run {
+    /// Asks what a construction of the last buffer does, which the worker computes; the receipt of its job.
+    fn asks_of_the_last_buffer(&self) -> Value {
+        // The identity turns nothing.
+        let args = r#"{"family": "transfer", "parameters": {"x": 4242, "q": [0, 1, 2, 3, 4]}}"#;
+        let args = json::parse(args.as_bytes()).unwrap();
+        let receipt = self.invoke("endgame.check", &args).expect("a check");
+        assert_eq!(member(&receipt, &["status", "name"]).as_str(), Some("running"), "{}", receipt.canonical());
+        receipt
+    }
+
+    /// Whether that check is still a live job.
+    fn asking(&self) -> bool {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_jobs(self.host) });
+        let answer = self.answer();
+        let jobs = member(&answer, &["jobs"]).as_array().expect("jobs");
+        jobs.iter().any(|job| member(job, &["row"]).as_str() == Some("endgame.check"))
+    }
+
+    fn until_it_ends(&self, sent: &Value) -> [Option<String>; 3] {
+        while self.asking() {
+            std::thread::yield_now();
+            // SAFETY: a live handle.
+            self.ok(unsafe { m6h_pump(self.host) });
+        }
+        self.ended(sent)
+    }
+}
+
+/// Never: a frame waits for the check of a construction. The worker stands before it while the window draws and previews.
+/// A worker that panics fails that check alone, and the next one is computed.
+#[test]
+fn no_frame_waits_for_a_check_of_the_last_buffer() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    let at = |step| matches!(step, PreviewStep::Endgame);
+    let hand = Hand::on(&run, at);
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.asks_of_the_last_buffer();
+    clock::recv_before(&hand.reached, "the worker comes to the check");
+    for _ in 0..3 {
+        run.frame();
+        assert!(run.asking(), "a frame waited for the check");
+    }
+    let shown = run.preview(long(false, SHORT_WORD));
+    assert!(run.asking(), "a preview waited for the check, or ended it");
+    hand.go();
+    assert_eq!(run.until_it_ends(&sent)[0].as_deref(), Some("completed"));
+    let result = run.result(&sent);
+    assert_eq!(member(&result, &["type"]).as_str(), Some("endgame_check"), "{}", result.canonical());
+    assert_eq!(member(&result, &["value", "checks", "nothing_moves"]), &Value::Bool(true));
+    assert_eq!(number(&run.state(), &["preview"]) as u64, shown, "the check took the preview's place");
+
+    let hand = Hand::with(&run, at, || panic!("the test's own panic on the worker"));
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.asks_of_the_last_buffer();
+    clock::recv_before(&hand.reached, "the worker comes to the check");
+    hand.go();
+    let [status, code, _] = run.until_it_ends(&sent);
+    assert_eq!((status.as_deref(), code.as_deref()), (Some("failed"), Some(code::ENGINE_LOST)));
+    let sent = run.asks_of_the_last_buffer();
+    assert_eq!(run.until_it_ends(&sent)[0].as_deref(), Some("completed"));
+}
+
 /// Not a check: how long the check of a draft takes by letters, and the frame thread's part of it. Run it alone in a
 /// release build.
 #[test]

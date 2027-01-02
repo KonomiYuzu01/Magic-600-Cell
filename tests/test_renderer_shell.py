@@ -342,8 +342,11 @@ class ShellProject(unittest.TestCase):
         """LP4-3: the editor library's exports, version and codes, the same on both sides."""
         source = text(ROOT / "renderer" / "bridge" / "editor" / "src" / "lib.rs")
         csharp = text(PROJECT / "Editor" / "EditorLibrary.cs")
-        exports = re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6e_[a-z_]+)\(', source)
+        notebook = text(ROOT / "renderer" / "bridge" / "editor" / "src" / "notebook.rs")
+        exports = [name for of in (source, notebook)
+                   for name in re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6e_[a-z_]+)\(', of)]
         self.assertIn("m6e_create", exports)
+        self.assertIn("m6e_notebook_open", exports)
         self.assertEqual(csharp_list("Exports", "Editor/EditorLibrary.cs"), exports)
         rust_version = re.search(r"pub const M6E_ABI_VERSION: u32 = (\d+);", source)
         csharp_version = re.search(r"public const uint AbiVersion = (\d+);", csharp)

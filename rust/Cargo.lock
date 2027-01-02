@@ -383,6 +383,7 @@ dependencies = [
  "c600-jumble",
  "c600-kernel",
  "c600-log",
+ "c600-module",
  "c600-platform",
  "c600-run",
  "c600-session",

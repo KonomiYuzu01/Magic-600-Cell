@@ -1,0 +1,196 @@
+# State of the cloud queue
+
+What the builder in the cloud has done of [DUET.md](DUET.md). It stands on `duet/joined` alone.
+
+## Go on from here
+
+State of 1 January 2027, 20:30 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
+
+1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`.
+2. The five pieces below are joined in `duet/joined`; nothing waits to be joined. `claude/k2-round` is merged in up to `1a70d7df` (1 January, 20:25 Pacific); it did not hold the five pieces yet. Merge it in again at the start of each day.
+3. **In work, none finished:** `p6-desk`, `p6-compare`, `p11-kept` and `w12-host`; see "In work" below. After them `w3-marks` and on, in the order of DUET.md, then its second queue, the controls of the windows.
+4. Left from the joined pieces, each with its place below: what the window still needs, and what is marked open.
+
+Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
+
+## Machine
+
+- Pushing to `duet/*` works.
+- Ubuntu 24.04, 4 cores, 15 GB. Rust 1.100.1, Python 3.13.18, NumPy 2.5.3 (the pinned engine environment has CPython 3.14.7 and NumPy 2.3.5).
+- .NET SDK 10.0.116 with the 8.0.34 runtime, from Ubuntu's archive. Set up the same way in Claude Duet on 1 January, and the tests are the same. SDK 8.0.134 installs, but its compiler crashes on `LookLab.Tests` (NullReferenceException in Roslyn), before any change of ours. SDK 10 accepts calls that .NET 8 lacks: the list in README.md is checked by eye.
+- Rust runs with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`; with the defaults the workspace's tests fill the disk.
+- Long in the debug build, over 25 minutes when much runs beside them: `jumble_scramble` and `replay_film` of `c600-command`, `lifecycle` of the host, `unit` of `c600-k2-judge`. `CARGO_PROFILE_TEST_OPT_LEVEL=2` helps with the first two. `lifecycle` took 11 GB with two test threads and was killed for it: run it alone. `RUST_TEST_THREADS=1` is not enough when other tests run beside it: one test of a practice copy takes 8.6 GB.
+- As root, tests that make a file nobody may read or write fail. Without root's file rights: `setpriv --bounding-set -dac_override,-dac_read_search --inh-caps -dac_override,-dac_read_search <program>`.
+- To set up: `apt-get update && apt-get install -y dotnet-sdk-8.0 dotnet-sdk-10.0`. Microsoft's and Godot's own hosts are refused here; GitHub's release files and nuget.org answer.
+- To compile the shell: `build_shell.stage(<new folder>)`, then `dotnet build` there with `M600_GODOT_NUPKGS` set to the folder `nupkgs` of Godot's release file. In the checkout itself it does not compile, since the frame's sources are copied in.
+- Godot 4.7.2 (.NET, the release file from GitHub) starts with `--headless --version`; the project and a virtual screen were not tried. No Windows, DirectX or real window.
+
+## Base on Linux
+
+Of `claude/k2-round` at `ce742cff`, 2 January 2027 (UTC).
+
+**Window tests:** 2504 run in 226 s; 2492 passed, 0 skipped, 12 failed. By the messages and the code of the tests, all 12 are differences between Linux and Windows:
+
+- Windows paths, which Linux does not take apart: `K2P2TheNoticeOfACutStepIsSaidOnce`, `K2P2ARowSaysTheHostsReason`, `K2P2ARecoveryCopyBelongsToItsSolve`, `K2P2ACloseThatWasNotWholeIsTold`, `K2P2OneFunctionFollowsTheHost`, `K2P2ACloseTellsOfTheSolveThatWasOpen`, `K2EditorTheMissingFileIsNamed`, `K2ResumeOpensBesideTheFrame`, `K2ResumeThatFailsChangesNothing`.
+- Sharing of an open file, which Linux does not enforce the same way: `K2UnitPreviewWriteNeverOpensOrFlushesToPlatter`, `Places: never half a list, and a reader costs nothing but a moment`.
+- The order in which the system lists files: `K2FinishAChoiceMovesOnlyTheFrame` (the same three lines, in another order).
+
+**`python tools/ci/renew.py --check`:** one file out of date before any join of ours: `renderer/shell/solve-state.json`, `RepairsAdapter._owner (window)` is gone.
+
+**`docs/progress/1.0/k2-round/check.py`** and **`tools/wiki/lint.py`:** green.
+
+**Rust:** all 242 test programs of `rust/` ran: 3,185 tests passed, 2 failed. All 58 of `c600-shell-host` ran: 1,125 passed, 12 failed. Each red test with its cause stands under "The failures" below. `c600-render-ffi`, `c600-shell-editor` and `c600-shell-lx4` are green. `independent_audit` leaves a folder whose name begins with `\\?\` in `renderer/bridge/host/`: do not commit it.
+
+## Pieces
+
+Joined means: read by somebody who did not write it, merged into `duet/joined`, and the tests named under "After the joins" ran there. None of them was seen in the real window. `state.tsv` is not written here: the integrator writes it when a piece was tried in the window.
+
+### In work: not finished, not read, not joined
+
+What the builders say of their branches; the joining task has pushed them as they stand and tried nothing of them.
+
+| Piece | Branch | So far |
+| --- | --- | --- |
+| `p6-desk` | `duet/p6-desk`, `8f3b48bb`, on `84dad278` | P6.1, P6.2 and the models of P6.11 to P6.13 and P6.19 to P6.21 are committed; the tests are being proved |
+| `p6-compare` | nothing pushed yet | 18 tests green; the tests of certificates are being written |
+| `p11-kept` | `duet/p11-kept`, `4ae00baf`, on `84dad278` | P11.14 and the kept models are committed; one older test is newly red and its cause is being looked for |
+| `w12-host` | `duet/w12-host`, `8fa0f7a7`, on `19361cf6` | the host half of W12.7 and W12.1 to W12.3 without the window are committed; W12.25 is in test |
+
+### `p7-notebook`: joined (branch `duet/p7-notebook`, 7ee61aaa)
+
+- Done: P7.13, P7.14, P7.15, P7.26, P7.28, P7.29; of P7.30 the model and the setting. Not done: P7.30's visible half (the Pause switch and the finder's row).
+- Ran on its branch: the window tests, 2512 of 2524, the 12 of the base red; the reader's 10 Rust tests; the C# binding against the real library; the shell compiles against Godot.NET.Sdk 4.7.2.
+- Read by a fresh reader: 6 findings, all repaired with a test each, and the repairs read again.
+- The window still needs: the editor library's version number (still 5, with six new exports); an owner that makes and disposes `NotebookPage`; an `ICellHost`; `Turned` on each change of the solve, `Tick` per frame, `ChecksGone` when an import changes, `Checked` with the Imports number of the same page. `m6h_program_result` does not name the step and state that a run read, and `m6h_set_program` does not say whether an entry only reads: both are needed.
+- Open: after a restart only text, step and state decide whether a result is fresh, because the file keeps no revision, so a lock made since is not seen. One step back after 3,001 keystrokes in one stay in a cell of 200 kB took 5.5 s in the debug library.
+
+### `p3-tree`: joined (branch `duet/p3-tree`, 73694311)
+
+- Done: P3.1, P3.2, P3.3; the model halves of P3.10, P3.11, P3.12; P3.26 as `SolveTree.Open` and `Knows`.
+- Ran on its branch: the window tests, 2529 of 2541, the 12 of the base red; 45 tests of the host's readings; of `c600-command` branches, goals and stretches; the shell compiles. Each test seen red once but `P3TheHostTellsWhatTheEngineTells`, which tests only the port.
+- Read by a fresh reader: 1 blocker and 9 smaller, repaired, and the repairs read again. The last small repair (a refused distance is asked once) and two guard tests brought up to date were read later by the thread that joined: nothing blocks.
+- The window still needs: the time line and the list (nothing draws the tree; `TreeSeen` and `GoalSeen` in `HistoryAdapter` are to be set); the keys G, F2, Shift+G, Delete; `ShellPreview.Goal`, which does not exist yet (P2.19).
+- Open: the undo question over acts that changed lines gives the turns of the way and the count of acts, not the turns of the acts. `P3Host` does not port a partial undo out of a scramble, nor the limit of a page in bytes. The places on the time line are provisional until `Placed`. **For the integrator:** P3.23 calls an import one more step, but the engine begins a new solve there.
+
+### `small-engine`: joined (branch `duet/small-engine`, e8097384)
+
+- Done: P3.27, P7.12 (a real fault, repaired), P7.43.
+- Ran on its branch: `c600-command`, `c600-session` and the editor crate whole; 15 parts of the host's tests; `test_language_scans`. Red there and on its base: 1 of the host's `services`, 3 of `solves`; 2 that need Windows; 3 on permissions, as root. Not run there: the other parts of the host, the window tests.
+- Read by a fresh reader from the code alone: nothing blocks; two sentences repaired.
+- The window still needs: P3.28 to show `finished_on`; `ServiceAnswers.cs` to read the line and cell of a compile problem; P7.39 for the words of the consent sheet.
+- To know: while the solver stands back on the finished trial line itself, `finished_on` is null, by the package's words. P7.43 also refuses the marks place, stop and end, since a piece's number names them, and links in xy and table drawings; the older test that an imported drawing of a piece on the puzzle is shown was changed to that decision. P9 writes `own_views.rs` too.
+
+### `p4-plan`: joined (branch `duet/p4-plan`, 59f410f8)
+
+- Done: P4.1, P4.2, P4.3, P4.19, as models without a window (`Model/OrbitPlan.cs`). Not done: the other numbers of P4.
+- Ran on its branch: its 23 tests; the window tests, 2471 run, the 12 of the base red. No Rust changed.
+- Read by a fresh reader: five findings, three of them lost text; all repaired with tests, and looked at again.
+- The window still needs: an adapter for `IPlanHost` (`Send` with `Expect`, the shared `Unsent`); calls of `Take`, `Step` and `Close`; `Unsaved` in the question before closing; no blank field to write in while `Stored` is null; counts only through `Tile`, `Next` and `SecondsElsewhere`. `K2InsteadNamed` holds `solve.plan.set` and `solve.plan.take` until P4.21. The tool in the receipt of `solve.plan.take` is not read yet (P4.14).
+- For the list of stage 3: typing the old text back during the settling of the keys, or during the reading before a save, loses that step back (shown only with the fake host); a note with half a surrogate pair stays "unsaved".
+
+### `p6-last-buffer`: joined (branch `duet/p6-last-buffer`, 4745ff58)
+
+- Done: P6.26 whole. 452 constructions equal the recorded answers of 0.4. P6.27, its window, is another piece.
+- Ran on its branch: `c600-kernel`, `c600-session` and `c600-command` whole, and after the last repairs the parts `things`, `endgame`, `making`, `kn5`, `build`, `round_rows`; the host's integration tests; three Python scans. Each "never" test of the engine seen red once.
+- Read by a fresh reader, twice: nothing blocks. Minor and open: a forged write of `session.practice.things` may hold values that name nothing (`things.rs`, `reads`); `W4-window.md` line 34 does not list the kind `last_buffer`.
+- The window still needs: the shelf of P6.27 with the readings `endgame.choices`, `endgame.word` and `endgame.values` and the result type `endgame_check`; `Instead.cs` lines 80 to 82 still send the solver elsewhere for these three rows; the kind `last_buffer` in the answer of a practice copy.
+
+### After the joins
+
+On Linux, each join after the one before, on `claude/k2-round` up to `001744d3`:
+
+- The window tests: 2468 with `p7-notebook`, 2507 with `p3-tree`, 2507 with `small-engine`, 2530 with `p4-plan`, 2530 with `p6-last-buffer`; each time 12 failed, the same 12 as in the base. (The base had 2504 because some ran three times.)
+- After `claude/k2-round` at `84dad278` was merged in (`95d82c78`, no conflict): 2549 window tests in 144 s, the same 12 failed; `tests/test_style_sounds.py` 15 of 15; `test_language_scans`, `test_wiki_lint`, `check.py`, `tools/wiki/lint.py` and `renew.py` green; `test_renderer_shell` 194 run, the 2 errors named below. It brought no change in Rust.
+- `tests/test_renderer_shell.py`: 2 errors after each join, `D02Launch.test_a_d02_launch_shows_without_activation_and_records_no_private_path` and `K2P2Lifecycle.test_a_solver_s_start_brings_no_session`; the builders of `p7-notebook` saw both without the piece too.
+- `tests/test_language_scans.py`, after all five: 12 of 12.
+- `python tools/ci/renew.py`: up to date. `--answers`, which needs cargo (`cargo fetch --locked` in `rust/` and `renderer/bridge/` first), found one file out of date: `host_strip_answers.json` names the digest of the kernel's sources, which `p6-last-buffer` changed, so `strip_answers` was red in the joined tree. Written anew; only that digest differs, and the test and the 23 of `K2Strip` pass. No saved solve is held against the digest. `--answers` belongs to each join that changes Rust.
+- The shell, staged as `build_shell.py` does it, compiles on Linux against Godot.NET.Sdk 4.7.2 (`84dad278` merged in).
+- `c600-shell-editor` whole, with `p7-notebook` and `p3-tree` joined: 1 red, `mixed_answers`, whose kept answer holds how far a computation had come when it was asked (`done` 0 against 379). Run alone it passed three times: it depends on how busy the machine is.
+- The Rust tests of the five changed crates in the joined tree at `4ac96c31`, all 234 programs (branch `duet/handover-tests`, `d33011fe`): `c600-kernel` 102 passed; `c600-session` 624 passed, 2 red; `c600-command` 1201 passed; `c600-shell-host` 1130 passed, 12 red; `c600-shell-editor` 261 passed, 1 red. Of the 15 red, 14 are red on the base too, with the causes told under "The failures"; the fifteenth is `strip_answers`, repaired above. The tests marked `#[ignore]` did not run.
+- `claude/k2-round` at `1a70d7df` was merged in after that (pages of preparation and two Python lists): `test_d03_a` 119 and `test_shared_chrome` 18 green, `renew.py`, `check.py` and `lint.py` green. No C# and no Rust came with it, so the window tests were not run again.
+- The crates that use the kernel, the session or the command layer and did not change themselves: being run in the joined tree.
+
+## The reading of the day's change
+
+**Result: no finding.** Nothing was found of the five kinds (lost work, wrong result, crash, a solving macro chosen or
+proposed by the program, a test made weaker). That is a statement about what was read and run below, not about the rest.
+
+Scope: `claude/k2-round` at `ce742cffd` against its merge base with main, `77643bb6b`: 573 commits, 1,126 files,
++253,319 / -11,775 lines. Only read: no code was changed and nothing was pushed.
+
+### Tried (Linux, headless; no window, no Direct3D)
+
+- **Mixed random rows, then a strict reopening.** About 40 kinds of rows (commits, undo and redo of the three histories,
+  partial undo, lock layers, orbit locks, policy, macros, blocks, plan, branches, checkpoints, draft, Jumble, recordings,
+  goals): 40 seeds of 160 acts, 40 of 250, and 19 more with recordings and goals. The reopened solve was always the same.
+- **The same with backup, restore and log:** 6 seeds of 120 acts; 74 backups were restored and 48 logs compiled, all to the
+  same state.
+- **Solves and backups written by main's build, opened by this branch:** 11 seeds of 90 to 100 acts; the same state,
+  records, locks and undo steps (17 to 45 steps back each), and the old backups restored to the same.
+- **Window model tests** (`LookLab.Tests`, all 2,504 entries): 2,492 passed, 12 failed.
+- **Rust workspace**, 242 test programs: all ran through. 3,185 tests passed, 2 failed, 36 are ignored. Two
+  programs (`jumble_scramble`, `replay_film`) were over 25 minutes in the debug build and ran in an optimized one; `unit` of
+  the judge was cut at 25 minutes, and its last 25 tests ran after that.
+- **Host** (`c600-shell-host`), 58 test programs: all ran through. 1,125 tests passed, 12 failed, 39 are ignored. `lifecycle` was cut
+  at 25 minutes, and its last 67 tests ran after that.
+
+### The failures: each has a cause in this machine (Linux, root), none was traced to the change
+
+- Window tests (12), by their messages: Windows paths, Windows file sharing, and the order of `Directory.GetFiles` (the last
+  one). Not run on Windows:
+  - `K2EditorTheMissingFileIsNamed`
+  - `K2P2ACloseTellsOfTheSolveThatWasOpen`
+  - `K2P2ACloseThatWasNotWholeIsTold`
+  - `K2P2ARecoveryCopyBelongsToItsSolve`
+  - `K2P2ARowSaysTheHostsReason`
+  - `K2P2OneFunctionFollowsTheHost`
+  - `K2P2TheNoticeOfACutStepIsSaidOnce`
+  - `K2ResumeOpensBesideTheFrame`
+  - `K2ResumeThatFailsChangesNothing`
+  - `K2UnitPreviewWriteNeverOpensOrFlushesToPlatter`
+  - `Places: never half a list, and a reader costs nothing but a moment` (`PlacesTests.cs:115`)
+  - `K2FinishAChoiceMovesOnlyTheFrame`
+- Root's rights (5). These tests make a file that may not be read or written, and this machine runs as root. Tried again
+  without root's file rights, each passes:
+  - `k2_store`: `r2_1_recover_refuses_io_or_newer_version_and_renames_damaged_selected_texts`,
+    `r2_3_recover_refuses_unreadable_log_instead_of_ignoring_it`
+  - `independent_audit`: `audit_a_failed_opening_changes_nothing`
+  - `lifecycle`: `a_session_in_recovery_keeps_its_unsaved_documents`, `session_in_recovery_can_close_and_releases_lock`
+- They ask for Windows or its paths (5), by their messages:
+  - the host's unit tests: `program_initial_start_requires_checked_runtime`, `program_restart_requires_checked_runtime`
+  - `pose_tree_live`: `a_script_that_draws_nothing_leaves_the_panel_to_a_tree`,
+    `repair6_script_holds_panel_and_takes_over_from_tree`
+  - `independent_audit`: `audit_p8_02_bridge_paths_post_grant_session_and_nested_open`
+- `solves` (3): `a_solve_that_is_open_somewhere_is_marked`, since `solves.rs:175` looks for an open solve only on Windows
+  (`cfg!(windows)`); `last::a_solve_that_does_not_open_is_told_and_nothing_takes_its_place` and
+  `only_the_folder_of_the_solves_is_read`, which take a link away with `remove_dir`, what Linux refuses.
+- `services` `the_saves_are_a_folder_of_the_session_and_no_other` (`host/tests/services.rs:1367`): on its Linux-only branch
+  the save is refused with `KN7:busy.lane_full` (`documents/backup.rs:24`) where the test expects
+  `KN4:resource_limit.disk_full`. The save is refused either way and nothing is lost. Whether main does the same was not
+  tried.
+
+### Only read
+
+- Tests made weaker: the names of all tests were compared. 26 Rust, 1 window and 3 Python names are gone; those looked into
+  are renames or have a replacement. New `#[ignore]`s are measurements and long runs. The judge's line 2 (`paused`,
+  `finished`) goes from unprovable to passed only for long units with an exit code that the driver knows; its other changes
+  are stricter.
+- The human-solve boundary: a word search over all added lines and every sort, minimum and maximum in the command, session
+  and host crates. None ranks or picks a macro. Scripts of other authors run only after the solver's consent, and show
+  nothing of a state that they read.
+
+### Not read
+
+- `c600-command`: `tree.rs` but for a few functions, `layer/kept.rs` and `layer/piece.rs`; `c600-session`: a part of
+  `documents.rs` and `documents/jumble.rs`, the end of `documents/summary.rs`.
+- `c600-k2-judge/src` but for `es.rs` and a part of `unit.rs`; `c600-migrate`; `c600-editor/notebook.rs`;
+  `c600-research/claims.rs` and its panel; `c600-log` `mpult.rs`, `notebooks.rs` and the second half of `jumble.rs`.
+- Host: most of `lessons/*`, `readings/*` (but the first part of `piece.rs`), `pictures.rs`, `solve_pictures*`,
+  `research.rs`, the later parts of `films.rs`, `own_stage.rs` and `lifecycle.rs`.
+- Nearly all new C# models and controls of the window (among them LockLayers, FloorPlan, PiecePage, ClaimPage, PreviewPair,
+  Stencil, Player, `Style/*`); their tests ran.
+- `tools/ci/renew.py`, `renderer/shell/walk.py`, `tools/design/*`, `tools/stage3/*` and the design data.
+
+### Did not run
+
+Anything on Windows or Direct3D, the program's real window, the Python tests, the ignored long tests and measurements.

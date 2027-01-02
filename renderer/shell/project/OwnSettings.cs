@@ -28,8 +28,8 @@ internal sealed class OwnSettings
     public const string FileName = "settings.json", Format = "magic600-own-settings", NotRead = FileName + " is not read";
     public const int Version = 1;
     private const string Off = "Your settings of sound, marks and display are not in use: ", Damaged = FileName + " is damaged", Held = FileName + " cannot be read",
-        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out", Names = "button_names", Uses = "button_uses/", Came = "parts_came", Worn = "look/";
-    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { Came, "high_contrast", "reduced_motion", "piece_buttons", Rest, Names }).ToArray();
+        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out", Names = "button_names", Uses = "button_uses/", Came = "parts_came", Worn = "look/", Rerun = "write/rerun";
+    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { Came, "high_contrast", "reduced_motion", "piece_buttons", Rest, Names, Rerun }).ToArray();
 
     private enum Found { None, Good, Damaged, Held }
     private readonly string _path;
@@ -62,6 +62,8 @@ internal sealed class OwnSettings
     public SideSizes? Sides { get; init; }
     /// <summary>The parts that came into the window so far, which are there from the next start on; null where no window has any.</summary>
     public Needs? Parts { get; init; }
+    /// <summary>Whether the cells of a notebook run again after an edit (write.rerun); null where no window has notebooks.</summary>
+    public RerunSetting? Cells { get; init; }
     /// <summary>The customisations are out of use, as in safe mode: this start comes up as the program ships it, and the file keeps what it has.</summary>
     public bool Plain { get; init; }
     /// <summary>Whether the next start has this place of the look again, although the customisations do not have it.</summary>
@@ -114,6 +116,7 @@ internal sealed class OwnSettings
         var worn = new List<(string Path, JsonNode? Value)>();
         foreach (var (path, value) in _start)
             if (IsSide(path)) { if (path.StartsWith(SideSizes.PinPath, StringComparison.Ordinal)) Sides?.Lay(path, value!.GetValue<bool>()); else Sides?.Lay(path, value!.GetValue<int>()); }
+            else if (path == Rerun) { if (Cells != null) Cells.On = value!.GetValue<bool>(); }
             else if (path == Came) Parts?.Restore(value!.GetValue<string>());
             else if (!path.StartsWith(Worn, StringComparison.Ordinal)) Set(look, path, value);
             else if (Given != null && !Plain && Wear(look, path[Worn.Length..], value?.GetValue<string>())) worn.Add((path, value));
@@ -170,6 +173,7 @@ internal sealed class OwnSettings
         foreach (var use in look.ButtonNames.Counts) values[Uses + use.Key] = use.Value.ToString(CultureInfo.InvariantCulture);
         if (Sides != null) foreach (var (path, json) in Sides.Kept()) values[path] = json;
         if (Parts?.Store() is { Length: > 0 } came) values[Came] = JsonSerializer.Serialize(came);
+        if (Cells != null) values[Rerun] = Json(Cells.On);
         if (!rests) foreach (var (path, value) in _kept!.Where(entry => entry.Key.StartsWith(Worn, StringComparison.Ordinal))) values[path] = value;
         else if (Given?.Invoke() is { } given)
         {

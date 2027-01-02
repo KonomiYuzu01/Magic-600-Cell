@@ -959,6 +959,109 @@ fn the_turns_of_the_line_that_stands_count_and_the_others_were_tried() {
     assert_eq!((of(&mut f, Some(first)), of(&mut f, Some(last)).0), ((step, state), [n20, 1, 1]));
 }
 
+/// Never (P3.27; owner, 1 January 2027): a solve that stands finished on another line is told as unfinished without a word of
+/// that line, or one is named that is not finished, that counts, or on which the solver is.
+#[test]
+fn a_record_names_the_other_line_on_which_the_solve_stands_finished() {
+    let (mut f, begun) = Solve::mixed();
+    let (home33, home20) = (back(&star(33)), back(&star(20)));
+    let select = |head: u64| json::object([("confirm", Value::Bool(true)), ("head", number(head))]);
+    let take = |line: u64| json::object([("line", number(line))]);
+    let named = |f: &Solve| {
+        let read = f.read(begun);
+        assert_eq!(f.reopened().read(begun), read);
+        let on = read.get("finished_on").expect("the field").clone();
+        let order = |name: &str| on.get(name).and_then(Value::as_i64).map(|n| n as u64);
+        assert!(on == Value::Null || on.as_object().unwrap().keys().eq(["entry", "line", "name", "utc"]), "{on:?}");
+        assert!(on == Value::Null || read.get("complete") == Some(&Value::Bool(false)), "{read:?}");
+        order("line").zip(order("entry"))
+    };
+    assert_eq!(named(&f), None);
+    let first = f.turn(&home20);
+    let other = f.turn(&[9]);
+    // Finished on a trial, and on that line itself the record is of it.
+    let trial = f.done("session.branch.open", json::object([("at", number(first))]));
+    assert_eq!(named(&f), None, "a line that is not finished");
+    let last = f.turn(&home33);
+    assert_eq!((named(&f), f.read(begun).get("complete")), (None, Some(&Value::Bool(true))));
+    // At a step that the two lines share the solver is on the trial still, where the rest is undone now.
+    f.done("session.branch.select", select(first));
+    assert_eq!((named(&f), f.read(begun).get("complete")), (None, Some(&Value::Bool(false))));
+    // Back on the line that counts, which is not finished: the other one is named, with its step and that step's date.
+    f.done("session.branch.select", select(other));
+    let read = f.read(begun);
+    assert_eq!((named(&f), read.get("line")), (Some((trial, last)), Some(&number(begun))));
+    let on = read.get("finished_on").unwrap();
+    assert_eq!((on.get("name"), on.get("utc").and_then(Value::as_str).map(str::len)), (Some(&Value::Null), Some(20)));
+    f.done("session.branch.name", json::object([("line", number(trial)), ("name", text("other corner"))]));
+    let read = f.read(begun);
+    assert_eq!(read.get("finished_on").unwrap().get("name"), Some(&text("other corner")));
+    // More turns on the line that counts change nothing of it, and a further finished line is not the one that is named.
+    let other = f.turn(&[9]);
+    assert_eq!(named(&f), Some((trial, last)));
+    let second = f.done("session.branch.open", json::object([("at", number(last))]));
+    assert_eq!(f.read(begun).get("complete"), Some(&Value::Bool(true)));
+    f.done("session.branch.select", select(other));
+    assert_eq!(named(&f), Some((trial, last)));
+    // A hidden line was finished too. One that is shown goes before it, since the solver can go there.
+    let hide = |line: u64| json::object([("line", number(line)), ("on", Value::Bool(true))]);
+    f.done("session.branch.drop", hide(trial));
+    assert_eq!(named(&f), Some((second, last)));
+    f.done("session.branch.drop", hide(second));
+    assert_eq!(named(&f), Some((trial, last)));
+    // The line that counts is finished itself: there is nothing to add.
+    f.done("session.branch.drop", json::object([("line", number(trial)), ("on", Value::Bool(false))]));
+    f.done("session.branch.take", take(trial));
+    assert_eq!((named(&f), f.read(begun).get("complete")), (None, Some(&Value::Bool(true))));
+}
+
+/// Never: a solve is called finished on a line that went on and was broken there, on the solver's own line after steps back, or
+/// where everything was at home from the beginning; or the line of another solve is named.
+#[test]
+fn a_line_that_does_not_stand_finished_is_not_named() {
+    let on = |f: &Solve, solve: u64| {
+        let read = f.read(solve);
+        assert_eq!(f.reopened().read(solve), read);
+        read.get("finished_on").expect("the field").get("line").and_then(Value::as_i64).map(|line| line as u64)
+    };
+    let select = |head: u64| json::object([("confirm", Value::Bool(true)), ("head", number(head))]);
+    let open = |at: u64| json::object([("at", number(at))]);
+    // A solve that begins at home has no finished line for that.
+    let mut f = Solve::new();
+    f.turn(&[9]);
+    let trial = f.done("session.branch.open", open(0));
+    f.done("session.branch.select", select(1));
+    assert_eq!(on(&f, 0), None, "line {trial} was at home from the beginning");
+
+    let (mut f, begun) = Solve::mixed();
+    let whole = back(&[star(33), star(20)].concat());
+    let counts = f.turn(&[9]);
+    let trial = f.done("session.branch.open", open(begun));
+    let finished = f.turn(&whole);
+    // Back on that line: what is undone stands nowhere, and the record is of the line that counts.
+    f.undo();
+    assert_eq!((on(&f, begun), f.read(begun).get("complete")), (None, Some(&Value::Bool(false))));
+    f.redo();
+    f.done("session.branch.select", select(counts));
+    assert_eq!(on(&f, begun), Some(trial));
+    f.done("session.branch.select", select(finished));
+    f.turn(&[9]);
+    f.done("session.branch.select", select(counts));
+    assert_eq!(on(&f, begun), None, "it went on there and was broken");
+
+    // Undone and turned anew: the older line stands finished where it ended (A, B, C, back, and a new line).
+    let (mut f, begun) = Solve::mixed();
+    let done = f.turn(&whole);
+    f.undo();
+    assert_eq!(on(&f, begun), None);
+    let other = f.turn(&[9]);
+    assert_eq!((on(&f, begun), f.read(begun).get("line")), (Some(begun), Some(&number(other))));
+    assert_eq!(f.read(begun).get("finished_on").unwrap().get("entry"), Some(&number(done)));
+    // Another solve has lines of its own, and the one before keeps its fact.
+    let later = f.import(&star(5));
+    assert_eq!((on(&f, later), on(&f, begun)), (None, Some(begun)));
+}
+
 /// The list of the macros is cut, and the record and its file say how many it leaves out, of the whole solve and of a
 /// stretch. Where the macros are not known, that number is not known either.
 #[test]

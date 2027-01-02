@@ -12,6 +12,15 @@ internal interface IHistoryAdapter : IShellAdapter, ISolveReader
     Control Dock(ChromeFrame frame, CommandRegistry registry);
     /// <summary>The macros that the entries name are read.</summary>
     void Redraw();
+
+    /// <summary>P3: the open solve as a tree of goals, lines and stretches, which the time line and the full list draw. Null in the
+    /// sample window and before the panels stand.</summary>
+    SolveTree? Tree { get; }
+
+    /// <summary>Whether a part that draws <see cref="Tree"/> is in sight, and whether the part that commits is, which names the open
+    /// goal. While neither is, nothing of the tree is read.</summary>
+    Func<bool>? TreeSeen { get; set; }
+    Func<bool>? GoalSeen { get; set; }
 }
 
 internal static partial class ShellAdapters
@@ -32,6 +41,9 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
     private UserEvent? _by;
 
     public string? Missing => null;
+    public SolveTree? Tree { get; private set; }
+    public Func<bool>? TreeSeen { get; set; }
+    public Func<bool>? GoalSeen { get; set; }
 
     public Control Dock(ChromeFrame frame, CommandRegistry registry)
     {
@@ -42,6 +54,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
             MacroOf = record => ShellAdapters.Macros.Macro(record),
             Next = undo => _next.Words(undo, Label(registry)),
         };
+        Tree = ShellChrome.SampleOn ? null : new SolveTree(new TreeHost(this), Label(registry));
         return _panel;
     }
 
@@ -68,6 +81,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         if (seat.Feed.Last is { } last)
         {
             _history.Take(last);
+            Tree?.Take(last);
             _next.Take(last, Label(seat.Registry));
         }
         panel.Refresh();
@@ -95,8 +109,9 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         }
         _steps = null;
         _history.Close();
+        Tree?.Close();
         _next.Close();
-        (_seat, _panel) = (null, null);
+        (_seat, _panel, Tree, TreeSeen, GoalSeen) = (null, null, null, null, null);
     }
 
     // Beside the place in the history, which counts the same steps.
@@ -131,6 +146,21 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         // The dock's own page names the two steps as well, so nothing is read twice while it is in sight.
         if (_next.Due && !waits && (!seen || _history.Moves.Stands)) _next.Step(this, _history.Present, _history.Moves is { Stands: true, Shown: { } page } ? page : null);
         ShellAdapters.Past.Step(waits);
+        // After the frame was drawn, so the words of a question have been on the screen when its answer comes.
+        Tree?.Step(TreeSeen?.Invoke() == true, waits, GoalSeen?.Invoke() == true);
+    }
+
+    // What the tree asks of the session: the readings of this adapter, and its rows by the same gate as every other press.
+    private sealed class TreeHost(HistoryAdapter of) : IRailHost
+    {
+        public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class => of.Read(request, present);
+        public string? Prepare() => of._seat is { } seat ? seat.Prepare() : SessionRows.NoSession;
+        public SentCall Send(string row, string args, bool confirms) => of._seat is { } seat
+            ? seat.Send(row, args, UserEvent.Click("history tree") with { Confirms = confirms }) : new SentCall(SentState.NotSent, Why: SessionRows.NoSession);
+        public void Say(string row, string why)
+        {
+            if (of._seat is { } seat) seat.Frame.Say($"{(seat.Registry.Commands.TryGetValue(row, out var command) ? command.Label : row)}: {RowWords.Plain(why)}", true);
+        }
     }
 
     /// <summary>K2 P2: the host ends the keys on their way before it answers, and one of them may open another solve. The window
@@ -260,7 +290,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         _seat?.Run(row, argument, argument is null && row is SessionRows.Undo or SessionRows.Redo ? press with { Step = _next.Named(row == SessionRows.Undo) } : press);
     }
 
-    private void CloseAll() { _history.Close(); _next.Close(); ShellAdapters.Past.Closed(); }
+    private void CloseAll() { _history.Close(); Tree?.Close(); _next.Close(); ShellAdapters.Past.Closed(); }
     // The entry where the solve stands now, or 0 at its start. The list says it while it is read; out of sight it is not, and is asked.
     private long? PresentEntry() => _history.Moves is { Stands: true, Shown: { } page } ? page.At
         : _history.Present is { } present && Read(SolveRequests.History(false, 1), present) is SolveTold<SolveHistoryPage> told ? told.Value.At : null;
@@ -268,6 +298,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
     private void Take(CommandReceipt receipt)
     {
         _history.Take(receipt);
+        Tree?.Take(receipt);
         ShellAdapters.Past.Take(receipt);
         string? stepped = _seat is { } seat ? _next.Take(receipt, Label(seat.Registry)) : null;
         if ((stepped ?? SolveHistory.Jumped(receipt)) is { } words)

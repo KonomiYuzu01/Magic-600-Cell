@@ -32,6 +32,9 @@
 //! | `{"read": "solve.locks", "layer", "slots"}` | `{"layer", "holds", "slots"}`: what one layer holds |
 //! | `{"read": "solve.plan"}` | [`CommandLayer::solve_plan`]: the solver's plan, a tile for each orbit, and the orbit that is next in it |
 //! | `{"read": "solve.day", "since"}` | what was done in the solve since that time ([`CommandLayer::solve_day`]), with `documents` and `unsaved`: how many are open, and how many of those no file holds for certain |
+//! | `{"read": "endgame.choices", "family", "position"}` | [`CommandLayer::endgame_choices`]: what can be named at a position |
+//! | `{"read": "endgame.word", "family", "parameters", "limit", "after"}` | [`CommandLayer::endgame_word`]'s page of turns |
+//! | `{"read": "endgame.values"}` | [`CommandLayer::endgame_values`]: the values that the solver keeps |
 //! | `{"read": "view.fourth", "eye", "stop" or "depth"[, "named"]}` | the picture of the fourth direction, and how much of the puzzle it pushes: `readings/fourth.rs` |
 //!
 //! ## An answer
@@ -208,8 +211,13 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "object.find" => crate::find::find(&beside.names, layer, &asked),
         "setup.rows" => crate::setups::rows(&beside.setups, layer, &asked),
         "view.fourth" => fourth::read(&beside.fourth, layer, &asked),
+        "endgame.choices" => layer.endgame_choices(&asked),
+        "endgame.word" => layer.endgame_word(&asked),
+        "endgame.values" if bare => Ok(layer.endgame_values()),
         "input.route" if bare => Ok(crate::route::value(beside.route)),
-        "macro.selected" | "draft.phases" | "solve.roles" | "input.route" => return Err(invalid("takes no arguments")),
+        "macro.selected" | "draft.phases" | "solve.roles" | "endgame.values" | "input.route" => {
+            return Err(invalid("takes no arguments"))
+        }
         _ => return Err(invalid("names an unknown reading")),
     };
     let (refused, value) = match value {
