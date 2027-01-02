@@ -55,7 +55,7 @@ What the builders say of their branches; the joining task has pushed them as the
 | `p11-kept` | `duet/p11-kept`, `4b0583e1`, on `84dad278` | built, read three times, **not joined**. The third reading found two ways in which closing the page of the day still writes over the stored line for tomorrow, and two near them; back with its builder. A trial join at `bd7a1c39`: only `K2InsteadTests.cs` conflicts, 2625 window tests with the 12 known red, the shell compiles |
 | `p6-compare` | `duet/p6-compare`, `f384e9ae`, on `4ac96c31` | the engine's comparison and certificates and the host's computing of them are committed; not read |
 | `w12-host` | `duet/w12-host`, `124673aa`, on `19361cf6` | the host halves of W12.7 and W12.25 and W12.1 to W12.3 without the window are committed; not read. It conflicts with the joined tree in `layer.rs`, `documents.rs`, `passing.rs` and the language inventory |
-| `w3-marks` | nothing pushed yet | begun |
+| `w3-marks` | `duet/w3-marks`, `cf5df438`; its builder pushes itself | being built, not read |
 
 ### `p7-notebook`: joined (branch `duet/p7-notebook`, 7ee61aaa)
 
