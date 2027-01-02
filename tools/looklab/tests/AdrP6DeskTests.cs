@@ -736,8 +736,8 @@ internal static partial class Program
         foreach (bool jumble in new[] { true, false }) { P6DeskHost host = P6DeskOpen(); host.Taken = null; host.Tell(); host.Frames(5); host.Taken = ("two", 1); if (jumble) host.Engine.Mode = "jumble_on"; else host.Engine.Fails = "the engine is away"; host.Tell(); Equal(host.Desk.Lay(P6Key), jumble ? Stencil.JumbleOn : "the engine is away"); Equal(host.Desk.Stencil.Macro, null); }
         // A macro was kept and is the chosen one, which the shelf does not show yet.
         P6DeskHost kept = P6DeskOpen(); kept.Desk.Keep(kept.Desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press); for (int k = 0; k < 40 && kept.Taken?.Name == "one"; k++) kept.Frames(1); Equal(kept.Taken?.Name, "one inverse"); Equal(kept.Desk.Shelf.At?.Macro.Name, "one"); Check(kept.Desk.Lay(P6Key) != null, "it lays the macro of before"); Equal(kept.Desk.Stencil.Macro, null); Equal(kept.Desk.Lay(P6Key), null); Equal(kept.Desk.Stencil.Macro?.Name, "one inverse");
-        // A tile that was just pressed is laid at once.
-        P6DeskHost pressed = P6DeskOpen(); pressed.Desk.Choose(pressed.Tile("two"), P6Press); Equal(pressed.Desk.Lay(P6Key), null); Equal(pressed.Desk.Stencil.Macro?.Name, "two");
+        // A tile that was just pressed is laid at once, also while its choice runs.
+        foreach (bool runs in new[] { true, false }) { P6DeskHost pressed = P6DeskOpen(); pressed.Runs = runs; pressed.Desk.Choose(pressed.Tile("two"), P6Press); pressed.Frames(runs ? 5 : 0); Equal(pressed.Desk.Lay(P6Key), null); Equal(pressed.Desk.Stencil.Macro?.Name, "two"); }
     }
 
     // A choice from before "Keep" whose receipt comes in later is no choice made meanwhile.
