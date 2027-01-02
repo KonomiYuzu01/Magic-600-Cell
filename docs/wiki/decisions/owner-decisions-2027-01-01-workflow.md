@@ -13,6 +13,7 @@ claims:
   - {id: flow-one-release, evidence_kind: decision, checked_at: 2027-01-01}
   - {id: flow-packages, evidence_kind: decision, checked_at: 2027-01-01}
   - {id: flow-astra, evidence_kind: decision, checked_at: 2027-01-01}
+  - {id: flow-fable, evidence_kind: decision, checked_at: 2027-01-01}
 ---
 
 # Owner decisions: the workflow and the release, 1 January 2027
@@ -49,3 +50,7 @@ The plan had offered a first version on 10 January with the rest in an update. T
 ## Astra (flow-astra)
 
 Astra is used as little as possible from now on. Its work goes to Gemini Neon or to Claude. This replaces its share of the work and its part of run 2's budget in the earlier decisions.
+
+## Fable and the API (flow-fable)
+
+From the week of 4 January 2027 the work of Claude goes to Fable first, until its share of the week is used up. This lifts "Fable is no longer used" of 23 December 2026. The Claude API may be used when there is a fitting time; the ceilings and the split that the owner approved stay until they name another amount.
