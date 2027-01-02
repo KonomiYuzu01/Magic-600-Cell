@@ -38,7 +38,7 @@
     {"code":0,"edit":{"do":"back"},"says":{"again":4,"back":7,"changed":[{"at":2,"cell":{"id":"a1","kind":"text","known":true,"text":"What I try"},"do":"cell"}],"size":744,"version":1}},
     {"code":0,"edit":{"do":"back"},"says":{"again":5,"back":6,"changed":[{"cell":"b7","do":"move","to":3}],"size":744,"version":1}},
     {"code":0,"edit":{"do":"back"},"says":{"again":6,"back":5,"changed":[{"at":3,"cell":{"digest":"727fd400b5164142bdd37236df564fe701b89391c99a1bfdfa91bc8e71455811","id":"b7","kind":"script","known":true,"module":"count","result":null,"text":"fn a"},"do":"cell"}],"size":743,"version":1}},
-    {"code":0,"edit":{"do":"back"},"says":{"again":7,"back":4,"changed":[{"at":0,"cell":{"id":"new-2","kind":"text","known":true,"text":"\u00e9\ud835\udd16"},"do":"cell"},{"at":0,"cell":{"id":"new-2","kind":"text","known":true,"text":""},"do":"cell"}],"size":736,"version":1}},
+    {"code":0,"edit":{"do":"back"},"says":{"again":7,"back":4,"changed":[{"at":0,"cell":{"id":"new-2","kind":"text","known":true,"text":""},"do":"cell"}],"size":736,"version":1}},
     {"code":0,"edit":{"do":"back"},"says":{"again":8,"back":3,"changed":[{"cell":"new-3","do":"remove"}],"size":582,"version":1}},
     {"code":0,"edit":{"do":"back"},"says":{"again":9,"back":2,"changed":[{"cell":"new-2","do":"remove"}],"size":539,"version":1}},
     {"code":0,"edit":{"do":"back"},"says":{"again":10,"back":1,"changed":[{"cell":"new-1","do":"remove"}],"size":473,"version":1}},

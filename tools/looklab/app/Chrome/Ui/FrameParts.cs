@@ -219,13 +219,14 @@ public sealed partial class ChromeFrame
         return row;
     }
 
-    public bool DrawerOpen => drawer != null;
+    public bool DrawerOpen => plans != null ? Seating.Drawer != null : sheet != null || drawer != null;
 
     /// <summary>The drawer goes. It lay over the views, so nothing else is laid out again and nothing moves, unless a pinned panel comes
     /// back beside them. toPuzzle: a click in a view closed it, and that view is chosen.</summary>
     public bool CloseDrawer(bool toPuzzle = false)
     {
         if (plans != null) { if (!Seating.CloseDrawer()) return false; dirty = true; return true; }
+        if (CloseSheet(toPuzzle)) return true;
         if (drawer is not { } open) return false;
         drawer = null; stands = null;
         if (!toPuzzle) ChooseBack(open.Box);

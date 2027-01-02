@@ -207,6 +207,8 @@ public sealed class LockLayers(IRailHost host)
     public string Title => "Locks";
     // Whether there is something to show: the part comes with the first lock.
     public bool Filled => List.Shown is { Layers.Count: > 0 };
+    // The layers as they were read last, for another part that names what they hold.
+    public LockList? Known => List.Shown;
     public CheckMode? Policy => Due ? null : List.Shown?.Policy;
     public PressQuestion? Question => asked?.Question;
     // The layer whose members the solver looks at.

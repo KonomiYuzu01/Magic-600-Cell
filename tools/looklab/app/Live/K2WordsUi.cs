@@ -121,17 +121,15 @@ internal static class K2WordsUi
         foreach ((string _, Control part) in parts) part.Free();
         // The map of the orbits follows its model while it stands in no room, and comes back where the letters are larger: its cells are as wide as the
         // words there. GitHub's run of 1 January 2027 found one that was not.
-        var map = new OrbitMapPane(LabFrame.SolveOf(frame).Rail!, frame, _ => { }); var large = (Theme)frame.Theme.Duplicate();
-        foreach (Button cell in map.FindChildren("OrbitMap*", nameof(Button), true, false).OfType<Button>().Take(1)) large.SetFontSize("font_size", cell.ThemeTypeVariation.IsEmpty ? "Button" : cell.ThemeTypeVariation, 26);
+        OrbitRail railed = LabFrame.SolveOf(frame).Rail!; var map = new OrbitMapView(railed.Source, railed.Cells, null, null, null, () => frame.Tokens);
         var place = new PanelContainer { ZIndex = 100, Theme = frame.Theme, Position = new Vector2(40, 60) }; place.AddChild(map); frame.AddChild(place); place.Size = new Vector2(880, 500); await frames(4);
-        place.RemoveChild(map); place.Theme = large; map.Refresh(); place.AddChild(map); await frames(4);
-        int orbits = 0;
-        foreach (Button cell in map.FindChildren("OrbitMap*", nameof(Button), true, false).OfType<Button>()) 
+        var tiles = (MapTiles)map.FindChild("MapTiles", true, false);
+        foreach (int wide in new[] { 880, 600, 240 })
         {
-            orbits++; foreach (string what in Faults(cell)) wrong($"the map's cell in large letters: {Text(cell)}", what);
-            if (cell.Size.X > FrameFit.FreePaneMinWidth - 40) wrong($"the map's cell in large letters: {Text(cell)}", $"{cell.Size.X} px wide, more than the narrowest pane shows");
+            place.Size = new Vector2(wide, 500); await frames(4); Rect2[] boxes = Enumerable.Range(0, OrbitAtlas.Count).Select(orbit => tiles.Of(orbit) ?? default).ToArray();
+            if (boxes.Any(box => box.Size.X < 1 || box.End.X > tiles.Size.X + 1)) wrong($"the map, {wide} px", "a tile stands outside it");
+            for (int i = 0; i < boxes.Length; i++) for (int j = i + 1; j < boxes.Length; j++) if (boxes[i].Intersects(boxes[j])) { wrong($"the map, {wide} px", $"O{i:00} and O{j:00} overlap"); j = i = boxes.Length; }
         }
-        if (orbits < 35) wrong("the map in large letters", $"only {orbits} cells are there");
         place.Free();
         // A number with what belongs to it, in every room from none to all of it.
         string[] numbers = { "1.25x", "14.22ms", "1,510th", "-0.5", "3/5", "c362.4+", "12 moves", "2026-12-29 10:52", "10^6 steps", "gap 0.30x, shrink 0.55x" };

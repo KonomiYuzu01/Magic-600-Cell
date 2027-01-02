@@ -517,14 +517,17 @@ FOCUS_ALLOWLIST = {
     "DraftLine.cs": 4,
     "FrameParts.cs": 1,  # the band's buttons while the pointer presses, so that they take no keys from the view; the next key makes Tab reach them
     "FrameSeats.cs": 1,  # the tools of a column while the pointer presses, as the band's buttons; the next key makes Tab reach them
+    "OrbitRail.cs": 1,  # the cells while the pointer lies over them, as the band's buttons; F7 and Tab reach them
     "HeldLineUi.cs": 1,  # its buttons while the pointer presses, as the band's; the next key makes Tab reach them
     "LocksPanel.cs": 1,  # no site: it asks whether the control to go back to takes the keys
     "NuBand.cs": 1,
     "PanelStateBox.cs": 1,
+    "PlanFields.cs": 1,  # no site: it asks whether the control to go back to takes the keys
     "ResearchPane.cs": 1,  # the line of the box that is typed in, kept while it is scrolled out of sight: Tab goes past what nobody sees
     "RunLine.cs": 1,  # a line that holds no result; one that holds a result is reached by Tab
     "SessionPanels.cs": 1,
     "ShortcutSheet.cs": 1,
+    "StencilLayer.cs": 1,  # it lies on the views and takes no pointer and no keys but with a macro in hand, whose keys the desk has
     "StyleLayers.cs": 1,  # what a style draws round the parts holds no control of the window
     "SolvingSurface.cs": 2,  # a role of the open solve is reached by Tab; only under the pointer it takes no keyboard, so a click leaves that where it is
 }

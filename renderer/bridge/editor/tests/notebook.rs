@@ -8,6 +8,7 @@
 //! 4. The way back takes a result away, or brings an older one.
 //! 5. What the window is told of an edit leaves it with another list than the file has.
 //! 6. A position cuts a character of two UTF-16 units.
+//! 7. A step back tells a cell more than once, so that what was typed in one stay costs the whole cell for each key.
 //!
 //! `tests/data/notebook-conversation.json` is what the reader answers to one talk. The window's tests hold their stand-in
 //! against it, since they run without this library. To write it again:
@@ -334,6 +335,91 @@ fn the_way_back_has_a_thousand_steps_and_typing_is_one() {
     }
     assert_eq!(opened.try_edit(r#"{"do":"back"}"#), M6E_E_REFUSED);
     assert!(opened.file().contains(r#""title":"2""#), "the oldest steps go first");
+}
+
+/// The cell that an answer tells, which it tells once and with no other.
+fn only_cell(answer: &Json) -> Json {
+    let changed = answer.get("changed").unwrap().as_array().unwrap();
+    assert_eq!(changed.len(), 1, "one step tells its cell {} times", changed.len());
+    changed[0].get("cell").unwrap().clone()
+}
+
+#[test]
+fn a_stay_in_a_long_cell_is_told_once_by_its_step() {
+    let long = "fn a\n".repeat(200 * 1024 / 5);
+    let opened = Opened::of("{\"format\":\"600-cell-notebook-1\",\"title\":\"\",\"cells\":[\n],\"unknown\":{}}\n");
+    let made = opened.edit(&format!(r#"{{"do":"insert","at":0,"kind":"script","text":{}}}"#, quoted(&long)));
+    let id = field(&only_cell(&made), "id").to_owned();
+    for at in 100..400 {
+        opened.edit(&format!(r#"{{"do":"text","cell":"{id}","start":{at},"end":{at},"text":"x","joins":true}}"#));
+    }
+    let typed = opened.file();
+    for (way, left) in [("back", (1, 1)), ("again", (2, 0))] {
+        let answer = opened.edit(&format!(r#"{{"do":"{way}"}}"#));
+        assert_eq!(opened.steps(&answer), left);
+        let size = answer.canonical().len();
+        assert!(size < 2 * long.len(), "{way} answers {size} bytes for a cell of {}", long.len());
+        let cell = only_cell(&answer);
+        assert_eq!(field(&cell, "text") == long, way == "back", "{way}");
+    }
+    assert_eq!(opened.file(), typed);
+}
+
+/// What is typed in one stay goes anywhere in the cell: before, behind, over and into what was typed there already.
+#[test]
+fn a_stay_goes_back_and_forth_whole_wherever_it_typed() {
+    for seed in 0..400 {
+        let mut chance = Chance(seed);
+        let opened = Opened::of(&later());
+        let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        // The texts between the stays, and how many steps back there are.
+        let mut stood = vec!["What I try".to_owned()];
+        for _ in 0..3 {
+            let mut now = units(stood.last().unwrap());
+            for key in 0..1 + chance.below(12) {
+                let (one, other) = (chance.below(now.len() + 1), chance.below(now.len() + 1));
+                let (start, end) = match chance.below(3) {
+                    // The first key is always taken, so that each stay is one step.
+                    _ if key == 0 => (0, 0),
+                    0 => (one.min(other), one.max(other)),
+                    _ => (one, one),
+                };
+                let text = chance.one(&["", "a", "𝔖", "环é", "\r\n", "long enough"]);
+                let edit = format!(
+                    r#"{{"do":"text","cell":"a1","start":{start},"end":{end},"text":{},"joins":{}}}"#,
+                    quoted(text),
+                    key > 0
+                );
+                // A place in the middle of a character is refused, and ends nothing.
+                let mut next = now.clone();
+                next.splice(start..end, units(text));
+                let cuts = |at: usize| at > 0 && at < now.len() && (0xdc00..0xe000).contains(&now[at]);
+                let code = opened.try_edit(&edit);
+                assert_eq!(code == M6E_OK, !cuts(start) && !cuts(end), "{seed}: {edit}");
+                if code == M6E_OK {
+                    now = next;
+                }
+                // A result that comes under the typing is no part of the step.
+                if chance.below(6) == 0 {
+                    opened.edit(&format!(r#"{{"do":"result","cell":"b7","result":{}}}"#, result("9", "s", 3)));
+                }
+            }
+            stood.push(String::from_utf16(&now).unwrap());
+            opened.edit(r#"{"do":"title","title":"between"}"#);
+        }
+        for round in 0..2 {
+            for (way, n) in (0..3).rev().map(|n| ("back", n)).chain((1..4).map(|n| ("again", n))) {
+                if way == "back" {
+                    opened.edit(r#"{"do":"back"}"#);
+                }
+                let cell = only_cell(&opened.edit(&format!(r#"{{"do":"{way}"}}"#)));
+                assert_eq!(field(&cell, "text"), stood[n], "{seed}, {round}: {way} to {n}");
+                if way == "again" {
+                    opened.edit(r#"{"do":"again"}"#);
+                }
+            }
+        }
+    }
 }
 
 #[test]

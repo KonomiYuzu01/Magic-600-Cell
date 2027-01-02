@@ -155,6 +155,9 @@
   "renderer/shell/project/ShellAdapters.Pages.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the page of a piece of the open solve, in a part of its own"}
   ],
+  "renderer/shell/project/ShellAdapters.Macros.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the shelf of the macros of the open solve and the script of the one that is shown, each in a part of its own"}
+  ],
   "renderer/shell/project/ShellAdapters.Steps.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the row of steps of the open solve in the column of the steps"}
   ],

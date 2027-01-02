@@ -661,7 +661,7 @@
    "paper-bold": "to be designed"}},
   {"id": "shelf", "name": "The solver's own macros as small objects",
    "kind": "part", "seat": "lookup", "today": "theme", "shown": "in Solve, always", "count": "1", "lane": "L5", "kin": null,
-   "drawn_by": ["U/SolveMacrosPanel.cs:12 SolveMacrosPanel", "U/LibraryPanel.cs:13 LibraryPanel"],
+   "drawn_by": ["U/ShelfView.cs:10 ShelfView", "U/ShelfTiles.cs:11 ShelfTiles", "U/LibraryPanel.cs:13 LibraryPanel"],
    "states": ["rest", "hover", "focus", "waiting", "busy"], "text": ["title"], "forms": ["vector"],
    "least": [150, 120], "wants": [232, 318], "points": ["tile.0..n", "free"], "moves": ["panel.open"],
    "styles": {
@@ -721,7 +721,7 @@
    "paper-bold": "to be designed"}},
   {"id": "source", "name": "The script of the macro in hand",
    "kind": "part", "seat": "page", "today": "own drawing", "shown": "in Solve, on call", "count": "0 to 1", "lane": "L6", "kin": null,
-   "drawn_by": ["S/Editor/EditorPanel.cs:44 EditorPanel", "U/ScriptPanels.cs:36 SixCsEditor"],
+   "drawn_by": ["U/SourceView.cs:10 SourceView", "S/Editor/EditorPanel.cs:44 EditorPanel", "U/ScriptPanels.cs:36 SixCsEditor"],
    "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["code", "hint"], "forms": ["nine", "code"],
    "least": [240, 96], "wants": [440, 156], "points": ["line.live"], "moves": ["panel.open"],
    "styles": {
