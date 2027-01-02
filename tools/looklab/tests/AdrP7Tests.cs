@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using LookLab.App.Live;
 using Magic600.Chrome;
 using Magic600.Shell;
 
@@ -17,113 +18,10 @@ internal static partial class Program
         AdrP7EachCellKeepsItsPlace, AdrP7WhatHasNoRoomIsKeptAndShown, AdrP7TheChosenCell, AdrP7OnlyTheSolversEditStartsACell, AdrP7WhatIsNotKnownToReadWaitsForRun,
         AdrP7ThePausePauses, AdrP7ALateResultFindsNoOtherCell, AdrP7AResultIsOldAfterATurnAndAfterAnEdit, AdrP7AFailedRunLeavesTheOldResult, AdrP7RunFromHereIsOneAfterAnother,
         AdrP7WhatEndsTheQueue, AdrP7APressIsNeverLost, AdrP7TheSettingIsKept, AdrP7NoStepChangesTheFileUnseen, AdrP7AReopenedNotebookKnowsItsOldResults, AdrP7ALateWordOfTheCheckerIsNone,
+        AdrP7AChangedImportMakesItsResultsOld, AdrP7ARunBelongsToItsStep, AdrP7AfterStopNothingLands, AdrP7ARefusedEditEndsTheRun, AdrP7AClosedPageTakesNoText, AdrP7ARunKeepsTheImportsItBeganWith, AdrP7ATextThatWasTakenBackJoinsNoOlderStay,
     }.Select(test => (test.Method.Name, test)));
 
     // ----- what stands in -----
-
-    private sealed class P7Reader : INotebookReader
-    {
-        private readonly List<JsonObject> cells = new();
-        private readonly List<List<JsonObject>> back = new(), again = new();
-        private string title = "";
-        private string? joins;
-        private int made;
-        public int Room { get; set; } = 1 << 20;
-        public bool Gone { get; private set; }
-        public int Edits { get; private set; }
-
-        public P7Reader(string opened)
-        {
-            JsonObject of = JsonNode.Parse(opened)!.AsObject();
-            title = of["title"]!.GetValue<string>();
-            foreach (JsonNode? cell in of["cells"]!.AsArray()) cells.Add(cell!.DeepClone().AsObject());
-            Opened = new NotebookAnswer(opened, null);
-        }
-        public P7Reader(NotebookProblem why) => Opened = new NotebookAnswer(null, why);
-
-        public NotebookAnswer Opened { get; }
-        // Not the form of a file: only that two of them are the same where the notebooks are.
-        public string? Text => Opened.Refused != null ? null : Gone ? throw new ObjectDisposedException("reader") : title + "\n" + string.Join("\n", cells.Select(cell => cell.ToJsonString()));
-        public void Dispose() => Gone = true;
-
-        private sealed class No(int? cell, int line, string why) : Exception { public NotebookProblem Why => new(cell, line, why); }
-
-        public NotebookAnswer Edit(string edit)
-        {
-            Check(!Gone, "a closed reader was asked"); Check(Opened.Refused == null, "a damaged file was given an edit"); Edits++;
-            JsonObject of = JsonNode.Parse(edit)!.AsObject(); string what = of["do"]!.GetValue<string>(); var changed = new JsonArray();
-            try
-            {
-                if (what is "back" or "again")
-                {
-                    var (from, to) = what == "back" ? (back, again) : (again, back);
-                    if (from.Count == 0) throw new No(null, 1, what == "back" ? "there is no step back" : "there is no step forward");
-                    List<JsonObject> step = from[^1]; from.RemoveAt(from.Count - 1); var other = new List<JsonObject>();
-                    foreach (JsonObject one in step) other.Insert(0, Make(one, changed));
-                    to.Add(other); joins = null;
-                }
-                else if (what == "result") Make(of, changed);
-                else
-                {
-                    string? id = what == "text" ? of["cell"]!.GetValue<string>() : null; bool join = of["joins"]?.GetValue<bool>() == true && id == joins;
-                    if (what == "kind" && Find(of["cell"]!.GetValue<string>()) is { } at && cells[at]["kind"]!.GetValue<string>() == of["to"]!.GetValue<string>()) throw new No(null, 1, "it is of that kind already");
-                    JsonObject undo = Make(of, changed); again.Clear();
-                    if (join) back[^1].Insert(0, undo); else back.Add(new List<JsonObject> { undo });
-                    joins = id;
-                }
-            }
-            catch (No no) { return new NotebookAnswer(null, no.Why); }
-            return new NotebookAnswer(new JsonObject { ["version"] = 1, ["changed"] = changed, ["back"] = back.Count, ["again"] = again.Count }.ToJsonString(), null);
-        }
-
-        private int? Find(string id) => cells.FindIndex(cell => cell["id"]!.GetValue<string>() == id) is >= 0 and var at ? at : null;
-        private static string Sha(string text) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
-
-        private JsonObject Make(JsonObject of, JsonArray changed)
-        {
-            string what = of["do"]!.GetValue<string>(); int At() => Find(of["cell"]!.GetValue<string>()) ?? throw new No(null, 1, "the cell is not there any more");
-            switch (what)
-            {
-                case "title": string had = title; title = of["title"]!.GetValue<string>(); changed.Add(new JsonObject { ["do"] = "title", ["title"] = title }); return new JsonObject { ["do"] = "title", ["title"] = had };
-                case "insert":
-                    int put = of["at"]!.GetValue<int>(); if (put > cells.Count) throw new No(null, 1, $"it has {cells.Count} cells, so none can be put there");
-                    JsonObject cell = of["whole"]?.DeepClone().AsObject() ?? New(of); cells.Insert(put, cell);
-                    changed.Add(new JsonObject { ["do"] = "insert", ["at"] = put, ["cell"] = cell.DeepClone() }); return new JsonObject { ["do"] = "remove", ["cell"] = cell["id"]!.GetValue<string>() };
-                case "remove": int from = At(); JsonObject gone = cells[from]; cells.RemoveAt(from); changed.Add(new JsonObject { ["do"] = "remove", ["cell"] = gone["id"]!.GetValue<string>() }); return new JsonObject { ["do"] = "insert", ["at"] = from, ["whole"] = gone };
-                case "move":
-                    int place = At(), to = of["to"]!.GetValue<int>(); if (to >= cells.Count) throw new No(place + 1, place + 2, $"it cannot go there: there are {cells.Count} cells");
-                    JsonObject moved = cells[place]; cells.RemoveAt(place); cells.Insert(to, moved); changed.Add(new JsonObject { ["do"] = "move", ["cell"] = of["cell"]!.GetValue<string>(), ["to"] = to }); return new JsonObject { ["do"] = "move", ["cell"] = of["cell"]!.GetValue<string>(), ["to"] = place };
-            }
-            int n = At(); JsonObject now = cells[n].DeepClone().AsObject(), undo = new() { ["do"] = what, ["cell"] = of["cell"]!.GetValue<string>() }; string kind = now["kind"]!.GetValue<string>();
-            void Needs(bool so, string why) { if (!so) throw new No(n + 1, n + 2, why); }
-            switch (what)
-            {
-                case "text":
-                    Needs(kind is "text" or "script", "it has no text"); string text = now["text"]!.GetValue<string>(); int start = of["start"]!.GetValue<int>(), end = of["end"]!.GetValue<int>(); string with = of["text"]!.GetValue<string>();
-                    bool Cuts(int at) => at > text.Length || at > 0 && at < text.Length && char.IsSurrogatePair(text[at - 1], text[at]);
-                    Needs(start <= end && !Cuts(start) && !Cuts(end), "the place of the change is not in its text");
-                    (undo["start"], undo["end"], undo["text"]) = (start, start + with.Length, text[start..end]); text = text[..start] + with + text[end..]; Needs(text.Length <= Room, "it has more than 1 MB");
-                    now["text"] = text; if (kind == "script") now["digest"] = Sha(text); break;
-                case "kind":
-                    Needs(kind is "text" or "script", "only text and scripts change into each other"); string be = of["to"]!.GetValue<string>(); undo["to"] = kind; text = now["text"]!.GetValue<string>();
-                    if (kind == "script") { undo["module"] = now["module"]!.GetValue<string>(); undo["result"] = now["result"]?.DeepClone(); now.Remove("module"); now.Remove("result"); now.Remove("digest"); }
-                    now["kind"] = be; if (be == "script") { now["module"] = of["module"]?.GetValue<string>() ?? ""; now["digest"] = Sha(text); now["result"] = of["result"]?.DeepClone(); } break;
-                case "module": Needs(kind == "script", "it is no script"); undo["module"] = now["module"]!.GetValue<string>(); now["module"] = of["module"]!.GetValue<string>(); break;
-                case "result": Needs(kind == "script", "it is no script, so it has no result"); now["result"] = of["result"]?.DeepClone(); break;
-                case "caption": Needs(kind == "picture", "it is no picture"); undo["caption"] = now["caption"]!.GetValue<string>(); now["caption"] = of["caption"]!.GetValue<string>(); break;
-                default: throw new InvalidOperationException(what);
-            }
-            cells[n] = now; changed.Add(new JsonObject { ["do"] = "cell", ["at"] = n, ["cell"] = now.DeepClone() }); return undo;
-        }
-
-        private JsonObject New(JsonObject of)
-        {
-            string Of(string name) => of[name]?.GetValue<string>() ?? ""; string kind = Of("kind"); var cell = new JsonObject { ["id"] = $"new-{++made}", ["kind"] = kind, ["known"] = true };
-            if (kind == "picture") { foreach (string name in new[] { "name", "sha256", "caption" }) cell[name] = Of(name); cell["bytes"] = of["bytes"]!.GetValue<long>(); return cell; }
-            cell["text"] = Of("text"); if (kind == "script") { cell["module"] = Of("module"); cell["digest"] = Sha(Of("text")); cell["result"] = null; }
-            return cell;
-        }
-    }
 
     // A host that starts what it is asked for. The test ends each run.
     private sealed class P7Host : ICellHost
@@ -439,5 +337,85 @@ internal static partial class Program
         look = SettingsLook(); var other = new OwnSettings(folder.Path); other.Lay(look); look.HighContrast = true; Equal(other.Keep(look), null); next = new RerunSetting(); look = SettingsLook(); new OwnSettings(folder.Path) { Cells = next }.Lay(look); Equal((next.On, look.HighContrast), (false, true));
         // A value of another form is no setting: the file is put aside, and it is on.
         File.WriteAllText(file, """{"format":"magic600-own-settings","version":1,"write":{"rerun":"no"}}"""); next = new RerunSetting(); own = new OwnSettings(folder.Path) { Cells = next }; own.Lay(SettingsLook()); Check(next.On && own.Line != null, "a damaged setting counted");
+    }
+
+    // ----- what another reader of this piece found -----
+
+    private static void AdrP7AChangedImportMakesItsResultsOld()
+    {
+        var (page, _, host, rerun) = P7Open("import m", "b", "import n"); using var open = page; foreach (string id in new[] { "s0", "s1", "s2" }) P7Ran(page, host, id); var (was, file) = (page.Revision, page.Text);
+        page.Runs.ChecksGone(); Check(page.Runs.Of("s0") is { Dim: true } old && old.Old != CellOld.None, "a result that was made with the older import looks fresh"); Equal(page.Runs.Of("s1").Old, CellOld.None, "a cell without an import has an old one"); Equal((page.Revision, page.Text, host.Starts.Count), (was, file, 3), "it makes the notebook unsaved, or runs something");
+        // A turn and the way back do not make it fresh, a run does.
+        page.Runs.Turned(P7At(2)); page.Runs.Turned(P7At(1)); Check(page.Runs.Of("s0").Dim, "it is fresh after a turn and back"); P7Ran(page, host, "s0", "new"); Equal(page.Runs.Of("s0"), new CellNow(false, false, null, CellOld.None));
+        // A run on its way was begun with the older one: it is stopped and gives nothing, and what waits with such an import does not run. One without an import goes on.
+        page.Runs.RunFrom("s0"); CellRun run = host.Starts[^1]; page.Runs.ChecksGone(); Equal(host.Stops[^1], run, "it goes on with the older import"); Equal(page.Runs.Waiting.Count, 0); Check(!page.Runs.Ended(P7End(run, "late")) && page.Find("s0")!.Result!.Text == "new" && page.Runs.Of("s0") is { Why: null, Runs: false, Dim: true }, "a run of the older import landed");
+        Equal(page.Runs.Run("s1"), null); page.Runs.ChecksGone(); Check(page.Runs.Ended(P7End(host.Starts[^1])) && !page.Runs.Of("s1").Dim, "a run without an import was stopped");
+        // What is not in sight when the import changes: a removed cell, and a notebook that is closed.
+        P7Ran(page, host, "s2"); P7Good(page.Remove("s2")); page.Runs.ChecksGone(); P7Good(page.StepBack()); Check(page.Find("s2")!.Result != null && page.Runs.Of("s2").Dim, "a cell that came back looks fresh");
+        using NotebookPage again = P7Again(page, "s2", host, rerun); Check(again.Runs.Of("s2").Dim, "a notebook that opens again looks fresh");
+        // Of a result of an earlier sitting the file says no import, so it is old from the first change on. One word of a change is for all notebooks of the window.
+        var sitting = new CellSitting(); using NotebookPage one = P7Again(page, "s2", host, rerun, sitting, "earlier"), other = P7Again(page, "s2", host, rerun, sitting, "earlier"); Equal(one.Runs.Of("s2").Old, CellOld.None, "it is old though nothing changed"); other.Runs.ChecksGone(); Equal((one.Runs.Of("s2").Old, one.Runs.Imports), (CellOld.Import, 1L), "the other notebook does not know of it");
+    }
+
+    // The notebook that has this one cell as it is now, opened anew.
+    private static NotebookPage P7Again(NotebookPage of, string id, P7Host host, RerunSetting rerun, CellSitting? sitting = null, string? run = null)
+    {
+        PageCell cell = of.Find(id)!; PageResult had = cell.Result!; var result = new JsonObject { ["text"] = had.Text, ["value"] = had.Value, ["step"] = had.Step, ["state"] = had.State, ["source"] = had.Source, ["run"] = run ?? had.Run };
+        var cells = new JsonArray { new JsonObject { ["id"] = id, ["kind"] = "script", ["known"] = true, ["module"] = cell.Module, ["text"] = cell.Text, ["digest"] = cell.Digest, ["result"] = result } };
+        var page = new NotebookPage(new P7Reader(new JsonObject { ["version"] = 1, ["title"] = "Ring", ["cells"] = cells, ["size"] = 1 }.ToJsonString()), host, rerun, sitting); page.Runs.Turned(P7At(1)); return page;
+    }
+
+    private static void AdrP7ARunBelongsToItsStep()
+    {
+        foreach (bool from in new[] { false, true })
+        {
+            var (page, _, host, _) = P7Open("a", "b"); using var open = page; page.Runs.Run("s0"); CellRun before = host.Starts[^1]; page.Runs.Turned(P7At(2)); Check(page.Runs.Of("s0").Runs, "a turn ended it"); Equal(from ? page.Runs.RunFrom("s0") : page.Runs.Run("s0"), null);
+            Check(page.Runs.Waiting.FirstOrDefault() == "s0" && host.Stops.Count == 1 && host.Stops[0].Id == before.Id, "the press was dropped, since the run of the step before still goes"); Check(!page.Runs.Ended(P7End(before, "before")), "the result of the step before stands for the one that was asked for");
+            CellRun now = host.Starts[^1]; Equal((host.Starts.Count, now.Cell, now.At), (2, "s0", P7At(2))); Check(page.Runs.Ended(P7End(now, "now")) && page.Runs.Of("s0").Old == CellOld.None && page.Find("s0")!.Result!.Text == "now", "it does not land"); Equal(host.Starts.Count, from ? 3 : 2);
+        }
+        // Where nobody asks again, or for another cell alone, it lands as what it is: a result of the step before.
+        var (one, _, runs, _) = P7Open("a", "b"); using var opened = one; one.Runs.Run("s0"); one.Runs.Turned(P7At(2)); one.Runs.Run("s1"); Equal(runs.Stops.Count, 0, "a press for another cell ends one of the solver's"); Check(one.Runs.Ended(P7End(runs.Starts[0])) && one.Runs.Of("s0").Old == CellOld.Turn, "it is not one of the step before"); Equal(runs.Starts[^1].Cell, "s1");
+        // Another name of its module is no other text, also after a turn.
+        one.Runs.Ended(P7End(runs.Starts[^1])); one.Runs.Run("s0"); one.Runs.Turned(P7At(3)); P7Good(one.NameModule("s0", "other")); Equal(runs.Stops.Count, 0, "another module name ended the run");
+    }
+
+    private static void AdrP7AfterStopNothingLands()
+    {
+        var (page, _, host, _) = P7Open("a", "b"); using var open = page; page.Runs.Run("s0"); page.Runs.Stop(); Check(!page.Runs.Of("s0").Runs, "a stopped run looks as if it went on"); Check(!page.Runs.Ended(P7End(host.Starts[^1])) && page.Find("s0")!.Result == null, "a result came after Stop");
+        P7Ran(page, host, "s0", "first"); page.Runs.Run("s0"); page.Runs.Stop(); CellRun run = host.Starts[^1]; page.Runs.Ended(new CellEnd(run.Id, run.Digest, 1, run.At.State, null, "stopped")); Equal((page.Runs.Of("s0"), page.Find("s0")!.Result!.Text), (new CellNow(false, false, null, CellOld.None), "first"), "the solver's own Stop is said as a fault");
+        // A run that began by itself is put aside for a press. That is no fault either.
+        P7Good(page.Type("s0", "aa", 0)); page.Runs.Checked(P7Sha("aa"), CellDoes.Reads, page.Runs.Imports); page.Runs.Tick(1); run = host.Starts[^1]; Check(run.ByItself, "it did not start"); page.Runs.Run("s1"); page.Runs.Ended(new CellEnd(run.Id, run.Digest, 1, run.At.State, null, "stopped")); Equal(page.Runs.Of("s0"), new CellNow(false, false, null, CellOld.Text), "a run that was put aside says a fault"); Equal(host.Starts[^1].Cell, "s1", "the press is lost");
+        // A press after Stop is for a run of its own, whatever the stopped one still says.
+        page.Runs.Stop(); page.Runs.Run("s1"); run = host.Starts[^1]; Check(page.Runs.Of("s1") is { Runs: false, Waits: true } && !page.Runs.Ended(P7End(run, "late")) && page.Find("s1")!.Result == null && host.Starts[^1].Id != run.Id, "the stopped run answers the new press");
+    }
+
+    private static void AdrP7ARefusedEditEndsTheRun()
+    {
+        var (page, reader, host, _) = P7Open("fn a", "fn b"); using var open = page; reader.Room = 6; page.Runs.RunFrom("s0"); Check(page.Type("s1", "fn b and more", 0) != null, "it had room"); Equal(page.Runs.Waiting.Count, 0); page.Runs.RunFrom("s0"); CellRun run = host.Starts[^1];
+        Check(page.Type("s0", "fn a and more", 1) != null, "it had room"); Equal(host.Stops.LastOrDefault()?.Id, run.Id, "the run of the text before goes on"); Check(!page.Runs.Of("s0").Runs, "it looks as if it went on");
+        // Also where the solver takes the edit back before the run ends.
+        P7Good(page.Type("s0", "fn a", 2)); Check(!page.Runs.Ended(P7End(run)) && page.Find("s0")!.Result == null && page.Runs.Of("s0").Why == null, "the result of the text before landed"); P7Ran(page, host, "s0");
+    }
+
+    private static void AdrP7AClosedPageTakesNoText()
+    {
+        var (page, reader, host, _) = P7Open("a"); page.Dispose(); int edits = reader.Edits; foreach (string text in new[] { "ab", "a" }) Equal(page.Type("s0", text, 0)?.Why, NotebookPage.Closed, "a closed page took a text"); Equal((page.Shown("s0"), page.Held.Count, reader.Edits, host.Starts.Count), ("a", 0, edits, 0), "it keeps a text that nobody saves");
+    }
+
+    private static void AdrP7ARunKeepsTheImportsItBeganWith()
+    {
+        // The end of a run is passed on while only the first of two notebooks has heard of the change.
+        var sitting = new CellSitting(); var (page, _, host, rerun) = P7Open("import m"); using var open = page; P7Ran(page, host, "s0");
+        using NotebookPage one = P7Again(page, "s0", host, rerun, sitting), other = P7Again(page, "s0", host, rerun, sitting); Equal(other.Runs.Run("s0"), null); CellRun run = host.Starts[^1]; bool passed = false;
+        one.Changed += () => { if (passed) return; passed = true; other.Runs.Ended(P7End(run, "late")); };
+        one.Runs.ChecksGone(); Check(passed, "the test passes nothing on"); Check(other.Runs.Of("s0").Dim, "a result of the older import looks fresh");
+    }
+
+    private static void AdrP7ATextThatWasTakenBackJoinsNoOlderStay()
+    {
+        var (page, reader, _, _) = P7Open("a", "b"); using var open = page; reader.Room = 6; P7Good(page.Type("s0", "a1", 1)); page.Choose("s1"); page.Choose("s0"); Check(page.Type("s0", "a1 and more", 2) != null, "the test has room"); P7Good(page.Type("s0", "a1", 3)); P7Good(page.Type("s0", "a12", 4));
+        P7Good(page.StepBack()); Equal(page.Shown("s0"), "a1", "one undo takes two stays back"); P7Good(page.StepBack()); Equal(page.Shown("s0"), "a");
+        // A step back that has no room is refused and stays, so the next key is a step of its own.
+        (page, reader, _, _) = P7Open("longer"); using var again = page; P7Good(page.Type("s0", "l", 1)); reader.Room = 3; Check(page.StepBack() != null, "the test has room"); P7Good(page.Type("s0", "lo", 2)); reader.Room = 9; P7Good(page.StepBack()); Equal(page.Shown("s0"), "longer", "the stay was not one");
     }
 }

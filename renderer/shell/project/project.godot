@@ -2,7 +2,6 @@
 ; The window settings are the route-B probe's (work/experiments/c9-present-probe, PR 245). The window allows per-pixel
 ; transparency, so that the core's own composition layer shows beneath the UI
 ; (route B, accepted for now by the owner on 18 Nov 2026, pending three owner-machine checks).
-; The program has no sounds yet (SM-12), so the engine opens no device for them. The first sounds take the audio line out.
 config_version=5
 
 [application]
@@ -19,9 +18,6 @@ window/size/transparent=true
 window/per_pixel_transparency/allowed=true
 window/vsync/vsync_mode=1
 window/stretch/mode="disabled"
-
-[audio]
-driver/driver="Dummy"
 
 [dotnet]
 project/assembly_name="Magic600Shell"

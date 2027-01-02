@@ -408,31 +408,7 @@ def godot_run(godot, stage, temporary, env, arguments, *, graphics=False, expect
     return run
 
 
-def stills_report(output):
-    presets = {file.stem for file in (ROOT / LAB / "presets").glob("g1-*.json")}
-    expected = {(preset, pose) for preset in presets for pose in ("rest", "mid")}
-    seen, paths = set(), set()
-    pattern = r"LOOKLAB_STILL preset=(g1-[a-z-]+) pose=(rest|mid) path=(work/loop-memory/looklab/captures/capture-[^ ]+\.png)"
-    lines = output.splitlines()
-    for line in lines:
-        if not line.startswith("LOOKLAB_STILL") or line.startswith("LOOKLAB_STILLS_PASS"):
-            continue
-        match = re.fullmatch(pattern, line)
-        if match is None:
-            raise CheckFailure("stills: malformed still result")
-        preset, pose, relative = match.groups()
-        path = ROOT / relative
-        if (preset, pose) not in expected or (preset, pose) in seen or relative in paths or not inside(path, ROOT) or not path.is_file():
-            raise CheckFailure("stills: repeated, unexpected or missing capture: " + line)
-        seen.add((preset, pose)); paths.add(relative)
-    if len(presets) != 7 or seen != expected:
-        raise CheckFailure("stills: expected every G1 preset at rest and mid-turn exactly once")
-    passes = [line for line in lines if line.startswith("LOOKLAB_STILLS_PASS")]
-    if passes != ["LOOKLAB_STILLS_PASS presets=7 stills=14 size=1600x1000"]:
-        raise CheckFailure("stills: missing, repeated or malformed PASS result")
-
-
-def godot_lane(mode, temporary, env, parent, stems=()):
+def godot_lane(mode, temporary, env, parent):
     godot = find_godot(parent)
     packages = godot.parent / "GodotSharp/Tools/nupkgs"
     if not packages.is_dir():
@@ -463,12 +439,6 @@ def godot_lane(mode, temporary, env, parent, stems=()):
                 raise CheckFailure("app smoke result missing or counts wrong")
             for fault in ("skip-parameter", "wrong-instance-count", "changed-preset-byte"):
                 godot_run(godot, stage, temporary, env, ["--headless", *common, "smoke", fault], expected_failure=fault)
-            __import__("runpy").run_path(str(ROOT / LAB / "lane_ll3.py"))["headless"](globals(), godot, stage, temporary, env, common)
-            __import__("runpy").run_path(str(ROOT / LAB / "lane_ll4.py"))["run"](godot, stage, temporary, env, common, godot_run, CheckFailure)
-            __import__("runpy").run_path(str(ROOT / LAB / "lane_ll5.py"))["headless"](godot, stage, temporary, env, common, godot_run, CheckFailure)
-            __import__("runpy").run_path(str(ROOT / LAB / "lane_ll6.py"))["run"](godot, stage, temporary, env, common, godot_run, CheckFailure)
-            __import__("runpy").run_path(str(ROOT / LAB / "lane_ll7.py"))["run"](godot, stage, temporary, env, common, godot_run, CheckFailure)
-            __import__("runpy").run_path(str(ROOT / LAB / "lane_ll8.py"))["run"](godot, stage, temporary, env, common, godot_run, CheckFailure)
             __import__("runpy").run_path(str(ROOT / LAB / "lane_a5.py"))["run"](godot, stage, temporary, env, common, godot_run, CheckFailure)
             __import__("runpy").run_path(str(ROOT / LAB / "lane_d03.py"))["run"](godot, stage, temporary, env, common, godot_run, CheckFailure)
         elif mode == "--godot-gpu":
@@ -481,14 +451,6 @@ def godot_lane(mode, temporary, env, parent, stems=()):
                 raise CheckFailure("shader geometry or full draw-count result missing")
             for fault in ("transpose-q", "missing-instance", "missing-view-frame", "layout-no-blend"):
                 godot_run(godot, stage, temporary, env, [*common, "geometry", fault], graphics=True, expected_failure=fault)
-            __import__("runpy").run_path(str(ROOT / LAB / "lane_ll3.py"))["graphics"](globals(), godot, stage, temporary, env, common)
-            __import__("runpy").run_path(str(ROOT / LAB / "lane_ll5.py"))["graphics"](godot, stage, temporary, env, common, godot_run, CheckFailure)
-            __import__("runpy").run_path(str(ROOT / LAB / "lane_ll8.py"))["graphics"](godot, stage, temporary, env, common, godot_run, CheckFailure)
-        elif mode == "--stills":
-            run = godot_run(godot, stage, temporary, env, [*common, "stills"], graphics=True)
-            stills_report(run.stdout)
-        elif mode == "--shot":
-            __import__("runpy").run_path(str(ROOT / LAB / "lane_ll8.py"))["shot"](globals(), godot, stage, temporary, env, common, stems)
         else:
             godot_run(godot, stage, temporary, env, common, timeout=7200)
     finally:
@@ -498,12 +460,8 @@ def godot_lane(mode, temporary, env, parent, stems=()):
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    shot = bool(args) and args[0] == "--shot"
-    stems = tuple(args[1:]) if shot else ()
-    if (not shot and args not in ([], ["--godot"], ["--godot-gpu"], ["--run"], ["--stills"])) or (shot and
-            (len(set(stems)) != len(stems) or any(re.fullmatch(r"[a-z0-9][a-z0-9-]*", s) is None or
-             not (ROOT / LAB / "presets" / (s + ".json")).is_file() for s in stems))):
-        print("looklab usage: check.py [--godot | --godot-gpu | --run | --stills | --shot [preset ...]]", file=sys.stderr)
+    if args not in ([], ["--godot"], ["--godot-gpu"], ["--run"]):
+        print("looklab usage: check.py [--godot | --godot-gpu | --run]", file=sys.stderr)
         return 2
     temporary = Path(tempfile.gettempdir()) / f"looklab-check-{uuid4().hex}"
     result, before = 0, None
@@ -511,13 +469,10 @@ def main(argv=None):
         temporary.mkdir()
         before = snapshot(ROOT)
         env = child_env(temporary)
-        if not shot and args not in (["--run"], ["--stills"]):
+        if args != ["--run"]:
             core_check(temporary, env)
         if args:
-            if shot:
-                godot_lane("--shot", temporary, env, os.environ, stems=stems)
-            else:
-                godot_lane(args[0], temporary, env, os.environ)
+            godot_lane(args[0], temporary, env, os.environ)
     except GraphicsUnavailable as exc:
         print("looklab check: " + str(exc))
         result = 3
@@ -532,8 +487,8 @@ def main(argv=None):
             print(f"looklab check: could not remove {temporary}: {exc}")
             result = 1
         after = snapshot(ROOT) if before is not None else None
-        if before is not None and (shot or args in (["--run"], ["--stills"])):
-            # Interactive use and stills may write the app's own outputs.
+        if before is not None and args == ["--run"]:
+            # Interactive use may write the app's own outputs.
             original = before
             before, after = ({key: value for key, value in state.items() if not app_output(key, original)}
                              for state in (before, after))
@@ -542,7 +497,7 @@ def main(argv=None):
             print("looklab check: checkout changed: " + ", ".join(changed))
             result = 1
         elif before is not None:
-            outside = " outside " + " and ".join(APP_OUTPUTS) if shot or args in (["--run"], ["--stills"]) else ""
+            outside = " outside " + " and ".join(APP_OUTPUTS) if args == ["--run"] else ""
             print(f"looklab check: checkout unchanged{outside} (including ignored files)")
     return result
 

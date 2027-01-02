@@ -211,3 +211,36 @@ fn a_share_of_nothing_is_not_asked_for() {
     assert_eq!((ended.summary.code, ended.summary.shares), (Some(STEPS), 0));
     assert!(solver.asked.is_empty());
 }
+
+/// A run that reads its steps reads them after the share that it gets at that very step: what is left and what is used make
+/// up the budget that it has then, wherever the limit falls. That budget may take a byte more than the one before.
+#[test]
+fn the_steps_are_read_after_the_share_of_their_own_step() {
+    let reads = "export fn f() -> Nat effects [view, budget] {\n    let n = repeat(40, 0, fn(s: Nat) -> Nat { return \
+                 exact_add(s, 1); });\n    let v = publish_view(record { used = used_steps() });\n    \
+                 let w = publish_view(record { left = unused_steps() });\n    return n;\n}\n";
+    let read = |solver: &Solver| -> Vec<u128> {
+        let number = |bytes: &Vec<u8>| {
+            let digits: String = String::from_utf8_lossy(bytes).chars().filter(char::is_ascii_digit).collect();
+            digits.parse().expect("a number")
+        };
+        solver.published.iter().map(number).collect()
+    };
+    let mut alone = Solver::default();
+    let whole = run(reads, &steps(WIDE.steps), &mut alone);
+    let [used, left] = read(&alone)[..] else { panic!("two views") };
+    let (at_used, at_left) = (used, WIDE.steps - left);
+    assert!(at_used < at_left && at_left > 129, "{at_left}: a limit from 129 to 255 is one byte long, and its double two");
+    for limit in 1..=whole.summary.used.steps {
+        let mut solver = Solver::saying(&[true; 2_000]);
+        let shared = run(reads, &steps(limit), &mut solver);
+        assert_eq!(shared.summary.outcome, Outcome::Completed, "{limit}: {:?}", shared.summary.stop);
+        let budget = at_left.div_ceil(limit) * limit;
+        assert_eq!(read(&solver), [at_used, budget - at_left], "a limit of {limit}");
+        // A repeat that takes as many shares is the same run, its rows included.
+        let mut again = Solver::default();
+        let options = Options { shares: shared.summary.shares, ..steps(limit) };
+        same(&run(reads, &options, &mut again), &shared);
+        assert_eq!(again.published, solver.published);
+    }
+}

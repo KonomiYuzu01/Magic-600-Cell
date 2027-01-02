@@ -9,9 +9,11 @@ namespace Magic600.Shell.Editor;
 /// <summary>Q9.4: editor header bar (title, Editor menu with wrapping switch, and inline Find/Replace bar) inside upper.</summary>
 internal sealed partial class EditorHeader : VBoxContainer
 {
+    public BarRow Row { get; }
+
     public EditorHeader(MenuButton menu, EditorFindBar find)
     {
-        var row = new BarRow();
+        var row = Row = new BarRow();
         row.Grows(new Label { Text = "Macro (.6cs)" });
         row.AddChild(menu);
         AddChild(row); AddChild(find);

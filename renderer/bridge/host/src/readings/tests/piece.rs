@@ -11,7 +11,7 @@ use super::super::piece::{Pieces, Source};
 use super::*;
 
 /// How long a test waits for the thread before it says that nothing comes.
-const NEVER: Duration = Duration::from_secs(120);
+pub(super) const NEVER: Duration = Duration::from_secs(120);
 
 /// A piece of the first cap, which the letters 1 and 2 bring to two other places.
 fn piece() -> u64 {
@@ -22,16 +22,16 @@ fn piece() -> u64 {
 }
 
 /// A solve over a journal in a folder of its own.
-struct Kept {
+pub(super) struct Kept {
     pieces: Pieces,
-    layer: CommandLayer<JournalStore>,
+    pub(super) layer: CommandLayer<JournalStore>,
     shell: Shell,
     frames: HeadlessFrames,
     folder: PathBuf,
 }
 
 impl Kept {
-    fn new(name: &str) -> Kept {
+    pub(super) fn new(name: &str) -> Kept {
         let folder = std::env::temp_dir().join(format!("c600-page-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let store = JournalStore::create(Box::new(FsDisk::new(&folder).unwrap())).unwrap();
@@ -50,13 +50,13 @@ impl Kept {
         }
     }
 
-    fn run(&mut self, row: &str, args: Value) -> Status {
+    pub(super) fn run(&mut self, row: &str, args: Value) -> Status {
         let status = self.shell.invoke(&mut self.layer, row, args).unwrap().status;
         assert_eq!(status.code(), None, "{row}: {status:?}");
         status
     }
 
-    fn commit(&mut self, moves: &[i64]) {
+    pub(super) fn commit(&mut self, moves: &[i64]) {
         let args = json::object([("draft", recipe(moves))]);
         let Status::Running(id) = self.run("operation.preview", args) else { panic!("no preview") };
         assert_eq!(self.layer.run_jobs(), 1);
@@ -64,7 +64,7 @@ impl Kept {
         self.run("operation.execute", json::object([("preview", number(id))]));
     }
 
-    fn source(&self) -> Source {
+    pub(super) fn source(&self) -> Source {
         let (kernel, exact, _) = model();
         let journal = Arc::new(self.layer.store().history_reader());
         Source { journal, kernel: kernel.clone(), exact: exact.clone(), filters: Arc::default() }
@@ -103,7 +103,7 @@ impl Kept {
     }
 
     /// Takes the folder away. Each source over its journal has to be dropped before: it has the journal's file open.
-    fn end(self) {
+    pub(super) fn end(self) {
         let Kept { pieces, layer, folder, .. } = self;
         drop((pieces, layer));
         // The thread that reads the journal ends by itself, and nobody waits for it: until then Windows keeps the file.

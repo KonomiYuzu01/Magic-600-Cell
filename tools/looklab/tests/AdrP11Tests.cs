@@ -69,6 +69,16 @@ internal static partial class Program
         (nameof(AdrP11ACheckEnds), AdrP11ACheckEnds),
         (nameof(AdrP11EachFolderHasItsOwnAnswer), AdrP11EachFolderHasItsOwnAnswer),
         (nameof(AdrP11ABackupAndAnotherSolve), AdrP11ABackupAndAnotherSolve),
+        (nameof(AdrP11SettingsSearchFindsLabelAndExplanation), AdrP11SettingsSearchFindsLabelAndExplanation),
+        (nameof(AdrP11HoldOldLookDrawsDefaultAndWritesNothing), AdrP11HoldOldLookDrawsDefaultAndWritesNothing),
+        (nameof(AdrP11SettingsLinesAndPersistence), AdrP11SettingsLinesAndPersistence),
+        (nameof(AdrP11SoundLinesHearItAndNoDevice), AdrP11SoundLinesHearItAndNoDevice),
+        (nameof(AdrP11RoomAndLayoutMiniatures), AdrP11RoomAndLayoutMiniatures),
+        (nameof(AdrP11OwnChangesCopyAsSixCs), AdrP11OwnChangesCopyAsSixCs),
+        (nameof(AdrP11NoLineShowsTokenIdOrForbiddenWord), AdrP11NoLineShowsTokenIdOrForbiddenWord),
+        (nameof(AdrP11ModuleConsentsListAndWithdraw), AdrP11ModuleConsentsListAndWithdraw),
+        (nameof(AdrP11PracticeCopyLineOnSettingsAndKeys), AdrP11PracticeCopyLineOnSettingsAndKeys),
+        (nameof(AdrP11SettingsPageWiredAndReplacesOldDocks), AdrP11SettingsPageWiredAndReplacesOldDocks),
     });
 
     // Every row of the window, with the two families' rows that the live one has beside the table.
@@ -633,7 +643,7 @@ internal static partial class Program
         // The outcome of a send is not known, and whether the engine took it all the same.
         public bool Unknown, Takes;
         public P11Today() { Page = new DayPage(this); Solve.Open("s1", 3); Take(); }
-        public void Take() { foreach (CommandReceipt receipt in CommandReceipt.Read(Solve.Since(seen))) { seen = (ulong)receipt.Sequence; Solve_ = receipt; Page.Take(receipt); } }
+        public void Take() { foreach (CommandReceipt receipt in CommandReceipt.Read(Solve.Since(seen))) { seen = (ulong)receipt.Sequence; Solve_ = receipt; if (receipt.Moment != moment) (moment, Shown) = (receipt.Moment, null); Page.Take(receipt); } }
         public CommandReceipt? Solve_;
         public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
         {
@@ -645,11 +655,13 @@ internal static partial class Program
         {
             Prepare(); if (Refuses != null) { Sent.Add((row, args, expect)); Presses.Add(asked); return new SentCall(SentState.NotSent, Why: Refuses); }
             Sent.Add((row, args, expect)); Presses.Add(asked); if (Unknown && !Takes) return new SentCall(SentState.Ended); Value["tomorrow"] = (string?)JsonNode.Parse(args)!["plan"]![0]!["to"]; if (Unknown) return new SentCall(SentState.Ended);
-            read_ = (Solve_!.Opening, Number, (string?)Value["tomorrow"]); After?.Invoke(); return new SentCall(SentState.Ended) { Receipt = P11Receipt(row) };
+            read_ = (Solve_!.Opening, Number, (string?)Value["tomorrow"]); SolveMoment? wrote = moment; After?.Invoke(); return new SentCall(SentState.Ended) { Receipt = P11Receipt(row) with { Moment = wrote } };
         }
         // What the field showed last of a stored line, with its solve: known where the page read the plan at a time when it drew nothing typed, or named no conflict.
         public (string, long, string?)? Shown; private (string, long, string?)? read_; private bool missed;
         public void Look() { if (missed) Shown = null; else if (read_ != null) Shown = read_; (read_, missed) = (null, false); }
+        // Another moment than the one that was read: nobody knows which solve stands.
+        private SolveMoment? moment;
         // Keys that wait: the host runs them before it does what it is asked for (services.rs, drain_keys). And what comes once a line is written, before the call returns.
         public Action? Waiting, After;
         public string? Prepare() { Action? keys = Waiting; Waiting = null; keys?.Invoke(); return null; }
@@ -947,11 +959,11 @@ internal static partial class Program
         day = new P11Today { Refuses = "the solve is busy" }; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Of the first"); day.Page.Close(P11Press); Equal(day.Page.Unkept, "Not kept for tomorrow: \u201cOf the first\u201d"); day.Refuses = null; day.Number = 9; day.Solve.Open("s2"); day.Take(); day.Page.Open(P11Press); day.Page.Step(false); Equal(day.Page.Tomorrow, ""); day.Page.Close(P11Press);
         day.Number = 7; day.Solve.Open("s1", 3); day.Take(); day.Page.Open(P11Press); day.Page.Step(false); Equal(day.Page.Tomorrow, "Of the first", "the line is lost");
         // It may be a copy that came back with the same names: the solver says that it is for this one, and no closing says it for them.
-        sent = day.Sent.Count; day.Page.Save(P11Press); day.Page.Close(P11Press); day.Page.Close(P11Press); Equal(day.Sent.Count, sent, "a line went to another opening unasked"); Check(day.Page.TomorrowNote!.Contains("before the line of this solve was read", StringComparison.Ordinal) && day.Page.Unkept!.Contains("Of the first", StringComparison.Ordinal), day.Page.TomorrowNote); day.Page.Open(P11Press); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Of the first");
+        sent = day.Sent.Count; day.Page.Save(P11Press); day.Page.Close(P11Press); day.Page.Close(P11Press); Equal(day.Sent.Count, sent, "a line went to another opening unasked"); Check(day.Page.TomorrowNote!.Contains("while the line of this solve was not known", StringComparison.Ordinal) && day.Page.Unkept!.Contains("Of the first", StringComparison.Ordinal), day.Page.TomorrowNote); day.Page.Open(P11Press); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Of the first");
         // A line that another page wrote meanwhile is not written over before the solver was told of it.
         day.Page.Step(false); day.Page.Type("Mine"); day.Value["tomorrow"] = "From the plan"; day.Solve.Did("solve.plan.set"); day.Take(); sent = day.Sent.Count; day.Page.Save(P11Press); Equal(day.Sent.Count, sent, "a line that nobody saw is written over"); Check(day.Page.TomorrowNote!.Contains("From the plan", StringComparison.Ordinal), day.Page.TomorrowNote); day.Page.Close(P11Press); Equal(day.Sent.Count, sent, "the press that closes the page is taken for the yes"); day.Page.Open(P11Press); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Mine");
-        // Typed while the plan could not be read, and another solve came: what the field showed then was the first one's, so the line is its own.
-        day.Page.Step(false); day.Solve.Turn(); day.Take(); day.Fails = true; day.Page.Type("In the dark"); day.Page.Save(P11Press); Equal(day.Page.TomorrowNote, "not kept yet: the host is busy"); day.Fails = false; Another(41, null); sent = day.Sent.Count; day.Page.Save(P11Press); Equal((day.Sent.Count, day.Page.Tomorrow), (sent, ""), "a line of the solve before is sent"); Check(day.Page.Unkept!.Contains("In the dark", StringComparison.Ordinal), day.Page.Unkept);
+        // Typed while the plan could not be read, and the solve went on: the solver says once more that it is for this one.
+        day.Page.Step(false); day.Solve.Turn(); day.Take(); day.Fails = true; day.Page.Type("In the dark"); day.Page.Save(P11Press); Equal(day.Page.TomorrowNote, "not kept yet: the host is busy"); day.Fails = false; Another(41, null); sent = day.Sent.Count; day.Page.Save(P11Press); Equal((day.Sent.Count, day.Page.Tomorrow), (sent, "In the dark"), "a line of nobody knows which solve is sent"); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "In the dark");
         // Typed while nothing was known at all: the solver says once more that it is for this one.
         day = new P11Today { Fails = true }; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Blind"); day.Page.Save(P11Press); Equal(day.Page.TomorrowNote, "not kept yet: the host is busy"); day.Fails = false; Another(41, null); day.Page.Save(P11Press); Equal((day.Sent.Count, day.Page.Tomorrow), (0, "Blind"), "a line of nobody knows which solve is sent"); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Blind");
         // Typed while the host was busy, over a line that stands and was not to be seen; and with the solve gone on to one that has its own line.
@@ -979,7 +991,7 @@ internal static partial class Program
         void Case(string name, string? stands, Action<P11Today, Action<long, string?>> acts, P11Today? given = null)
         {
             P11Today day = given ?? new P11Today(); acts(day, (number, line) => { day.Number = number; day.Value["tomorrow"] = line; day.Solve.Did("session.reset"); day.Take(); }); int sent = day.Sent.Count; day.Refuses = null; day.Fails = false; day.Page.Close(P11Press); day.Page.Close(P11Press);
-            if ((string?)day.Value["tomorrow"] != stands) lost.Add($"{name}: {day.Value["tomorrow"]} in place of {stands ?? "nothing"}"); else if (day.Page.Unkept == null) lost.Add(name + ": nobody says that the line is not kept");
+            if (day.Sent.Count != sent || (string?)day.Value["tomorrow"] != stands) lost.Add($"{name}: {day.Value["tomorrow"]} in place of {stands ?? "nothing"}"); else if (day.Page.Unkept == null) lost.Add(name + ": nobody says that the line is not kept");
         }
         // F1 a: the first look was refused, and the host is free by the time that the letter comes. b: another page wrote, and its line was not read yet. c: a refused line of A stands in the field, and B is the solve.
         Case("F1 a", "From yesterday", (day, _) => { day.Value["tomorrow"] = "From yesterday"; day.Page.Open(P11Press); day.Page.Step(false); Equal(day.Page.Tomorrow, ""); day.Fails = false; day.Page.Type("Mine"); }, new P11Today { Fails = true });
@@ -995,6 +1007,12 @@ internal static partial class Program
         // N1: the plan of B cannot be read. A's line is not B's, so what is typed there is nobody's yet, and a way back to A does not bring it there.
         foreach (bool left in new[] { false, true })
             Case("N1" + (left ? " after a leave" : ""), "First", (day, another) => { day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Fails = true; another(52, "Of B"); day.Page.Step(false); if (day.Page.Tomorrow != "" || day.Page.TomorrowNote == null) lost.Add($"N1: B shows {day.Page.Tomorrow}, {day.Page.TomorrowNote}"); day.Page.Type("For B"); day.Fails = false; if (left) { day.Page.Save(P11Press); if (day.Page.Tomorrow != "For B") lost.Add("N1: the text leaves the field of B"); } another(7, "First"); day.Page.Step(false); });
+        // The same where the letter comes before the next look: what was read before the solve changed is no base, neither for a new line nor for one that is typed on.
+        foreach (bool left in new[] { false, true })
+            foreach (bool begun in new[] { false, true })
+                Case($"N1 before a look{(left ? ", left" : "")}{(begun ? ", begun in A" : "")}", "First", (day, another) => { day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); if (begun) day.Page.Type("For"); another(52, "Of B"); day.Page.Type("For B"); if (left) day.Page.Save(P11Press); another(7, "First"); day.Page.Step(false); });
+        // A line that a leave named in A is no yes for what was typed after another solve came.
+        { var day = new P11Today(); day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("For A"); day.Value["tomorrow"] = "L2"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Save(P11Press); day.Number = 54; day.Value["tomorrow"] = "Of B"; day.Solve.Did("session.reset"); day.Take(); day.Page.Type("For B"); day.Waiting = () => { day.Number = 7; day.Value["tomorrow"] = "L2"; day.Solve.Did("session.undo"); day.Take(); }; day.Page.Save(P11Press); if ((string?)day.Value["tomorrow"] != "L2") lost.Add("Told in A, typed in B: " + day.Value["tomorrow"]); }
         // N4: a key that undoes the reset waits while the page is closed. It runs before anything is sent, and then another solve stands here.
         Case("N4", "Of B", (day, another) => { day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("For A"); day.Waiting = () => another(53, "Of B"); });
         Equal(string.Join("; ", lost), "", "closing the page wrote over what nobody saw");
@@ -1019,6 +1037,23 @@ internal static partial class Program
         day = new P11Today(); day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Mine"); day.Value["tomorrow"] = "Other"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Close(P11Press); if (day.Page.TomorrowNote!.Contains("once more", StringComparison.Ordinal)) lost.Add("a closing asks for one leave, and two are needed"); day.Page.Open(P11Press); day.Page.Save(P11Press); if (!day.Page.TomorrowNote!.Contains("once more", StringComparison.Ordinal)) lost.Add(day.Page.TomorrowNote);
         day.Value["tomorrow"] = "Third"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Step(false); if (!day.Page.TomorrowNote!.Contains("Third", StringComparison.Ordinal) || day.Page.TomorrowNote.Contains("Other", StringComparison.Ordinal) || day.Page.TomorrowNote.Contains("once more", StringComparison.Ordinal)) lost.Add("a line that stands no more is named: " + day.Page.TomorrowNote);
         day = new P11Today { Refuses = "the solve is busy" }; day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type(""); day.Page.Save(P11Press); day.Refuses = null; day.Solve.Open("s2"); day.Take(); day.Solve.Open("s1", 3); day.Take(); day.Page.Type("New"); day.Page.Save(P11Press); if (day.Page.TomorrowNote!.Contains("\u201c\u201d", StringComparison.Ordinal)) lost.Add("an empty quotation: " + day.Page.TomorrowNote);
+        // The page looks once more while its line is written: what is kept is kept, and it does not go a second time.
+        day = new P11Today(); day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Mine "); day.After = () => { day.After = null; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Step(false); }; day.Page.Close(P11Press); if (day.Page.Unkept != null) lost.Add("a kept line is said to be lost: " + day.Page.Unkept); day.Value["tomorrow"] = "First"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Open(P11Press); day.Page.Step(false); day.Page.Close(P11Press); if ((string?)day.Value["tomorrow"] != "First") lost.Add("a line goes twice");
+        // A key that waits leads back to B, whose older line was named before: the leave was of A's line, and sends nothing of B.
+        day = new P11Today(); day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("For B"); day.Value["tomorrow"] = "B2"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Save(P11Press); void To(long number, string line) { day.Number = number; day.Value["tomorrow"] = line; day.Solve.Did("session.reset"); day.Take(); day.Page.Step(false); } To(61, "Of A"); day.Page.Type("For A"); day.Waiting = () => To(7, "B2"); int goes = day.Sent.Count; day.Page.Save(P11Press); if (day.Sent.Count != goes) lost.Add("a leave of A's line sent B's");
+        // One leave is enough once the line was named, and the note says so; a refusal keeps its reason.
+        day = new P11Today(); day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type(new string('l', 501)); day.Value["tomorrow"] = "L2"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Save(P11Press); day.Page.Close(P11Press); if (!day.Page.TomorrowNote!.Contains("once more", StringComparison.Ordinal)) lost.Add("one leave is enough: " + day.Page.TomorrowNote); day.Page.Open(P11Press); day.Page.Save(P11Press); day.Solve.Turn(); day.Take(); day.Page.Step(false); if (!day.Page.TomorrowNote!.Contains("501 characters", StringComparison.Ordinal)) lost.Add("the reason is gone: " + day.Page.TomorrowNote);
+        // A line that another page wrote and that is the typed one is no other line.
+        day = new P11Today(); day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Mine"); day.Value["tomorrow"] = "Mine"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Step(false); if (day.Page.TomorrowNote != null || day.Page.Unkept != null) lost.Add("the same line is another one: " + day.Page.TomorrowNote);
+        day = new P11Today(); day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Solve.Turn(); day.Take(); day.Page.Type("First"); day.Page.Step(false); if (day.Page.TomorrowNote != null || day.Page.Unkept != null) lost.Add("the stored line, typed before the look, is another one: " + day.Page.TomorrowNote);
+        // A leave that cannot read the plan is a reason to look once more, and for one look only.
+        day = new P11Today(); day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Mine"); day.Fails = true; day.Page.Save(P11Press); int looks = day.Read_.Count; for (int n = 0; n < 9; n++) day.Page.Step(false); Equal(day.Read_.Count, looks + 1, "the looks after a busy leave"); day.Page.Save(P11Press); day.Fails = false; day.Page.Step(false); day.Page.Type("Mine!"); day.Page.Close(P11Press); if ((string?)day.Value["tomorrow"] != "Mine!") lost.Add("the host is free again, and the line is not known: " + day.Page.TomorrowNote);
+        // Filled and emptied where nothing stood is nothing, whatever came meanwhile. Emptied after the other line was named is its end, and the note says that.
+        day = new P11Today(); day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("a"); day.Value["tomorrow"] = "From the plan"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Step(false); day.Page.Type(""); if (day.Page.Unkept != null) lost.Add("an emptied field: " + day.Page.Unkept);
+        day.Page.Type("b"); day.Value["tomorrow"] = "Later"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Save(P11Press); day.Page.Type(""); if (!day.Page.TomorrowNote!.Contains("it goes", StringComparison.Ordinal)) lost.Add("nobody says that the line goes: " + day.Page.TomorrowNote);
+        // Until the page has looked after a change, it says neither the line nor "kept" of the solve before.
+        day = new P11Today(); day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Mine"); day.Page.Save(P11Press); Equal(day.Page.TomorrowNote, DayPage.Kept); day.Number = 62; day.Value["tomorrow"] = "Of B"; day.Solve.Did("session.reset"); day.Take(); day.Page.Step(true); if (day.Page.Tomorrow != "" || day.Page.TomorrowNote != DayPage.Looks) lost.Add($"before the look: {day.Page.Tomorrow}, {day.Page.TomorrowNote}");
+        day = new P11Today(); day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Mine"); day.After = () => { day.After = null; day.Number = 63; day.Solve.Did("session.reset"); day.Take(); }; day.Page.Save(P11Press); if (day.Page.Tomorrow != "" || day.Page.TomorrowNote != DayPage.Looks) lost.Add($"kept, under another solve: {day.Page.Tomorrow}, {day.Page.TomorrowNote}");
         Equal(string.Join("; ", lost), "", "a word goes unsaid");
     }
 
@@ -1039,14 +1074,14 @@ internal static partial class Program
             foreach (int act in order)
             {
                 string what = acts[act]; road += what + " "; (string, long, string?) now = (day.Solve_!.Opening, day.Number, (string?)day.Value["tomorrow"]); int sent = day.Sent.Count; string? note = day.Page.TomorrowNote; string field = day.Page.Tomorrow;
-                P11Typed? mine = note != null && note != DayPage.Kept && !note.StartsWith(DayPage.Unread, StringComparison.Ordinal) ? held.Last(one => one.Text == field) : null;
+                P11Typed? mine = note != null && note != DayPage.Kept && !note.StartsWith(DayPage.Unread, StringComparison.Ordinal) && note != DayPage.Looks ? held.Last(one => one.Text == field) : null;
                 switch (what)
                 {
                     case "type": case "back": case "erase":
-                        string text = what == "type" ? "t" + ++letters : what == "erase" ? "" : mine?.Base?.Item3 ?? ""; if (text == field) break; if (mine == null) held.Add(mine = new P11Typed { Base = day.Shown }); mine.Text = text; day.Page.Type(text);
-                        if (day.Page.TomorrowNote != null && !day.Page.TomorrowNote.StartsWith(DayPage.Unread, StringComparison.Ordinal) && day.Page.Tomorrow == text) break;
+                        string text = what == "type" ? "t" + ++letters : what == "erase" ? "" : mine?.Base?.Item3 ?? ""; if (text == field) break; if (mine == null) held.Add(mine = new P11Typed { Base = day.Shown }); mine.Blind |= day.Shown == null; mine.Text = text; day.Page.Type(text);
+                        if (day.Page.TomorrowNote != null && !day.Page.TomorrowNote.StartsWith(DayPage.Unread, StringComparison.Ordinal) && day.Page.TomorrowNote != DayPage.Looks && day.Page.Tomorrow == text) break;
                         // Nothing is typed there any more: the field has the stored line again, or what was typed for this solve before.
-                        Check(text == (mine.Base?.Item3 ?? "") && (mine.Base == null || mine.Base == day.Shown) && !mine.Open, $"{road}: {text} is taken for nothing"); held.Remove(mine); break;
+                        Check(text == (mine.Base?.Item3 ?? "") && (text.Length == 0 && mine.Base?.Item3 == null || mine.Base == day.Shown) && !mine.Open, $"{road}: {text} is taken for nothing"); held.Remove(mine); break;
                     case "save": day.Page.Save(P11Press); break; case "close": day.Page.Close(P11Press); day.Page.Open(P11Press); break; case "step": day.Page.Step(false); break;
                     case "plan": day.Value["tomorrow"] = "p" + ++letters; day.Solve.Did("solve.plan.set"); day.Take(); break; case "reset": To(day.Number + 1); day.Solve.Did("session.reset"); day.Take(); break; case "undo": To(Math.Max(7, day.Number - 1)); day.Solve.Did("session.undo"); day.Take(); break;
                     case "again": day.Solve.Open("s1", 3); day.Take(); day.Shown = null; break; case "busy": day.Fails = true; break; case "free": day.Fails = false; break;
@@ -1055,7 +1090,7 @@ internal static partial class Program
                 lines[day.Number] = (string?)day.Value["tomorrow"];
                 if (day.Sent.Count > sent)
                 {
-                    Check(mine!.Base == now || what == "save" && mine.Named == now, $"{road}: {mine.Text} goes over {now}, and the field showed {mine.Base}"); string? goes = (string?)JsonNode.Parse(day.Sent[^1].Args)!["plan"]![0]!["to"]; Equal(goes ?? "", mine.Text, road);
+                    Check(!mine!.Blind && mine.Base == now || what == "save" && mine.Named == now, $"{road}: {mine.Text} goes over {now}, and the field showed {mine.Base}"); string? goes = (string?)JsonNode.Parse(day.Sent[^1].Args)!["plan"]![0]!["to"]; Equal(goes ?? "", mine.Text, road);
                     if (day.Refuses == null && day.Unknown) mine.Open = true; else if (day.Refuses == null) held.RemoveAll(one => one == mine || note!.Contains(one.Text.Length > 0 ? $"\u201c{one.Text}\u201d" : "goes", StringComparison.Ordinal));
                 }
                 else if (what == "save" && mine != null && day.Page.TomorrowNote?.Contains("once more", StringComparison.Ordinal) == true) { mine.Named = now; Check(now.Item3 == null || day.Page.TomorrowNote.Contains(now.Item3, StringComparison.Ordinal), road + day.Page.TomorrowNote); }
@@ -1065,7 +1100,7 @@ internal static partial class Program
             }
         }
     }
-    private sealed class P11Typed { public string Text = ""; public (string, long, string?)? Base, Named; public bool Open; }
+    private sealed class P11Typed { public string Text = ""; public (string, long, string?)? Base, Named; public bool Open, Blind; }
     private static IEnumerable<int[]> P11Orders(int acts, int length)
     {
         for (int n = (int)Math.Pow(acts, length) - 1; n >= 0; n--) { var order = new int[length]; for (int at = 0, rest = n; at < length; at++, rest /= acts) order[at] = rest % acts; yield return order; }
@@ -1118,5 +1153,424 @@ internal static partial class Program
         page.Save("D", P11Press); host.Opening = "o6"; page.Take(Of("o4", P11End(SolveBackups.BackupRow, host.Job, "refused", SolveBackups.HoldsTexts, "x"))); Equal((page.AsksTexts, page.Busy, page.Line), (false, false, SolveBackups.NoneWritten), "nobody says that no backup was written"); host.Opening = "o4";
         // The way back is no job of the session: another job with its number does not end it, and another solve does not either.
         page.Look("D"); host.Answer = P11Look(1); page.Step(); page.Restore(P11Press); page.Take(P11Receipt("twist.apply", "committed", host.Job) with { Opening = "o4" }); host.Opening = "o5"; page.Take(P11Receipt("help.open") with { Opening = "o5" }); Check(page.Busy, "another job ended the way back: " + page.Line); page.Take(P11End(SolveBackups.RestoreRow, host.Job, "unknown")); Equal((page.Busy, page.Line), (false, SolveBackups.NotKnownBack));
+    }
+
+    // ---- pieces 2 & 3: settings page and settings content (P11.1 to P11.9, P11.49) -----------------------------------------------------------------
+
+    private sealed class P11FullSettingsHost : ISettingsHost
+    {
+        public readonly Appearance Look = TuningLook();
+        public readonly WindowSettings Window = new();
+        public readonly Needs Parts = new();
+        public readonly RerunSetting Rerun = new();
+        public bool? HandOver = true;
+        public KeySettings Keys = new(KeySets.Default, false, false);
+        public IReadOnlyDictionary<string, IReadOnlyList<string>> OfferedSwaps = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            ["icons"] = new[] { "plain" },
+            ["sounds"] = new[] { "graphite", "paper" },
+        };
+        public readonly List<Consent> Agreed = new() { new("d9", "Counter", "reads the puzzle state", DateTimeOffset.Parse("2026-12-24T09:00:00Z", CultureInfo.InvariantCulture)) };
+        public readonly List<string> Backed = new();
+        public IReadOnlyList<Setting> All() =>
+            SettingsList.OfPage(Look, Window, Keys, styleId: "graphite", offeredSwaps: OfferedSwaps, handOver: HandOver, showAllParts: Parts.All, rerun: Rerun.On)
+                .Concat(SettingsList.OfSounds(Look.Sound, SoundHear.DefaultCues))
+                .ToArray();
+        public string? Back(Setting setting, UserEvent asked)
+        {
+            if (asked is not { Kind: "click", Input: "settings" } && SettingRows.Refused(asked) is { } refused) return refused;
+            Backed.Add(setting.Id);
+            if (SettingsList.SetBack(Look, setting.Id, styleId: "graphite")) return null;
+            if (setting.Id == SettingsList.SummarySetting) { Window.ReviewSummary = true; return null; }
+            if (setting.Id == SettingsList.RerunSettingId) { Rerun.On = true; Window.RerunPaused = false; return null; }
+            if (setting.Id == SettingsList.HandOverSettingId) { HandOver = true; return null; }
+            if (setting.Id == SettingsList.PinnedCapSettingId) { Window.SetPinnedCap(PiecePages.DefaultCap); return null; }
+            if (setting.Id == SettingsList.ShowAllPartsSettingId) { Parts.ShowAll(false); return null; }
+            if (setting.Id == SettingsList.SecondPlaceSettingId) { Window.ForgetSecondWindowPlace(); return null; }
+            return "cannot set back";
+        }
+        public (IReadOnlyList<Consent>? All, string? Why) Consents() => (Agreed, null);
+        public string? Withdraw(Consent consent, UserEvent asked)
+        {
+            if (asked is not { Kind: "click", Input: "settings" } && SettingRows.Refused(asked) is { } refused) return refused;
+            Agreed.Remove(consent);
+            return null;
+        }
+    }
+
+    // P11.1 & P11.2: unified page with areas at left, one list at right, / search matching label AND explanation, changed mark + Delete resets one setting.
+    private static void AdrP11SettingsSearchFindsLabelAndExplanation()
+    {
+        var host = new P11FullSettingsHost();
+        host.Look.SetDisplayScale(1.25);
+        host.Window.SetPinnedCap(6);
+        var page = new SettingsPage(host);
+
+        Check(page.Areas.Count >= 5, "areas should group settings cleanly: " + string.Join(", ", page.Areas));
+        // Search finds words in the explanation as well as the label.
+        page.Query = "pinned";
+        Check(page.Lines().Any(one => one.Id == SettingsList.PinnedCapSettingId), "search did not find pinned cap by label");
+        page.Query = "static equivalent";
+        Check(page.Lines().Any(one => one.Id == "motion.reduced"), "search did not find reduced motion by explanation words");
+        page.Query = "second window";
+        Check(page.Lines().Any(one => one.Id == SettingsList.SecondPlaceSettingId), "search did not find second window place");
+        page.Query = "";
+
+        // Mark beside each changed setting; Delete / mark press sets back ONLY that setting and line states its default.
+        SettingsLine scaleLine = page.Lines().Single(one => one.Id == "appearance.scale");
+        SettingsLine capLine = page.Lines().Single(one => one.Id == SettingsList.PinnedCapSettingId);
+        Check(scaleLine.Marked && capLine.Marked, "changed settings must carry a mark");
+        Check(scaleLine.Detail.Contains("1.00x", StringComparison.Ordinal), "scale line must state default: " + scaleLine.Detail);
+        Check(capLine.Detail.Contains("4", StringComparison.Ordinal), "pinned cap line must state default: " + capLine.Detail);
+
+        // Non-solver press cannot reset a setting.
+        page.Choose(SettingsList.PinnedCapSettingId);
+        page.Back(UserEvent.Key("Delete"));
+        Equal(host.Window.PinnedCap, 6, "Wait: Delete from UI uses solver click/page hand, raw key refused by SettingRows unless from settings page");
+        page.Back(UserEvent.Click("settings"));
+        Equal(host.Window.PinnedCap, PiecePages.DefaultCap, "pinned cap did not reset");
+        Equal(host.Look.DisplayScale, 1.25, "resetting one setting changed another");
+
+        // UI source checks for P11.1: SettingsPage.cs implements IPartControl for Parts.Settings, supports / search and Delete, and has no hardcoded colour literals.
+        string ui = Repo("tools/looklab/app/Chrome/Ui/SettingsPage.cs");
+        Check(ui.Contains("IPartControl", StringComparison.Ordinal) && ui.Contains("Parts.Settings", StringComparison.Ordinal), "SettingsPageView must implement IPartControl for Parts.Settings");
+        Check(ui.Contains("Slash", StringComparison.Ordinal) && ui.Contains("Delete", StringComparison.Ordinal), "SettingsPageView must support / for search and Delete to reset");
+        Check(!Regex.IsMatch(ui, @"new Color\(|Color\.FromHtml|#[0-9a-fA-F]{6}"), "SettingsPage.cs must not hardcode colours");
+    }
+
+    // P11.3 & Must never: "Hold to see the old look" draws the default while held, restores on release and focus loss, and writes NOTHING.
+    private static void AdrP11HoldOldLookDrawsDefaultAndWritesNothing()
+    {
+        using var folder = new TestFolder();
+        var host = new K2C1Host();
+        var w = HandWindow(host, solve: false, settings: folder);
+        OwnSettings own = w.Overlay.Settings!;
+        w.Tune(a =>
+        {
+            a.SetDisplayScale(1.5);
+            a.HighContrast = true;
+            a.ReducedMotion = true;
+            a.SetEffect("graphite", "grain", 40);
+            a.SetSwap("graphite", "icons", "plain");
+        });
+        own.Keep(w.Look);
+        string settingsPath = SettingsFile(folder);
+        string diskBefore = File.ReadAllText(settingsPath);
+        int commitsBefore = w.Called("commit");
+        int previewsBefore = w.Called("preview");
+
+        var drawn = new List<Appearance>();
+        var hold = new LookHold(w.Look, startTheme: w.Look.Themes[0].Id, styleId: "graphite", draw: look => drawn.Add(Appearance.Parse(look.Store(), look.System, look.Themes)));
+
+        Check(LookHold.IsLookSetting("appearance.scale") && LookHold.IsLookSetting("appearance.contrast") && LookHold.IsLookSetting("style.effect.grain") && LookHold.IsLookSetting("style.swap.icons"), "look settings must support hold");
+        Check(!LookHold.IsLookSetting(SettingsList.ReviewArea) && !LookHold.IsLookSetting(SettingsList.PinnedCapSettingId), "non-look settings must not claim hold");
+
+        // Hold on display scale: draws 1.0 while live stays 1.5, high contrast stays true.
+        hold.Begin("appearance.scale");
+        Check(hold.Active && hold.HeldId == "appearance.scale", "hold should be active");
+        Equal(hold.PreviewLook!.DisplayScale, 1.0, "held preview must draw shipped scale");
+        Equal(hold.PreviewLook!.HighContrast, true, "holding one look setting leaves others in place");
+        Equal(w.Look.DisplayScale, 1.5, "live look must not be mutated while held");
+        Equal(drawn[^1].DisplayScale, 1.0, "draw callback received default scale");
+
+        // Release: restores solver's own value and writes nothing.
+        hold.End();
+        Check(!hold.Active && hold.PreviewLook == null, "hold should end on release");
+        Equal(drawn[^1].DisplayScale, 1.5, "release must redraw solver's own value");
+
+        // Hold on grain effect, then window loses focus: restores immediately and writes nothing.
+        hold.Begin("style.effect.grain");
+        Equal(hold.PreviewLook!.Effect("graphite", "grain"), Appearance.EffectDefault, "held preview must draw default 100% grain");
+        hold.FocusLost();
+        Check(!hold.Active && drawn[^1].Effect("graphite", "grain") == 40, "focus loss must release hold and restore own grain");
+
+        // Verify zero writes to disk or overlay.
+        Equal(File.ReadAllText(settingsPath), diskBefore, "holding old look wrote to settings.json");
+        Equal((w.Called("preview"), w.Called("commit")), (previewsBefore, commitsBefore), "holding old look touched the overlay");
+    }
+
+    // P11.4: all required switches, numbers, per-style effects (0-150%), offered-only swaps, type.scale.set, motion.preset.set, and persistence.
+    private static void AdrP11SettingsLinesAndPersistence()
+    {
+        using var folder = new TestFolder();
+        Appearance look = SettingsLook();
+        var win = new WindowSettings();
+        var needs = new Needs();
+        var rerun = new RerunSetting();
+
+        // Check defaults.
+        Equal((win.ReviewSummary, rerun.On, win.RerunPaused, win.PinnedCap, needs.All, win.SecondWindowPlace),
+            (true, true, false, 4, false, (string?)null), "P11.4 defaults");
+
+        // Pinned cap range 1..8 enforced.
+        Refuse(() => win.SetPinnedCap(0), "1..8");
+        Refuse(() => win.SetPinnedCap(9), "1..8");
+        win.SetPinnedCap(7);
+        Equal(win.PinnedCap, 7);
+
+        // Second window place + "Forget it".
+        win.SetSecondWindowPlace("100,100,800,600");
+        Equal(win.SecondWindowPlace, "100,100,800,600");
+        win.ForgetSecondWindowPlace();
+        Equal(win.SecondWindowPlace, null);
+
+        // Type scale presets and motion presets.
+        Equal(WindowSettings.ParseTypeScale("85%"), 0.85);
+        Equal(WindowSettings.ParseTypeScale("140%"), 1.40);
+        Equal(WindowSettings.ParseTypeScale("1.25"), 1.25);
+        Equal(WindowSettings.ParseTypeScale("999%"), null);
+        Equal(WindowSettings.ParseMotionPreset("quiet"), Movements.Quiet);
+        Equal(WindowSettings.ParseMotionPreset("full"), Movements.Full);
+        Equal(WindowSettings.ParseMotionPreset("none"), Movements.None);
+        Equal(WindowSettings.ParseMotionPreset("fast"), null);
+
+        // Grain, shadow, glow: 0..150%, default 100%, kept per style as a difference.
+        foreach (string kind in Appearance.EffectIds)
+        {
+            Equal(look.Effect("graphite", kind), 100, kind + " default");
+            Refuse(() => look.SetEffect("graphite", kind, -1), "0..150");
+            Refuse(() => look.SetEffect("graphite", kind, 151), "0..150");
+        }
+        look.SetEffect("graphite", "grain", 50);
+        look.SetEffect("graphite", "shadow", 150);
+        look.SetEffect("graphite", "glow", 0);
+        Equal((look.Effect("graphite", "grain"), look.Effect("paper", "grain")), (50, 100), "effects must be kept per style");
+
+        // Swaps: kept per style, and SettingsList.OfPage offers ONLY swaps offered by the active style.
+        look.SetSwap("graphite", "icons", "plain");
+        Equal((look.Swap("graphite", "icons"), look.Swap("paper", "icons")), ("plain", (string?)null), "swaps must be kept per style");
+        var offered = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["icons"] = new[] { "plain" } };
+        IReadOnlyList<Setting> listed = SettingsList.OfPage(look, win, styleId: "graphite", offeredSwaps: offered, handOver: false, showAllParts: true, rerun: false);
+        foreach (string requiredId in new[]
+        {
+            SettingsList.SummarySetting, SettingsList.RerunSettingId, SettingsList.HandOverSettingId,
+            SettingsList.PinnedCapSettingId, SettingsList.ShowAllPartsSettingId, SettingsList.SecondPlaceSettingId,
+            "appearance.scale", "motion.movements", "style.effect.grain", "style.effect.shadow", "style.effect.glow",
+            "style.swap.icons",
+        })
+        {
+            Check(listed.Any(s => s.Id == requiredId), "missing P11.4 setting: " + requiredId);
+        }
+        Check(listed.All(s => s.Id != "style.swap.plans"), "unoffered swap must not be shown");
+
+        // Round-trip through OwnSettings on disk.
+        win.ReviewSummary = false;
+        win.SetSecondWindowPlace("50,60,900,700");
+        needs.ShowAll(true);
+        rerun.On = false;
+        var own = new OwnSettings(folder.Path) { Parts = needs, Cells = rerun, Window = win };
+        own.Lay(SettingsLook());
+        Equal(own.Keep(look), null);
+
+        Appearance reloaded = SettingsLook();
+        var win2 = new WindowSettings();
+        var needs2 = new Needs();
+        var rerun2 = new RerunSetting();
+        var own2 = new OwnSettings(folder.Path) { Parts = needs2, Cells = rerun2, Window = win2 };
+        own2.Lay(reloaded);
+        Equal((win2.ReviewSummary, win2.PinnedCap, win2.SecondWindowPlace, needs2.All, rerun2.On), (false, 7, "50,60,900,700", true, false), "WindowSettings did not round-trip");
+        Equal((reloaded.Effect("graphite", "grain"), reloaded.Effect("graphite", "shadow"), reloaded.Effect("graphite", "glow"), reloaded.Swap("graphite", "icons")),
+            (50, 150, 0, "plain"), "per-style effects and swaps did not round-trip");
+    }
+
+    private sealed class P11SoundRecorder : ISoundPreview
+    {
+        public readonly List<(SoundPlay Play, int Level)> Heard = new();
+        public void Hear(SoundPlay play, int level) => Heard.Add((play, level));
+    }
+
+    // P11.5: each sound has its own switch and "Hear it"; uses SoundSet, walks lines, plays 8 notes for cue.twist, plays when cue is off, opens no audio device.
+    private static void AdrP11SoundLinesHearItAndNoDevice()
+    {
+        var recorder = new P11SoundRecorder();
+        double seconds = 10.0;
+        var sets = new Dictionary<string, SoundSetData>(StringComparer.Ordinal)
+        {
+            ["graphite"] = SoundSetData.Read(Read("data/design/styles/graphite/sounds.json")),
+            ["paper"] = SoundSetData.Read(Read("data/design/styles/paper/sounds.json")),
+        };
+        var hear = new SoundHear(id => sets.GetValueOrDefault(id), () => seconds, recorder);
+        var choice = new SoundChoice { Level = 6 };
+        choice.Set("cue.lock", false); // cue is switched off
+
+        // Every sound cue appears in SettingsList.OfSounds with clean plain label.
+        IReadOnlyList<Setting> soundLines = SettingsList.OfSounds(choice, SoundHear.DefaultCues);
+        Check(soundLines.Any(s => s.Id == "sound.all") && soundLines.Any(s => s.Id == "sound.level"), "master sound and level must exist");
+        Check(soundLines.Count(s => s.Id.StartsWith("sound.cue.", StringComparison.Ordinal)) >= 10, "each cue must have a line");
+
+        // "Hear it" on a cue that is switched OFF still sounds at the set level.
+        IReadOnlyList<SoundPlay> lockPlays = hear.Hear("cue.lock", choice, "graphite", "dark");
+        Equal(lockPlays.Count, 1, "lock cue plays one clip");
+        Equal((recorder.Heard[^1].Play.Name, recorder.Heard[^1].Level), ("lock", 6), "Hear it uses SoundSet and chosen level");
+
+        // "Hear it" on cue.twist plays 8 notes along the written turn line of graphite!
+        recorder.Heard.Clear();
+        IReadOnlyList<SoundPlay> twistPlays = hear.Hear("cue.twist", choice, "graphite", "dark");
+        Equal(twistPlays.Count, 8, "cue.twist Hear it plays 8 notes of the written line");
+        Sequence(twistPlays.Select(p => p.Variant), sets["graphite"].Lines["turn"].Take(8), "must walk graphite's written turn line");
+        Check(twistPlays[7].Delay > twistPlays[0].Delay, "notes are spaced in time");
+
+        // Plain style takes graphite (dark) or paper (light); swap "sounds" overrides style.
+        Equal(SoundHear.EffectiveStyle("plain", "dark"), "graphite");
+        Equal(SoundHear.EffectiveStyle("plain", "light"), "paper");
+        Equal(SoundHear.EffectiveStyle("graphite", "dark", "paper"), "paper");
+
+        // No audio device APIs opened anywhere in our new files.
+        foreach (string rel in new[] { "tools/looklab/app/Chrome/Model/SoundHear.cs", "tools/looklab/app/Chrome/Ui/SettingsPage.cs", "renderer/shell/project/ShellAdapters.Settings.cs" })
+            Check(!Regex.IsMatch(Repo(rel), @"\bAudio(?!SignalKind\b)[A-Z]\w+|IMMDevice|XAudio|NAudio|PlaySound|SoundPlayer|winmm|avrt\.dll"), rel + " must not open an audio device");
+    }
+
+    // P11.6: rooms and stored arrangements chosen from small pictures drawn by LayoutPreviewSheet.
+    private static void AdrP11RoomAndLayoutMiniatures()
+    {
+        WorkspaceSet workspaces = WorkspaceSet.Load(FileAt("data/design/workspaces.json"));
+        var keeps = new LayoutKeeps();
+        var model = new FrameModel();
+        foreach (string id in new[] { "library", "scripts", "tokens" }) model.AddDockPanel(DockSide.Left, id);
+        foreach (string id in new[] { "history", "appearance" }) model.AddDockPanel(DockSide.Right, id);
+        foreach (string id in new[] { "problems", "console", "tasks" }) model.AddDockPanel(DockSide.Bottom, id);
+        model.Apply(workspaces.Stored["solve"]);
+        string savedId = keeps.SaveAs(model, "solve", workspaces.Stored["solve"], "My corner");
+
+        IReadOnlyList<SettingsLayoutItem> items = SettingsLayouts.All(workspaces, keeps, model);
+        foreach (Room room in Rooms.All)
+        {
+            SettingsLayoutItem? item = items.FirstOrDefault(one => one.Id == Rooms.Id(room));
+            Check(item != null && item.IsRoom && item.Boxes.Count > 0, $"missing miniature for room {room}");
+            Check(item!.Boxes.All(b => b.X >= 0 && b.Y >= 0 && b.W > 0 && b.H > 0 && b.X + b.W <= 1.001 && b.Y + b.H <= 1.001), "box out of bounds");
+        }
+        SettingsLayoutItem? stored = items.FirstOrDefault(one => one.Id == savedId);
+        Check(stored != null && !stored.IsRoom && stored.Name == "My corner" && stored.Boxes.Count > 0, "missing miniature for stored arrangement");
+
+        // Shared drawing lives in LayoutPreviewSheet.cs and is called by SettingsPage.cs.
+        Check(Repo("tools/looklab/app/Chrome/Ui/LayoutPreviewSheet.cs").Contains("public static Control Miniature(", StringComparison.Ordinal), "LayoutPreviewSheet must provide shared Miniature helper");
+        Check(Repo("tools/looklab/app/Chrome/Ui/SettingsPage.cs").Contains("LayoutPreviewSheet.Miniature(", StringComparison.Ordinal), "SettingsPage must draw room/layout pictures via LayoutPreviewSheet");
+    }
+
+    // P11.7: hand-moved layout in Own changes has "Copy as .6cs" producing valid .6cs text on the clipboard.
+    private static void AdrP11OwnChangesCopyAsSixCs()
+    {
+        var host = new K2C1Host();
+        var w = HandWindow(host, solve: false);
+        w.Arrange(.65);
+        w.Tune(a => a.HighContrast = true);
+
+        IReadOnlyList<OwnChange> own = w.Overlay.Own();
+        OwnChange layout = own.Single(c => c.Place == "layouts.solve");
+        OwnChange contrast = own.Single(c => c.Place == "theme.contrast");
+
+        Check(!string.IsNullOrEmpty(layout.Arrangement), "moved layout OwnChange must carry its Arrangement");
+        string? sixCs = OwnChanges.AsSixCs(layout);
+        Check(sixCs != null && sixCs.StartsWith("work.layout.set(\"arrange:", StringComparison.Ordinal) && sixCs.EndsWith("\");", StringComparison.Ordinal), "invalid .6cs text: " + sixCs);
+        Equal(OwnChanges.AsSixCs(contrast), null, "non-layout change must not offer Copy as .6cs");
+
+        // The .6cs line parses cleanly back through CallLine.Read!
+        TypedCall? parsed = CallLine.Read(sixCs!, P11Rows.Value);
+        Check(parsed != null && parsed.Command == LayoutPreviews.ApplyRow && parsed.Argument!.StartsWith(OverlaySession.LineArgument, StringComparison.Ordinal), "copied .6cs must parse back cleanly");
+
+        // OwnChangesSheet.cs wires the Copy as .6cs button.
+        string sheet = Repo("tools/looklab/app/Chrome/Ui/OwnChangesSheet.cs");
+        Check(sheet.Contains("OwnChanges.CopySixCs", StringComparison.Ordinal) && sheet.Contains("OwnChanges.AsSixCs(", StringComparison.Ordinal), "OwnChangesSheet must render Copy as .6cs on moved layouts");
+    }
+
+    // P11.8: every settings line shows a plain human name; NO line shows a raw token ID or forbidden screen word.
+    private static void AdrP11NoLineShowsTokenIdOrForbiddenWord()
+    {
+        var host = new P11FullSettingsHost();
+        IReadOnlyList<Setting> tuningAll = SettingsList.Of(host.Look, host.Keys, tuning: true, plainNames: true);
+        IReadOnlyList<Setting> pageAll = host.All();
+        var page = new SettingsPage(host);
+        var tokenPattern = new Regex(@"\b(surface|border|text|accent|focus|grid|script|state|severity|strip|anchor|rail|lock|mark|draft|commit|chip|keymap|lamp|syntax|numeral|goal|branch|stretch|step|corner|macro|stencil|tile|slot|pattern|tint|material|arrow|orientation|set|block)\.[a-z0-9_.]+", RegexOptions.CultureInvariant);
+
+        // Every single semantic role in system.json has a clean human name without dots or forbidden words.
+        var roleNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string role in Design.Roles.Keys)
+        {
+            string label = SettingsList.RoleName(role, Design);
+            Check(!string.IsNullOrWhiteSpace(label), "blank role name for " + role);
+            Check(!label.Contains('.'), $"role name contains raw dot/id for {role}: {label}");
+            P11Plain(label);
+            roleNames.Add(label);
+        }
+        Check(roleNames.Count >= Design.Roles.Count - 5, "role names should stay distinct");
+
+        foreach (Setting setting in tuningAll.Concat(pageAll))
+        {
+            Check(!string.IsNullOrWhiteSpace(setting.Label), "blank label on " + setting.Id);
+            Check(!tokenPattern.IsMatch(setting.Label), $"token id leaked in setting label ({setting.Id}): {setting.Label}");
+            Check(!tokenPattern.IsMatch(setting.Line), $"token id leaked in setting line ({setting.Id}): {setting.Line}");
+            P11Plain(setting.Label);
+        }
+        foreach (SettingsLine line in page.Lines())
+        {
+            Check(!tokenPattern.IsMatch(line.Text), $"token id leaked in SettingsPage line ({line.Id}): {line.Text}");
+            P11Plain(line.Text);
+        }
+    }
+
+    // P11.9: "Packages of others" lists consents from m6h_overlay_copies and withdraws with {"do":"withdraw","digest":...}, deleting nothing.
+    private static void AdrP11ModuleConsentsListAndWithdraw()
+    {
+        string digest = new('b', 64);
+        string active = $$"""{"digest":"{{digest}}","script":false,"id":"rings","title":"Rings","author":"A","capabilities":["read","canvas"],"entries":null,"in_a_solve":null,"sheet":"s","agreed":1766566800,"withdrawn":null,"reason":null,"versions":["rings@1"]}""";
+        string gone = $$"""{"digest":"{{new string('c', 64)}}","script":false,"id":"old","title":"Old","author":"A","capabilities":["read"],"entries":null,"in_a_solve":null,"sheet":"s","agreed":1766566800,"withdrawn":1766566900,"reason":null,"versions":["old@1"]}""";
+        string answer = $$"""{"version":1,"safe_mode":false,"modules":["words"],"entries":[],"copies":[],"consents":[{{active}},{{gone}}],"told":[]}""";
+
+        using (JsonDocument doc = JsonDocument.Parse(answer))
+        {
+            ModuleList list = ModuleList.Of(doc.RootElement);
+            Equal(list.Consents.Count, 1, "only active consents should be listed");
+            Equal((list.Consents[0].Digest, list.Consents[0].Module, list.Consents[0].Words), (digest, "Rings", "reads the puzzle state; draws diagrams"));
+        }
+        using (JsonDocument safeDoc = JsonDocument.Parse(answer.Replace("\"safe_mode\":false", "\"safe_mode\":true", StringComparison.Ordinal)))
+        {
+            Equal(ModuleList.Of(safeDoc.RootElement).Consents.Count, 0, "safe mode lists no consents");
+        }
+
+        // ModuleDesk.Withdraw sends exact {"do":"withdraw","digest":"..."} and refreshes list without removing any copy files.
+        var desk = K2ModulesDesk.Open(answer);
+        Consent consent = desk.Desk.List!.Consents.Single();
+        string? doneWhy = "pending";
+        desk.Desk.Withdraw(consent, why => doneWhy = why);
+        Equal(desk.Asked[^1], consent.Withdraw, "withdraw request format");
+        Equal(desk.Works, "withdraw");
+        desk.Done("""{"version":1,"told":[]}""");
+        Equal(desk.Works, "list", "list refreshes after withdraw");
+        desk.Done("""{"version":1,"safe_mode":false,"modules":["words"],"entries":[],"copies":[],"consents":[],"told":[]}""");
+        Equal((doneWhy, desk.Desk.List!.Consents.Count), ((string?)null, 0), "withdrawn consent disappears cleanly");
+        Check(desk.Asked.All(req => !req.Contains("\"remove\"", StringComparison.Ordinal)), "withdrawing consent must delete nothing");
+    }
+
+    // P11.49: practice copy header line under title of Settings and Key map.
+    private static void AdrP11PracticeCopyLineOnSettingsAndKeys()
+    {
+        Equal(CopyWords.Line(true, true), "in this practice copy");
+        Equal(CopyWords.Line(true, false), "These are your own settings, also outside this copy.");
+        Equal(CopyWords.Line(true, null), null);
+        Equal(CopyWords.Line(false, true), null);
+
+        string settingsUi = Repo("tools/looklab/app/Chrome/Ui/SettingsPage.cs");
+        string keyMapUi = Repo("tools/looklab/app/Chrome/Ui/KeyMapPanel.cs");
+        string settingsAdapter = Repo("renderer/shell/project/ShellAdapters.Settings.cs");
+        string overlayAdapter = Repo("renderer/shell/project/ShellAdapters.Overlay.cs");
+        Check(settingsUi.Contains("CopyName", StringComparison.Ordinal) && settingsUi.Contains("public string? Copy", StringComparison.Ordinal), "SettingsPageView must expose Copy under title");
+        Check(keyMapUi.Contains("CopyName", StringComparison.Ordinal) && keyMapUi.Contains("CopyWords", StringComparison.Ordinal), "KeyMapPanel must keep Copy under title");
+        Check(settingsAdapter.Contains("ShellAdapters.Overlay.Copy", StringComparison.Ordinal) || overlayAdapter.Contains("ShellAdapters.Settings.RefreshCopy(", StringComparison.Ordinal), "Settings must receive Copy line from OverlayAdapter");
+    }
+
+    // P11.1 wiring + Must never happen: Settings part brought in ShellParts, registered in ShellAdapters, refuses non-solver hands, never polls host in Step, retires type.scale.set & motion.preset.set from Instead.
+    private static void AdrP11SettingsPageWiredAndReplacesOldDocks()
+    {
+        string parts = Repo("renderer/shell/project/ShellParts.cs");
+        string adapters = Repo("renderer/shell/project/ShellAdapters.cs");
+        string settingsAdapter = Repo("renderer/shell/project/ShellAdapters.Settings.cs");
+        string chrome = Repo("renderer/shell/project/ShellChrome.cs");
+
+        Check(parts.Contains("Parts.Settings", StringComparison.Ordinal), "ShellParts.Brought must bring Parts.Settings");
+        Check(adapters.Contains("Settings", StringComparison.Ordinal), "ShellAdapters.All must register Settings");
+        Check(settingsAdapter.Contains("SettingsList.Row", StringComparison.Ordinal) && settingsAdapter.Contains("type.scale.set", StringComparison.Ordinal) && settingsAdapter.Contains("motion.preset.set", StringComparison.Ordinal), "SettingsAdapter must handle settings.show, type.scale.set, and motion.preset.set");
+        Check(settingsAdapter.Contains("SettingRows.Refused(", StringComparison.Ordinal), "SettingsAdapter must refuse non-solver changes to personal settings");
+        Check(chrome.Contains("ShellAdapters.Settings.FocusLost", StringComparison.Ordinal), "ShellChrome must connect FocusLost to Settings hold preview");
+        Check(!Instead.Rows.Contains("type.scale.set") && !Instead.Rows.Contains("motion.preset.set"), "type.scale.set and motion.preset.set must leave Instead.cs");
     }
 }

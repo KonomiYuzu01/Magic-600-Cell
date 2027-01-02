@@ -27,7 +27,12 @@ public sealed partial class DocumentRow : PanelContainer
     /// <summary>The slot of a tab's mark for a file changed on disk since the exit (D3).</summary>
     public const string DiskSlot = "document.tab.disk";
 
-    public int OverflowCount => buttons.Count(item => !item.Tab.Visible);
+    // K2 P7.5 and P7.48: in the program only a pinned file and the one in hand have a tab, and the live solve has none. Without it every document has one.
+    public Func<Document, bool>? Shows { get; init; }
+
+    private HashSet<Document> Tabbed => buttons.Where(item => item.Tab.Visible).Select(item => item.Of).ToHashSet();
+    /// <summary>The open documents that have no tab in sight: the list has them.</summary>
+    public int OverflowCount => documents.Documents.Count - Tabbed.Count;
     /// <summary>Whether the searchable list is open, and the documents it lists (D3).</summary>
     public bool ListOpen => popup.Visible;
     public IReadOnlyList<string> ListRows => matches.GetChildren().OfType<Button>().Select(button => button.Text).ToArray();
@@ -62,9 +67,9 @@ public sealed partial class DocumentRow : PanelContainer
     {
         foreach (var (tab, _, _) in buttons) { tabs.RemoveChild(tab); tab.QueueFree(); }
         buttons.Clear();
-        foreach (Document document in documents.Documents) buttons.Add(MakeTab(document));
+        foreach (Document document in documents.Documents) if (Shows?.Invoke(document) != false) buttons.Add(MakeTab(document));
         tabs.MoveChild(overflow, -1);
-        clip.CustomMinimumSize = new Vector2(0, buttons.Max(item => item.Tab.CustomMinimumSize.Y));
+        clip.CustomMinimumSize = new Vector2(0, buttons.Select(item => item.Tab.CustomMinimumSize.Y).DefaultIfEmpty(tokens().Px("control.height")).Max());
         Fit();
     }
 
@@ -144,12 +149,14 @@ public sealed partial class DocumentRow : PanelContainer
         return mark;
     }
 
-    private static string Tooltip(Document document, DocumentSignature signature)
+    private string Tooltip(Document document, DocumentSignature signature)
     {
         string tip = document.Name + "\n" + signature.Tip;
         string? reason = document.Reason;
         if (reason == null && signature.Lamp == CompileLamp.Problems) reason = document.Compile?.Problems.FirstOrDefault();
         if (reason != null) tip += "\n" + reason;
+        if (documents.OfCopy(document)) tip += "\n" + DocumentSet.CopyTip;
+        if (document.Kind == DocumentKind.Session && documents.CopyNote is { } note) tip += "\n" + note;
         if (document.Dirty) tip += "\nUnsaved changes";
         if (document.Pinned) tip += "\nPinned";
         return tip;
@@ -157,16 +164,18 @@ public sealed partial class DocumentRow : PanelContainer
 
     private void Fit()
     {
-        if (buttons.Count == 0) return;
-        float separation = tabs.GetThemeConstant("separation");
+        // The live solve alone needs no list: it is what the window shows while nothing else is in hand.
+        bool lists() => OverflowCount > 0 && documents.Documents.Count > 1;
+        if (buttons.Count == 0) { overflow.Visible = lists(); return; }
+        float separation = tabs.GetThemeConstant("separation"), room = clip.Size.X - (buttons.Count < documents.Documents.Count ? overflow.GetCombinedMinimumSize().X + separation : 0);
         float?[] strip = DocumentSet.Strip(buttons.Select(item => item.Width).ToArray(), buttons.FindIndex(item => item.Of == documents.Active),
-            clip.Size.X, separation, overflow.GetCombinedMinimumSize().X + separation);
+            room, separation, overflow.GetCombinedMinimumSize().X + separation);
         foreach (var ((tab, _, _), width) in buttons.Zip(strip))
         {
             tab.Visible = width != null;
             if (width is { } wide) tab.CustomMinimumSize = new Vector2(wide, tab.CustomMinimumSize.Y);
         }
-        overflow.Visible = OverflowCount > 0;
+        overflow.Visible = lists();
         if (popup.Visible)
         {
             if (overflow.Visible || every) FilterOverflow();
@@ -195,8 +204,9 @@ public sealed partial class DocumentRow : PanelContainer
     private void FilterOverflow()
     {
         foreach (Node child in matches.GetChildren()) { matches.RemoveChild(child); child.QueueFree(); }
-        var hidden = buttons.Where(item => !item.Tab.Visible).Select(item => item.Of).ToHashSet();
-        foreach (Document document in documents.Search(query.Text).Where(document => every || hidden.Contains(document)))
+        if (documents.CopyNote is { } note) matches.AddChild(new Label { Name = "CopyNote", Text = note, ThemeTypeVariation = "DimLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        HashSet<Document> tabbed = Tabbed;
+        foreach (Document document in documents.Search(query.Text).Where(document => every || !tabbed.Contains(document)))
         {
             Button choice = ChromeWidgets.Tool(document.Name, Tooltip(document, Signature(document)), true, "TabButton");
             choice.SetPressedNoSignal(document == documents.Active);

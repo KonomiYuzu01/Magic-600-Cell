@@ -194,7 +194,6 @@
     "LockReleased": {"part": "locks", "point": "layer.0", "move": "lock.release"},
     "StripChanged": {"part": "steps", "point": "step.0", "move": "strip.change"},
     "NextActivated": {"part": "steps", "point": "step.0", "move": "next.activate"},
-    "RouteSwitched": {"part": "steps", "point": "out", "move": "route.switch"},
     "PreviewShown": {"part": "commit", "point": "out", "move": "twist.preview"},
     "PreviewDropped": {"part": "commit", "point": "out", "move": "twist.preview"},
     "PreviewStale": {"part": "steps", "point": "step.3", "move": "marker.pending"},

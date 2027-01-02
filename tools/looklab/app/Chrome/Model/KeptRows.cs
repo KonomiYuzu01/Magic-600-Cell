@@ -45,7 +45,7 @@ public sealed record ModuleRow(string Key, ModuleLine Line, string? Of)
 
     // The presses by their columns: Open, Copy, and what changes something. A press has the same column in every row, also beside none.
     public const int Columns = 3;
-    public static readonly IReadOnlyList<string>[] Words = { new[] { "Open" }, new[] { "Copy" }, new[] { "Use", "Built-in", "Remove" } };
+    public static readonly IReadOnlyList<string>[] Words = { new[] { "Open" }, new[] { "Copy" }, new[] { "Use", "Built-in", "Remove", OwnLibrary.BackWord, OwnLibrary.WithdrawWord, OwnLibrary.ReadWord } };
     public static int Column(ModulePress press) => Array.FindIndex(Words, words => words.Contains(press.Word)) is >= 0 and var at ? at : Columns - 1;
 
     // Whether the other one shows and does the same.

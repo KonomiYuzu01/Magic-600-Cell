@@ -124,7 +124,7 @@ public sealed class CutSlice
     // K2 P7: the turn that was let go and has no verdict yet. It stays in the air where it was let go; Local's line says that
     // it is checked once that lasts.
     public const long SaysAfter = 150;
-    public const string NoCheck = "Twist check unavailable.";
+    public const string NoCheck = "Twist check unavailable.", Undecided = "Undecided: " + CapStraddlers.AtLimit + ".";
     // The check says yes, and the session names no state that Enter could hold it against.
     public static string NoState(int cap, int item) => $"{PinnedMenu.Turn(cap, item)} is clear, but the session named no state for it: hold {PreviewKey} again.";
     public LetGo? Checking { get; private set; }
@@ -268,7 +268,7 @@ public sealed class CutSlice
         }
         Ready = null;
         kept?.Cancel(turn.Release);
-        if (answer.State != SliceState.Gone) Refuse(NoCheck, turn.Twist.Cap, revision);
+        if (answer.State != SliceState.Gone) Refuse(answer.State == SliceState.Undecided ? Undecided : NoCheck, turn.Twist.Cap, revision);
         return true;
     }
 

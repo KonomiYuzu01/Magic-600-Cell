@@ -14,7 +14,7 @@ namespace Magic600.Chrome;
 
 public enum SolveKind
 {
-    Committed, Redone, TurnedBack, Jumped, LockSet, LockReleased, StripChanged, NextActivated, RouteSwitched,
+    Committed, Redone, TurnedBack, Jumped, LockSet, LockReleased, StripChanged, NextActivated,
     PiecePlaced, BlockJoined, OrbitFinished, ColoursRestored, Solved, PreviewShown, PreviewDropped, PreviewStale, Refused, JobDone,
     // For the parts and styles of ADR-D01, revision 7: a turn's shadow over the puzzle, a goal, a side line of the solve, a locked layer that a
     // preview would touch. Only the last has a source yet.
@@ -42,8 +42,6 @@ public sealed record SolveEvent(string Id, SolveKind Kind, SolveMoment? Of, long
     public int? Orbit { get; init; }
     // Which of the solver's own blocks is together: current or home.
     public string? Block { get; init; }
-    // Whether the next turn goes into the draft from now on, or to the puzzle.
-    public bool? Draft { get; init; }
     public ulong? Preview { get; init; }
     public SolveJobEnd? Job { get; init; }
 }
@@ -102,7 +100,6 @@ public sealed class SolveEvents
         new(SolveKind.LockReleased, "lock.released", true, "a receipt of a row that takes a lock away"),
         new(SolveKind.StripChanged, "strip.changed", true, "a receipt of orbit.switch, buffer.assign or target.current.set"),
         new(SolveKind.NextActivated, "next.activated", true, "a receipt of target.next.activate"),
-        new(SolveKind.RouteSwitched, "route.switched", false, "the host's route after a receipt: the draft or the puzzle, and not as before"),
         new(SolveKind.PiecePlaced, "piece.placed", true, "a receipt's moment piece_placed"),
         new(SolveKind.BlockJoined, "block.joined", true, "a receipt's moment block_joined"),
         new(SolveKind.OrbitFinished, "orbit.finished", true, "a receipt's moment orbit_finished"),
@@ -114,8 +111,8 @@ public sealed class SolveEvents
         new(SolveKind.Refused, "command.refused", false, "a receipt: refused"),
         new(SolveKind.JobDone, "job.done", false, "a job's receipt, or its end in the list of jobs"),
         new(SolveKind.ShadowShown, "shadow.shown", false, "the loose step: a presented frame showed it"), new(SolveKind.ShadowKept, "shadow.kept", false, "the loose step: it stands in the row, and is loose no more"),
-        new(SolveKind.GoalNamed, "goal.named", false, NoneYet),
-        new(SolveKind.BranchOpened, "branch.opened", false, NoneYet), new(SolveKind.BranchTaken, "branch.taken", true, NoneYet), new(SolveKind.BranchDropped, "branch.dropped", false, NoneYet),
+        new(SolveKind.GoalNamed, "goal.named", false, "a receipt of solve.goal.begin or solve.goal.name"),
+        new(SolveKind.BranchOpened, "branch.opened", false, "a receipt of session.branch.open"), new(SolveKind.BranchTaken, "branch.taken", true, "a receipt of session.branch.take"), new(SolveKind.BranchDropped, "branch.dropped", false, "a receipt of session.branch.drop that hides a line"),
         new(SolveKind.LayerTouched, "layer.touched", false, "the host's result of the preview that stands: its effect's touched"),
     };
 
@@ -125,7 +122,10 @@ public sealed class SolveEvents
         ["protection.position.protect"] = SolveKind.LockSet, ["protection.orbit.set"] = SolveKind.LockSet,
         ["protection.position.release"] = SolveKind.LockReleased, ["protection.orbit.unlock"] = SolveKind.LockReleased,
         ["orbit.switch"] = SolveKind.StripChanged, ["buffer.assign"] = SolveKind.StripChanged, ["target.current.set"] = SolveKind.StripChanged, ["target.next.activate"] = SolveKind.NextActivated,
+        [SolveTree.BeginRow] = SolveKind.GoalNamed, [SolveTree.NameRow] = SolveKind.GoalNamed, [SolveTree.OpenRow] = SolveKind.BranchOpened, [SolveTree.TakeRow] = SolveKind.BranchTaken,
     };
+    // A line that is shown again is not hidden, by what was sent.
+    private static bool Hides(string? args) { if (args == null) return false; using JsonDocument document = J.Parse(args); return document.RootElement.TryGetProperty("on", out JsonElement on) && on.ValueKind == JsonValueKind.True; }
     private const string LayerRow = "protection.layer.";
     // What a row of a layer did, by what was sent: closed from now on, or something let go, which alone is confirmed. An open layer that is
     // made, named or filled locks nothing and lets nothing go.
@@ -176,10 +176,6 @@ public sealed class SolveEvents
     private (int? Id, PreviewStatus? Status, bool Done) window;
     // The steps since the host is asked about it, or -1 when there is nothing more to ask.
     private int asks = -1;
-    // Whether the next turn goes into the draft, as the host last said, or null where it has no route. A receipt that moved nothing
-    // may have changed it, so it is asked after each: routes says that it is due. The first answer is where it stands, and no news.
-    private bool? draft;
-    private bool routes;
 
     public SolveEvents(string? session = null, string? epoch = null, SolveSeen? before = null, long reset = 0)
     {
@@ -210,6 +206,7 @@ public sealed class SolveEvents
         if (receipt.Outcome != CommandOutcome.Committed) return kinds;
         if (Rows.TryGetValue(row, out SolveKind kind)) kinds.Add(kind);
         else if (row.StartsWith(LayerRow, StringComparison.Ordinal)) { if (OfLayer(row, receipt.Args) is { } locks) kinds.Add(locks); }
+        else if (row == SolveTree.DropRow) { if (Hides(receipt.Args)) kinds.Add(SolveKind.BranchDropped); }
         else if (receipt.Moved && !Modes.Contains(row))
         {
             if (Jumps.Contains(row) || receipt.Steps > 1) kinds.Add(SolveKind.Jumped);
@@ -295,7 +292,7 @@ public sealed class SolveEvents
         (left, of) = (of, its);
         waiting.Clear(); moved.Clear(); earned.Clear();
         (Present, Facts, order, uncertain) = (null, null, null, null);
-        (list, jobs, preview, stands, draft, touches, loose, shaded) = (null, Array.Empty<SessionJob>(), 0, false, null, 0, null, false);
+        (list, jobs, preview, stands, touches, loose, shaded) = (null, Array.Empty<SessionJob>(), 0, false, 0, null, false);
         (due, since) = (true, OrderOf(receipt));
         return true;
     }
@@ -311,7 +308,7 @@ public sealed class SolveEvents
     {
         if (receipt.Outcome == CommandOutcome.Unknown) uncertain = receipt.Row ?? "";
         else if (at > order) uncertain = null;
-        (Present, order, revision, routes) = (receipt.Moment, at ?? order, receipt.EngineRevision, true);
+        (Present, order, revision) = (receipt.Moment, at ?? order, receipt.EngineRevision);
         if (receipt.Moved) moved.Add(receipt.EngineRevision);
     }
 
@@ -371,23 +368,6 @@ public sealed class SolveEvents
         if (over || of == null) return false;
         if ((id, status, done) != window) (window, asks) = ((id, status, done), 0);
         return asks >= 0 && (asks++ < Tries || (asks - Tries) % Rarely == 0);
-    }
-
-    /// <summary>Whether the host is asked now where the next turn goes: once after each receipt.</summary>
-    public bool AsksRoute()
-    {
-        bool asks = !over && of != null && routes;
-        routes = false;
-        return asks;
-    }
-
-    /// <summary>Where the next turn goes, by the host: into the draft, to the puzzle, or null where there is no route.</summary>
-    public void Route(bool? into)
-    {
-        if (over || of == null || into == draft) return;
-        bool? was = draft;
-        draft = into;
-        if (was != null && into != null) Tell(new[] { Event(SolveKind.RouteSwitched, Present, order, revision, "r" + Text(last)) with { Draft = into } });
     }
 
     /// <summary>The host's preview as it is now. Its number is of the open solve alone.</summary>

@@ -365,8 +365,9 @@ class D4CaretAndPicks(unittest.TestCase):
         self.assertIn("OrbitAtlas.Name(orbit), rail!.Tip(orbit)", text(PROJECT / "D03" / "RowsD.cs"))
 
     def test_track_d_has_no_focus_none_site(self):
+        # The orbit rail's one site is the cells' while the pointer lies over them (P4.12); tests/test_d03_a.py counts it.
         for name in ("ScreenText.cs", "DocumentTabs.cs", "ScriptPanels.cs", "ScriptWidgets.cs", "InspectorPanels.cs",
-                     "OrbitRail.cs", "LibraryPanel.cs"):
+                     "LibraryPanel.cs"):
             self.assertNotIn("FocusModeEnum.None", text(LAB / "app" / "Chrome" / "Ui" / name), name)
 
     def test_the_documents_script_and_its_expectation(self):
@@ -630,7 +631,7 @@ class D9DocumentRowsAndKeys(unittest.TestCase):
         self.assertIn('private const string Waiting = "the document services are not in this build yet";', documents)
         services = text(PROJECT / "ShellAdapters.Services.cs")
         self.assertIn("public string? Missing => null;", services)
-        self.assertIn("public bool Handles(string command, string? argument) => SessionServices.Handles(command);", services)
+        self.assertIn("public bool Handles(string command, string? argument) => SessionServices.Handles(command) && !ShellAdapters.Third.Handles(command, argument);", services)
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertLess(chrome.index("_ when ShellAdapters.Owner(command, argument) is { } package"), chrome.index("_ when ShellDocuments.Handles(command)"))
         self.assertIn("_ when ShellDocuments.Handles(command) => ShellDocuments.Unavailable(command, argument),", chrome)
@@ -1531,7 +1532,7 @@ class D15Instruments(unittest.TestCase):
                       '                Group(cell.Group, new Vector2(mid, line + 7), GlyphRadius, t.C("rail.cell.group"));\n', rail)
         # The cells' layout and the rail's height do not follow the switch, and the rail's words do not either.
         self.assertIn('cells.CustomMinimumSize = new Vector2(0, t.Px("rail.height")); cells.QueueRedraw();', rail)
-        self.assertIn("var track = new Rect2(x + 3, line + 15, step - 6, 4);", rail)
+        self.assertIn("var track = new Rect2(x + 3, line + 15, step - (frameless ? 12 : 6), 4);", rail)
         self.assertIn('public string LockWords => string.Join("\\n", OrbitRailModel.Lines(rail.Cells(), rail.NamesAll));', rail)
         # One drawing call draws every placeholder; the smaller square is a size of the same call.
         glyphs = text(LAB / "app" / "Chrome" / "Ui" / "InstrumentGlyphs.cs")

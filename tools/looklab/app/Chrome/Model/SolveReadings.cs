@@ -146,6 +146,8 @@ public sealed record SolveMacro(string Record, long Version, string Name, string
 // and whether a program that had a part in it read the state (Q9.5).
 public sealed record SolveMacroOrigin(string Kind, string? Phase, long? First, long? Last, bool Program, int Ways, string? Import = null, bool ReadState = false)
 {
+    /// <summary>Of a copy: the change that made it, in the form that a row takes it, or null where it does not read.</summary>
+    public string? Transform { get; init; }
     // The macro that it is a changed copy of, whatever its kind says (macro.variant.create), or null.
     public SolveVariant? Variant { get; init; }
 }
@@ -348,7 +350,7 @@ public static class SolveRequests
         JsonElement? entries = of.GetProperty("entries") is { ValueKind: JsonValueKind.Object } some ? some : null;
         return new(of.GetProperty("kind").GetString()!, Words(of, "phase"), entries?.GetProperty("first").GetInt64(), entries?.GetProperty("last").GetInt64(), of.GetProperty("label").ValueKind != JsonValueKind.Null, ways, rowImport ?? MacroFiles.ReadImport(of),
             of.GetProperty("label") is { ValueKind: JsonValueKind.Object } label && label.TryGetProperty("read_state", out JsonElement read) && read.ValueKind == JsonValueKind.True)
-            { Variant = of.TryGetProperty("variant", out JsonElement variant) && variant.ValueKind != JsonValueKind.Null ? Variant(variant) : null };
+            { Variant = of.TryGetProperty("variant", out JsonElement variant) && variant.ValueKind != JsonValueKind.Null ? Variant(variant) : null, Transform = of.TryGetProperty("variant", out JsonElement made) && made.ValueKind != JsonValueKind.Null ? Asked(made.GetProperty("transform")) : null };
     }
 
     // A way that is none of the engine's is Other: the library is read, and nobody is told a way that is not the copy's.
@@ -360,6 +362,17 @@ public static class SolveRequests
             : only is { Name: "rotation", Value.ValueKind: JsonValueKind.Number } turn && turn.Value.TryGetInt32(out turned) && turned is >= 0 and < StencilRequests.Rotations ? VariantWay.Rotation
             : only is { Name: "reference", Value.ValueKind: JsonValueKind.Array } ? VariantWay.Reference : VariantWay.Other;
         return new(of.GetProperty("record").GetString()!, of.GetProperty("version").GetInt64(), way, way == VariantWay.Rotation ? turned : 0);
+    }
+
+    // A record keeps a reference word as the one part that a phase of the draft would have, or as none; a row takes a macro at its version or turns.
+    private static string? Asked(JsonElement how)
+    {
+        if (how.ValueKind != JsonValueKind.Object || !how.TryGetProperty("reference", out JsonElement parts) || parts.ValueKind != JsonValueKind.Array) return how.GetRawText();
+        if (parts.GetArrayLength() == 0) return "{\"reference\":{\"recipe\":[]}}";
+        if (parts.GetArrayLength() > 1 || parts[0].ValueKind != JsonValueKind.Object) return null;
+        JsonElement part = parts[0];
+        return part.TryGetProperty("record", out JsonElement record) && part.TryGetProperty("version", out JsonElement version) ? $"{{\"reference\":{{\"record\":{record.GetRawText()},\"version\":{version.GetRawText()}}}}}"
+            : part.TryGetProperty("letters", out JsonElement letters) ? $"{{\"reference\":{{\"recipe\":[{{\"kind\":\"word\",\"moves\":{letters.GetRawText()}}}]}}}}" : null;
     }
 
     private static SolvePhase Phase(JsonElement p)

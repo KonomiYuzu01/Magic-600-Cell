@@ -59,16 +59,22 @@ def walk():
     key("End")
     see("steps.step.1", focused=True)
     key("Escape")
-    words("commit.bar", "no preview")
+    see("commit.make", enabled=False)
+    see("commit.cancel", enabled=False)
     see("steps.step.0")
     see("steps.step.1")
 
-    # History has the one turn, undone, and no step that the refusal left behind. Its state stands beside the present one.
+    # History has the turn, undone, above the start of the session, and no row that the refusal left behind. To go there is refused by the closed
+    # layer as the turn was, and nothing moves.
     press("window.dockRail_history")
-    words("history.entry.1.entryWords", "Turn 1 \u00b7 undone")
-    gone("history.entry.2.entryWords")
-    shot("History has the turn and its undo; the two steps stand in Steps")
-    press("history.entry.1.entry.1")
-    shot("the puzzle after the turn stands beside the present one")
+    words("history.row.0", "Turn")
+    words("history.row.1", "Start of the session")
+    gone("history.row.2")
+    press("history.row.0")
+    see("history.row.0", focused=True)
+    key("Enter")
+    words("window.frameNotice", "Pieces is closed")
+    see("session.undo", enabled=False)
+    shot("the turn stands undone in History and stays so; the two steps stand in Steps")
 
     close()

@@ -25,5 +25,7 @@ public sealed class DeskChange
 public sealed partial class DeskBack : Button
 {
     public DeskBack() { (Name, Text, ThemeTypeVariation, FocusMode) = ("StepsBack", "Back", ControlSlots.SmallKey, FocusModeEnum.All); Show(false, null); }
-    public void Show(bool can, string? change) { Disabled = !can; TooltipText = !can ? StepsModel.NoBack : change == null ? "Take back the last change" : "Take back: " + change; }
+    // The tooltip where nothing can be taken back: the steps have their own words for it.
+    public string None { get; init; } = StepsModel.NoBack;
+    public void Show(bool can, string? change) { Disabled = !can; TooltipText = !can ? None : change == null ? "Take back the last change" : "Take back: " + change; }
 }

@@ -10,7 +10,11 @@ namespace Magic600.Chrome;
 public enum Special { SafeMode, Practice, Recording, Jumble, Explore, Filter, Past, Unread, Drawing }
 
 /// <summary>One special state: what it is, more of it for the tooltip, the words of its button and what the button does, and its colour.</summary>
-public sealed record BandState(Special Id, string Words, string Tip, string Exit, string ExitTip = "", string Colour = "severity.warning");
+public sealed record BandState(Special Id, string Words, string Tip, string Exit, string ExitTip = "", string Colour = "severity.warning")
+{
+    /// <summary>W4.8: more that the band itself says, under the words, and the tooltip too.</summary>
+    public string Under { get; init; } = "";
+}
 
 /// <summary>The special states that are on. Each part of the program says its own where it changes; the frame draws the band again only
 /// when what it shows is another.</summary>
@@ -43,12 +47,15 @@ public sealed class StateBand
     public static BandState? SafeMode(bool on, string line) => !on ? null
         : new(Special.SafeMode, line, "The next start uses them again, unless Shift is held then.", "Close the program", "Close, then start again without Shift");
 
+    public const string OwnThings = "It has your things as they were when it was made. What you change here stays here.";
+
     /// <summary>window: the copy has this window for itself, and closing it is the way back. here: it is open in the place of the solve
-    /// that it was made of. Neither: its folder was opened as any solve is. Row is what the button runs.</summary>
-    public static (BandState? State, string Row) Practice(bool on, bool window, bool here)
+    /// that it was made of. Neither: its folder was opened as any solve is. Row is what the button runs. own: whether the host says that the copy
+    /// has customisations of its own. Only of such a copy is it true that every change stays in it.</summary>
+    public static (BandState? State, string Row) Practice(bool on, bool window, bool here, bool? own = null)
     {
         (string row, string exit) = window ? ("app.exit", "Close this window") : here ? ("session.practice", "Back to your solve") : ("session.resume", "Open your solve");
-        return (!on ? null : new(Special.Practice, "Practice copy: your own solve does not change", "Macros, roles, filters and scripts stay with the solve.", exit, Colour: "accent.strong"), row);
+        return (!on ? null : new(Special.Practice, "Practice copy: your own solve does not change", own == true ? OwnThings : "", exit, Colour: "accent.strong") { Under = own == true ? OwnThings : "" }, row);
     }
 
     public static BandState? Recording(bool on) => !on ? null

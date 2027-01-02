@@ -49,6 +49,22 @@ public static class PlaceNames
     private static (StripPlaces? Places, int Orbit, IReadOnlyList<string> Names) named;
     public static string? Known(int piece) => places is { } of && of.Lowest(piece) is { } slot ? Spell(of.Orbit(piece), slot) : null;
 
+    // The place of a whole name, with its @ or without, or of a number. Null where the text names none, or more than one.
+    public static int? Position(string text)
+    {
+        string name = text.Trim().TrimStart('@');
+        if (name.Length > 0 && name.All(char.IsAsciiDigit)) return int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out int number) && number < CorePlaces.Pieces ? number : null;
+        if (places is not { } of || Begun.Match(name) is not { Success: true } said || !said.Groups["in"].Success || !int.TryParse(said.Groups["cell"].Value, out int cell) || cell > CorePlaces.Cells) return null;
+        string orbit = said.Groups["orbit"].Value, region = said.Groups["region"].Value.ToLowerInvariant(); int? found = null;
+        for (int r = 0; r < Regions; r++)
+        {
+            if (Letters[r] != region || of.Position((cell - 1) * Regions + r) is not { } at || orbit.Length > 0 && of.Orbit(at) != int.Parse(orbit, CultureInfo.InvariantCulture) || at == found) continue;
+            if (found != null) return null;
+            found = at;
+        }
+        return found;
+    }
+
     // An orbit's number with a dot after it is whole, and so is a cell's; without one it is the beginning of a number.
     private static readonly Regex Begun = new(@"\A(?:O(?<orbit>[0-9]{1,2})(?:(?<of>\.)(?:C(?:(?<cell>[1-9][0-9]{0,2})(?:(?<in>\.)(?<region>[0a-d]{0,3}))?)?)?)?|C(?<cell>[1-9][0-9]{0,2})(?:(?<in>\.)(?<region>[0a-d]{0,3}))?)\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

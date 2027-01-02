@@ -503,6 +503,31 @@ fn lv10_takes_every_lock_that_holds_a_place_of_the_block() {
     assert_eq!(run.undone(), NOTHING);
 }
 
+/// A block that the solver carried to other places by a word is no Home block that was set right, also where each of its
+/// pieces stands on the place that it has in the block now.
+#[test]
+fn lv10_takes_no_block_that_was_carried_elsewhere() {
+    let run = Try::new("LV10");
+    let (kernel, places) = (kernel(), off("LV10", 2));
+    for place in &places {
+        run.done("block.add_home", json::object([("positions", ints(&[*place])), ("mode", text("position"))]));
+    }
+    let stand = kernel.positions(&start("LV10"), &places).unwrap()[0].position.unwrap();
+    let takes = |letter: &i32| {
+        let (from, to) = kernel.letter_pairs(*letter).unwrap();
+        let at = |slot: &i32| kernel.slot_positions()[*slot as usize] as usize;
+        from.iter().zip(to).any(|(from, to)| at(from) == stand && at(to) != stand)
+    };
+    let away = i64::from((1..1_200).step_by(2).find(takes).unwrap());
+    let moves = ints(&[&turns_of("LV10")[..], &[away]].concat());
+    let word = json::object([("kind", text("word")), ("moves", moves)]);
+    let block = json::object([("record", text("block/home")), ("version", Value::Int(2))]);
+    let reference = json::object([("recipe", Value::Array(vec![word]))]);
+    run.done("block.reference.set", json::object([("block", block), ("reference", reference)]));
+    run.turn(&[away]);
+    assert_eq!(run.undone(), ["deed", "lock"]);
+}
+
 /// A block that was right from the start, and one that was named whole, are not the deed.
 #[test]
 fn lv10_wants_a_block_that_was_brought_right() {

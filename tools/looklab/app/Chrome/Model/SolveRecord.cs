@@ -13,6 +13,9 @@ namespace Magic600.Chrome;
 public sealed record RecordStep(long Entry, string? Utc, IReadOnlyList<(int Orbit, long Pieces)> Orbits, string? Words);
 // What words or a file are of: a step of a solve, or the whole solve.
 public readonly record struct RecordPlace(long Solve, long? Entry);
+// A line on which the solve stands finished, where that is neither the line that counts nor the one where the solver is: its number, the
+// solver's name for it or null, and the step that finished it.
+public sealed record RecordLine(long Line, string? Name, long Entry, string? Utc);
 
 public sealed record SolveRecord(long Solve, bool Jumble, string? Start, bool Practice, bool? Complete, IReadOnlyList<RecordStep>? Finished, IReadOnlyList<RecordStep> Elsewhere,
     string? Words, string File, long? Days, long? Turns, IReadOnlyList<(string Name, long Times)>? Macros)
@@ -21,6 +24,9 @@ public sealed record SolveRecord(long Solve, bool Jumble, string? Start, bool Pr
     public string? Last { get; init; }
     // P11: how many steps the solver made in it.
     public long? Commits { get; init; }
+    // P3.28: where it stands finished beside the line of this record, or null. P3.29: how many turns only other lines have.
+    public RecordLine? FinishedOn { get; init; }
+    public long Tried { get; init; }
     public const string Row = "session.completion", Note = "solve.record.note", Export = "file.solve.record.export";
 
     public static SolveRequest<SolveRecord> Request(long solve) => new($"{{\"read\":\"solve.record\",\"solve\":{RecordText.Plain(solve)}}}", root =>
@@ -30,7 +36,9 @@ public sealed record SolveRecord(long Solve, bool Jumble, string? Start, bool Pr
         return new SolveRecord(r.GetProperty("solve").GetInt64(), r.GetProperty("puzzle").GetString() == "jumble-on", r.GetProperty("start").GetString(), r.GetProperty("practice").GetBoolean(),
             r.GetProperty("complete") is { ValueKind: not JsonValueKind.Null } whole ? whole.GetBoolean() : null, Steps(r.GetProperty("finished")), Steps(r.GetProperty("elsewhere"))!, Said(r),
             r.GetProperty("file").GetString()!, number("days"), number("turns"), All(r.GetProperty("macros"), one => (one.GetProperty("name").GetString()!, one.GetProperty("times").GetInt64())))
-            { Last = r.GetProperty("last").GetString(), Commits = r.TryGetProperty("commits", out JsonElement made) && made.ValueKind == JsonValueKind.Number ? made.GetInt64() : null };
+            { Last = r.GetProperty("last").GetString(), Commits = r.TryGetProperty("commits", out JsonElement made) && made.ValueKind == JsonValueKind.Number ? made.GetInt64() : null,
+                FinishedOn = r.TryGetProperty("finished_on", out JsonElement on) && on.ValueKind == JsonValueKind.Object ? new(on.GetProperty("line").GetInt64(), on.GetProperty("name").GetString(), on.GetProperty("entry").GetInt64(), on.GetProperty("utc").GetString()) : null,
+                Tried = r.TryGetProperty("tried", out JsonElement tried) && tried.ValueKind == JsonValueKind.Number ? tried.GetInt64() : 0 };
     });
 
     private static T[]? All<T>(JsonElement list, Func<JsonElement, T> one) => list.ValueKind == JsonValueKind.Null ? null : list.EnumerateArray().Select(one).ToArray();
@@ -59,13 +67,16 @@ public static class RecordText
 
     public static string Solved(bool practice) => $"{Copy(practice)}Solved{Dot}{Number(CorePlaces.Slots)} labels checked";
     public static string Colours(long? left, bool practice) => $"{Copy(practice)}Colours restored{Dot}{(left is { } n ? Known(n, "piece") + " not at home" : "how many pieces are not at home is not known")}";
-    public static string Head(SolveRecord r) => Copy(r.Practice) + (r.Jumble ? "Jumble on" + Dot : "") + (r.Whole ? Solved(false) : r.Complete switch
+    // leaves: the step at which a line leaves the one before it, where that is read. A solve that is finished on another line is finished, and
+    // says where (owner, 1 January 2027).
+    public static string On(string? name, long? leaves) => name is { Length: > 0 } ? $"Finished on the line \u201c{name}\u201d" : leaves is { } step ? $"Finished on a line from step {Plain(step)}" : "Finished on another line";
+    public static string Head(SolveRecord r, Func<long, long?>? leaves = null) => Copy(r.Practice) + (r.Jumble ? "Jumble on" + Dot : "") + (r.Whole ? Solved(false) : r.FinishedOn is { } other ? On(other.Name, leaves?.Invoke(other.Line)) : r.Complete switch
     {
         null => "Whether it is solved is not known",
         true => "Every label is home" + Dot + (r.Start == null ? "how this solve started is not known" : "this solve did not start mixed"),
         _ => r.Finished == null ? "How many orbits are finished is not known" : $"{r.Finished.Sum(step => step.Orbits.Count)} of {OrbitAtlas.Count} orbits finished",
     });
-    public static string Counts(SolveRecord r) => Known(r.Days, "day") + Dot + Known(r.Turns, "turn");
+    public static string Counts(SolveRecord r) => Known(r.Days, "day") + Dot + Known(r.Turns, "turn") + (r.Tried > 0 ? $". {Number(r.Tried)} more {(r.Tried == 1 ? "was" : "were")} tried on other lines." : "");
     public static string Macros(SolveRecord r) => r.Macros == null ? "Macros: not known" : r.Macros.Count == 0 ? "No macro used" : "";
     public static string Used(string name, long times) => $"{name}, used {Known(times, "time")}";
     // What was home when the solve began stands at the entry that is the solve itself, and was not finished in it.
@@ -133,11 +144,13 @@ public sealed class RecordModel
     public bool Now => Shown != null && of!.Digest == present?.Digest;
     public bool Known => Now || untold != null;
     // An earlier record does not say that the puzzle is solved.
-    public string Head => untold ?? (present == null ? SessionRows.NoSession : Shown == null || Shown.Complete != false && !Now ? RecordText.Reading : RecordText.Head(Shown));
+    public string Head => untold ?? (present == null ? SessionRows.NoSession : Shown == null || Shown.Complete != false && !Now ? RecordText.Reading : RecordText.Head(Shown, Leaves));
+    // At which step a line leaves another, as the tree of the history has it, and null where it is not read.
+    public Func<long, long?> Leaves { get; set; } = _ => null;
     public RecordPlace Place { get; private set; }
     public bool WithWords { get; set; }
     // Why the row opens no window: the head says it where the puzzle is whole, or where nobody knows.
-    public string Refusal => Now && Shown!.Complete == false ? RecordText.NotWhole : Head;
+    public string Refusal => Now && Shown! is { Complete: false, FinishedOn: null } ? RecordText.NotWhole : Head;
 
     private RecordStep? Chosen => Place.Solve == Shown?.Solve ? Shown.Step(Place.Entry) : null;
     private string Stands => Place == new RecordPlace(Shown?.Solve ?? -1, null) ? Shown!.Words ?? "" : Chosen?.Words ?? "";

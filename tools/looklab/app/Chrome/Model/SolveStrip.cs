@@ -194,7 +194,7 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     // The role of buffer.assign that exchanges the two (roles.rs).
     public const string SwapRole = "swap";
     // The host's own sentences (setups.rs), said before the press where the draft and the mode show them.
-    public const string EmptyCore = "put your macro into Core first", WaysOff = "the ways to a place need Jumble off";
+    public const string EmptyCore = "put your macro into the act first", WaysOff = "the ways to a place need Jumble off";
     private const string OnALine = "press Use on one of the ways under the Target";
     public const string KeepRow = "target.next.set", ActivateRow = "target.next.activate", ClearNextRow = "target.next.clear", NoNext = "no Next is kept";
 

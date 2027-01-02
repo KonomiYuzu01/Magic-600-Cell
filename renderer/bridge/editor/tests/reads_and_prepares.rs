@@ -185,3 +185,19 @@ fn never_another_authors_tool_or_the_jumbled_puzzle() {
     assert!(field(&result, "detail").contains("a tool that you write yourself may do both"), "{}", result.canonical());
     assert_eq!((host.commit(), host.digest()), (M6H_PRESS_NONE, head));
 }
+
+/// The check says which entries only read: a notebook runs the cell of such a one again by itself, and no other.
+#[test]
+fn the_check_says_which_entries_only_read() {
+    let counted = "\nexport command counted() -> Int effects [snapshot] {\n    \
+        let rows = read_snapshot<List<record { home: List<Nat>, orbit: Int, piece: Nat, position: Int, slots: List<Nat> }>>(\"positions\", list<Nat>(364));\n    \
+        return index(rows, 0).position;\n}\n";
+    let (host, editor) = (Host::open("only-reads"), Editor::new());
+    let checked = check(&host, &editor, &format!("{BOTH}{counted}"), "typed", "").unwrap_or_else(|why| panic!("{why}"));
+    let names = |of: &str| -> Vec<String> {
+        let names = checked.get(of).and_then(Value::as_array).expect("names");
+        names.iter().map(|name| name.as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(names("entries").len(), 3);
+    assert_eq!(names("reads"), ["counted"]);
+}

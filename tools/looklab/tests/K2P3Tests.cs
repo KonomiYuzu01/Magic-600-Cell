@@ -22,7 +22,7 @@ internal static partial class Program
         K2P3AChangeIsOfTheTextThatWasShown, K2P3AnEditNeedsItsOwnAnswer, K2P3ARefusedTextStopsWhatWouldLeaveIt, K2P3UnreadableIsNotThePreviousScript,
         K2P3ARowIsForWhatTheSolverSaw, K2P3OneFileIsOneDocument, K2P3AnUnknownDocumentIsRefusedByName, K2P3AFoldersNameStaysWithItsFolder,
         K2P3AClosedDocumentTakesItsPaneWithIt, K2P3ACheckSpeaksOfTheFileAsItWasRead, K2P3ARecordingsNameIsData, K2P3AResultNamesItsDocument,
-        K2P3AResultIsWhollyItsJobs, K2P3AnAnswerThatIsNoneIsNotActedOn, K2P3AListThatIsNoneChangesNothing, K2P3AChoiceIsForTheListedTexts,
+        K2P3AResultIsWhollyItsJobs, K2P3AnAnswerThatIsNoneIsNotActedOn, K2P3AListThatIsNoneChangesNothing, K2P3ASwitchAsksAboutTheSessionsTexts,
         K2P3TheWindowLeavesOnTheSolversWord, K2P3ASaveWithoutALogSaysWhereTheTextsAre, K2P3TheWayBackEndsWithItsScript, K2P3ACopiedTextStopsTheRowsOfItsScript, K2P3AFileIsReplacedOnTheSolversYes,
         K2P3ARefusedExitAsksAnew, K2P3TheQuestionsAnswersStayInView, K2P3TheWindowsOwnPartKeepsTheOrder, K2P3TheRowsScriptSaysWhatTheSessionSays, K2P3TheHostIsCalledInOnePlace,
         K2P3NoSampleOutsideSampleMode, K2P3ASaveThatNothingConfirmsSaysSo, K2P3TextsThatWereNotReadAreTold, K2P3UnconfirmedExitWarnsBeforeClosing,
@@ -89,7 +89,7 @@ internal static partial class Program
         host.Change("receipt file.document.save", receipt => receipt["document"]!["left_out"] = 3); int lines = host.Said.Count;
         host.Run("file.document.save", null); Equal((host.Said[^1], host.Said.Count), ("saved Session, without your words on solves and macros (3)", lines + 1), "a save says nothing of the texts it leaves out");
         host.Run("file.document.close", "untitled-1:true"); Equal(host.Sent[^1], """file.document.close {"document":"untitled-1","discard":true}""");
-        Equal(host.Run("file.document.close", null), "the session stays open"); Equal(host.Run("file.document.new", null), "choose log or script"); Equal(host.Run("file.document.disk", "keep"), DiskChoice.LiveNotChanged);
+        Equal(host.Run("file.document.close", null), "the session stays open"); Equal(host.Run("file.document.new", null), "choose log, script or notebook"); Equal(host.Run("file.document.disk", "keep"), DiskChoice.LiveNotChanged);
         ulong jobs = 0;
         foreach (var (typed, format) in new[] { ("b.c600log", "c600log"), ("b.c600.json", "c600"), ("b.c600.json.gz", "c600"), ("b.log", "mpult"), ("b", "c600log") })
         {
@@ -608,12 +608,13 @@ internal static partial class Program
     }
 
     // P3-26: the window keeps what it has until a whole list comes whose texts are those of their digests. One that is none is read again.
+    // A document of a kind that this version does not know is no such fault (P7.1): AdrP7WAnUnknownKindLeavesTheOthers.
     private static void K2P3AListThatIsNoneChangesNothing()
     {
         static JsonNode Twin(JsonNode list, string? name) { JsonNode twin = list["documents"]![0]!.DeepClone(); if (name != null) twin["document"] = name; else twin["number"] = 98; return twin; }
         const string list = "documents", made = "document untitled-1";
         foreach (var (what, call, make) in new (string, string, Action<JsonNode>)[] { ("two of a name", list, one => one["documents"]!.AsArray().Add(Twin(one, null))), ("two of a number", list, one => one["documents"]!.AsArray().Add(Twin(one, "z"))), ("another opening", list, one => one["opening"] = "o9"), ("no opening", list, one => one["opening"] = null),
-            ("another version", list, one => one["version"] = 2), ("another kind", list, one => one["documents"]![0]!["kind"] = "x"), ("no digest", list, one => one["documents"]![0]!["sha256"] = "x"), ("no active document", list, one => one.AsObject().Remove("active")), ("no drafts", list, one => one.AsObject().Remove("drafts")),
+            ("another version", list, one => one["version"] = 2), ("no digest", list, one => one["documents"]![0]!["sha256"] = "x"), ("no active document", list, one => one.AsObject().Remove("active")), ("no drafts", list, one => one.AsObject().Remove("drafts")),
             ("another state than the document's own", list, one => one["documents"]![1]!["edit"] = 99), ("a text of another digest", made, one => one["contents"] = "another's"), ("no text", made, one => one["contents"] = null), ("a document of another opening", made, one => one["opening"] = "o9") })
         {
             var (host, box) = K2P3Script(); host.Change(call, make); host.Elsewhere(K2P3NewScript); Equal((host.Services.Unread, host.Tabs, box.Editable, box.Text), (what == "another opening" ? SessionGate.Changed : ServiceAnswers.Unreadable, "Session, a.6cs", false, "one"), "a list with " + what);
@@ -621,19 +622,19 @@ internal static partial class Program
         }
     }
 
-    // P3-23, P3-33: what a switch of the solve asks about (P2's part) is the host's own list. The solver's choice is for exactly the
-    // listed texts, and it is checked for all of them before the first goes.
-    private static void K2P3AChoiceIsForTheListedTexts()
+    // P3-23, P3-33: what a switch of the solve asks about (P2's part) is the host's own list, as it is now. What the solver gives up
+    // of it is K2P2TheTextsGoWithTheSwitch.
+    private static void K2P3ASwitchAsksAboutTheSessionsTexts()
     {
-        const string both = "typed|two, typed"; var (host, box) = K2P3Script(); box.Type("typed"); host.Opened("b.6cs", "two"); box.Type("two, typed"); IReadOnlyList<HeldDocument> listed = host.Solve.Read().Unsaved; int sent = host.Sent.Count;
-        Equal((string.Join("|", listed.Select(one => one.Text)), host.Solve.Read().Refused, host.Solve.Choose(false, listed, null), host.Sent.Count), (both, null, SessionGate.SolverOnly, sent), "the list, and a choice without the solver");
-        box.Type("two, typed on"); foreach (bool save in new[] { true, false }) Equal((host.Solve.Choose(save, listed, K2P3Press), host.Sent.Count, host.Texts, host.Unsaved), (SolveTexts.Stale, sent, "typed|two, typed on", "a.6cs, b.6cs"), "a choice about an earlier text, " + save);
+        const string both = "typed|two, typed"; var (host, box) = K2P3Script(); box.Type("typed"); host.Opened("b.6cs", "two"); box.Type("two, typed"); SolveReading read = host.Solve.Read();
+        string Texts() => string.Join("|", host.Solve.Read().Unsaved.Select(one => one.Text)); Equal((Texts(), read.Refused), (both, null), "the list");
+        box.Type("two, typed on"); Equal(Texts(), "typed|two, typed on", "what was typed last is not in it");
         // The session has another text of the first by now, and the window does not know it yet.
-        listed = host.Solve.Read().Unsaved; host.Writes("solves/a.6cs", "another's"); Equal((host.Solve.Choose(false, listed, K2P3Press), host.Texts, host.Solve.Read().Unsaved[0].Text), (SessionGate.Changed, "another's|two, typed on", "another's"), "a drop of a text that nobody listed");
-        Equal((host.Solve.Choose(true, host.Solve.Read().Unsaved, K2P3Press), host.Disk[K2P3Path("a.6cs")], host.Disk[K2P3Path("b.6cs")], host.Unsaved), (null, "another's", "two, typed on", ""), "a save of both");
-        host.Run("file.document.new", "script"); Equal(host.Solve.Choose(true, host.Solve.Read().Unsaved, K2P3Press), "never saved · use Save as"); Equal((host.Solve.Choose(false, host.Solve.Read().Unsaved, K2P3Press), host.Docs.Count), (null, 2), "a drop");
+        host.Writes("solves/a.6cs", "another's"); Equal(Texts(), "another's|two, typed on", "a text that came from elsewhere");
+        foreach (HeldDocument one in host.Solve.Read().Unsaved) Equal(host.Run("file.document.save", one.Id), null);
+        Equal(Texts(), "", "a saved text");
         // A refused text comes first. What the last exit kept comes back with its solve.
-        host.Show("solves/a.6cs"); box.Type("kept"); listed = host.Solve.Read().Unsaved; host.NoEdit = "the store is busy"; box.Type("typed last"); SolveReading read = host.Solve.Read(); Check(read.Refused?.Contains("a.6cs: the store is busy", StringComparison.Ordinal) == true && host.Solve.Choose(false, listed, K2P3Press) == read.Refused, "a refused text: " + read.Refused);
+        host.Show("solves/a.6cs"); box.Type("kept"); host.NoEdit = "the store is busy"; box.Type("typed last"); read = host.Solve.Read(); Check(read.Refused?.Contains("a.6cs: the store is busy", StringComparison.Ordinal) == true, "a refused text: " + read.Refused);
         host.Services.Take(); host.Switch("s2"); Equal(host.Solve.Read().Unsaved.Count + host.Solve.Read().Back.Count, 0, "another solve"); host.Switch("s1"); Equal((string.Join("|", host.Solve.Read().Back), host.Texts), ("solves/a.6cs", "kept"), "the texts that came back");
     }
 
@@ -727,7 +728,7 @@ internal static partial class Program
         {
             var (host, box) = K2P3Script(); box.Type("the session's"); host.NoEdit = "the store is busy"; box.Type("typed"); host.NoEdit = null; host.Services.Field.Copy(_ => { }); int sent = host.Sent.Count;
             Equal((host.Run("file.document." + row, argument), host.Sent.Count, box.Text), ("the session does not have what was typed in a.6cs: the store is busy · copied · take the session's text", sent, "typed"), $"{row} {argument}, after a copy");
-            host.Services.Settle(); Equal(host.Solve.Choose(true, host.Services.Unsaved, K2P3Press), box.View!.Unavailable, "a choice for a switch of the solve");
+            host.Services.Settle(); Equal(host.Solve.Read().Refused, null, "a text that the solver has elsewhere too keeps the solve open, as it does not at the exit");
             host.Services.Take(); host.Run("file.document." + row, argument); Equal((box.Text == "typed", host.Sent.Count), (false, row == "close" && argument == null ? sent : sent + 1), $"{row} {argument}, with the session's text");
         }
         var (last, field) = K2P3Script(); last.File("b.6cs", "b"); last.NoEdit = "the store is busy"; field.Type("typed"); last.NoEdit = null; last.Services.Field.Copy(_ => { });
@@ -833,7 +834,7 @@ internal static partial class Program
         string shell = Repo("renderer/shell/project/Shell.cs"), results = Repo("renderer/shell/project/Shell.Results.cs"), adapter = Repo("renderer/shell/project/ShellAdapters.Services.cs"), editor = Repo("renderer/shell/project/Editor/EditorPanel.cs"), services = Repo("renderer/shell/project/SessionServices.cs");
         InOrder(Body(shell, "private void BeginClose()"), "the one way out", "if (!ShellAdapters.Services.Leaves(BeginClose))", "return;", "_closeBegun = true;", "GetTree().Quit(ShellAdapters.Lifecycle.ExitCode);", "HideWindow();", "library.CloseSession("); InOrder(shell, "the window's close is the shell's", "if (ControlOnClose || ShellAdapters.Lifecycle.Missing is null || ShellAdapters.Services.Missing is null)", "GetTree().AutoAcceptQuit = false;");
         InOrder(Body(adapter, "public bool Leaves(Action again)"), "the question", "services.Leave(UserEvent.Click(\"window close\"), AtStake(true), _decided, ShellAdapters.Lifecycle.Passes)", "_decided = null;", "if (parting.Goes)", "return true;", "Ask(seat, QuestionSheet.Leave, parting.Words, parting.Losses,", "_decided = parting;", "again();", "ShellAdapters.Lifecycle.Stays);", "return false;");
-        InOrder(Body(adapter, "private void Ask(AdapterSeat seat, string title"), "each thing under its heading", "Sheet(seat).Ask(title, words, Loss.Under(losses).SelectMany(part => part.Things.Select(loss => new QuestionSheet.Row(loss.Words,", "loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null", ".Prepend(new(part.Heading, null))", "yes, left, stay);");
+        InOrder(Body(adapter, "private void Ask(AdapterSeat seat, string title"), "each thing under its heading", "Sheet(seat).Ask(title, words, Loss.Under(losses).SelectMany(part => part.Things.Select(loss => new QuestionSheet.Row(loss.Words,", "loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, () => Copies(loss.Of)) : null", ".Prepend(new(part.Heading, null))", "yes, left, stay);");
         // A file that is there: the question comes when the row is done, over the palette that says its refusal, or once nothing is open.
         InOrder(Body(adapter, "public void Execute("), "a row that asks", "services.Choose(command, argument", "FileDialogs.Ask(seat, command, question", "services.Run(command, argument, asked);", "Ran(services, command);"); InOrder(Body(adapter, "private void Ran("), "a row that asks", "Show(services", "if (services.Asks)", "Callable.From(AskFile).CallDeferred();"); InOrder(Body(adapter, "public void Step("), "a job that asks", "services.Settle();", "services.Asks && _seat?.Frame.OpenOverlay == null", "AskFile();");
         InOrder(Body(adapter, "private void AskFile()"), "the question about a file", "services.TakeQuestion() is { } file", ".Ask(QuestionSheet.Replace,", "file.Words", "QuestionSheet.ReplaceWord", "services.Replace(file,"); InOrder(Body(adapter, "public void Ask(string title"), "the answers", "Answer(new(stay,", "_answers.AddChild(Answer(yes, true));", "stays.GrabFocus();");

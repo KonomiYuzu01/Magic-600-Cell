@@ -54,7 +54,7 @@ def run(packages: list[str], limit: int = TIME_LIMIT_SECONDS) -> int:
         return 1
     print(version(cargo))
     print(version(shutil.which("rustc") or "rustc"), flush=True)
-    command = [cargo, "test", "--locked", "--offline", *packages]
+    command = [cargo, "test", "--locked", "--offline", "--no-fail-fast", *packages]
     shown = " ".join(["cargo", *command[1:]])
     try:
         code = subprocess.run(command, cwd=WORKSPACE, timeout=limit).returncode

@@ -491,6 +491,21 @@
       "meaning": "Orbit rail lock: the whole orbit.",
       "cue": "a closed, filled padlock"
     },
+    "lock.layer.open": {
+      "group": "state",
+      "meaning": "An open lock layer: it holds nothing back.",
+      "cue": "an open switch, its bolt at the left"
+    },
+    "lock.layer.closed": {
+      "group": "state",
+      "meaning": "A closed lock layer: no commit moves what it holds.",
+      "cue": "a closed, filled switch, its bolt at the right"
+    },
+    "lock.layer.touched": {
+      "group": "state",
+      "meaning": "A closed lock layer that the preview would touch.",
+      "cue": "an outline around the layer's row"
+    },
     "rail.status.open": {
       "group": "encoding",
       "meaning": "Orbit rail status: open.",
@@ -669,12 +684,22 @@
       "cue": "a notched corner on the view border"
     },
     "mark.preview": {"group": "encoding", "meaning": "The mark of a preview on the border of both main views: a preview stands there and not the puzzle (ADR-D01 revision 7).", "cue": "a whole line along the outline of the view and the word \"Preview\"; out of date, a broken line and the words \"Preview out of date\""},
+    "goal.segment": {"group": "encoding", "meaning": "Time line: the steps of one goal (ADR-D01 revision 7).", "cue": "a bar over its steps with a foot at each end and its number"},
+    "branch.line": {"group": "encoding", "meaning": "Time line: another line of the solve, from the step where it leaves (ADR-D01 revision 7).", "cue": "a broken line below, joined at its step by a corner"},
+    "stretch.handle": {"group": "encoding", "meaning": "Time line: the two ends of a marked stretch (ADR-D01 revision 7).", "cue": "a bracket at each end, open to the other one"},
     "step.loose": {"group": "encoding", "meaning": "The loose step: a turn that is shown and neither kept nor made (ADR-D01 revision 7).", "cue": "a plus before its name, at the end of the row"},
     "step.kept": {"group": "encoding", "meaning": "A kept step of the row that is not made yet (ADR-D01 revision 7).", "cue": "its number in the row before its name"},
     "step.bracket.there": {"group": "encoding", "meaning": "The head of the steps of a bracket that go there (ADR-D01 revision 7).", "cue": "the word \"There\""},
     "step.bracket.act": {"group": "encoding", "meaning": "The head of the steps of a bracket that act (ADR-D01 revision 7).", "cue": "the word \"Act\""},
     "step.bracket.back": {"group": "encoding", "meaning": "The line of a bracket that undoes what went there, which the program keeps (ADR-D01 revision 7).", "cue": "the word \"Back\" and how many turns it has"},
     "corner.pair": {"group": "encoding", "meaning": "The sign that puts the two main views into the corner of a room, or makes them large again (ADR-D01 revision 7).", "cue": "a small picture in the corner of a frame, or a frame that is filled"},
+    "macro.socket.target": {"group": "encoding", "meaning": "The socket of a macro that takes the Target (ADR-D01 revision 7).", "cue": "the word \"Target\" before its field"},
+    "macro.socket.buffer_a": {"group": "encoding", "meaning": "The socket of a macro that takes Buffer A (ADR-D01 revision 7).", "cue": "the words \"Buffer A\" before its field"},
+    "macro.socket.buffer_b": {"group": "encoding", "meaning": "The socket of a macro that takes Buffer B (ADR-D01 revision 7).", "cue": "the words \"Buffer B\" before its field"},
+    "macro.socket.target_frame": {"group": "encoding", "meaning": "The socket of a macro that takes the frame of the Target (ADR-D01 revision 7).", "cue": "the words \"Target frame\" before its field"},
+    "macro.socket.value": {"group": "encoding", "meaning": "A socket of a macro that takes a value of a named type (ADR-D01 revision 7).", "cue": "its name and its type before its field"},
+    "stencil.lies": {"group": "encoding", "meaning": "The places that the copy of a macro in hand would move, and where each goes (ADR-D01 revision 7).", "cue": "a ring around each place and an arrow to the place that it goes to"},
+    "stencil.held_role": {"group": "encoding", "meaning": "A place of the copy in hand that a role holds (ADR-D01 revision 7).", "cue": "a second ring around the place and the letter of the role"},
     "tile.1": {"group": "encoding", "meaning": "Colour 1 of 4 for a macro's tile. The solver chooses it, and it says nothing else (K2, I5.1).", "cue": "which triangles of the tile are lit, and the name of the macro"},
     "tile.2": {"group": "encoding", "meaning": "Colour 2 of 4 for a macro's tile. The solver chooses it, and it says nothing else (K2, I5.1).", "cue": "which triangles of the tile are lit, and the name of the macro"},
     "tile.3": {"group": "encoding", "meaning": "Colour 3 of 4 for a macro's tile. The solver chooses it, and it says nothing else (K2, I5.1).", "cue": "which triangles of the tile are lit, and the name of the macro"},
@@ -970,12 +995,22 @@
       "minimum": 3
     },
     {"text": "mark.preview", "surface": "surface.panel", "minimum": 3},
+    {"text": "goal.segment", "surface": "surface.panel", "minimum": 3},
+    {"text": "branch.line", "surface": "surface.panel", "minimum": 3},
+    {"text": "stretch.handle", "surface": "surface.panel", "minimum": 3},
     {"text": "step.loose", "surface": "surface.panel", "minimum": 4.5},
     {"text": "step.kept", "surface": "surface.panel", "minimum": 7},
     {"text": "step.bracket.there", "surface": "surface.panel", "minimum": 4.5},
     {"text": "step.bracket.act", "surface": "surface.panel", "minimum": 4.5},
     {"text": "step.bracket.back", "surface": "surface.panel", "minimum": 4.5},
     {"text": "corner.pair", "surface": "surface.panel", "minimum": 3},
+    {"text": "macro.socket.target", "surface": "surface.panel", "minimum": 3},
+    {"text": "macro.socket.buffer_a", "surface": "surface.panel", "minimum": 3},
+    {"text": "macro.socket.buffer_b", "surface": "surface.panel", "minimum": 3},
+    {"text": "macro.socket.target_frame", "surface": "surface.panel", "minimum": 4.5},
+    {"text": "macro.socket.value", "surface": "surface.panel", "minimum": 7},
+    {"text": "stencil.lies", "surface": "surface.panel", "minimum": 3},
+    {"text": "stencil.held_role", "surface": "surface.panel", "minimum": 3},
     {
       "text": "state.pending",
       "surface": "surface.panel",
@@ -1395,7 +1430,8 @@
           "id": "locks",
           "words": "locks",
           "roles": [
-            "rail.lock."
+            "rail.lock.",
+            "lock.layer."
           ]
         },
         {

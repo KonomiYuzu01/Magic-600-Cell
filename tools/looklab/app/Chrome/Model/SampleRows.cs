@@ -10,10 +10,8 @@ public static class SampleRows
 {
     private static readonly HashSet<string> Ids = new(StringComparer.Ordinal)
     {
-        // The pieces that cross a named cap's cut: the host names them for a turn that the solver tried, and for no named cap.
-        "jumble.focus.straddlers",
-        // The recorded corrections and twist checks of a cap.
-        "jumble.corrections.mark", "jumble.corrections.check", "jumble.seat.hold",
+        // The recorded twist checks of a held seat (waits for P8).
+        "jumble.seat.hold",
         "status.sample.show",
         // The core loop on the sample's blocks and its rail.
         "script.bar", "target.block.next",

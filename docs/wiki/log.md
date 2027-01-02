@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2027-01-02] decision | Build first, repair after
+Recorded in [owner-decisions-2027-01-02-build-first](decisions/owner-decisions-2027-01-02-build-first.md) and in `AGENTS.md`, "Reads and repairs", item 6: each module is repaired once, when it is built, with one exception, and stage 3 goes module by module.
+
 ## [2027-01-01] decision | A release before 10 January, and a review of the workflow
 
 Recorded in [owner-decisions-2027-01-01-workflow](decisions/owner-decisions-2027-01-01-workflow.md): the new target, the review by two fresh models, the new way of working (small pieces, joined on the same day), one release with the full scope, the task packages for everything that is left, and as little use of Astra as possible.

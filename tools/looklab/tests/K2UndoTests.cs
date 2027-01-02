@@ -160,9 +160,9 @@ internal static partial class Program
         // The key names no step: it undoes the newest one, whatever was drawn.
         on.Host.Settles = () => { on.Host.Settles = null; on.Feed.Take(on.Session.Twist(6, 8)); };
         Equal((on.Key(SessionRows.Undo), on.Stands), ((string?)null, 2), "Ctrl+Z after a twist on its way");
-        // Both pairs of buttons, in the top bar and in the dock, press by this one way, which asks before a waiting twist is sent.
+        // The pair of buttons in the top bar presses by this one way, which asks before a waiting twist is sent.
         string shell = Repo("renderer/shell/project/ShellAdapters.History.cs");
-        K2P4InOrder(shell, "both pairs of buttons", "panel.Command += Press;", "row => Press(row, null)", "private void Press(string row, string? argument)", "Step = _next.Named(row == SessionRows.Undo)");
+        K2P4InOrder(shell, "the buttons", "row => Press(row, null)", "private void Press(string row, string? argument)", "Step = _next.Named(row == SessionRows.Undo)");
     }
 
     // Never: two quick clicks undo a second step that no words have named yet, while the first one still holds the picture.

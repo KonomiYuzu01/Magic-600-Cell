@@ -90,8 +90,14 @@ public static class ShellJumble
     /// <summary>The pan of each view, Ctrl+left-drag (owner, 1 December 2026); not drawn until the core takes it.</summary>
     public static ShellPan Pan { get; } = new();
     private static JumbleHost? _host;
+    private static JumbleTable? _table;
+    internal static bool HasTable => _table != null;
+    private static IJumbleSeam? _seam;
     private static InspectorModel? _pickInspector;
     internal static string PickInspectLine => _pickInspector?.Piece?.Line ?? "";
+    /// <summary>P8.1: the one table of Jumble models for the open solve, or null outside the solver's start.</summary>
+    public static JumbleTable? Table => _table;
+    internal static SeatKeys? SeatKeys { get; set; }
 
     /// <summary>The Jumble facts of each newly shown revision (B6), from the host's state digests.</summary>
     public static JumbleFeed Feed { get; } = new();
@@ -118,7 +124,21 @@ public static class ShellJumble
         var before = Live;
         // That an answer is on its way is nothing new for a reader that has no facts.
         var news = Reading.Follow(host) && (Live.Facts, Live.Early, Live.Why) != (before.Facts, before.Early, before.Why);
-        if (!CapStraddlers.Follow(Live, _host?.Naming.Named, host) && !news)
+        var counted = CapStraddlers.Follow(Live, _host?.Naming.Named, host);
+        if (_table is { } table)
+        {
+            if (table.Steps == null && ShellAdapters.Steps.Host is { } steps) table.Steps = steps;
+            var seam = host as IJumbleSeam;
+            _seam = seam;
+            table.Shown(Parts.Rail, _host?.RailVisible == true);
+            table.Stand(Feed.State.Mode, StateDigest, (ulong)Math.Max(0, Feed.State.Revision), Live, _host?.Naming.Named, Locks, seam?.Opening, Feed.State.LatticeFlag);
+            if (seam == null || !seam.Waits)
+            {
+                if (seam != null) table.Preview(seam.PreviewId(), seam.PreviewResult);
+                table.Follow(host.Detail, Live);
+            }
+        }
+        if (!counted && !news)
         {
             return;
         }
@@ -149,6 +169,8 @@ public static class ShellJumble
         ShellAdapters.Repairs.Detach();
         Exit.Drop();
         Reading.Forget();
+        _seam = null;
+        _table?.Forget();
     }
 
     // The window shows another state from now on. What was known of the one before goes to no reader any more.
@@ -283,11 +305,19 @@ public static class ShellJumble
             // Local is never empty: the host draws the default cap while a state is bound (owner, 26 November 2026), and in a
             // live solve of the jumbled puzzle always.
             value?.SetStateBound(() => Bound != null || (Solving && Feed.State.Mode));
+            if (value == null)
+            {
+                _table?.Forget();
+                _table = null;
+            }
             if (value != null && Solving)
             {
                 value.NotKnown = () => Live.Why;
                 value.FactsLine = () => Live.Line;
                 value.ExitLine = () => Exit.Line(Live, (ulong)Math.Max(0, Feed.State.Revision));
+                var table = _table = new JumbleTable(SeatKeys ?? ReadSeatKeys(), ShellAdapters.CapFacts.Model) { Steps = ShellAdapters.Steps.Host };
+                table.NuChanged += () => _host?.SetLiveNu(table.NuRow);
+                value.Sit(table);
             }
             if (value != null && SeedWord() is { } word)
             {
@@ -551,6 +581,7 @@ public static class ShellJumble
         try
         {
             Shows(null, 0);
+            _table?.Forget();
             Rebind(null);
         }
         finally
@@ -597,6 +628,46 @@ public static class ShellJumble
         // K2 P4-03: a pick chooses a cap and turns nothing. What the cap's turns would do is the host's word.
         inspector.SelectPiece(new PieceInspection(picked.Piece, picked.Sticker, picked.Cell, Feed.State.Mode, sample)
             { Awaits = Watched, Why = Solving ? Live.Why : null, Observed = Solving, Turns = picked.Cell is int cell ? ShellGrip.TurnsOf(cell) : null });
+    }
+
+    private static SeatKeys? ReadSeatKeys()
+    {
+        if (ShellChrome.DesignFolder() is not { Length: > 0 } folder) return null;
+        try { return SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json"))); }
+        catch (IOException) { return null; }
+    }
+
+    /// <summary>P8.9-P8.15: builds the dial part (`dial`, seat `hand`) on the shared <see cref="JumbleTable"/>.</summary>
+    internal static IPartControl? Dial(ChromeFrame frame, Action<string, string?, UserEvent?> run)
+    {
+        if (_host is not { } host || _table is not { } table) return null;
+        if (table.Steps == null && ShellAdapters.Steps.Host is { } steps) table.Steps = steps;
+        return new TwistDialView(host, table, () => frame.Tokens, ShellSlice.Stretch, ShellSlice.CheckStretch,
+            why => frame.Say(why, true), row => run(row, null, UserEvent.Click("dial")), blocker => LookBlocker(frame, blocker));
+    }
+
+    /// <summary>P8.14: turns Local to a blocking cap or piece from the dial without naming a cap or laying a twist.</summary>
+    internal static void LookBlocker(ChromeFrame frame, DialBlocker blocker)
+    {
+        if (blocker.Kind == BlockerKind.Cap)
+        {
+            ShellLocal.Plan.Go(blocker.Id);
+            frame.Say($"Local frames {blocker.Label}");
+            return;
+        }
+        ulong rev = (ulong)Math.Max(0, Feed.State.Revision);
+        int? cell = ShellPick.Places.Of(blocker.Id) is { Revision: var at, Slots: { Count: > 0 } slots } && at == rev
+            ? PiecePlace.CellOf(slots[0]) : _seam?.PieceCell(blocker.Id, rev);
+        if (cell is int target)
+        {
+            ShellLocal.Plan.Go(target);
+            frame.Say($"Local frames {CapNaming.Cell(target)} ({blocker.Label})");
+        }
+        else if (_table?.Dial.Cap is int cap)
+        {
+            ShellLocal.Plan.Go(cap);
+            frame.Say($"Local frames {CapNaming.Cell(cap)} ({blocker.Label} across the cut)");
+        }
     }
 
     /// <summary>K2: why the current selection names no Target, or null with its cell.</summary>

@@ -519,7 +519,7 @@
    "kind": "element", "seat": null, "today": "own drawing", "shown": "in Solve, always", "count": "1", "lane": "L2", "kin": null,
    "drawn_by": ["U/SolvingSurface.cs:159 RelationStrip", "U/SolvingSurface.cs:62 StripCellView", "S/ShellAdapters.Strip.cs:216 StripMarks"],
    "states": ["rest", "hover", "pressed", "focus", "waiting"], "text": ["value", "number", "hint"], "forms": ["nine", "code"],
-   "least": [180, 20], "wants": [668, 36], "points": [], "moves": ["strip.change", "route.switch"],
+   "least": [180, 20], "wants": [668, 36], "points": [], "moves": ["strip.change"],
    "styles": {
    "graphite": "A row of wells: C22, O33, five lamps, 19 strokes of a count, pieces left",
    "graphite-expanded": "Plain letters under the views: C22, O33 in vermilion, 3 / 5; 19 caps and 803 left below",
@@ -661,7 +661,7 @@
    "paper-bold": "to be designed"}},
   {"id": "shelf", "name": "The solver's own macros as small objects",
    "kind": "part", "seat": "lookup", "today": "theme", "shown": "in Solve, always", "count": "1", "lane": "L5", "kin": null,
-   "drawn_by": ["U/SolveMacrosPanel.cs:12 SolveMacrosPanel", "U/LibraryPanel.cs:13 LibraryPanel"],
+   "drawn_by": ["U/ShelfView.cs:10 ShelfView", "U/ShelfTiles.cs:11 ShelfTiles", "U/LibraryPanel.cs:13 LibraryPanel"],
    "states": ["rest", "hover", "focus", "waiting", "busy"], "text": ["title"], "forms": ["vector"],
    "least": [150, 120], "wants": [232, 318], "points": ["tile.0..n", "free"], "moves": ["panel.open"],
    "styles": {
@@ -721,7 +721,7 @@
    "paper-bold": "to be designed"}},
   {"id": "source", "name": "The script of the macro in hand",
    "kind": "part", "seat": "page", "today": "own drawing", "shown": "in Solve, on call", "count": "0 to 1", "lane": "L6", "kin": null,
-   "drawn_by": ["S/Editor/EditorPanel.cs:44 EditorPanel", "U/ScriptPanels.cs:36 SixCsEditor"],
+   "drawn_by": ["U/SourceView.cs:10 SourceView", "S/Editor/EditorPanel.cs:44 EditorPanel", "U/ScriptPanels.cs:36 SixCsEditor"],
    "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["code", "hint"], "forms": ["nine", "code"],
    "least": [240, 96], "wants": [440, 156], "points": ["line.live"], "moves": ["panel.open"],
    "styles": {
@@ -1057,7 +1057,7 @@
    "paper-bold": "to be designed"}},
   {"id": "claim", "name": "One claim: the sentence, what it assumes, what was tried, pictures, check, verdict",
    "kind": "part", "seat": "page", "today": "theme", "shown": "in Research, always", "count": "1", "lane": "L6", "kin": "notebook",
-   "drawn_by": ["U/ResearchPane.cs:17 ResearchPane"],
+   "drawn_by": ["U/ClaimPageView.cs:15 ClaimPageView", "U/ResearchPane.cs:17 ResearchPane"],
    "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["title", "heading", "body", "number", "label"], "forms": ["nine"],
    "least": [320, 200], "wants": [700, 600], "points": [], "moves": ["panel.open", "slot.fill"],
    "styles": {
@@ -1696,7 +1696,6 @@
   {"id": "next.activate", "of": "today", "meaning": "The Next bookmark becomes the Target: the bookmark empties as the Target fills.", "calm": 320, "full": 320, "ease": "standard", "reduced": "The Target shows the piece's home and Next is unset."},
   {"id": "lock.set", "of": "today", "meaning": "A lock closes on a rail cell.", "calm": 320, "full": 320, "ease": "enter", "reduced": "The lock mark, partial or whole."},
   {"id": "lock.release", "of": "today", "meaning": "A lock opens on a rail cell.", "calm": 320, "full": 320, "ease": "standard", "reduced": "No lock mark."},
-  {"id": "route.switch", "of": "today", "meaning": "The Draft or Direct mark changes sides and the grip marker changes pattern.", "calm": 320, "full": 320, "ease": "standard", "reduced": "The mark on its new side."},
   {"id": "slice.turn", "of": "today", "meaning": "The cut slice turns with its cap; silent.", "calm": 220, "full": 220, "ease": "standard", "reduced": "The slice at its new pose."},
   {"id": "jumble.sweep", "of": "today", "meaning": "A jumble twist sweeps its moving set about the cap's pole.", "calm": 220, "full": 220, "ease": "standard", "reduced": "The pieces at their new poses, the moved set outlined."},
   {"id": "jumble.half_turn", "of": "today", "meaning": "A half-turn cuts to its end pose and outlines its moving set for one fixed time.", "calm": 320, "full": 320, "ease": "exit", "reduced": "The pieces at their end poses, the moved set outlined."},
@@ -1745,7 +1744,6 @@
   {"id": "LockReleased", "of": "today", "play": null, "carries": "layer; move lock.release"},
   {"id": "StripChanged", "of": "today", "play": null, "carries": "move strip.change"},
   {"id": "NextActivated", "of": "today", "play": null, "carries": "move next.activate"},
-  {"id": "RouteSwitched", "of": "today", "play": null, "carries": "move route.switch"},
   {"id": "PreviewShown", "of": "today", "play": null, "carries": "stops, turns; the steps fill"},
   {"id": "PreviewDropped", "of": "today", "play": null, "carries": "the steps empty"},
   {"id": "PreviewStale", "of": "today", "play": null, "carries": "the ring of the part says it"},

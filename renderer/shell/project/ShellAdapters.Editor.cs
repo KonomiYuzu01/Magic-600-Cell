@@ -44,10 +44,14 @@ internal sealed class EditorAdapter
     /// <summary>Whether the frame's pane has the live editor: a script is shown there and nowhere else.</summary>
     public bool Here => _panel is { InPane: true, Closed: false };
 
+    /// <summary>The live editor in the frame, for the part that takes it in (P7), or null.</summary>
+    public EditorPanel? Panel => Here ? _panel : null;
+
     /// <summary>The library's example scripts, or none without the live editor, and the text of one that the solver chose
     /// (<see cref="EditorPanel.Own"/>).</summary>
     public string Examples => Here ? _panel!.Examples : "[]";
     public void Own(string text) => _panel?.Own(text);
+    public void Begins(string text) => _panel?.Begins(text);
 
     /// <summary>The caret goes to the line of a row of Problems, once the pane shows its script, in the window where the editor is.</summary>
     public void GoTo(Problem row)

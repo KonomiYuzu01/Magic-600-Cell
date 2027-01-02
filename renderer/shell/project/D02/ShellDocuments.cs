@@ -78,7 +78,8 @@ internal static class ShellDocuments
         // ADR-D03 D3: compile problems go to the shared Problems tab (D03/RowsD.cs, DocumentProblems).
         D03.DocumentProblems.Report(set);
 
-        var tabs = row = new DocumentRow(set, () => frame.Tokens, () => demo?.State, () => rail?.ByOrbitId ?? false);
+        var tabs = row = new DocumentRow(set, () => frame.Tokens, () => demo?.State, () => rail?.ByOrbitId ?? false)
+            { Shows = demo != null ? null : document => document.Kind != DocumentKind.Session && (document.Pinned || document == set.Active) };
         tabs.Activated += id =>
         {
             // K2 P3: the session has the editor's text before another document is shown.

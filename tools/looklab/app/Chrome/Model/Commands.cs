@@ -751,7 +751,7 @@ public sealed class PaletteModel
         if (reason == LiveSeatHold.NoCap || reason.Contains("no cap is named", StringComparison.OrdinalIgnoreCase))
             return Make("Name a cap first", SampleArguments.CapRow);
         if (reason == SolveMacros.NeedsMacro)
-            return Make("Open Library first", SolveMacros.OpenRow);
+            return Make("Open the shelf first", SolveMacros.OpenRow);
         return null;
     }
 
@@ -1114,7 +1114,7 @@ public static class FinderSources
     // Asked at each key, so it makes only the rows that the list wants and counts the others. `names` gives the first names that begin
     // as a text does, and how many do (PlaceNames.Beginning).
     public static FinderFound Search(string query, Func<string, int> wanted, Func<string, int, (IReadOnlyList<string> Names, int Total)>? names = null, Func<int, string>? capLabel = null,
-        IEnumerable<(string Word, string Name)>? scripts = null, IEnumerable<string>? macros = null, HelpCatalog? help = null, IEnumerable<(string Id, string Title)>? parts = null)
+        IEnumerable<(string Word, string Name)>? scripts = null, IEnumerable<string>? macros = null, HelpCatalog? help = null, IEnumerable<(string Id, string Title)>? parts = null, IEnumerable<string>? tools = null, bool runs = false)
     {
         string q = (query ?? "").Trim();
         var entries = new List<FinderEntry>(); var totals = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -1160,7 +1160,11 @@ public static class FinderSources
         if (scripts != null)
             foreach (var (word, name) in scripts)
                 if (MatchesName(name, terms))
-                    entries.Add(new FinderEntry("Script", name, "script", "file.document.open", word, Help: "Open script " + name));
+                    entries.Add(runs ? new FinderEntry("Script", name, "script", OwnTools.RunRow, word, Help: OwnTools.RunHelp) : new FinderEntry("Script", name, "script", "file.document.open", word, Help: "Open script " + name));
+
+        // P7.45: a tool of the solver's own, by its module's name.
+        foreach (string tool in tools ?? Array.Empty<string>())
+            if (MatchesName(tool, terms)) entries.Add(new FinderEntry("Script", tool, "your tool", OwnTools.ShowRow, tool, Help: "Shows your tool " + tool + " with its inputs, its last result and its key"));
 
         if (macros != null)
             foreach (string macro in macros)

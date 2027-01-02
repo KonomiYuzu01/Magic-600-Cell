@@ -26,8 +26,8 @@
    {"at": "when ShellJumble.Solving && !ShellJumble.Feed.State.Mode", "verdict": "live", "what": "a cap's card and the reference state are of a jumbled state"},
    {"at": "\"card.reference.set\" when ShellJumble.Solving =>", "verdict": "live", "what": "a state whose facts are not known yet is no reference"},
    {"at": "NumeralKind.Pending => ShellJumble.Solving", "verdict": "live", "what": "what a card says of a number that the open solve has not given yet"},
-   {"at": "if (ShellJumble.Solving) return fields;", "verdict": "left out", "what": "the three lines of the caps that a cap covers"},
-   {"at": "if (ShellJumble.Solving)", "verdict": "live", "what": "a followed piece's cell, its slot and whether it is home as the host says, or as it was picked at this revision, and its domain and height in the open solve"},
+   {"at": "if (_shown is { } cards && ShellJumble.Solving) cards.Bind();", "verdict": "live", "what": "the cards are written again when the covers of the named cap come or go"},
+   {"at": "if (ShellJumble.Solving)", "times": 2, "verdict": "live", "what": "the three lines of the caps that a cap covers, and a followed piece's cell, its slot and whether it is home, as the host says them of the open solve, or the piece as it was picked at this revision, with its domain and height"},
    {"at": "refresh |= ShellJumble.Solving", "verdict": "live", "what": "a followed piece's card is written again when the solve stands elsewhere"}
   ],
   "renderer/shell/project/D02/ShellHopf.cs": [
@@ -146,8 +146,14 @@
   "renderer/shell/project/ShellAdapters.Rail.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the orbit rail of the open solve over the two views"}
   ],
+  "renderer/shell/project/ShellAdapters.Rings.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return;", "verdict": "live", "what": "the six 4D rotation rings round Global and Local"}
+  ],
   "renderer/shell/project/ShellAdapters.Repairs.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return;", "verdict": "live", "what": "the live repair list of the open jumbled solve at the cap the solver names"}
+  ],
+  "renderer/shell/project/ShellAdapters.Research.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the page of a claim in Research, in a part of its own"}
   ],
   "renderer/shell/project/ShellAdapters.Locks.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the locks of the open solve, in a part of their own"}
@@ -155,8 +161,27 @@
   "renderer/shell/project/ShellAdapters.Pages.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the page of a piece of the open solve, in a part of its own"}
   ],
+  "renderer/shell/project/ShellAdapters.Box.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null; _box = new FileBox(this);", "verdict": "live", "what": "the box of the files of the open solve, on its five shelves"}
+  ],
+  "renderer/shell/project/ShellAdapters.Notebook.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving || ShellAdapters.Editor.Panel is not { } panel) return null; _panel = panel;", "verdict": "live", "what": "the notebook of the open solve, around the one editor"}
+  ],
+  "renderer/shell/project/ShellAdapters.Macros.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the shelf of the macros of the open solve and the script of the one that is shown, each in a part of its own"}
+  ],
   "renderer/shell/project/ShellAdapters.Steps.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the row of steps of the open solve in the column of the steps"}
+  ],
+  "renderer/shell/project/ShellAdapters.Third.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the third pane of the open solve in seat third"}
+  ],
+  "renderer/shell/project/ShellAdapters.CapFacts.cs": [
+   {"at": "_seat != null && D02.ShellJumble.Solving && Rows.Contains(command);", "verdict": "live", "what": "the rows that ask the facts of the named cap"},
+   {"at": "if (!D02.ShellJumble.Solving || seat.Library is null || seat.Host == IntPtr.Zero) return;", "verdict": "live", "what": "the facts of the named cap are asked of the open solve only"}
+  ],
+  "renderer/shell/project/ShellAdapters.Settings.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving || _appearance == null) return null;", "verdict": "live", "what": "the unified Settings page of the window"}
   ],
   "renderer/shell/project/ShellParts.cs": [
    {"at": "else if (ShellJumble.Solving) Safe.Report(", "verdict": "live", "what": "a part that a package brings and that was not made is told of in the log"}
@@ -178,6 +203,7 @@
    {"at": "frame.Keeps = new LayoutKeeps()", "verdict": "live", "what": "each layout keeps its arrangement; the reset row"},
    {"at": "frame.Previews = new LayoutPreviews", "verdict": "live", "what": "a prepared layout is shown as a preview"},
    {"at": "EarnedMarks = ShellJumble.On", "verdict": "live", "what": "a completion's mark on the entry that earned it"},
+   {"at": "bool legacyDocks = !ShellJumble.Solving;", "verdict": "left out", "what": "old Tuning and Tokens docks retired in favour of the unified Settings page"},
    {"at": "if (ShellJumble.On) var presetFile", "verdict": "live", "what": "the tuning panel"},
    {"at": "if (ShellJumble.On) ShellJumble.AddRows(registry, folder);", "verdict": "live", "what": "the draft rows are registered"},
    {"at": "else if (live && ShellJumble.On)", "verdict": "live", "what": "the preview's rows"},

@@ -40,10 +40,16 @@ use c600_ir::{
     EXEC_CONTRACT, IR_VERSION,
 };
 
-use crate::{check, path_text, type_text, Diagnostic, Found, IrError, Mismatch, IR_VERSION_UNSUPPORTED, TYPE_MISMATCH};
+use crate::{
+    check, path_text, type_text, Diagnostic, Found, IrError, Mismatch, DEEP, IR_VERSION_UNSUPPORTED, TYPES,
+    TYPE_MISMATCH,
+};
 
 /// `LG2:type.stage_rule_violation` (LG2.24; RPI.69 to RPI.71).
 pub const STAGE_RULE_VIOLATION: &str = "LG2:type.stage_rule_violation";
+
+/// How many letters of a field's name take the room of one type ([`STy::counted`]).
+const NAME: usize = 32;
 
 /// A type a stage may hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +91,22 @@ impl STy {
             }
             STy::Array(_) => "List<Approx<P24>>".into(),
         }
+    }
+
+    /// Takes the types that this one is written out of from `left`, as [`crate::counted`] does for the ordinary checker.
+    /// `false` when they are more, or nested deeper than `deep`. The name of a field is copied with its type, so each
+    /// [`NAME`] letters of it count as one type more.
+    fn counted(&self, deep: usize, left: &mut usize) -> bool {
+        if deep == 0 || *left == 0 {
+            return false;
+        }
+        *left -= 1;
+        let STy::Record(fields) = self else { return true };
+        fields.iter().all(|(name, field)| {
+            let Some(rest) = left.checked_sub(name.len() / NAME) else { return false };
+            *left = rest;
+            field.counted(deep - 1, left)
+        })
     }
 
     fn position(kind: StageKind) -> STy {
@@ -198,6 +220,8 @@ struct Walker<'p> {
     cur: (usize, usize),
     path: Vec<u32>,
     env: Vec<(String, Option<STy>)>,
+    /// How many types the checker may still write out for the values of the current function ([`TYPES`]).
+    types_left: usize,
 }
 
 impl<'p> Walker<'p> {
@@ -211,6 +235,7 @@ impl<'p> Walker<'p> {
             cur: (0, 0),
             path: Vec::new(),
             env: Vec::new(),
+            types_left: TYPES,
         }
     }
 
@@ -299,6 +324,7 @@ impl<'p> Walker<'p> {
         self.cur = (mi, fi);
         self.path.clear();
         self.env.clear();
+        self.types_left = TYPES;
         let decl = self.decl();
         if f.kind != FnKind::Helper {
             self.refuse(format!("a stage function is a plain `fn`, and `{}` is a {:?}", f.name, f.kind));
@@ -365,7 +391,19 @@ impl<'p> Walker<'p> {
         Ok(())
     }
 
+    /// Checks an expression, whose type is counted against [`TYPES`]: each line of a body can build on the one before it,
+    /// so a short text may ask for a type that no memory holds. A record is put together from types that were counted.
     fn expr(&mut self, e: &Expr) -> Result<Option<STy>, IrError> {
+        let ty = self.expr_of(e)?;
+        if ty.as_ref().is_some_and(|ty| !ty.counted(DEEP, &mut self.types_left)) {
+            let note =
+                format!("more than {TYPES} types in the values of one function, or one nested more than {DEEP} deep");
+            return Err(self.err(format!("too large a type: {note}")));
+        }
+        Ok(ty)
+    }
+
+    fn expr_of(&mut self, e: &Expr) -> Result<Option<STy>, IrError> {
         if let Some(why) = outside(e) {
             self.refuse(format!("{why}; a stage has only the `pure` effect, with no allocation, callable, engine call, file or renderer handle"));
             return Ok(None);
@@ -405,12 +443,21 @@ impl<'p> Walker<'p> {
                     Some(t) => t,
                 }
             }
-            Expr::Let { name, value, body } => {
-                let v = self.at(0, value)?;
-                self.env.push((name.clone(), v));
-                let b = self.at(1, body);
-                self.env.pop();
-                b?
+            // A chain of lets is walked in a loop, as the ordinary checker walks one, so a long body does not deepen the
+            // recursion. An error ends the whole check, so the chain's path and names are put back only without one.
+            Expr::Let { .. } => {
+                let (depth, bound) = (self.path.len(), self.env.len());
+                let mut node = e;
+                while let Expr::Let { name, value, body } = node {
+                    let v = self.at(0, value)?;
+                    self.env.push((name.clone(), v));
+                    self.path.push(1);
+                    node = body;
+                }
+                let b = self.expr(node)?;
+                self.path.truncate(depth);
+                self.env.truncate(bound);
+                b
             }
             Expr::DisplayIf { cond, then, els } => {
                 self.expect(0, cond, &STy::Bool, "a `display_if` condition")?;
@@ -828,7 +875,7 @@ pub fn admit_stage(
             cur: (mi, fi),
             path: Vec::new(),
         };
-        counted = counter.function(mi, fi);
+        counted = counter.count((mi, fi));
         counter.found.sort_by(|a, b| a.key.cmp(&b.key));
         diagnostics.extend(counter.found.into_iter().map(|f| f.diagnostic));
         let ops = match decl.kind {
@@ -906,8 +953,9 @@ enum Limit {
 struct Counter<'p> {
     program: &'p Program,
     limits: &'p StageLimits,
-    /// The weighted count of each function's body, with no enclosing loop.
-    memo: BTreeMap<(usize, usize), u64>,
+    /// The weighted count of each function's body, by the number of loops that it was walked inside, at most
+    /// `limits.max_loop_depth`.
+    memo: BTreeMap<(usize, usize, u32), u64>,
     found: Vec<Found>,
     refused: BTreeSet<((usize, Option<usize>, Vec<u32>), Limit)>,
     depth: u32,
@@ -957,22 +1005,77 @@ impl Counter<'_> {
         }
     }
 
-    fn function(&mut self, mi: usize, fi: usize) -> u64 {
-        // A function counted outside every loop is counted once; inside a loop its loops nest deeper, so it is walked
-        // again to check the depth.
-        if self.depth == 0 {
-            if let Some(&n) = self.memo.get(&(mi, fi)) {
-                return n;
+    /// The weighted count of `entry`. The functions that a function calls are walked before it, in the order of a walk that
+    /// went into each call, so no walk goes down the native stack from one function into another. No function reaches
+    /// itself: a stage that recurses has a structural finding.
+    fn count(&mut self, entry: (usize, usize)) -> u64 {
+        let mut pending = vec![(entry, 0, false)];
+        while let Some((of, depth, called)) = pending.pop() {
+            if self.memo.contains_key(&(of.0, of.1, self.kept(depth))) {
+                continue;
             }
+            if called {
+                self.depth = depth;
+                self.function(of.0, of.1);
+                self.depth = 0;
+            } else {
+                pending.push((of, depth, true));
+                let calls = self.calls(of);
+                pending.extend(calls.into_iter().rev().map(|(to, loops)| (to, depth.saturating_add(loops), false)));
+            }
+        }
+        self.function(entry.0, entry.1)
+    }
+
+    /// The functions that `of` calls, in the order of the walk, each with the number of the loops of `of` around the call.
+    fn calls(&self, of: (usize, usize)) -> Vec<((usize, usize), u32)> {
+        enum Step<'p> {
+            Walk(&'p Expr),
+            Call((usize, usize)),
+        }
+        let mut found = Vec::new();
+        let mut stack = vec![(Step::Walk(&self.program.modules[of.0].functions[of.1].body), 0)];
+        while let Some((step, loops)) = stack.pop() {
+            match step {
+                Step::Call(to) => found.push((to, loops)),
+                Step::Walk(e) => {
+                    if let Expr::Call { callee: Callee::Fn { module, name }, .. } = e {
+                        stack.push((Step::Call(self.callee(of.0, module.as_deref(), name)), loops));
+                    }
+                    let inside = loops + u32::from(matches!(e, Expr::Repeat { .. }));
+                    stack.extend(e.children().into_iter().rev().map(|child| (Step::Walk(child), inside)));
+                }
+            }
+        }
+        found
+    }
+
+    /// The function that a call in the module `from` names.
+    fn callee(&self, from: usize, module: Option<&str>, name: &str) -> (usize, usize) {
+        let modules = &self.program.modules;
+        let mi = module.and_then(|m| modules.iter().position(|x| x.name == m)).unwrap_or(from);
+        (mi, modules[mi].functions.iter().position(|f| f.name == name).unwrap_or(0))
+    }
+
+    /// The number of loops that [`Counter::memo`] keeps a count by.
+    fn kept(&self, loops: u32) -> u32 {
+        loops.min(self.limits.max_loop_depth)
+    }
+
+    fn function(&mut self, mi: usize, fi: usize) -> u64 {
+        // The count is the same everywhere, and what is refused depends only on how many loops enclose the call. So a
+        // function is walked once for each number of loops, and where the bound is reached already, where each of its
+        // own loops is refused, once for all. Every refusal stands once at its place, so a later walk would add none.
+        let key = (mi, fi, self.kept(self.depth));
+        if let Some(&n) = self.memo.get(&key) {
+            return n;
         }
         let saved = (self.cur, std::mem::take(&mut self.path));
         self.cur = (mi, fi);
         let program = self.program;
         let n = self.expr(&program.modules[mi].functions[fi].body);
         (self.cur, self.path) = saved;
-        if self.depth == 0 {
-            self.memo.insert((mi, fi), n);
-        }
+        self.memo.insert(key, n);
         n
     }
 
@@ -986,7 +1089,18 @@ impl Counter<'_> {
     fn expr(&mut self, e: &Expr) -> u64 {
         match e {
             Expr::Lit(_) | Expr::Var(_) => 0,
-            Expr::Let { value, body, .. } => self.at(0, value).saturating_add(self.at(1, body)),
+            // A chain of lets in a loop, as in the structural walk.
+            Expr::Let { .. } => {
+                let (depth, mut node, mut n) = (self.path.len(), e, 0u64);
+                while let Expr::Let { value, body, .. } = node {
+                    n = n.saturating_add(self.at(0, value));
+                    self.path.push(1);
+                    node = body;
+                }
+                n = n.saturating_add(self.expr(node));
+                self.path.truncate(depth);
+                n
+            }
             Expr::DisplayIf { cond, then, els } => {
                 let w = self.weight("display_if", 1);
                 let c = self.at(0, cond);
@@ -998,12 +1112,7 @@ impl Counter<'_> {
             }
             Expr::Field { value, .. } => self.at(0, value),
             Expr::Call { callee: Callee::Fn { module, name }, args } => {
-                let program = self.program;
-                let mj = match module {
-                    None => self.cur.0,
-                    Some(m) => program.modules.iter().position(|x| &x.name == m).unwrap_or(self.cur.0),
-                };
-                let fj = program.modules[mj].functions.iter().position(|f| &f.name == name).unwrap_or(0);
+                let (mj, fj) = self.callee(self.cur.0, module.as_deref(), name);
                 let a = args.iter().enumerate().fold(0u64, |n, (i, a)| n.saturating_add(self.at(i as u32, a)));
                 a.saturating_add(self.function(mj, fj))
             }

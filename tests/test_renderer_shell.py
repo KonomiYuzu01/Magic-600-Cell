@@ -201,7 +201,7 @@ class ShellProject(unittest.TestCase):
         for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Import": "lifecycle/import", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
                                      "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past",
-                                     "Backup": "backup", "Pictures": "pictures"}.items():
+                                     "Backup": "backup", "Pictures": "pictures", "Held": "held"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial_file = "HostLibrary.Films.cs" if package == "Past" else f"HostLibrary.{package}.cs"
             partial = text(PROJECT / partial_file)
@@ -402,7 +402,10 @@ class ShellProject(unittest.TestCase):
         # The host checks the activated program again and runs it, so it gets it before its first row (SetProgram), and it is
         # told of each text and of how that came: typed, or opened with a script of the session (ProgramText). The library
         # checks for the author class that the host answers.
-        self.assertEqual(panel.count(".SetProgram("), 1)
+        # P7: a cell of a notebook hands its program over in the same way, in the session that Settle gives.
+        self.assertEqual(panel.count(".SetProgram("), 2)
+        give = panel[panel.index("public string? Give("):]
+        self.assertLess(give.index("panel._registered.In(panel.Settle());"), give.index("Host.SetProgram("))
         self.assertLess(activate.index("Switch(_editor, "), activate.index("Context.Host.SetProgram("))
         self.assertLess(activate.index("Context.Host.SetProgram("), activate.index("RegisterRow("))
         changed = panel[panel.index("private void Changed()"):panel.index("private void SyncNow()")]
@@ -744,6 +747,18 @@ class ShellProject(unittest.TestCase):
         source = text(SHELL / "build_shell.py")
         self.assertNotIn("Popen(", source)
         self.assertNotIn("launch_value", source)
+
+    def test_the_bench_stays_out_of_the_program(self):
+        sys.path.insert(0, str(SHELL))
+        try:
+            import build_shell
+        finally:
+            sys.path.remove(str(SHELL))
+        style = build_shell.CHROME / "Ui" / "Style"
+        self.assertTrue((style / "Bench").is_dir())
+        self.assertEqual(build_shell.leave_out_chrome(str(style), ["Bench", "Forms", "__pycache__"]), ["Bench", "__pycache__"])
+        self.assertEqual(build_shell.leave_out_chrome(str(style.parent), ["Bench", "Style"]), [])
+        self.assertIn('project / "Chrome", ignore=leave_out_chrome)', text(SHELL / "build_shell.py"))
 
     def test_a_mismatched_export_list_is_seen(self):
         names = csharp_symbols()
@@ -1992,13 +2007,17 @@ class SampleMode(unittest.TestCase):
         self.assertIn("_ when sample != null && sample.Handles(command) => sample.Unavailable(command, argument),", chrome)
         self.assertLess(chrome.index("_ when ShellJumble.On && ShellJumble.Drafts.Contains(command)"),
                         chrome.index("_ when sample != null && sample.Handles(command)"))
-        # K2 P4: the History dock is the host's history of the open solve, and the position is the newest receipt's. Only the
-        # sample window has a list of its own.
+        # K2 P3: the list of the history is a part, and stands in the dock's place; the time line has a seat of its own. Only the sample
+        # window has a list of its own. The position is the newest receipt's.
         self.assertIn("HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
-        self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));', chrome)
+        self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ChromeBody.PaneState("notdrawn", "History: " + Stands));', chrome)
+        parts = text(PROJECT / "ShellParts.cs")
+        for name in ("Line", "List"):
+            self.assertEqual(parts.count(f"ShellAdapters.History.{name}("), 1)
         self.assertIn("_position.Show(Moves == null ? HistoryReadouts.Position(Feed.Last?.Moves) : HistoryReadouts.Position(Moves));", chrome)
         # The Library dock is the host's library of the open solve; the sample window puts its own there after the frame stands.
-        self.assertIn('panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)', chrome)
+        self.assertNotIn('ShellAdapters.Macros.Dock', chrome)
+        self.assertIn('new(Parts.Shelf, chrome => ShellAdapters.Macros.Shelf(chrome.Frame, chrome.Registry)', text(PROJECT / "ShellParts.cs"))
         self.assertIn('frame.SetContent("library", Solve.LibraryView);', mount)
         # Look Lab builds its inspector on the shared one, with its own View fields.
         self.assertIn("inspect = LabInspect.Create(app, frame, demo);", text(ROOT / "tools" / "looklab" / "app" / "Live" / "LabFrame.cs"))
@@ -2804,7 +2823,7 @@ class D02Documents(unittest.TestCase):
         self.assertIn("public string? Held() => _services?.Field.Held();", adapter)
         # The session has each change of the field in the same event.
         editor = text(PROJECT / "Editor" / "EditorPanel.cs")
-        self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));", editor)
+        self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Takes, _code.Text));", editor)
         self.assertIn("_code.TextChanged += ShellAdapters.Services.Typed;", editor)
         self.assertIn("public void Typed() => _services?.Field.Typed();", adapter)
 
@@ -3083,14 +3102,19 @@ class D02Repair(unittest.TestCase):
         # C2-1's nit: a UserEvent is made only by an input handler, in the list control.
         app = ROOT / "tools" / "looklab" / "app"
         makers = sorted(path.name for path in app.rglob("*.cs") if "UserEvent.Key(" in text(path) or "UserEvent.Click(" in text(path))
-        # AdrP1Ui.cs is a check of the lab that plays the person. The build of the shell takes the files of app/Live by
-        # name, and this is none of them.
-        # P2's three controls make theirs in the press of a button and in _GuiInput: the slider, the chip, and Commit with Cancel.
-        self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CheckLine.cs", "CommitPart.cs", "JumbleHost.cs", "JumbleLists.cs",
-                                  "PieceFilterUi.cs", "StepsRowView.cs"])
+        # AdrP1Ui.cs and P6MacrosUi.cs are checks of the lab that play the person. The build of the shell takes the files of
+        # app/Live by name, and these are none of them.
+        # P2's four controls make theirs in the press of a button and in _GuiInput: the slider, the chip, Commit with Cancel,
+        # and Look with Close beside what holds a turn back. P6's shelf makes them in the press of a tile, of a key on it
+        # and of a button, PageRows in the press of each button of a page, the sockets in the keys of their fields, and the
+        # layer of the hand in the press, the wheel and the keys that it takes. P7's box makes them in the press of a file.
+        self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CapFactsView.cs", "CheckLine.cs", "ClaimPageView.cs", "CommitPart.cs", "FileBoxPanel.cs", "HeldLineUi.cs", "JumbleHost.cs",
+                                  "JumbleLists.cs", "MakePages.cs", "P6MacrosUi.cs", "PageRows.cs", "PieceFilterUi.cs", "SettingsPage.cs", "ShelfPages.cs",
+                                  "ShelfView.cs", "SocketsPage.cs", "StencilLayer.cs", "StepsRowView.cs", "TwistDialView.cs"])
         taken = re.search(r"^LIVE_FILES = \((.*?)\)$", text(SHELL / "build_shell.py"), re.M).group(1)
         self.assertIn('"LabSolve.cs"', taken)
-        self.assertNotIn("AdrP1Ui.cs", taken)
+        for check in ("AdrP1Ui.cs", "P6MacrosUi.cs", "P6Solve.cs"):
+            self.assertNotIn(check, taken)
         # The host makes them only for the palette's Enter: on filter.apply, and (B32 findings) on the repair list's
         # focus and stage rows, where the solver names the row; the focus layer editor makes its Apply click.
         host_text = text(app / "Chrome" / "Ui" / "JumbleHost.cs")
@@ -4455,7 +4479,7 @@ class D02TwistStallSF3(unittest.TestCase):
         self.assertTrue(place.splitlines()[2].strip().startswith("if (holding > 0) { placeDue = true; return; }"))
         self.assertIn("if (holding > 0 && --holding == 0 && placeDue) { placeDue = false; Place(); }", host)
         surface = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleSurface.cs")
-        self.assertEqual(surface.count("RefreshOrHold();"), 8)  # seven setters and the section counts
+        self.assertEqual(surface.count("RefreshOrHold();"), 9)  # eight setters, W5's facts of the cap too, and the section counts
         readouts = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleReadouts.cs")
         self.assertIn("if (ReferenceEquals(t, shownTokens) && SameShape(slots))", readouts)
         shell = text(PROJECT / "Shell.cs")
@@ -4693,13 +4717,19 @@ class K2P2Lifecycle(unittest.TestCase):
             if row != "session.resume":
                 sent[row].add("confirm")
             self.assertLessEqual(sent[row], allowed[row], row)
-        self.assertIn('if (menu != null && command != Reset) json.WriteString("menu", menu);', request)
+        self.assertIn('if (menu != null && command != Reset && !Crosses(command)) json.WriteString("menu", menu);', request)
         self.assertIn('if (command != Resume) json.WriteBoolean("confirm", true);', request)
 
     def test_the_confirmation_is_the_solver_s_press(self):
         # The one place that writes the confirmation is the request, and a request of a row that needs one is built only
-        # behind the press of the question's own button.
-        self.assertEqual(self.model.count('"confirm", true'), 1)
+        # behind the press of the question's own button. The rescue of a damaged solve has a request of its own (K2 W12.2), which
+        # is sent from one place, behind the same press.
+        self.assertEqual(self.model.count('"confirm", true'), 1 + 1)
+        rescue = self.model[self.model.index("private string Request(Rescue of,"):]
+        self.assertIn('json.WriteBoolean("confirm", true);', rescue[:rescue.index("});")])
+        rescued = self.model[self.model.index("private SolveCall Rescued("):self.model.index("private SolveCall? Hurt(")]
+        self.assertEqual((self.model.count("Request(of"), rescued.count("Request(of")), (2, 2))
+        self.assertEqual(self.model.count(" Rescued("), 1 + 1)
         run = self.model[self.model.index("public SolveCall Run("):self.model.index("private SolveCall Asking(")]
         self.assertIn('if (given == ConfirmArgument) return asked is { Kind: "click", Input: QuestionInput } ? Confirmed(command, asked) : '
                       'new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);', run)
@@ -4710,16 +4740,21 @@ class K2P2Lifecycle(unittest.TestCase):
         self.assertEqual(self.model.count(" Confirmed("), 2)
         # A question that names unsaved texts has one such answer too, and what it gives up is given up behind the same press.
         confirmed = self.model[self.model.index("private SolveCall Confirmed("):self.model.index("private IReadOnlyList<string> Tells(")]
-        self.assertEqual(confirmed.count("Send("), 2)
-        self.assertEqual(self.model.count("Send("), 6)
+        self.assertEqual(confirmed.count("Send("), 1)
+        self.assertEqual(self.model.count("Send("), 5)
+        self.assertEqual(confirmed.count(" Rescued("), 1)
         self.assertIn("return Send(Resume, folder, start: true);", self.model)
-        self.assertEqual(self.model.count(".Choose("), 1)
-        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given, drops)"))
+        # No text is closed by the window: the yes goes with the request of the switch, and is made of that question's texts alone.
+        self.assertNotIn("file.document.close", self.model)
+        self.assertEqual(self.model.count("new Yes("), 1)
+        self.assertIn("Question.Texts.Count == 0 ? null : new Yes(Question.Texts)", confirmed)
+        self.assertEqual(self.model.count("GivesUp(json, yes);"), 2)
+        self.assertEqual(self.model.count("yes?.Gives"), 1)
         # Each of the two sheets makes the press's event where its own yes is pressed.
         self.assertEqual(self.adapter.count("UserEvent.Click("), 2)
         self.assertEqual(self.adapter.count("UserEvent.Click(SessionLifecycle.QuestionInput)"), 2)
         self.assertIn("button.Pressed += () => Answer(word, UserEvent.Click(SessionLifecycle.QuestionInput));", self.adapter)
-        self.assertIn("ShellAdapters.Services.Asks(question, () => Answered(question, (SessionLifecycle.ConfirmWord, "
+        self.assertIn("ShellAdapters.Services.Asks(question, () => Answered(question, (question.Answers[0], "
                       "UserEvent.Click(SessionLifecycle.QuestionInput))),", self.adapter)
         asks = text(PROJECT / "ShellAdapters.Services.cs")
         self.assertIn("new(question.Answers[0], yes), left);", asks[asks.index("public void Asks("):asks.index("public void Switched()")])
@@ -5031,11 +5066,18 @@ class ControlRows(unittest.TestCase):
         "work.changes.restore": "it is one step of the layout history, made of the rows of what it puts back (K2 C1)",
         "work.layout.retry": "it asks again for a change of the layout that waits (K2 C1)",
         "work.modules.open": "the list of the program's modules is a surface of the window; what is pressed in it is no row, so no key, script or macro has it (K2 gap 26w)",
+        "work.modules.save": "it puts the script in hand into the solver's library by a write of the host, after the sheet (K2 P7)",
+        "work.modules.package": "it writes a package of the solver's own scripts to the file that they choose (K2 P7)",
+        "work.script.run": "it checks an open script and runs it as its own button does, which are rows of their own (K2 P7)",
+        "work.tool.show": "it shows one of the solver's own tools over the script; the host keeps nothing of it (K2 P7)",
+        "work.stage.show": "it shows the stage of the text in hand in a view of the window (K2 P7)",
+        "work.notebook.pause": "it is the window's own wish not to run cells again by itself, for as long as it is open (K2 P7)",
         "view.left_pieces": "it shows or hides the window's own marks on the pieces that are left; the host keeps nothing of it (K2 W3)",
         "research.folder.open": "opens or starts a research session folder; takes a typed path or opens the file dialog (K2 M9)",
         "research.files.add": "grants files for reading in the open research session; takes a typed path or opens the file dialog (K2 M9)",
         "file.session.restore": "the host's own name for the job that opens a backup beside the solve; the solver presses it on the page of the backup, and no key, script or macro has it (K2 P9)",
         "script.layout.orbit_plan": "it is the shipped script of an orbit's plan, and a script's row has the script's name",
+        "session.rescue": "it is the host's alone: it makes a new solve of a damaged one on the solver's yes, and no layer is open that could take it (K2 W12.2)",
     }
     # What the solver sets by a press or a gesture that has no row, or a draft row. Each has its reason.
     NO_ROW = {
@@ -5071,8 +5113,8 @@ class ControlRows(unittest.TestCase):
         ("List repairs", "JumbleLists.cs", '"RepairAsk"', "jumble.repair.list", "JumbleRepairs.cs", 'ListRow = "jumble.repair.list"'),
         ("Stop repair list", "JumbleLists.cs", '"RepairStop"', "job.stop", "JumbleRepairs.cs", "CancelRow = SessionRows.Stop"),
         (None, "AppearancePanel.cs", "Sound", "sound.set", "RowsSettings.cs", "command is SettingRows.SoundRow"),
-        ("Export macros", "SolveMacrosPanel.cs", 'exp.Name = "MacrosExport"', "file.macro.export", "SessionServices.cs", "case MacroExport:"),
-        ("Import macros", "SolveMacrosPanel.cs", 'imp.Name = "MacrosImport"', "file.macro.import", "SessionServices.cs", "case MacroImport:"),
+        ("Export macros", "ShelfPages.cs", 'Row("MacrosExport"', "file.macro.export", "SessionServices.cs", "case MacroExport:"),
+        ("Import macros", "ShelfPages.cs", 'Row("MacrosImport"', "file.macro.import", "SessionServices.cs", "case MacroImport:"),
         ("Confirm macro import", "MacroFilesSheet.cs", "importBtn.Name = ImportName", "file.macro.import", "SessionServices.cs", "case MacroImport:"),
     )
 
@@ -5143,7 +5185,6 @@ class K2Hooks(unittest.TestCase):
         ("SetupSlotView.cs", "Wanted's place"): "14 chars exceeds 12-char short-name limit; kept unchanged today",
         ("SolveHistoryPanel.cs", "Mark this place"): "15 chars exceeds 12-char short-name limit; kept unchanged today",
         ("SolveHistoryPanel.cs", "fold.open"): "toggles fold.open/fold.closed by entry expanded state",
-        ("SolveMacrosPanel.cs", "Add to "): "dynamic active phase name appended at runtime (Add to Prepare/Core/Cleanup)",
     }
 
     @classmethod
@@ -5344,11 +5385,12 @@ class K2Hooks(unittest.TestCase):
         self.assertEqual(self._quiet_face("macro.replace", "open", faces, labels), (None, "Open a copy"))
 
     def test_k2_repair_2_open_copy_has_no_gate(self):
-        panel = text(FRAME / "SolveMacrosPanel.cs")
-        line = next(l for l in panel.splitlines() if "if (open.Asked is { } asked)" in l)
-        self.assertNotIn("Press(", line)
-        self.assertNotIn("Gate(", line)
-        self.assertIn("SessionWidgets.RowTool(MacroBlocks.CopyRow, asked.Text", line)
+        # The question of a copy that is put into the steps can always be answered: neither answer is off for a reason.
+        shelf = text(FRAME / "ShelfView.cs")
+        line = next(l for l in shelf.splitlines() if 'new PagePress("CopyYes"' in l)
+        self.assertNotIn("Off:", line)
+        self.assertNotIn("window.Why(", line)
+        self.assertIn("by => window.Run(MacroBlocks.CopyRow, copy.Argument, by)", line)
 
     def test_k2_repair_3_word_only_tools_keep_icon_small_size(self):
         icons = text(FRAME / "ChromeIcons.cs")
@@ -5363,7 +5405,6 @@ class K2Hooks(unittest.TestCase):
             ("OwnChangesSheet.cs", 'back.Name = BackName'),
             ("SolveHistoryPanel.cs", 'SolveHistory.RollRow, "", t, Send, SolveHistory.Of(target), "continue"'),
             ("SolveHistoryPanel.cs", 'Press(t, SolveHistory.ReturnRow,'),
-            ("SolveMacrosPanel.cs", '"Preview the draft; nothing is committed until you commit it"'),
         ):
             lines = text(FRAME / rel).splitlines()
             idx = next(i for i, l in enumerate(lines) if needle in l)
@@ -5496,16 +5537,41 @@ class K2UnitSignals(unittest.TestCase):
         self.assertNotIn("WriteThrough", model)
 
     def test_m4_recorder_controls_and_jumble_stop_are_wired(self):
-        panel = text(FRAME / "SolveMacrosPanel.cs")
+        panel = text(FRAME / "ShelfPages.cs")
         adapter = text(PROJECT / "ShellAdapters.Macros.cs")
         model = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "SolveRecordings.cs")
-        for control in ('Name = "RecorderToggle"', 'Name = "RecordingName"', 'Name = "RecordingConvert"',
-                        'Name = "RecordingPreview"', 'Name = "RecordingSave"', 'Name = "RecordingDiscard"'):
+        for control in ('Row("RecorderToggle"', 'Name = "RecordingName"', 'Row("RecordingConvert"',
+                        'Row("RecordingPreview"', 'Row("RecordingSave"', 'new("RecordingDiscard"'):
             self.assertIn(control, panel)
         self.assertIn("SolveCrossing.OnRow", adapter)
         self.assertIn("RecordingCall.Stop", adapter)
         self.assertIn("draft/recording/", text(ROOT / "renderer" / "bridge" / "host" / "src" / "readings.rs").replace("DRAFT_PREFIX", "draft/recording/"))
         self.assertIn("Use as a macro", model)
+
+
+class PracticeCopyComesAlong(unittest.TestCase):
+    """W4: the sheet before a practice copy and the list after it are made by the running window, and only a press runs them."""
+
+    def test_the_adapter_makes_the_sheets_and_the_lines(self):
+        source = text(PROJECT / "ShellAdapters.Practice.cs")
+        for made in ("new TakeAlongSheet(", "new CameAlongSheet(", "Overlays.AddChild(_choice)", "Overlays.AddChild(_list)",
+                     "_choice.Asked += Makes"):
+            self.assertEqual(source.count(made), 1, made)
+        for line in ("ButtonName", "ChooseName", "LineName", "ListName", "AgainName"):
+            self.assertEqual(source.count(f"Way(seat.Frame.Local.Readouts, CopyLines.{line}, "), 1, line)
+        self.assertTrue("IPracticeAdapter Practice { get; } = new PracticeAdapter();" in source)
+
+    def test_the_sheet_closes_only_over_a_copy_that_is_being_made(self):
+        source = text(PROJECT / "ShellAdapters.Practice.cs")
+        makes = source[source.index("private void Makes("):source.index("private void Lists()")]
+        self.assertIn("if (_window.Stands) { sheet.Close(); return; }", makes)
+        self.assertEqual(makes.count("Close()"), 1)
+        self.assertIn("sheet.Tell(", makes)
+
+    def test_the_switches_are_all_on_at_each_opening(self):
+        source = text(FRAME / "AlongSheets.cs")
+        opens = source[source.index("public override void Open()"):]
+        self.assertIn("one.SetPressedNoSignal(true)", opens[:opens.index("base.Open()")])
 
 
 if __name__ == "__main__":

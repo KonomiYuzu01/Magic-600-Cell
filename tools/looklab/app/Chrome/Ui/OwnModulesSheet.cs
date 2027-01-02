@@ -13,6 +13,8 @@ public sealed partial class OwnModulesSheet : ChromeOverlay
 {
     public const string SheetName = "OwnModulesSheet", RowsName = "OwnModulesRows", Gone = "removed";
     public event Action<ModulePress>? Pressed;
+    /// <summary>The solver wants to read the file of another author's module.</summary>
+    public event Action? Package;
 
     // One line as it is drawn: the row that it shows, its two texts and the places of its buttons.
     private sealed record Drawn(PanelContainer Holder, Label Name, Label Stands, VBoxContainer[] Places) { public ModuleRow? Shows { get; set; } }
@@ -43,6 +45,7 @@ public sealed partial class OwnModulesSheet : ChromeOverlay
         head.AddChild(ChromeWidgets.Text(OwnModules.Title, "SheetTitle", true));
         if (list == null) { column.AddChild(ChromeWidgets.Text(OwnModules.Reading, "DimLabel", true)); return; }
         all = ChromeWidgets.Tool(OwnModules.AllBack, OwnModules.BackHelp); all.FocusMode = FocusModeEnum.All; all.Pressed += () => { if (head.IsVisibleInTree() && back is { } press) Safe.Raise(Pressed, press); }; head.AddChild(all);
+        Button package = ChromeWidgets.Tool(OwnModules.PackageTitle, OwnModules.PackageHelp); package.FocusMode = FocusModeEnum.All; package.Pressed += () => Safe.Raise(Package); head.AddChild(package);
         // The title's line has the height of this button also while it has none.
         head.CustomMinimumSize = new Vector2(0, all.GetCombinedMinimumSize().Y);
         rows = new VBoxContainer { Name = RowsName, SizeFlagsHorizontal = SizeFlags.ExpandFill };

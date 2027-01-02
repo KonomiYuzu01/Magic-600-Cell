@@ -130,13 +130,14 @@ public sealed class RepairCompare
     }
 
     // Once a frame: every word without an answer is asked for again, at most four, the preview at the end, because the host works out
-    // the word first that was asked for last. True when there is something new.
-    public bool Follow(Func<string, string?> observe)
+    // the word first that was asked for last. rows: false while the rows are not on the screen; then only the preview is asked for. True when
+    // there is something new.
+    public bool Follow(Func<string, string?> observe, bool rows = true)
     {
         if (At is not { } at) return false;
         bool news = false;
-        for (int i = 0; i < rows.Count; i++)
-            if (Ask(observe, rows[i].Word, at, rows[i].Row.DeltaN) is { } word) { rows[i] = rows[i] with { Word = word }; news = true; }
+        for (int i = 0; rows && i < this.rows.Count; i++)
+            if (Ask(observe, this.rows[i].Word, at, this.rows[i].Row.DeltaN) is { } word) { this.rows[i] = this.rows[i] with { Word = word }; news = true; }
         if (Preview is { } shown && Ask(observe, shown, at, null) is { } answered) { Preview = answered; news = true; }
         if (news) Safe.Raise(Changed);
         return news;

@@ -39,7 +39,7 @@ public sealed class RowsSettings : IShellRows
         string shipped = appearance.Look.Store();
         var own = new OwnSettings(OverlaySession.ResolveFolder(System.Environment.GetEnvironmentVariable(OverlaySession.FolderVariable), OS.GetUserDataDir()))
         {
-            Given = () => overlay.InForce == null ? shipped : overlay.Look, Plain = overlay.InForce == null, Sides = frame.Sizes, Parts = frame.Needs ??= new Needs(), Cells = RerunSetting.Window,
+            Given = () => overlay.InForce == null ? shipped : overlay.Look, Plain = overlay.InForce == null, Sides = frame.Sizes, Parts = frame.Needs ??= new Needs(), Cells = RerunSetting.Window, Window = ShellAdapters.Settings.Window,
         };
         (overlay.Settings, OwnSettings.Sound) = (own, appearance.Look.Sound);
         void Say(string? line)
@@ -59,6 +59,7 @@ public sealed class RowsSettings : IShellRows
         frame.Sizes.Changed += () => Kept?.Invoke();
         own.Parts!.Changed += () => Kept?.Invoke();
         RerunSetting.Window.Changed += () => Kept?.Invoke();
+        ShellAdapters.Settings.Window.Changed += () => Kept?.Invoke();
         // What is kept in the customisations goes from this file.
         overlay.Changed += () => Kept?.Invoke();
         SceneTree tree = frame.GetTree();
@@ -86,8 +87,6 @@ public sealed class RowsSettings : IShellRows
         }
         if (SettingRows.Read(command, argument, Cues).Change is not { } change) return;
         RowsA.Look!.Edit(change, true, false);
-        // The setting is kept for a version that has sounds. A change that is not kept has said so already.
-        if (command == SettingRows.SoundRow && ShellAdapters.Overlay.Session.Settings?.Why == null) RowsA.Frame?.Say("Sound is set; " + SettingRows.NoSounds);
     }
 
     public void Dump(IDictionary<string, object?> line) { }

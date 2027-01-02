@@ -943,7 +943,7 @@ fn the_box_has_the_closed_files_too() {
     assert!(run.docs.join("b.6nb").exists());
 }
 
-/// ADR-D01.80: a log takes the notebooks of the box with their pictures, and an import opens them again. What the solver is
+/// ADR-D01.80: a log takes the notebooks of the box with their pictures where they are ticked, and an import opens them again. What the solver is
 /// told of it is in the answers of the rows, each time.
 #[test]
 fn the_notebooks_go_with_a_log_and_come_back() {
@@ -980,11 +980,14 @@ fn the_notebooks_go_with_a_log_and_come_back() {
         args.extend(more.map(|with| ("notebooks".to_owned(), truth(with))));
         run.result(&run.done("file.log.export", Value::Object(args)))
     };
-    let answer = export(&log, None);
+    let answer = export(&log, Some(true));
     assert_eq!(says(&answer), told("1", "1", "The log carries 1 notebook and 1 picture. 1 picture stays behind."));
     let stays = format!(r#"[{{"notebook":"{at}","picture":"gone.png","why":"its file is not there"}}]"#);
     assert_eq!(field(&answer, "stay").canonical(), stays);
-    assert_eq!(says(&export(&bare, Some(false))), told("0", "0", "1 notebook stays behind."));
+    // Without a tick it stays at home, whether the request says so or names no switch (owner, 1 January 2027, answer 11).
+    for unticked in [None, Some(false)] {
+        assert_eq!(says(&export(&bare, unticked)), told("0", "0", "1 notebook stays behind."), "{unticked:?}");
+    }
 
     for (file, notebooks, pictures) in [(&log, 1, 1), (&bare, 0, 0)] {
         let says = run.result(&run.done("file.log.summary", args([("file", file)])));

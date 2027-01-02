@@ -18,7 +18,7 @@ internal static class ShellParts
     // each panel sits on the side its layouts name (a dock whose side lacks the named panel stays shut).
     public static readonly (DockSide Side, string Id, string Title, string Glyph)[] Panels =
     {
-        (DockSide.Left, "library", "Library", "panel.library"),
+        (DockSide.Left, "library", "Shelf", "panel.library"),
         (DockSide.Left, "scripts", "Scripts", "panel.scripts"), (DockSide.Right, "inspector", "Inspector", "panel.inspector"),
         (DockSide.Right, "slot.1", "Script panel 1", "panel.slot1"), (DockSide.Right, "slot.2", "Script panel 2", "panel.slot2"),
         (DockSide.Right, "tune", "Tune", "panel.tune"),
@@ -28,7 +28,7 @@ internal static class ShellParts
     public static readonly (string Id, string Title)[] Panes =
     {
         ("editor", "Editor"), ("preview", "Preview"), ("canvas", "Canvas"), ("scriptview", "Script view"), ("greybox", "Greybox"),
-        ("orbits", "Orbits"), ("record", "Record"),
+        ("map", "Orbit map"), ("record", "Record"),
     };
     // End of today's lists.
 
@@ -39,9 +39,20 @@ internal static class ShellParts
     internal sealed record Brings(string Part, Func<ShellChrome, IPartControl?> Make, string? Glyph = null);
     private static readonly Brings[] Brought =
     {
+        // The time line first: it makes the tree of the solve, whose open goal the part that commits names.
+        new(Parts.Timeline, chrome => ShellAdapters.History.Line(chrome.Frame, chrome.Registry), "panel.history"), new(Parts.History, chrome => ShellAdapters.History.List(chrome.Frame, chrome.Registry), "panel.history"),
+        new(Parts.Rail, chrome => ShellAdapters.Rail.Rail(chrome.Frame, chrome.Registry), "glyph.orbit"), new(Parts.Map, chrome => ShellAdapters.Rail.Map, "layer.orbit"),
+        new(Parts.Handover, chrome => ShellAdapters.Rail.HandOver, "mark.committed"),
         new(Parts.Piece, chrome => ShellAdapters.Piece.Pages(chrome.Frame), "palette.pin"), new(Parts.Locks, chrome => ShellAdapters.Piece.Locks(chrome.Frame), "lock"),
         new(Parts.Steps, chrome => ShellAdapters.Steps.Part(chrome.Frame, chrome.Registry), "command.bar"),
+        new(Parts.Dial, chrome => ShellJumble.Dial(chrome.Frame, chrome.RunAsked), "glyph.turn"),
+        new(Parts.Shelf, chrome => ShellAdapters.Macros.Shelf(chrome.Frame, chrome.Registry), "panel.library"), new(Parts.Source, chrome => ShellAdapters.Macros.Source(chrome.Frame), "glyph.macro"),
+        new(Parts.Notebook, chrome => ShellAdapters.Notebook.Part(chrome.Frame)),
+        new(Parts.Box, chrome => ShellAdapters.Box.Part(chrome.Frame), "workspace.reference"),
+        new(Parts.Claim, chrome => ShellAdapters.Research.Part(chrome.Frame), "workspace.analyse"),
         new(Parts.Stops, chrome => ShellPreview.PartsOf(chrome.Frame)?.Stops), new(Parts.Commit, chrome => ShellPreview.PartsOf(chrome.Frame)?.Commit, PreviewWords.CommitRow),
+        new(Parts.Further, chrome => ShellAdapters.Third.Part(chrome.Frame, chrome.Registry), "kind.read"),
+        new(Parts.Settings, chrome => ShellAdapters.Settings.Part(chrome), "panel.appearance"),
     };
 
     /// <summary>The parts of the packages go into the frame, after everything that the shell hands over itself.</summary>
@@ -54,6 +65,8 @@ internal static class ShellParts
                 if (one.Make(chrome) is { } part) chrome.Frame.Put(part, one.Glyph);
                 else if (ShellJumble.Solving) Safe.Report($"the part {one.Part} was not made, and this window stands without it");
             });
+        // P8.6: wire the live OrbitRail to JumbleHost for exact-lattice undefined and live ν band at N = 0.
+        if (chrome.Jumble is { Samples: false } && ShellAdapters.Rail.LiveRail is OrbitRail liveRail) chrome.Jumble.Solving(null, liveRail);
         // The rooms have other plans while the Jumble puzzle is on.
         void Follow(JumbleState now) => chrome.Frame.Jumbling = now.Mode;
         ShellJumble.Feed.Changed += Follow; chrome.Frame.TreeExiting += () => ShellJumble.Feed.Changed -= Follow; Follow(ShellJumble.Feed.State);

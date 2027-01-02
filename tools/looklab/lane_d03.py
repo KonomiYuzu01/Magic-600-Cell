@@ -14,8 +14,20 @@ CHECKS = (
     ("k0-over", r"LOOKLAB_K0_OVER_PASS scenes=(?:[89]\d|[1-9]\d{2}) over=[1-9]\d{3}"),
     # K0: the ends of a part's life in the window that no package has to think of (app/Live/K0LifeUi.cs).
     ("k0-life", r"LOOKLAB_K0_LIFE_PASS looked=(?:[89]\d|[1-9]\d{2})"),
+    # P4: nothing is ordered, ticked or taken over but by the solver, in the map and the sheet as they stand in the window (app/Live/P4PlanUi.cs).
+    ("p4-plan", r"LOOKLAB_P4_PLAN_PASS looked=[3-9]\d states=\d+"),
+    # P7: no cell runs and nothing typed goes but by the solver, in the page of cells and the box as they stand in the window (app/Live/P7NotebookUi.cs).
+    ("p7-notebook", r"LOOKLAB_P7_NOTEBOOK_PASS looked=[2-9]\d states=\d+"),
+    # W4: the sheet before a practice copy, its line, its list and its band, by keys and by a pointer (app/Live/W4CopyUi.cs).
+    ("w4-copy", r"LOOKLAB_W4_COPY_PASS looked=(?:[3-9]\d|[1-9]\d{2}) pictures=[1-9]\d"),
     # P5: no press and no key opens a lock unasked, in the part as it stands in its seat (app/Live/P5LocksUi.cs).
     ("p5-locks", r"LOOKLAB_P5_LOCKS_PASS looked=[3-9]\d"),
+    # P2: what holds a turn back is said where the hand was, in its view and never under it (app/Live/P2HeldUi.cs).
+    ("p2-held", r"LOOKLAB_P2_HELD_PASS looked=[1-9]\d{2}"),
+    # P3: the time line and the list of the history, by pointer and by keys, at two sizes (app/Live/P3TreeUi.cs).
+    ("p3-tree", r"LOOKLAB_P3_PASS looked=[1-9]\d{2,}"),
+    # P6: the shelf of the macros and its pages, by a pointer and by keys; nothing is chosen before a press (app/Live/P6MacrosUi.cs).
+    ("p6-macros", r"LOOKLAB_P6_MACROS_PASS looked=[1-9]\d{2,}"),
     # P1: the steps stand in the tab that the layouts open, and the ring takes its turns by Enter (app/Live/AdrP1Ui.cs).
     ("p1-steps", r"LOOKLAB_P1_STEPS_PASS looked=[1-9]\d"),
 )
@@ -23,8 +35,15 @@ CHECKS = (
 # none, and its other widths found a field that stayed empty (31 December 2026).
 FACES = ("k2-numbers", "k2-names")
 # The limit of a run is for one that hangs. This one walks every room in every kind of plan and waits for the window to rest after
-# each step, about 80 times for a style: with the styles it takes some minutes, and more on GitHub's machines.
-LONG = {"k0-seats": 600}
+# each step, about 80 times for a style: with the styles it takes some minutes, and more on GitHub's machines. The others take
+# 100, 49 and 68 s on a desk PC, and GitHub's machines need longer: too near to 120 s, or over it.
+LONG = {"k0-seats": 600, "k0-over": 600, "k0-life": 600, "p6-macros": 600}
+
+
+def limit(mode):
+    return {"timeout": LONG[mode]} if mode in LONG else {}
+
+
 # ADR-D03.16 (C14): the Look Lab check of the history outline runs inside the d03-ui mode (track C) and prints its
 # result once: the History entries it saw and the pieces the selected entry's outline marked, which is at least one.
 ALSO = {
@@ -51,7 +70,12 @@ FAULTS = (
     ("k0-seats", "k0-seats-away"),
     ("k0-over", "k0-over-box"),
     ("k0-life", "k0-life-keys"),
+    ("p4-plan", "p4-plan-unasked"),
+    ("p7-notebook", "p7-notebook-unasked"),
+    ("w4-copy", "w4-copy-remembered"),
     ("p5-locks", "p5-locks-unasked"),
+    ("p2-held", "p2-held-over"),
+    ("p6-macros", "p6-macros-unasked"),
     ("p1-steps", "p1-steps-drawer"),
 )
 
@@ -59,7 +83,7 @@ FAULTS = (
 def run(godot, stage, temporary, env, common, godot_run, failure):
     packaged = False
     for mode, pattern in CHECKS:
-        result = godot_run(godot, stage, temporary, env, ["--headless", *common, mode], **({"timeout": LONG[mode]} if mode in LONG else {}))
+        result = godot_run(godot, stage, temporary, env, ["--headless", *common, mode], **limit(mode))
         packaged = packaged or "LOOKLAB_K2_FACES packaged=1" in result.stdout.splitlines()
         if sum(re.fullmatch(pattern, line) is not None for line in result.stdout.splitlines()) != 1:
             raise failure("D03 result missing, repeated or wrong counts: " + mode)
@@ -72,6 +96,6 @@ def run(godot, stage, temporary, env, common, godot_run, failure):
             if sum(re.fullmatch(pattern, line) is not None for line in result.stdout.splitlines()) != 1:
                 raise failure("D03 result missing, repeated or wrong counts in the system's faces: " + mode)
     for mode, fault in FAULTS:
-        godot_run(godot, stage, temporary, env, ["--headless", *common, mode, fault], expected_failure=fault)
+        godot_run(godot, stage, temporary, env, ["--headless", *common, mode, fault], expected_failure=fault, **limit(mode))
         print("looklab D03: injected fault rejected: " + fault, flush=True)
     print(f"looklab D03: {len(CHECKS) + sum(len(also) for also in ALSO.values())} headless checks and {len(FAULTS)} injected faults passed", flush=True)

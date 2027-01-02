@@ -9,6 +9,7 @@
 //! | Request | `value` of the answer |
 //! |---|---|
 //! | `{"read": "history.page", "history", "limit", "before", "at"}` | [`CommandLayer::history_page`]'s page |
+//! | `{"read": "history.moved", "entry"}` | which pieces one action moved: `readings/moved.rs` |
 //! | `{"read": "layout.hand"}` | [`CommandLayer::hand_layouts`]: the arrangement made by hand, and a window on the layout history |
 //! | `{"read": "history.action", "history", "at", "entry", "action"[, "move"][, "from"]}` | [`CommandLayer::history_action`]'s answer |
 //! | `{"read": "macro.library", "limit", "after", "at"}` | `{"macros": [macro, ...], "next"}` |
@@ -30,6 +31,7 @@
 //! | `{"read": "solve.tree", "from", "limit", "at"}`, `{"read": "solve.tree", "way"}` | [`CommandLayer::solve_tree`]: a page of the lines, the goals and the stretches of this solve, and how far a step is |
 //! | `{"read": "solve.locks"}` | `{"policy", "layers": [layer, ...], "omitted"}`: `readings/locks.rs` |
 //! | `{"read": "solve.locks", "layer", "slots"}` | `{"layer", "holds", "slots"}`: what one layer holds |
+//! | `{"read": "solve.block", "block", "limit", "after", "at"}` | [`CommandLayer::solve_block`]: a page of one of the solver's two blocks in its own order, each member with where its piece stands, and the word by which the block was carried last |
 //! | `{"read": "solve.plan"}` | [`CommandLayer::solve_plan`]: the solver's plan, a tile for each orbit, and the orbit that is next in it |
 //! | `{"read": "solve.day", "since"}` | what was done in the solve since that time ([`CommandLayer::solve_day`]), with `documents` and `unsaved`: how many are open, and how many of those no file holds for certain |
 //! | `{"read": "endgame.choices", "family", "position"}` | [`CommandLayer::endgame_choices`]: what can be named at a position |
@@ -112,6 +114,7 @@ pub(crate) mod effects;
 pub(crate) mod fourth;
 mod goals;
 mod locks;
+pub(crate) mod moved;
 pub(crate) mod piece;
 pub(crate) mod places;
 mod plan;
@@ -153,9 +156,10 @@ pub(crate) struct Beside {
     pub fourth: fourth::Fourth,
     pub names: crate::find::Names,
     pub pieces: piece::Pieces,
+    pub moved: moved::Moved,
     /// How many documents are open, and how many of them no file holds for certain.
     pub documents: [usize; 2],
-    /// Where the page of a piece reads; a session without a journal has none.
+    /// Where the page of a piece and the reading of what a step moved read; a session without a journal has none.
     pub source: Option<piece::Source>,
     pub route: Route,
 }
@@ -165,9 +169,10 @@ impl Beside {
         let services = turns.services();
         let (setups, effects, names) = (services.setups.clone(), services.effects.clone(), services.names.clone());
         let (pieces, laying, fourth) = (services.pieces.clone(), services.laying.clone(), services.fourth.clone());
+        let moved = services.moved.clone();
         let documents = [services.open(), services.unsaved()];
         let (source, route) = (turns.piece_source(), turns.route());
-        Self { setups, effects, laying, fourth, names, pieces, documents, source, route }
+        Self { setups, effects, laying, fourth, names, pieces, moved, documents, source, route }
     }
 }
 
@@ -182,6 +187,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
     let asked = Value::Object(fields);
     let value = match read.as_str() {
         "history.page" => layer.history_page(&asked),
+        "history.moved" => moved::read(&beside.moved, beside.source.as_ref(), layer, &asked),
         "layout.hand" if bare => Ok(layer.hand_layouts()),
         "history.action" => layer.history_action(&asked),
         "macro.library" => library(layer, &beside.effects, &asked),
@@ -202,6 +208,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "solve.goals" => goals::read(layer, &asked),
         "solve.tree" => tree::read(layer, &asked),
         "solve.locks" => locks::read(layer, &asked),
+        "solve.block" => layer.solve_block(&asked),
         "solve.plan" => plan::read(layer, &asked),
         "solve.day" => day::read(layer, beside.documents, &asked),
         "macro.selected" if bare => Ok(selected(layer, &beside.effects)),
@@ -521,6 +528,10 @@ pub unsafe extern "C" fn m6h_solve_read(handle: *mut ShellHost, request: *const 
             let layer = turns.layer().map_err(|error| (M6H_E_SESSION, error))?;
             let answer = answer(layer, beside, request)?;
             shell.answer = stamped(answer, &shell.opening).canonical();
+            // Who reads the record sees how the solve stands, and the list of the solves says it from then on.
+            if json::parse(request.as_bytes()).is_ok_and(|asked| asked.get("read") == Some(&text("solve.record"))) {
+                crate::solves::note(shell);
+            }
             Ok(())
         })
     }

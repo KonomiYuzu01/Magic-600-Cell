@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use c600_command::documents::{CheckedFile, BOX_ROW};
+use c600_command::documents::{Along, CheckedFile, BOX_ROW};
 use c600_command::{
     code, CommandLayer, DocumentKind, Documents, Error, LogFormat, Secret, Shell, Status, Table, DOCUMENT_COMPILE_ROW,
     DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
@@ -728,7 +728,10 @@ fn a_picture_asks_a_closed_folder_once() {
 /// A drive that is pulled out, or a folder that another one stands for, holds no picture back: it is kept with the solve, as
 /// for a notebook without a file, and the next save puts it beside the notebook once the folder is there again.
 #[test]
-#[cfg_attr(windows, ignore = "Windows lets nobody move a folder that the program has open, so no test can take one away")]
+#[cfg_attr(
+    windows,
+    ignore = "Windows lets nobody move a folder that the program has open, so no test can take one away"
+)]
 fn a_picture_needs_no_drive() {
     type Gone = (&'static str, fn(&Path), fn(&Path));
     let gone: [Gone; 4] = [
@@ -1314,7 +1317,9 @@ fn a_drive_without_hard_links_takes_a_notebook() {
         on_durable_step(Some(Box::new(move |step, at| {
             let its = match step {
                 // The program's paths on Windows begin with `\\?\`.
-                "temp_sync" => at.parent().is_some_and(|at| at.ends_with("home/ring.files")) && folder.join("b.png").exists(),
+                "temp_sync" => {
+                    at.parent().is_some_and(|at| at.ends_with("home/ring.files")) && folder.join("b.png").exists()
+                }
                 _ => at.ends_with("home/ring.files/c.png"),
             };
             if step == tag && its {
@@ -1887,6 +1892,13 @@ fn answer(desk: &mut Desk, row: &str, args: &[(&str, Value)]) -> Value {
     result.cloned().unwrap_or(Value::Null)
 }
 
+/// An export by a direct call, with the notebooks of the solve.
+fn with_notebooks(docs: &mut SharedDocuments, file: &str) {
+    let along = Along { notebooks: true, plan_notes: false };
+    let reserved = docs.reserve_along(LogFormat::Log, file, along).unwrap();
+    docs.export_reserved(&reserved).unwrap();
+}
+
 /// The answer to an export of the solve, with or without its notebooks, or as the row does it by itself.
 fn exported(desk: &mut Desk, file: &str, notebooks: Option<bool>) -> Value {
     let format = if file.ends_with(".c600") { "c600" } else { "c600log" };
@@ -1960,7 +1972,7 @@ fn a_log_takes_the_notebooks_of_the_box_as_they_are_now() {
     docs.with(|s| s.edit(&new, &fresh)).unwrap();
     let before = files(&desk.root.join("home"));
 
-    let told = exported(&mut desk, "home/solve.c600log", None);
+    let told = exported(&mut desk, "home/solve.c600log", Some(true));
     let sentence = "The log carries 3 notebooks and 3 pictures.";
     assert_eq!(says(&told), (Some(3), Some(3), vec![], Some(sentence.to_owned())));
     let log = desk.get("home/solve.c600log");
@@ -2086,7 +2098,7 @@ fn a_log_has_the_pictures_that_it_has_room_for() {
     let mut docs = desk.start();
     docs.open("home/a.6nb").unwrap();
     desk.layer.set_documents(Box::new(docs));
-    let told = exported(&mut desk, "home/solve.c600log", None);
+    let told = exported(&mut desk, "home/solve.c600log", Some(true));
     let why = "the log has no room for it: a log has up to 64 MB";
     let sentence = "The log carries 1 notebook and 2 pictures. 1 picture stays behind.";
     let stay = vec![stays("home/a.6nb", Some("c.png"), why)];
@@ -2127,6 +2139,107 @@ fn a_log_without_the_notebooks_has_no_word_of_them() {
 
     let told = exported(&mut desk, "home/solve.c600", None);
     assert_eq!(says(&told), (Some(0), Some(0), plain("a log of this form has no place for notebooks"), sentence));
+}
+
+/// The notes of the plan and the line for tomorrow, as the solver wrote them.
+const NOTES: [&str; 3] = ["first by the rim", "ask about the buffers", "tomorrow the last ring"];
+
+/// A solve with a notebook, a plan with [`NOTES`], an order and a planned buffer, and a goal with a name.
+fn with_plan() -> (Desk, SharedDocuments) {
+    let mut desk = Desk::new();
+    desk.put("home/a.6nb", &notebook("kept to myself", &[]));
+    let mut docs = desk.start();
+    docs.open("home/a.6nb").unwrap();
+    desk.layer.set_documents(Box::new(docs.clone()));
+    let edit = |fields: &[(&str, Value)]| members(fields);
+    let plan = vec![
+        edit(&[("set", text("order")), ("to", Value::Array(vec![Value::Int(7), Value::Int(9)]))]),
+        edit(&[("orbit", Value::Int(7)), ("set", text("note")), ("to", text(NOTES[0]))]),
+        edit(&[("orbit", Value::Int(9)), ("set", text("note")), ("to", text(NOTES[1]))]),
+        edit(&[("orbit", Value::Int(9)), ("set", text("aside")), ("to", Value::Bool(true))]),
+        edit(&[("set", text("tomorrow")), ("to", text(NOTES[2]))]),
+    ];
+    answer(&mut desk, "solve.plan.set", &[("plan", Value::Array(plan))]);
+    answer(&mut desk, "solve.goal.begin", &[("name", text("a name of my own"))]);
+    (desk, docs)
+}
+
+/// The answer to an export as the window asks for one, with the ticks that it names.
+fn ticked(desk: &mut Desk, file: &str, notebooks: Option<bool>, notes: Option<bool>) -> Value {
+    let format = if file.ends_with(".c600") { "c600" } else { "c600log" };
+    let mut args = vec![("history", text(SESSION_DOCUMENT)), ("format", text(format)), ("destination", text(file))];
+    args.extend(notebooks.map(|with| ("notebooks", Value::Bool(with))));
+    args.extend(notes.map(|with| ("plan_notes", Value::Bool(with))));
+    answer(desk, LOG_EXPORT_ROW, &args)
+}
+
+/// Never (W12.7): an export takes the notebooks or the notes of the plan along that the solver did not tick, or keeps quiet
+/// about what stays. A request that names no switch leaves both at home. Each pair of ticks, and the order of the plan, which
+/// is no note, goes with every one.
+#[test]
+fn an_export_takes_only_what_was_ticked() {
+    let (mut desk, _docs) = with_plan();
+    let ticks = [None, Some(false), Some(true)];
+    for (n, (notebooks, notes)) in ticks.iter().flat_map(|a| ticks.iter().map(move |b| (*a, *b))).enumerate() {
+        let file = format!("home/solve-{n}.c600log");
+        let told = ticked(&mut desk, &file, notebooks, notes);
+        let log = desk.get(&file);
+        let (books, noted) = (notebooks == Some(true), notes == Some(true));
+        let case = format!("{notebooks:?} {notes:?} {told:?}");
+        assert_eq!(is_in(&log, "kept to myself"), books, "{case}");
+        for note in NOTES {
+            assert_eq!(is_in(&log, note), noted, "{note}: {case}");
+        }
+        assert!(!is_in(&log, "a name of my own"), "{case}");
+        let read = c600_log::read(&log).unwrap();
+        let [plan] = &read.solve.plans[..] else { panic!("one plan: {case}") };
+        assert_eq!((&plan.order[..], plan.orbits[&9].aside), (&[7, 9][..], true), "{case}");
+        // What went and what stayed, and the log itself says as much.
+        let count = |of: &Value, name: &str| of.get(name).and_then(Value::as_i64);
+        assert_eq!(count(&told, "notebooks"), Some(i64::from(books)), "{case}");
+        let [went, left] = ["plan_notes", "plan_notes_left"].map(|name| count(&told, name));
+        assert_eq!((went, left), if noted { (Some(3), Some(0)) } else { (Some(0), Some(3)) }, "{case}");
+        // The name of the goal, and the notes where they stay.
+        let texts = Some(if noted { 1 } else { 4 });
+        assert_eq!((count(&told, "left_out"), count(&read.workspace, "left_out")), (texts, texts), "{case}");
+        let message = told.get("message").and_then(Value::as_str).unwrap();
+        let of_books = if books { "The log carries 1 notebook." } else { "1 notebook stays behind." };
+        let of_notes = if noted { "The log carries 3 notes of the plan." } else { "3 notes of the plan stay behind." };
+        assert_eq!(message, format!("{of_books} {of_notes}"), "{case}");
+        assert!(docs_check(&mut desk, &file).0, "{case}");
+    }
+}
+
+/// Never (W12.7): the notes of the plan in a file that no tick asked for: the file that the solve is saved as, the session's
+/// own log and its checkpoints. And a form that has no place for them says so, whatever was ticked.
+#[test]
+fn the_notes_of_the_plan_go_nowhere_else() {
+    let (mut desk, mut docs) = with_plan();
+    docs.save_as(SESSION_DOCUMENT, "home/saved.c600log").unwrap();
+    let told = ticked(&mut desk, "home/solve.c600", Some(true), Some(true));
+    let sentence = "1 notebook stays behind. 3 notes of the plan stay behind.";
+    assert_eq!(says(&told).3.as_deref(), Some(sentence));
+    let left = told.get("plan_notes_left").and_then(Value::as_i64);
+    assert_eq!((left, told.get("left_out").and_then(Value::as_i64)), (Some(3), Some(4)));
+    docs.save(SESSION_DOCUMENT).unwrap();
+    docs.exit().unwrap();
+    for (name, bytes) in files(&desk.root.join("home")).into_iter().chain(files(&desk.root.join("solve/saves"))) {
+        for note in NOTES {
+            assert!(!is_in(&bytes, note), "{note} is in {name}");
+        }
+    }
+}
+
+/// An export of a solve without a plan says nothing of one, ticked or not, and the bytes are the same.
+#[test]
+fn a_tick_for_notes_that_are_not_there_changes_nothing() {
+    let mut desk = Desk::new();
+    let docs = desk.start();
+    desk.layer.set_documents(Box::new(docs));
+    let told = ticked(&mut desk, "home/a.c600log", Some(true), Some(true));
+    assert_eq!((told.get("plan_notes"), told.get("message")), (None, None), "{told:?}");
+    ticked(&mut desk, "home/b.c600log", None, None);
+    assert_eq!(desk.get("home/a.c600log"), desk.get("home/b.c600log"));
 }
 
 /// Never: the solve's file loses the notebooks that it had, at a later save or at the exit. A solve that is saved as a file is
@@ -2184,7 +2297,7 @@ fn a_whole_log_out_and_in_keeps_the_notebooks_and_their_pictures() {
     }
     let mut docs = out.start();
     docs.open("home/a.6nb").unwrap();
-    docs.export(LogFormat::Log, "home/solve.c600log").unwrap();
+    with_notebooks(&mut docs, "home/solve.c600log");
     let log = out.get("home/solve.c600log");
     assert_eq!(carried(&log), expected);
 
@@ -2209,7 +2322,7 @@ fn a_whole_log_out_and_in_keeps_the_notebooks_and_their_pictures() {
     assert_eq!(names(&into.root.join("home")), ["solve.c600log"], "nothing is written beside the log");
 
     // Its own log has it again, and another import of the same one brings nothing twice.
-    docs.export(LogFormat::Log, "home/again.c600log").unwrap();
+    with_notebooks(&mut docs, "home/again.c600log");
     assert_eq!(carried(&into.get("home/again.c600log")), expected);
     let (_, told) = docs_check(&mut into, "home/solve.c600log");
     let told = imported(&mut into, "home/solve.c600log", &told);
@@ -2266,7 +2379,7 @@ fn a_damaged_notebook_in_a_log_is_refused_and_a_later_one_is_told() {
     out.put("home/a.files/red.png", &red);
     let mut docs = out.start();
     docs.open("home/a.6nb").unwrap();
-    docs.export(LogFormat::Log, "home/solve.c600log").unwrap();
+    with_notebooks(&mut docs, "home/solve.c600log");
     let whole = c600_log::read(&out.get("home/solve.c600log")).unwrap();
     let changed = |change: &dyn Fn(&str) -> String| {
         let mut log = whole.clone();
@@ -2323,7 +2436,7 @@ fn an_import_names_the_picture_that_it_could_not_keep() {
     out.put("home/a.files/blue.png", &blue);
     let mut docs = out.start();
     docs.open("home/a.6nb").unwrap();
-    docs.export(LogFormat::Log, "home/solve.c600log").unwrap();
+    with_notebooks(&mut docs, "home/solve.c600log");
 
     let mut desk = Desk::new();
     desk.put("home/solve.c600log", &out.get("home/solve.c600log"));

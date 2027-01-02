@@ -1,7 +1,8 @@
 //! Neither a lost answer nor a restored backup doubles a pause. A broken
 //! timer line must never keep a solve from opening.
 use super::*;
-use c600_command::Reopen;
+use c600_command::recording::{PlaybackState, Recorder};
+use c600_command::{Fate, Reopen};
 
 thread_local! {
     static NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -205,5 +206,59 @@ fn a_kill_uses_the_last_line_and_a_gap_freezes_at_it() {
         assert!(press(&mut f, START));
         drop(f);
         check(&Solve::open(Box::new(disk)), sum, false, true);
+    }
+}
+
+/// Writes a playback beside the actions whose fate nobody knows, and has the journal read again, which decides it.
+fn unknown_write(disk: &MemDisk, f: &Solve, landed: bool) {
+    let mut recorder = f.layer.store().recorder();
+    let at = disk.writes();
+    disk.fail_write(at + u64::from(landed), if landed { Fault::Persisted } else { Fault::Error });
+    disk.fail_write(at + 1 + u64::from(landed), Fault::Error);
+    assert_eq!(recorder.save_playback("play", &PlaybackState::new("play#shell/1", "d", 0)), Fate::Unknown);
+    assert_eq!(recorder.load().unwrap().playbacks.contains_key("play"), landed);
+}
+
+/// The time goes on over a write whose fate was unknown: its line is still written, a turn still proves its second, and a kill
+/// takes none of it.
+#[test]
+fn a_write_of_unknown_fate_stops_no_running_time() {
+    for landed in [false, true] {
+        for turned in [false, true] {
+            let what = format!("landed {landed}, turned {turned}");
+            let (disk, mut f) = running();
+            NOW.set(20);
+            unknown_write(&disk, &f, landed);
+            NOW.set(50);
+            if turned {
+                f.turn(&[1]);
+            } else {
+                assert!(f.layer.store().timer_tick(), "{what}: the line is written no more");
+            }
+            check(&f, 50, true, false);
+            drop(f);
+            check(&Solve::open(Box::new(disk)), 50, false, true);
+        }
+    }
+}
+
+/// A pause whose fate was unknown and that the journal has: nothing runs behind it, and its time stands.
+#[test]
+fn a_pause_of_unknown_fate_that_landed_ends_the_line() {
+    for landed in [false, true] {
+        let (disk, mut f) = running();
+        NOW.set(24);
+        assert!(f.layer.store().timer_tick());
+        NOW.set(30);
+        let at = disk.writes();
+        // The record's object is written and synced before its frame.
+        disk.fail_write(at + 2 + u64::from(landed), if landed { Fault::Persisted } else { Fault::Error });
+        disk.fail_write(at + 3 + u64::from(landed), Fault::Error);
+        assert!(!press(&mut f, PAUSE), "landed {landed}");
+        let held = f.layer.store().recorder().load().is_ok();
+        assert!(held && f.layer.store_mut().history().unwrap().transactions.len() == 1 + usize::from(landed));
+        assert_eq!(f.layer.store().timer_tick(), !landed, "landed {landed}");
+        drop(f);
+        check(&Solve::open(Box::new(disk)), 30, false, !landed);
     }
 }

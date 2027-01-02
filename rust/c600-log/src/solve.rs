@@ -13,6 +13,7 @@
 //!
 //! A session's log has these parts without the solver's words: what a goal, a line, a stretch or a layer is called, when a goal
 //! is done and the notes of a plan are null in it, and it counts them with the other texts that it leaves out (ADR-D01.80).
+//! The notes of a plan, and its line for tomorrow, stand in it where the solver ticked them for this export.
 //!
 //! A log does not say everything that these parts rest on. That a line's action did open a line, that a stretch lies on the
 //! line it names, that a buffer is a place of its orbit and that a macro of the plan is there: whoever takes a log over asks

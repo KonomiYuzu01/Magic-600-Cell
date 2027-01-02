@@ -24,19 +24,21 @@ public sealed class SolveOne<T> where T : class
     public bool Stands => Shown != null && !due;
     // again: only what the host still works out is read once more, and the answer stands till then.
     private bool due = true, again;
+    // How many readings began, and what ended them. An answer is of no use once another one came under its reading.
+    private long turns;
     internal bool Wants => due || again;
 
     internal void Due() => due = true;
     internal void Again() => again = true;
     internal void Forget() => (Shown, Untold, due) = (null, null, true);
-    internal void Fail(SolveRefusal why) => (Shown, Untold, due, again) = (null, why, false, false);
+    internal void Fail(SolveRefusal why) { turns++; (Shown, Untold, due, again) = (null, why, false, false); }
 
     // Asks the host. Whether there is something else to show. What changed under the reading leaves its answer.
     internal bool Step(ISolveReader reader, SolveMoment present)
     {
-        due = again = false;
+        due = again = false; long turn = ++turns;
         SolveAnswer<T> answer = reader.Read(request, present);
-        if (due) return false;
+        if (due || turns != turn) return false;
         (T? Shown, SolveRefusal? Untold) before = (Shown, Untold);
         (Shown, Untold) = answer is SolveTold<T> told ? (told.Value, null) : ((T?)null, ((SolveUntold<T>)answer).Reason);
         return !Equals(before, (Shown, Untold));
@@ -124,9 +126,9 @@ public sealed class SolveMacros
     public const int PageSize = 50;
     public const string OpenRow = "macro.base.open", SelectRow = "macro.select", AddRow = "macro.add", PhaseRow = "operation.phase.select", EmptyRow = "operation.phase.edit";
     public const string PhasePrefix = "phase:", EmptyPrefix = "empty:";
-    public const string Again = "the library is being read again", Shut = "the Library was closed", NeedsMacro = "choose a macro in the Library", NoMacro = "the library has no such macro",
-        NamesUnread = "the names in the library are still being read", NoPhase = "choose Prepare, Core or Cleanup", NeedsPhase = "choose in the Library which phase to save",
-        Empty = "this phase is empty", NoDraft = "the draft is empty", NotAsked = "look at the question again", DraftMoved = "the draft changed; look at what would be saved again",
+    public const string Again = "the shelf is being read again", Shut = "the shelf was closed", NeedsMacro = "choose a macro on the shelf", NoMacro = "the shelf has no such macro",
+        NamesUnread = "the names on the shelf are still being read", NoPhase = "choose the way there, the act or the way back", NeedsPhase = "choose on the shelf which steps to save",
+        Empty = "this part of the steps is empty", NoDraft = "there are no steps yet", NotAsked = "look at the question again", DraftMoved = "the steps changed; look at what would be saved again",
         WentOn = "the solve went on; choose again in the History what to save",
         BadWord = "That text is not a word; select a word such as word[+1, +8, -1]", NoWordTurns = "There are no turns to save";
     private const int Generators = 1200, WordShown = 12;
@@ -193,6 +195,7 @@ public sealed class SolveMacros
         }
     }
 
+    public SolveMacro? Lifted(string argument) => List.Shown?.Macros.FirstOrDefault(macro => Of(macro) == argument);
     public static string Of(SolveMacro macro) => $"{LibraryModel.PreviewArgument}{SolveMacroWords.Number(macro.Version)}:{macro.Name}";
     public bool IsChosen(SolveMacro macro) => Chosen.Shown?.Macro is { } chosen && (chosen.Record, chosen.Version) == (macro.Record, macro.Version);
 
@@ -619,21 +622,24 @@ public sealed class SolveMacros
     // The menu of a row: only what works now.
     public IReadOnlyList<RadialEntry> Menu(string argument) => new RadialEntry[]
     {
-        new(SelectRow, argument, "Choose"), new(AddRow, argument, "Add to " + Active), new(PreviewWords.BuildRow, argument, "Preview this macro alone"),
+        new(SelectRow, argument, "Choose"), new(AddRow, argument, "Add to " + SolveMacroWords.Part(Active)), new(PreviewWords.BuildRow, argument, "Preview this macro alone"),
     }.Where(entry => Why(entry.Command, entry.Argument) == null).ToArray();
 }
 
 public static class SolveMacroWords
 {
-    public const string NoSolve = "No session is open", Reading = "Reading the library", None = "No macro yet", NoMatch = "No macro has that in its name", Searching = "Still reading the library", NoMatchSoFar = "No macro read so far has that in its name",
-        ReadAgain = "Read again", Stay = "Stay", NoneChosen = "No macro chosen", ReadingDraft = "Reading the draft",
+    public const string NoSolve = "No session is open", Reading = "Reading the shelf", None = "No macro yet", NoMatch = "No macro has that in its name", Searching = "Still reading the shelf", NoMatchSoFar = "No macro read so far has that in its name",
+        ReadAgain = "Read again", Stay = "Stay", NoneChosen = "No macro chosen",
         Tile = "Tile", Copy = "Copy"; // On the presses of the narrow dock.
     public static string Failed(SolveRefusal why) => "The library cannot be read: " + why.Why;
-    public static string RestFailed(SolveRefusal why) => "The rest of the library cannot be read: " + why.Why;
+    public static string RestFailed(SolveRefusal why) => "The rest of the shelf cannot be read: " + why.Why;
     public static string ChosenFailed(SolveRefusal why) => "The chosen macro cannot be read: " + why.Why;
-    public static string DraftFailed(SolveRefusal why) => "The draft cannot be read: " + why.Why;
-    public static string Saved(string name) => $"Saved {name} in the library";
-    public static string Goes(string phase) => $"Macros are added to {phase}";
+    public static string DraftFailed(SolveRefusal why) => "The steps cannot be read: " + why.Why;
+    public static string Saved(string name) => $"Saved {name} on the shelf";
+    public static string Goes(string phase) => $"Macros are added to {Part(phase)}";
+    // P7.47: how the window calls a part of the steps. The three names of the record stand in no text.
+    public static string Part(string? phase) => phase switch { "Prepare" => "the way there", "Core" => "the act", "Cleanup" => "the way back", _ => "the steps" };
+    public static string Parted(string phase) => "The" + Part(phase)[3..];
     public static string Number(long n) => n.ToString(CultureInfo.InvariantCulture);
     private static string Turns(long n) => SolveHistory.Counted(n, "turn");
 
@@ -672,7 +678,7 @@ public static class SolveMacroWords
         string? imp = MacroFiles.ImportLabel(of.Import);
         string? kind = of.Kind switch
         {
-            "" => null, "program" => "made by a program", "phase" => "from " + of.Phase, "kept" => "from a kept word",
+            "" => null, "program" => "made by a program", "phase" => "from " + Part(of.Phase), "kept" => "from a kept word",
             "history" => of.First == of.Last ? $"from entry {Number(of.First ?? 0)} of the history" : $"from entries {Number(of.First ?? 0)} to {Number(of.Last ?? 0)} of the history",
             // The entry is one of another solve, which came along into the practice copy: no number, since here it would name another step.
             "solve_history" => "from the history of the solve",
@@ -687,17 +693,17 @@ public static class SolveMacroWords
     public static string Detail(SolveMacro macro, SolvePhases? draft, TimeZoneInfo? zone = null)
     {
         string[] held = draft == null ? Array.Empty<string>() : new[] { draft.Prepare, draft.Core, draft.Cleanup }
-            .Where(phase => phase.Parts?.Any(part => part.Record == macro.Record && part.Version == macro.Version) == true).Select(phase => phase.Phase).ToArray();
+            .Where(phase => phase.Parts?.Any(part => part.Record == macro.Record && part.Version == macro.Version) == true).Select(phase => Part(phase.Phase)).ToArray();
         return string.Join(" \u00b7 ", new[]
         {
             Origin(macro.Origin), macro.Word == null ? null : Turns(macro.Word.Length) + (macro.Word.Alphabet == "menu" ? " of the Jumble menu" : ""),
             SolveHistoryWords.Time(macro.Saved, zone ?? TimeZoneInfo.Local) is { } time ? "saved " + time : null, "version " + Number(macro.Version),
-            held.Length == 0 ? null : "in the draft: " + string.Join(", ", held), macro.Refusal?.Why,
+            held.Length == 0 ? null : "in the steps: " + string.Join(", ", held), macro.Refusal?.Why,
         }.Where(part => part != null));
     }
 
     // A phase with its length, as a question names it.
-    public static string Whole(SolvePhase phase) => $"{phase.Phase}, {(phase.Turns is { } turns ? Turns(turns) : "length not known")}";
+    public static string Whole(SolvePhase phase) => $"{Part(phase.Phase)}, {(phase.Turns is { } turns ? Turns(turns) : "length not known")}";
 
     // What a phase holds, part by part, or why it gives no word.
     public static string Holds(SolvePhase phase)

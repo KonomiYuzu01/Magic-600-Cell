@@ -74,6 +74,9 @@ internal sealed class ScriptField
     // What was typed and waits for the session, or null. The script that the field shows is held until it went.
     private (string Name, string Words)? Waits => _services.Unsent.Of(this);
 
+    /// <summary>The cell of a notebook that the field shows, as a document that only the field knows, or null.</summary>
+    public HeldDocument? Cell => _why == null && NotebookField.IsCell(_shown) ? _shown : null;
+
     /// <summary>The open script whose text the field shows as the session has it, or null.</summary>
     public Document? Shows => _refused != null || _why != null || Waits != null ? null : _services.Set.Documents.FirstOrDefault(document => _shown?.Is(document.Held) == true);
 
@@ -121,6 +124,13 @@ internal sealed class ScriptField
             return;
         }
         (_read, _typed) = (typed, true);
+        // A cell's text goes into its notebook, which goes to the session.
+        if (NotebookField.IsCell(shown))
+        {
+            _services.Notebooks.Type(shown, typed);
+            _shown = _services.Notebooks.Hand is { } hand && hand.Is(shown) ? hand : shown;
+            return;
+        }
         var text = _crlf ? typed.Replace("\n", "\r\n", StringComparison.Ordinal) : typed;
         // The text is kept from the start, and goes only once the session has said that it has it.
         var name = _services.Set.Documents.FirstOrDefault(document => shown.Is(document.Held))?.Name ?? shown.Id;
@@ -180,7 +190,7 @@ internal sealed class ScriptField
             return;
         }
         var active = _services.Set.Active is { Kind: DocumentKind.Script } script ? script : null;
-        var due = (active ?? _services.Set.Documents.FirstOrDefault(document => _shown?.Is(document.Held) == true))?.Held;
+        var due = _services.Notebooks.Hand ?? (active ?? _services.Set.Documents.FirstOrDefault(document => _shown?.Is(document.Held) == true))?.Held;
         // A refused text goes for another script once the solver has a copy of it, or where the session has it after all and only its
         // answer did not read.
         if (_refused is { } refused && (due == null || (refused.Of.Is(due) ? due.Text != refused.Text : !refused.Copied)))

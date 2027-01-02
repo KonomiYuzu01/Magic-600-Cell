@@ -376,10 +376,17 @@ public sealed partial class CommandPalette : ChromeOverlay
         if (key.Keycode == Godot.Key.Down) Move(1);
         else if (key.Keycode == Godot.Key.Up) Move(-1);
         // With Shift the key means the preview of the draft: it never runs the row that happens to be highlighted.
-        else if (key.Keycode is Godot.Key.Enter or Godot.Key.KpEnter) { if (!key.ShiftPressed) Accept(); }
+        else if (key.Keycode is Godot.Key.Enter or Godot.Key.KpEnter) { if (!key.ShiftPressed) Accept(); else OpensScript(); }
         else if (key.Keycode == Godot.Key.Escape) Close();
         else return;
         Query.AcceptEvent();
+    }
+
+    // P7.44: a script that Enter runs is opened by Shift+Enter. On every other row that key does nothing.
+    private void OpensScript()
+    {
+        if (ActiveForm != null || AliasFor != null || Selected < 0 || Selected >= Rows.Count || Rows[Selected] is not { Command: OwnTools.RunRow } row) return;
+        Rows = Rows.Select(one => one.Id == row.Id ? one with { Command = OwnTools.OpenRow } : one).ToArray(); Accept();
     }
 
     public void Move(int by) { if (Rows.Count > 0) { PutAway(); Selected = Math.Clamp(Selected + by, 0, Rows.Count - 1); Refresh(false); } }
@@ -607,7 +614,7 @@ public sealed partial class CommandPalette : ChromeOverlay
                 var choices = new List<(Button Button, string Pick)>();
                 foreach (string pick in spec.Choices)
                 {
-                    Button btn = ChromeWidgets.Tool(pick, "Choose " + pick, true);
+                    Button btn = ChromeWidgets.Tool(spec.Shown(pick), "Choose " + spec.Shown(pick), true);
                     btn.Name = "FormChoice_" + idx + "_" + pick;
                     btn.SetPressedNoSignal(Chosen(pick));
                     btn.Pressed += () =>

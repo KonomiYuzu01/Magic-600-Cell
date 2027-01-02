@@ -20,6 +20,11 @@ internal interface IOverlayAdapter : IShellAdapter
     /// <paramref name="follow"/> has the window go over to the solve that the host has open (Shell.FollowSolve).</summary>
     void Open(HostLibrary library, IntPtr host, bool safeMode, Func<bool> follow);
 
+    string? Copy { get; }
+
+    /// <summary>Another solve is open, or a copy of one: the three places say whose settings they change.</summary>
+    void Whose();
+
     /// <summary>The parts of the window that a customisation goes to and that no seat has. ShellChrome gives them while it
     /// makes the frame.</summary>
     void Bind(OverlayChrome chrome);
@@ -88,6 +93,7 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
         First(_number);
         _sheet = new OwnChangesSheet(() => seat.Frame.Tokens);
         _sheet.Asked += (row, place) => _seat?.Run(row, place, UserEvent.Click(row));
+        _sheet.Copied += (_, _) => _seat?.Frame.Say(OwnChanges.CopiedSixCs);
         seat.Frame.Overlays.AddChild(_sheet);
         // A change by hand has the frame built or painted again; keep, put back and the host's word are the session's.
         seat.Frame.Rebuilt += Count;
@@ -104,8 +110,16 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
 
     private string? Standing => Session.State == OverlaySession.InUse ? null : Session.State;
 
+    /// <summary>Whose settings the window changes, in a practice copy (W4.9, W4.10), or null.</summary>
+    public string? Copy => CopyWords.Line(PracticeWindow.Own || ShellAdapters.Lifecycle.Open.Copy, Session.Practice);
+
+    public void Whose() => Count();
+
     private void Count()
     {
+        if (_seat is not null && _chrome is { } chrome) chrome.Appearance.Copy = Copy;
+        ShellAdapters.Settings.RefreshCopy(Copy);
+        D02.ShellSession.Customised();
         if (_seat is null || _number is null || !GodotObject.IsInstanceValid(_number))
         {
             return;
@@ -114,7 +128,7 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
         (_number.Visible, _number.Text, _number.TooltipText) = (own.Count > 0, OwnChanges.Chip(own), OwnChanges.Tip(own, Standing));
         if (GodotObject.IsInstanceValid(_sheet))
         {
-            _sheet!.Refresh(own, Standing);
+            _sheet!.Refresh(own, Standing, Copy);
         }
     }
 
@@ -159,7 +173,7 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
     void IOverlayWindow.TakeLook(string stored) => _chrome!.Appearance.Edit(a => a.Restore(stored), true, true);
     void IOverlayWindow.UseKeySet(string name) => _chrome!.UseKeySet(name);
     void IOverlayWindow.ResetLayout(string id) => Frame.ResetWorkspace(id);
-    void IOverlayWindow.ShowOwn() => _sheet?.Show(Session.Own(), Standing);
+    void IOverlayWindow.ShowOwn() => _sheet?.Show(Session.Own(), Standing, Copy);
     void IOverlayWindow.SettleKeys() => _chrome!.SettleKeys();
     void IOverlayWindow.TakeReceipts() => _chrome!.TakeReceipts();
     SentCall IOverlayWindow.Send(string row, string args, UserEvent? asked) => _seat!.Send(row, args, asked);

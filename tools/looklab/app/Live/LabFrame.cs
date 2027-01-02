@@ -26,7 +26,7 @@ internal static class LabFrame
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ChromeFrame, KeyMapPanel> KeyMaps = new();
     public static LabSolve SolveOf(ChromeFrame frame) => Solves.TryGetValue(frame, out LabSolve? solve) ? solve : throw new InvalidOperationException("the frame has no solving surface");
     public static LabDemo DemoOf(ChromeFrame frame) => Demos.TryGetValue(frame, out LabDemo? demo) ? demo : throw new InvalidOperationException("the frame has no lab session");
-    public const string Tune = "tune", Greybox = "greybox", Look = "appearance", Tokens = "tokens";
+    public const string Tune = "tune", Look = "appearance", Tokens = "tokens";
     private static readonly (DockSide Side, string Id, string Title, string Glyph, string Hint)[] Panels =
     {
         (DockSide.Left, "library", "Library", "panel.library", "No records yet"),
@@ -46,7 +46,7 @@ internal static class LabFrame
         ("canvas", "Canvas", "workspace.analyse", "Nothing drawn"),
         ("reference", "Reference", "workspace.reference", "Nothing pinned yet"),
         (LabScripts.RingView, "Script view", "mount.view", "No script view yet"),
-        ("orbits", "Orbits", "workspace.finish-", "No orbits yet"),
+        ("map", "Orbit map", "workspace.finish-", "No orbits yet"),
         ("record", "Record", "panel.history", "Not in this build yet"),
     };
     // The showing this build opens on. A kept arrangement from an earlier showing is not restored.
@@ -95,7 +95,6 @@ internal static class LabFrame
         foreach (var panel in Panels) frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, ChromeWidgets.Empty(panel.Glyph, panel.Hint));
         frame.AddDockPanel(DockSide.Right, Tune, "Tune", "panel.tune", app.ParameterPanel);
         foreach (var pane in Panes) frame.AddPane(pane.Id, pane.Title, ChromeWidgets.Empty(pane.Glyph, pane.Hint));
-        frame.AddPane(Greybox, "Greybox", app.Greybox.Canvas);
         frame.SetMainViews(app.GlobalStage, app.Linked.LocalStage!);
         // The theme button in the top bar steps through the families; the scene behind the puzzle follows the
         // family's scene look, written through the lab's own parameters and inside their ranges.
@@ -378,17 +377,9 @@ internal static class LabFrame
         frame.SelectWorkspace(frame.Workspaces.Order[0]);
         // Every default comes from the workspace; the right dock starts collapsed (ADR-D01.22).
         frame.MarkBaseline();
-        // The greybox canvas is a pane beside the pair while its switch is on.
-        void ShowGreybox(bool on)
-        {
-            if (on && !frame.Model.IsOpen(Greybox)) frame.Model.Drop(Greybox, FrameModel.Pair, DropZone.Left);
-            else if (!on && frame.Model.IsOpen(Greybox)) frame.Model.Close(Greybox);
-        }
-        app.Greybox.Toggle.Toggled += ShowGreybox;
-        frame.Rebuilt += () => { if (app.Greybox.Toggle.ButtonPressed != frame.Model.IsOpen(Greybox)) app.Greybox.Toggle.ButtonPressed = frame.Model.IsOpen(Greybox); };
         // Status lines and frame marks. Both main views show the committed state; the rotation link is named on both
         // (ADR-D01.41, the shared mark): Look Lab draws both views and Local takes Global's camera at every step
-        // (LinkedViews.Step), so its rotation is always linked.
+        // (LabViews.Step), so its rotation is always linked.
         static bool? Linked() => true;
         void Describe()
         {

@@ -78,7 +78,7 @@ internal sealed class FindAdapter : IShellAdapter
         if (Palette(seat) is { } palette)
         {
             palette.Model.Forms = LiveArguments.Form;
-            palette.Model.Finder = (query, wanted) => FinderSources.Search(query, wanted, PlaceNames.Beginning, CapLabel, OpenScripts(), ReadMacros(), HelpOf(seat), seat.Frame.Ways());
+            palette.Model.Finder = (query, wanted) => FinderSources.Search(query, wanted, PlaceNames.Beginning, CapLabel, OpenScripts(), ReadMacros(), HelpOf(seat), seat.Frame.Ways(), ShellAdapters.Editor.Panel?.Tools.Names, true);
             palette.Model.Complete = (field, typed) => FinderSources.Names(field, typed, PlaceNames.Beginning);
             palette.Model.Prerequisite = (row, why) => LivePrerequisite(seat, row, why);
             // A file is typed by the rule of a typed line, and asked for in the window's one dialog; a unit has its own rule and none.
@@ -252,12 +252,19 @@ internal sealed class FindAdapter : IShellAdapter
     private bool Turn(AdapterSeat seat, string? view)
     {
         if (view == ViewPresets.Local) D02.ShellLocal.Aim();
-        if (view != ViewPresets.Global || (D02.ShellPick.Selection?.Cell ?? Cell) is not { } cell || ShellAdapters.Strip.Places() is not { } tables) return false;
-        if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain) return !Bring(seat, tables.Core, cell);
+        return view == ViewPresets.Global && (D02.ShellPick.Selection?.Cell ?? Cell) is { } cell && ShellAdapters.Strip.Places() != null && !Toward(seat, cell);
+    }
+
+    /// <summary>Turns Global, and no other view, so that this cell is in front. Whether it is in the picture then: a chart that does not turn is moved, and only so
+    /// far. False also while the puzzle's geometry is still read.</summary>
+    internal bool Toward(AdapterSeat seat, int cell)
+    {
+        if (ShellAdapters.Strip.Places() is not { } tables) return false;
+        if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain) return Bring(seat, tables.Core, cell);
         var camera = D02.ShellJumble.Camera;
         SolveFind.Toward(camera.Q, tables.Core.CellCentre(cell)).CopyTo(camera.Q, 0);
         camera.Dirty = true;
-        return false;
+        return true;
     }
 
     // A chart that does not turn is moved in its pane instead, as Ctrl+drag moves it and no further. Whether the cell is in the picture then.

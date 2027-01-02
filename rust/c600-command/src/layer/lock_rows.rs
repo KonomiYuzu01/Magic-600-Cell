@@ -335,15 +335,21 @@ impl<S: Store> CommandLayer<S> {
     /// Whether the closed locks let the letters `word` be turned now with Jumble off, for a host that shows a turn before it
     /// is made. The commit asks the judge itself.
     pub fn lets_turn(&self, word: &[i64]) -> Result<bool, Error> {
+        Ok(self.judges_turn(word)?.is_free())
+    }
+
+    /// What the closed locks say of the letters `word`, turned now with Jumble off: the same answer with every lock that
+    /// the turn would touch, for a host that says why it shows none.
+    pub fn judges_turn(&self, word: &[i64]) -> Result<Judged, Error> {
         self.retained_mode()?;
         let locks = self.locks();
         if locks.is_empty() {
-            return Ok(true);
+            return Ok(Judged::Free);
         }
         let recipe = self.kernel.word(word)?;
         let turned = self.kernel.derive(&self.current, &recipe, &ProtectedSet::none());
         let turned = locks.turned(&self.kernel, &self.current, &recipe, turned.map_err(kernel_error)?)?;
-        Ok(turned.judged.is_free())
+        Ok(turned.judged)
     }
 
     /// The places whose pieces the closed locks hold now with Jumble off, ascending: for a host that shows on the solved

@@ -38,13 +38,16 @@ public partial class Shell
         _seats.Begin(At(new Rect2I(Vector2I.Zero, DisplayServer.WindowGetSize())), main, other.IsEmpty || other.Overlaps(main) ? null : other, new(D02.ShellSlice.Split, raw.On, raw.Antipode), PairWish?.Invoke() ?? 0);
         // Before the panes are set: a view that the host closed with its solve takes no pane, camera or shape any more.
         FollowOwnOpening();
+        FollowThirdOpening();
         if (!main.IsEmpty)
         {
             SeatPast();
             SeatOwn();
+            SeatThird();
         }
         // The core draws nothing while Global is hidden, so the own view opens no hole in the window either.
         else if (ShellAdapters.Own.StageRect() is not null) ShellAdapters.Own.View.SetRoom(true, false);
+        if (main.IsEmpty && ShellAdapters.Third.StageRect() is not null) ShellAdapters.Third.SetRoom(true, false);
         var area = _seats.Surface;
         return (new Rect2I(area.X, area.Y, area.Width, area.Height), _seats.Pair);
     }

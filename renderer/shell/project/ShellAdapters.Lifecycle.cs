@@ -64,8 +64,8 @@ internal interface ILifecycleAdapter : IShellAdapter
     /// <summary>What the window exits with (<see cref="SessionLifecycle.ExitCode"/>).</summary>
     int ExitCode => 0;
 
-    /// <summary>Gives the lifecycle the open solve's texts: a switch asks about the unsaved ones and carries the answer out
-    /// through them. The part that holds the documents calls it when it is attached, and with null when it goes.</summary>
+    /// <summary>Gives the lifecycle the open solve's texts: a switch asks about the unsaved ones, and names in its request
+    /// those that the solver gives up. The part that holds the documents calls it when it is attached, and with null when it goes.</summary>
     void Texts(ISolveTexts? texts) { }
 
     /// <summary>The fixture file that the open practice copy was made from, or null while no copy is open.</summary>
@@ -77,6 +77,10 @@ internal interface ILifecycleAdapter : IShellAdapter
 
     /// <summary>Requests the window's close via the same path as its close button.</summary>
     void Leave() { }
+
+    /// <summary>The host refused a key, or the <paramref name="row"/> with these <paramref name="args"/>, with <paramref name="why"/>. Where it
+    /// is an undo that would leave the solve, the solver is asked the one question about it (W12.4), and this is true.</summary>
+    bool Leaves(string why, string? row = null, string? args = null) => false;
 
     /// <summary>The solver edited a script in the open solve.</summary>
     void ScriptEdited() { }
@@ -239,6 +243,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         lifecycle.Changed = () => Switched(seat, lifecycle);
         lifecycle.ModeChanged += OnModeChanged;
         lifecycle.Listed = ShellAdapters.Solves.Folder;
+        lifecycle.Damaged = ShellAdapters.Solves.Whole;
         lifecycle.Mixer = new MixHost(seat, () => Mixes(seat, lifecycle));
         seat.Feed.Received += receipt => lifecycle.Mix?.Take(receipt);
         _sheet = new SolveQuestionSheet(() => seat.Frame.Tokens, Bodies, lifecycle.Choose);
@@ -268,6 +273,11 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             // The host's reason or its notice may name a folder of the solver's, which the shell's own line would take for a
             // development name (RowWords.Plain), so the adapter says it.
             Ended(seat, started);
+            // The solve that the start names is damaged.
+            if (started.End == SolveEnd.Asked)
+            {
+                Callable.From(() => Ask(seat, lifecycle)).CallDeferred();
+            }
         }
         _time?.Step(Now, seat.Waits(), seat.Busy());
     }
@@ -292,6 +302,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         var window = seat.Frame.GetWindow();
         window.Title = PracticeWindow.Titled(window.Title, lifecycle.InCopy);
         D02.ShellSession.Practice(lifecycle.InCopy);
+        ShellAdapters.Overlay.Whose();
     }
 
     public void Detach()
@@ -304,29 +315,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     private void TakeTime(CommandReceipt receipt) => _time?.Take(receipt, _lifecycle?.Mixed(receipt) == true);
     private void CloseTime() => _time?.Close();
 
-    // SM-02, SM-12: what happens in the solve goes by the table of sound events to a sink that plays nothing yet. A table that
-    // does not read leaves the window without sounds and stops nothing else.
-    private void Listen(AdapterSeat seat, SessionLifecycle lifecycle)
-    {
-        Events.Attach(seat);
-        try
-        {
-            var folder = ShellChrome.DesignFolder() ?? throw new IOException("no design folder");
-            var motions = MotionTable.Parse(File.ReadAllText(Path.Combine(folder, "motion.json")), seat.Frame.Tokens.System);
-            var table = SoundTable.Parse(File.ReadAllText(Path.Combine(folder, "sound-events.json")), motions);
-            var sounds = new Sounds(table, new SilentSink(), () => Time.GetTicksMsec() / 1000.0) { Open = () => lifecycle.Open.IsOpen ? lifecycle.Open.Opening : null };
-            Events.Begins(events =>
-            {
-                _heard?.Dispose();
-                _heard = new ReceiptSounds(events, table, () => D02.ShellJumble.Feed.State.Mode);
-                _heard.Happened += sounds.Take;
-            });
-        }
-        catch (Exception ex)
-        {
-            GD.PushWarning($"the window has no sounds: {ex.Message}");
-        }
-    }
+    // SM-02: the one stream of events of the open solve; ShellAdapters.Sound listens to it and plays the chosen style's sounds.
+    private void Listen(AdapterSeat seat, SessionLifecycle lifecycle) => Events.Attach(seat);
 
     private PuzzleChoice Bodies()
     {
@@ -431,8 +421,24 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             _sheet?.Ask(question);
             return;
         }
-        ShellAdapters.Services.Asks(question, () => Answered(question, (SessionLifecycle.ConfirmWord, UserEvent.Click(SessionLifecycle.QuestionInput))),
+        ShellAdapters.Services.Asks(question, () => Answered(question, (question.Answers[0], UserEvent.Click(SessionLifecycle.QuestionInput))),
             () => Answered(question, (SessionLifecycle.CancelWord, null)));
+    }
+
+    public bool Leaves(string why, string? row = null, string? args = null)
+    {
+        if (_seat is not { } seat || _lifecycle is not { Measured: false } lifecycle || lifecycle.Leaves(why, row, args) is not { } call)
+        {
+            return false;
+        }
+        if (call.End != SolveEnd.Asked)
+        {
+            Refuse(seat, row ?? SessionLifecycle.Undo, call.Words ?? SessionLifecycle.Plain(why));
+            return true;
+        }
+        // What ran the row closes first, and the question stands over nothing else.
+        Callable.From(() => Ask(seat, lifecycle)).CallDeferred();
+        return true;
     }
 
     public void Practise(string fixture, Action opened, UserEvent? asked = null)
@@ -525,7 +531,11 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         _practises = null;
         switch (question.Asks)
         {
-            case SolveAsks.Row when word == SessionLifecycle.ConfirmWord:
+            // The two rows of the history are the session's. Their yes goes to the solve that they leave.
+            case SolveAsks.Row when word == question.Answers[0] && SessionLifecycle.Crosses(question.Row):
+                Execute(question.Row, SessionLifecycle.ConfirmArgument, pressed);
+                break;
+            case SolveAsks.Row when word == question.Answers[0]:
                 seat.Run(question.Row, SessionLifecycle.ConfirmArgument, pressed);
                 Practised(lifecycle, opened);
                 break;
@@ -558,6 +568,11 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
                 if (ReferenceEquals(lifecycle.Question, question))
                 {
                     lifecycle.Decline();
+                    // A start that stopped at a damaged solve has nothing open: the list stands where the question stood.
+                    if (question.Rescue is not null && !lifecycle.Open.IsOpen)
+                    {
+                        Callable.From(() => ShellAdapters.Solves.Show()).CallDeferred();
+                    }
                 }
                 break;
         }
@@ -613,6 +628,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         Events.Drop(lifecycle.Open.Opening);
         ShellAdapters.Services.Switched();
         ShellAdapters.Own.Close();
+        ShellAdapters.Third.CloseSolve();
         seat.Frame.Unsay();
         D02.ShellPick.Retire();
         D02.ShellStatus.Switched(lifecycle.Open.Folder, lifecycle.Open.PracticeOf);
@@ -720,8 +736,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             // The host is followed where this is called: SessionLifecycle.Stops goes on with its Follow().
         }
 
-        public (string? Answer, string? Why) Take(ulong job) =>
-            _library.LifecycleTake(_host, job) == HostLibrary.Ok ? (_library.Answer(_host), null)
+        public (string? Answer, string? Why) Take(ulong job, string? givesUp) =>
+            (givesUp == null ? _library.LifecycleTake(_host, job) : _library.Lifecycle(_host, SessionLifecycle.Taking(job, givesUp))) == HostLibrary.Ok ? (_library.Answer(_host), null)
             : _library.LastError(_host) is var why && why.StartsWith(ServiceAnswers.Busy, StringComparison.Ordinal) ? (null, null) : (null, why);
     }
 }

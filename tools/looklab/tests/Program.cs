@@ -48,11 +48,7 @@ internal static partial class Program
         Root = System.IO.Path.GetFullPath(args[0]); Lab = System.IO.Path.Combine(Root, "tools/looklab");
         var tests = new List<(string Name, Action Run)>
         {
-            ("HarnessIsolationAndRefusals", LL5HarnessTests),
-            ("LL5CvdPreviewCoefficientsAgainstCore", LL5CvdReference),
-            ("LL5DrawingFragmentProbeAndWrongMatrixBinding", LL5ShaderProbe),
-            ("LL5PaletteValuesCallerMarksAndGamutReasons", LL5PalettePresentation),
-            ("LL5CostTableNullMeasuredSourceAndMappings", LL5CostPresentation),
+            ("HarnessIsolationAndRefusals", HarnessIsolation),
             ("OfflineBuildContract", BuildContract),
             ("ManifestMissingFileEntryAndMismatch", ManifestFailures),
             ("NpyDtypeShapeAndOrderRefusals", NpyRefusals),
@@ -62,11 +58,6 @@ internal static partial class Program
             ("PresetPrivatePathBoundaryAndFirstSave", PresetPathBoundary),
             ("DrawingShaderBodiesAndBindingPacking", ShaderAdapter),
             ("DrawingShaderAdapterRefusals", ShaderAdapterRefusals),
-            ("LL3SeededCandidatesAndReplay", LL3Candidates),
-            ("LL3SwipeRecordsAndPromotion", LL3SwipeRecords),
-            ("LL3CompareSharedCameraAndClock", LL3Compare),
-            ("LL3CaptureBoundsEncodingAndGalleryCopy", LL3CaptureRules),
-            ("LL3CaptureValidationAndGalleryScanner", LL3PythonChecks),
             ("FixtureProvenanceAndTurnDigest", FixtureProvenance),
             ("StickerAnchorsAreaCentroidAndPin", StickerAnchorRule),
             ("SbFixtureRequiredInputAndPortableOutput", SbFixturePortable),
@@ -164,45 +155,25 @@ internal static partial class Program
             ("A5FrameLockedPairRefusesHidingAMainView", A5FrameLockedPairRefusesHidingAMainView),
             ("A5FrameStoredArrangementRoundTripAndWorkspaces", A5FrameStoredArrangementRoundTripAndWorkspaces),
             ("LayoutValidationRefusals", LayoutRefusals),
-            ("LL6PairedLayoutRulesAndStageRouting", PairedLayoutRefusals),
-            ("LL6ArrangementSingleSplitAndInset", LL6Arrangement),
-            ("LL6ShaderProjectionAndMovingRestAnchors", LL6ProjectionAndRestAnchors),
-            ("LL6FocusNearPlaneAndDenominatorRegressions", LL6FocusRegressions),
-            ("LL6SeededFocusSweepAndEmptyTransitions", LL6FocusSweep),
-            ("LL6SeededCrossingsOfEveryGuard", LL6GuardContinuity),
-            ("LL6FollowerCapsConvergenceAndBadDt", LL6Follower),
-            ("LL7HopfFactsCoversPathPhasesScrewsAndBead", LL7HopfFacts),
-            ("LL7HopfFixtureAgreesWithKeptScript", LL7HopfFixture),
-            ("LL7ChartsOrthonormalPositiveAndOneBead", LL7Charts),
-            ("LL7OrientationEveryCellAndLayout", LL7Orientation),
-            ("LL7SeparationUnshrunkRingsAndSheet", LL7Separation),
-            ("LL7FitCornersAllAnchorsAndSeededRotations", LL7Fit),
-            ("LL7TurnTargetsFullW3AndInconsistentTable", LL7TurnTargets),
-            ("LL7BlendHandoffRetainedInputResidualBounds", LL7BlendHandoff),
-            ("LL7ProjectOverloadLegacyIdentityAndLayouts", LL7ProjectOverload),
-            ("LL7CellLayoutRowsMatchPlacement", LL7CellLayout),
-            ("LL7LayoutFramingAndLegacyIdentity", LL7LayoutFraming),
-            ("LL7DragSignsCameraOrderAndOrthonormalSpin", LL7Drag),
-            ("LL7SharedColouringEquitableClassesAndReports", LL7Colouring),
-            ("LL7G1PresetsCanonicalAndOnlyStatedChanges", LL7G1Presets),
-            ("LL7StereographicCapHidesPoleAndFitsFrame", LL7StereographicCap),
-            ("LL8CommittedShot", LL8Committed),
-            ("LL8TrackCameraTurnsAndBindings", LL8Track),
-            ("LL8TrackDigestRepeatableAndSensitive", LL8Digest),
-            ("LL8ShotParseRules", LL8ParseRules),
-            ("LL8IntegerFramesNearBoundary", LL8IntegerFrames),
-            ("LL8HeroMustShowTurnInEveryLook", LL8Spots),
-            ("LL8ManifestAndStrictContext", LL8ManifestContext),
-            ("LL8ReadmeFormatsAndCommand", LL8Readme),
-            ("DraftCoreFlowsAndLayoutReports", FlowDefaults),
-            ("FlowFormatUnknownCommandAndUnreachableRefusals", FlowRefusals),
-            ("FlowHandComputedTravelAndShannonTime", FlowTiny),
-            ("LL4KnownFlowReportsMatchEveryCoreNumber", LL4KnownFlowReports),
-            ("LL4UnreachableTailClearsReportAndStep", LL4RefusalAndReset),
-            ("LL4ReportJsonExactNumbersAndPrivateWrites", LL4ReportJsonAndPrivateWrites),
-            ("LL4HeadlessHarnessResultsAndFaultRequirements", LL4HeadlessHarness),
-            ("CostAllNullAndMeasuredSource", CostDefaults),
-            ("CostValidationRefusals", CostRefusals),
+            ("LocalShaderProjectionAndMovingRestAnchors", LocalProjectionAndRestAnchors),
+            ("LocalFocusNearPlaneAndDenominatorRegressions", LocalFocusRegressions),
+            ("LocalSeededFocusSweepAndEmptyTransitions", LocalFocusSweep),
+            ("LocalSeededCrossingsOfEveryGuard", LocalGuardContinuity),
+            ("LocalFollowerCapsConvergenceAndBadDt", LocalFollower),
+            ("GlobalHopfFactsCoversPathPhasesScrewsAndBead", GlobalHopfFacts),
+            ("GlobalHopfFixtureAgreesWithKeptScript", GlobalHopfFixture),
+            ("GlobalChartsOrthonormalPositiveAndOneBead", GlobalCharts),
+            ("GlobalOrientationEveryCellAndLayout", GlobalOrientation),
+            ("GlobalSeparationUnshrunkRingsAndSheet", GlobalSeparation),
+            ("GlobalFitCornersAllAnchorsAndSeededRotations", GlobalFit),
+            ("GlobalTurnTargetsFullW3AndInconsistentTable", GlobalTurnTargets),
+            ("GlobalBlendHandoffRetainedInputResidualBounds", GlobalBlendHandoff),
+            ("GlobalProjectOverloadLegacyIdentityAndLayouts", GlobalProjectOverload),
+            ("GlobalCellLayoutRowsMatchPlacement", GlobalCellLayout),
+            ("GlobalLayoutFramingAndLegacyIdentity", GlobalLayoutFraming),
+            ("GlobalDragSignsCameraOrderAndOrthonormalSpin", GlobalDrag),
+            ("GlobalSharedColouringEquitableClassesAndReports", GlobalColouring),
+            ("GlobalStereographicCapHidesPoleAndFitsFrame", GlobalStereographicCap),
             ("ThemeSetAllStructureMatchesAndDiffers", ThemeSets),
             ("ThemeSetFieldOfViewIsStructure", ThemeFieldOfView),
             ("ReadmeFormatsParametersAndPrivacy", ReadmeContract),
@@ -563,8 +534,10 @@ internal static partial class Program
         // K2 gap package 17: a checked log comes into the solve.
         tests.AddRange(K2LogImportTests());
         tests.AddRange(K2PracticeTests());
+        tests.AddRange(K2ComesAlongTests());
         // K2 gap package 18: the list of the user's solves.
         tests.AddRange(K2SolvesTests());
+        tests.AddRange(K2RescueTests());
         // K2 gap package 9a: one of four surfaces in a second window.
         tests.AddRange(K2SurfacesTests());
         tests.AddRange(K2LastTests());
@@ -610,6 +583,7 @@ internal static partial class Program
         tests.AddRange(K2PoseTreeTests());
         // K2 (run 1, A-12 and A-13): no key that Local takes does nothing and says nothing.
         tests.AddRange(K2SilentKeysTests());
+        tests.AddRange(BarWayBackTests());
         // The keys that wait: each does its one thing once, or the window says why not.
         tests.AddRange(K2WaitingKeysTests());
         // k2-truewords: six small untrue words (A-40 to A-45).
@@ -620,6 +594,7 @@ internal static partial class Program
         tests.AddRange(K2LookupTests());
         // k2-small: six small things in the window.
         tests.AddRange(K2SmallTests());
+        tests.AddRange(BarBackTests());
         // k2-b-finder: Q3.3 (in-place forms, prerequisites, CallLine round-trip) and Q3.2 (unified finder, Ctrl+K).
         tests.AddRange(K2FinderTests());
         // k2-b-names (Q3.1): short names under icon buttons until used five times, setting, deferral, fallback, and orbit rail words.
@@ -643,10 +618,13 @@ internal static partial class Program
         tests.AddRange(K2StyleS7bTests());
         tests.AddRange(K2StyleG1bTests());
         tests.AddRange(K2StyleG1cTests());
+        tests.AddRange(GraphiteBarFailTests());
         // K2 W3: the marks on the pieces that are left when only the colours are restored.
         tests.AddRange(K2LeftTests());
+        tests.AddRange(K2CapFactsTests());
         tests.AddRange(PlacesTests());
         tests.AddRange(WindowTests());
+        tests.AddRange(LabPagesTests());
         // A list that is added twice runs twice: a join of two lines does that without a word.
         if (tests.GroupBy(t => t.Item1).FirstOrDefault(g => g.Count() > 1) is { } twice) { Console.WriteLine($"FAIL {twice.Key}: added {twice.Count()} times"); return 1; }
         int passed = 0, failed = 0, skipped = 0, all = tests.Count;

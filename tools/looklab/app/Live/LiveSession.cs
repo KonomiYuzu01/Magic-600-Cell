@@ -184,10 +184,9 @@ internal static class LiveChecks
         GlobalLayout.Drag(first.View.Q, first.View.Spin, .37, -.21);
         ParameterDefinition gap = first.State.Schema["gap"];
         first.State.Set("gap", SmokeProof.NonDefault(gap));
-        first.ViewParts["greybox.open"].Set("1"); first.ViewParts["greybox.context"].Set("solve");
         ViewState before = first.CaptureView();
         if (fault == "a5-view-dropped") session.Build = r => { var app = new LabApp(r); app.ViewParts.Clear(); return app; };
-        Require(session.Reload(new[] { "tools/looklab/data/layouts/split-views.json" }) && !ReferenceEquals(session.App, first), fault, "valid data was not reloaded");
+        Require(session.Reload(new[] { "tools/looklab/data/local-view.json" }) && !ReferenceEquals(session.App, first), fault, "valid data was not reloaded");
         Same(before, session.App.CaptureView(), first.State.Schema, fault, "reload");
         LabApp good = session.App;
         session.Build = _ => throw new FormatException("bgTint: outside its range");
@@ -200,7 +199,7 @@ internal static class LiveChecks
         var restarted = new LiveSession(root, folder); host.AddChild(restarted);
         Same(before, restarted.App.CaptureView(), first.State.Schema, fault, "restart");
         Framed(restarted, fault);
-        GD.Print($"LOOKLAB_A5_LIVE_PASS reloads={session.Reloads} refusals={session.Refusals} restart=kept parts={before.Ui.Count} checks=7");
+        GD.Print($"LOOKLAB_A5_LIVE_PASS reloads={session.Reloads} refusals={session.Refusals} restart=kept parts={before.Ui.Count} checks=6");
     }
 
     // The window frame around the lab: both main views in the locked pair, the lab's panel in the right dock,
@@ -252,7 +251,6 @@ internal static class LiveChecks
         Require(iconsOnly && frame.Global.Marks.GetChild(0).GetChild(0).GetChildCount() == 2 && app.CaptureView().Ui["frame.labels"] == "on", fault, "the labels toggle did not show and hide the words");
         frame.Labels = false; frame.Flush();
         frame.Model.ShowDock(DockSide.Right, LabFrame.Tune); frame.Flush();
-        Require(frame.Model.IsOpen(LabFrame.Greybox) && frame.IsAncestorOf(app.Greybox.Canvas), fault, "the open greybox is not a pane of the frame");
         Require(frame.FindChild("TopBar", true, false) != null && frame.Workspaces.Order.SequenceEqual(new[] { "solve", "script", "analyse", "reference", "finish-", "gallery" }), fault, "top bar or workspaces missing");
         // The theme button: the other family, the scene behind the puzzle follows, and the choice is kept.
         var themeButton = (Button)frame.FindChild("ThemeButton", true, false);

@@ -600,7 +600,7 @@ internal sealed class LabScripts
     // History rows and inspector facts can be dragged into the editor as typed references.
     private void Sources()
     {
-        if (!GodotObject.IsInstanceValid(frame)) return;
+        if (!GodotObject.IsInstanceValid(frame) || !GodotObject.IsInstanceValid(demo.History.List)) return;
         foreach (Control row in demo.History.List.GetChildren().OfType<Control>().Where(r => r.HasMeta("entry")))
         {
             string id = row.GetMeta("entry").AsString(); ScriptDrag.Source(row, () => SixCsService.Reference("history", id));

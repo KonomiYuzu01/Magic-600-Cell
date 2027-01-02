@@ -8,8 +8,9 @@ namespace Magic600.Shell;
 /// <see cref="SolveHistory"/> has the rules.</summary>
 internal interface IHistoryAdapter : IShellAdapter, ISolveReader
 {
-    /// <summary>The History dock of this frame. The sample window has a dock of its own and never asks.</summary>
-    Control Dock(ChromeFrame frame, CommandRegistry registry);
+    /// <summary>P3: the time line and the full list of this frame, or null in the sample window, which has a dock of its own.</summary>
+    IPartControl? Line(ChromeFrame frame, CommandRegistry registry);
+    IPartControl? List(ChromeFrame frame, CommandRegistry registry);
     /// <summary>The macros that the entries name are read.</summary>
     void Redraw();
 
@@ -17,10 +18,15 @@ internal interface IHistoryAdapter : IShellAdapter, ISolveReader
     /// sample window and before the panels stand.</summary>
     SolveTree? Tree { get; }
 
-    /// <summary>Whether a part that draws <see cref="Tree"/> is in sight, and whether the part that commits is, which names the open
-    /// goal. While neither is, nothing of the tree is read.</summary>
-    Func<bool>? TreeSeen { get; set; }
+    /// <summary>Whether the part that commits is in sight, which names the open goal (ShellPreview.Goal). While neither it nor a part
+    /// that draws <see cref="Tree"/> is, nothing of the tree is read.</summary>
     Func<bool>? GoalSeen { get; set; }
+
+    /// <summary>To the step of this number, as "Go here" in the list does: its question stands there first.</summary>
+    void GoTo(long step);
+
+    /// <summary>The step at which a line of the solve leaves another one, where the tree is read, or null.</summary>
+    long? Leaves(long line);
 }
 
 internal static partial class ShellAdapters
@@ -30,10 +36,9 @@ internal static partial class ShellAdapters
 
 /// <summary>Brings the receipts and one page a frame to <see cref="SolveHistory"/>, and sends what a press comes to by the one
 /// way to the session (<see cref="SessionGate"/>).</summary>
-internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
+internal sealed partial class HistoryAdapter : IHistoryAdapter, ISolveReader
 {
     private SolveHistory _history = new();
-    private SolveHistoryPanel? _panel;
     private readonly NextSteps _next = new(() => (long)Engine.GetFramesDrawn());
     private StepButtons? _steps;
     private AdapterSeat? _seat;
@@ -42,48 +47,32 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
 
     public string? Missing => null;
     public SolveTree? Tree { get; private set; }
-    public Func<bool>? TreeSeen { get; set; }
     public Func<bool>? GoalSeen { get; set; }
-
-    public Control Dock(ChromeFrame frame, CommandRegistry registry)
-    {
-        _history = new SolveHistory();
-        _panel = new SolveHistoryPanel(_history, () => frame.Tokens, Label(registry))
-        {
-            Unavailable = (row, argument) => _seat is not { } seat ? SessionRows.NoSession : registry.Commands.ContainsKey(row) ? seat.Why(row, argument) : RowWords.NotBuilt,
-            MacroOf = record => ShellAdapters.Macros.Macro(record),
-            Next = undo => _next.Words(undo, Label(registry)),
-        };
-        Tree = ShellChrome.SampleOn ? null : new SolveTree(new TreeHost(this), Label(registry));
-        return _panel;
-    }
 
     private static Func<string, string?> Label(CommandRegistry registry) => row => registry.Commands.TryGetValue(row, out var command) ? command.Label : null;
 
-    public void Redraw() => _panel?.Refresh();
+    public void Redraw() => _list?.Dress();
 
     public void Attach(AdapterSeat seat)
     {
-        if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero || _panel is not { } panel)
+        if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero)
         {
             return;
         }
         _seat = seat;
-        panel.Command += Press;
         seat.Feed.Received += Take;
         seat.Feed.Closed += CloseAll;
-        seat.Frame.OnLook(panel.Refresh);
         Place(seat);
+        Stand(seat);
         ShellAdapters.Past.Attach(seat, _history.StepOf, () => _history.Opened, PresentEntry, _history.Compare);
         _history.Changed += ShellAdapters.Past.Redraw;
         ShellAdapters.Own.Attach(seat);
         if (seat.Feed.Last is { } last)
         {
             _history.Take(last);
-            Tree?.Take(last);
+            Hear(last);
             _next.Take(last, Label(seat.Registry));
         }
-        panel.Refresh();
     }
 
     public void Detach()
@@ -91,12 +80,10 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         _history.Changed -= ShellAdapters.Past.Redraw;
         ShellAdapters.Past.Detach();
         ShellAdapters.Own.Detach();
-        if (_seat is { } seat && _panel is { } panel)
+        if (_seat is { } seat)
         {
-            panel.Command -= Press;
             seat.Feed.Received -= Take;
             seat.Feed.Closed -= CloseAll;
-            seat.Frame.OffLook(panel.Refresh);
             _next.Changed -= SayNext;
             if (_steps is { } steps)
             {
@@ -106,9 +93,9 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         }
         _steps = null;
         _history.Close();
-        Tree?.Close();
+        Gone();
         _next.Close();
-        (_seat, _panel, Tree, TreeSeen, GoalSeen) = (null, null, null, null, null);
+        (_seat, GoalSeen) = (null, null);
     }
 
     // Beside the place in the history, which counts the same steps.
@@ -122,10 +109,10 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         _next.Changed += SayNext;
     }
 
-    private void SayNext() { _panel?.SayNext(); _steps?.Refresh(); }
+    private void SayNext() => _steps?.Refresh();
 
-    public bool Handles(string command, string? argument) => SolveHistory.Handles(command, argument) || (!ShellChrome.SampleOn && ShellAdapters.Past.Handles(command, argument));
-    public string? Unavailable(string command, string? argument) => !ShellChrome.SampleOn && ShellAdapters.Past.Handles(command, argument) ? ShellAdapters.Past.Unavailable(command, argument) : _history.Why(command, argument);
+    public bool Handles(string command, string? argument) => SolveHistory.Handles(command, argument) || (!ShellChrome.SampleOn && OfTree(command)) || (!ShellChrome.SampleOn && ShellAdapters.Past.Handles(command, argument));
+    public string? Unavailable(string command, string? argument) => !ShellChrome.SampleOn && OfTree(command) ? _history.Present is null ? SessionRows.NoSession : null : !ShellChrome.SampleOn && ShellAdapters.Past.Handles(command, argument) ? ShellAdapters.Past.Unavailable(command, argument) : _history.Why(command, argument);
 
     /// <summary>At most one page, after the frame is submitted, and none while the dock is out of sight, a turn moves or a key
     /// is on its way or waits for its turn: a reading ends the keys, and the list can wait.</summary>
@@ -136,14 +123,14 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         {
             Send(seat, SolveHistory.ReturnRow, press, _by);
         }
-        _history.Watch(_panel?.IsVisibleInTree() == true);
-        bool seen = _panel?.IsVisibleInTree() == true, waits = D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;
+        bool seen = Sees(_list), waits = D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;
+        _history.Watch(seen);
         _history.Step(this, !seen || waits);
-        // The dock's own page names the two steps as well, so nothing is read twice while it is in sight.
+        // The list's own page names the two steps as well, so nothing is read twice while it is in sight.
         if (_next.Due && !waits && (!seen || _history.Moves.Stands)) _next.Step(this, _history.Present, _history.Moves is { Stands: true, Shown: { } page } ? page : null);
         ShellAdapters.Past.Step(waits);
         // After the frame was drawn, so the words of a question have been on the screen when its answer comes.
-        Tree?.Step(TreeSeen?.Invoke() == true, waits, GoalSeen?.Invoke() == true);
+        StepTree(waits);
     }
 
     // What the tree asks of the session: the readings of this adapter, and its rows by the same gate as every other press.
@@ -173,16 +160,17 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
+        if (OfTree(command)) { CarryTree(command, argument); return; }
         if (!ShellChrome.SampleOn && ShellAdapters.Past.Handles(command, argument)) { ShellAdapters.Past.Execute(command, argument, asked); return; }
         if (command == SolveHistory.ShowRow)
         {
-            // The moves are all that the dock shows.
+            // The moves are all that the list shows.
             return;
         }
         if (command == SolveHistory.ToggleRow)
         {
             _history.Toggle(argument);
-            if (_history.Opened is { } chosen) ShellAdapters.Past.SelectionChanged(chosen);
+            if (_history.Opened is { } chosen) { Tree?.Reveal(chosen); ShellAdapters.Past.SelectionChanged(chosen); }
             return;
         }
         if (_seat is not { } seat)
@@ -194,23 +182,23 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
             Open(seat);
             return;
         }
-        if (command == SolveHistory.MarkRow && argument is null && _panel is { } panel)
+        if (command == SolveHistory.MarkRow && argument is null && _list is { } list)
         {
             if (seat.Prepare() is { } busy)
             {
                 Say(seat, command, busy);
                 return;
             }
-            ShellAdapters.Reveal(seat, command, () => _panel, OpenPanel, () =>
+            ShellAdapters.Reveal(seat, command, () => _list, OpenList, () =>
             {
                 _history.Name();
-                ShellAdapters.Focus(panel.PlaceName);
+                list.NamePlace();
             });
             return;
         }
         if (_history.Opens(command, argument))
         {
-            ShellAdapters.Reveal(seat, command, () => _panel, OpenPanel, () => _history.Hold(command, argument, why =>
+            ShellAdapters.Reveal(seat, command, () => _list, OpenList, () => _history.Hold(command, argument, why =>
             {
                 if (why is null) Carry(command, argument, asked);
                 else Say(seat, command, why);
@@ -234,24 +222,21 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         }
         _by = asked;
         Send(seat, command, _history.Press(command, argument, this), asked);
-        if (_history.Asked != null && _panel?.IsVisibleInTree() != true)
+        if (_history.Asked != null)
         {
-            ShellAdapters.Reveal(seat, command, () => _panel, OpenPanel, () => { });
+            _hand?.Comes(Parts.History);
+            if (!Sees(_list)) ShellAdapters.Reveal(seat, command, () => _list, OpenList, () => { });
         }
     }
 
-    // The panel has no field for the keys, so they stay where they are: with the focus on its list, an arrow key would go on to a field.
+    // The list has the keys as soon as it is in sight: an arrow goes through its rows.
     private void Open(AdapterSeat seat)
     {
-        if (_panel?.IsVisibleInTree() == true)
-        {
-            seat.Frame.Say(SolveHistoryWords.Stands);
-            return;
-        }
-        ShellAdapters.Reveal(seat, SolveHistory.OpenRow, () => _panel, OpenPanel, () => { });
+        if (Sees(_list)) { _list!.Keys.GrabFocus(); return; }
+        ShellAdapters.Reveal(seat, SolveHistory.OpenRow, () => _list, OpenList, () => { if (_list is { } list) ShellAdapters.Focus(list.Keys); });
     }
 
-    private static void OpenPanel(ChromeFrame frame) => frame.Reveal(DockSide.Right, "history");
+    private static void OpenList(ChromeFrame frame) => frame.ShowPart(Parts.History);
 
     private void Send(AdapterSeat seat, string command, SolvePress press, UserEvent? asked)
     {
@@ -286,7 +271,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         _seat?.Run(row, argument, argument is null && row is SessionRows.Undo or SessionRows.Redo ? press with { Step = _next.Named(row == SessionRows.Undo) } : press);
     }
 
-    private void CloseAll() { _history.Close(); Tree?.Close(); _next.Close(); ShellAdapters.Past.Closed(); }
+    private void CloseAll() { _history.Close(); Tree?.Close(); _hand?.Close(); _line?.Shape.Forget(); _next.Close(); ShellAdapters.Past.Closed(); }
     // The entry where the solve stands now, or 0 at its start. The list says it while it is read; out of sight it is not, and is asked.
     private long? PresentEntry() => _history.Moves is { Stands: true, Shown: { } page } ? page.At
         : _history.Present is { } present && Read(SolveRequests.History(false, 1), present) is SolveTold<SolveHistoryPage> told ? told.Value.At : null;
@@ -294,7 +279,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
     private void Take(CommandReceipt receipt)
     {
         _history.Take(receipt);
-        Tree?.Take(receipt);
+        Hear(receipt);
         ShellAdapters.Past.Take(receipt);
         string? stepped = _seat is { } seat ? _next.Take(receipt, Label(seat.Registry)) : null;
         if ((stepped ?? SolveHistory.Jumped(receipt)) is { } words)

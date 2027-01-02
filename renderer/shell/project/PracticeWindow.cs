@@ -27,8 +27,9 @@ internal interface ICopyHost
 {
     /// <summary>Begins a copy by a request of session.practice: its job, or why none began.</summary>
     (ulong Job, string? Why) Begin(string request);
-    /// <summary>The folder that the job made, or why it made none. Both null while it is at work.</summary>
-    (string? Folder, string? Why) Take(ulong job);
+    /// <summary>The folder that the job made, with what came along, where the host says it, or why it made none. All null while it is at
+    /// work, which the first answer always says: the copy is getting its place then.</summary>
+    (string? Folder, string? Why, CameAlong? Things) Take(ulong job);
 }
 
 /// <summary>The copy's process. No member waits for it, whatever it does.</summary>
@@ -65,7 +66,7 @@ internal sealed class PracticeWindow
     public const string Variable = "M600_PRACTICE";
     public const string EvidenceVariable = "M600_EVIDENCE";
     public const string TryWords = "Try it on a practice copy", AgainWords = "Open the last practice copy again", MakingWords = "The practice copy is being made",
-        OpenWords = "The practice copy is open: show its window",
+        OpenWords = "The practice copy is open: show its window", KeptWords = "The practice copy is kept as ",
         NoWindowYet = "the practice copy's window is just opening or closing", Gone = "that practice copy is not there any more", Unlike = "the host made another folder than the one it was asked for",
         LostWords = "The practice copy ended by itself. Your solve is as it was, and the copy can be opened again.", NotOpened = "The practice copy did not open: ",
         UnsavedWords = "The practice copy closed over unsaved text.", Held = "another window has it open";
@@ -87,6 +88,9 @@ internal sealed class PracticeWindow
     private (ulong Job, string Folder) making;
     // The solve that the copy is of, by its folder.
     private string of = "";
+    // What came along into the copy that was made last, by its folder. The host says it once.
+    private (string Folder, CameAlong? Things) along = ("", null);
+    private string opened = "";
     // The solve whose folder was looked at for its last copy, and whether one was there.
     private (string? Of, bool There) last;
     private int steps;
@@ -166,6 +170,8 @@ internal sealed class PracticeWindow
     public CopyAt At { get; private set; }
     /// <summary>Whether a copy is being made or its process runs: no second one starts beside it.</summary>
     public bool Stands => At is CopyAt.Making or CopyAt.Open;
+    /// <summary>Why the last press made no copy, in the host's words or the window's, or null.</summary>
+    public string? Refusal { get; private set; }
     /// <summary>What the solver must be told of the copy.</summary>
     public Action<string> Says { get; set; } = _ => { };
     /// <summary>Tells the private record how the copy of a launch ended, and with which code: once for each copy that it was told of.</summary>
@@ -173,7 +179,9 @@ internal sealed class PracticeWindow
 
     /// <summary>Opens the copy in <paramref name="folder"/> in a window of its own. With <paramref name="request"/> the host makes it
     /// first. Why not, or null.</summary>
-    public string? Begin(string folder, string? request)
+    public string? Begin(string folder, string? request) => Refusal = Begins(folder, request);
+
+    private string? Begins(string folder, string? request)
     {
         if (Stands) return At == CopyAt.Making ? MakingWords : OpenWords;
         // One that was opened before this program started may run still. Its window would only say that this one does not open.
@@ -191,10 +199,12 @@ internal sealed class PracticeWindow
         if (!Stands || ++steps % Every != 0) return;
         if (At == CopyAt.Making)
         {
-            var (folder, why) = Host?.Take(making.Job) ?? (null, SessionRows.NoSession);
+            var (folder, why, things) = Host?.Take(making.Job) ?? (null, SessionRows.NoSession, null);
             // Only the folder that was asked for is opened, which is never the solve's.
-            if (folder != null) why = Path.GetFullPath(folder) == Path.GetFullPath(making.Folder) ? Starts(making.Folder) : Unlike;
-            if (why != null) Ends(CopyAt.Refused, NotOpened + SessionLifecycle.Plain(why));
+            bool made = folder != null && Path.GetFullPath(folder) == Path.GetFullPath(making.Folder);
+            if (made) along = (making.Folder, things);
+            if (folder != null) why = made ? Starts(making.Folder) : Unlike;
+            if (why != null) Ends(CopyAt.Refused, NotOpened + SessionLifecycle.Plain(why) + Kept(making.Folder));
         }
         else Look();
     }
@@ -204,7 +214,7 @@ internal sealed class PracticeWindow
         if (process?.Refused is { } refused)
         {
             Tell(CopyFate.Refused);
-            Ends(CopyAt.Refused, NotOpened + refused);
+            Ends(CopyAt.Refused, NotOpened + refused + Kept(opened));
         }
         else if (process?.Ended is { } code)
         {
@@ -246,7 +256,12 @@ internal sealed class PracticeWindow
     {
         Look();
         Tell(CopyFate.Unknown);
+        // One that has its place already stays on the disk, and its window opens another time.
+        if (At == CopyAt.Making && Kept(making.Folder) is { Length: > 0 } kept) Says(kept.TrimStart('.', ' '));
     }
+
+    // The sentence for a copy that is on the disk although its window did not open, or nothing where none is there.
+    private static string Kept(string folder) => File.Exists(Path.Combine(folder, Journal)) ? ". " + KeptWords + SolveFolders.Short(SolveFolders.NameOf(folder)) : "";
 
     private string? Starts(string folder)
     {
@@ -261,7 +276,7 @@ internal sealed class PracticeWindow
             Tell(CopyFate.Refused);
             return error.Message;
         }
-        (At, of) = (CopyAt.Open, SolveOf(folder));
+        (At, of, opened) = (CopyAt.Open, SolveOf(folder), folder);
         return null;
     }
 
@@ -296,6 +311,10 @@ internal sealed class PracticeWindow
     /// <paramref name="own"/>: this is the copy's window.</summary>
     public string? Line(OpenSolve open, bool own) =>
         own || open.Practice || open.Copy ? null : At == CopyAt.Making ? Whose(MakingWords, open) : At == CopyAt.Open ? Whose(OpenWords, open) : open.IsOpen ? TryWords : null;
+
+    /// <summary>What came along into the copy that stands open beside its own solve, for the line under Local and for the list, or null: nothing
+    /// is open, it is another solve's, or the host did not say it.</summary>
+    public CameAlong? Along(OpenSolve solve, bool own) => Line(solve, own) == OpenWords && along.Folder == opened ? along.Things : null;
 
     /// <summary>The words of the way back to the solve's last copy, beside the line that makes a new one, or null where none is there.
     /// The disk is asked once for each solve, and once more after each copy.</summary>
@@ -334,6 +353,13 @@ internal sealed class PracticeWindow
     {
         using JsonDocument document = JsonDocument.Parse(answer);
         return document.RootElement.TryGetProperty("made", out JsonElement made) ? OpenSolve.Text(made, "folder") : null;
+    }
+
+    /// <summary>What the host's answer says of the things of the solve (<see cref="CameAlong"/>), or null where it says nothing.</summary>
+    public static CameAlong? Things(string answer)
+    {
+        using JsonDocument document = JsonDocument.Parse(answer);
+        return CameAlong.Read(document.RootElement);
     }
 
     /// <summary>A window's title: a copy's begins with the words, so that they stand where it is cut too.</summary>

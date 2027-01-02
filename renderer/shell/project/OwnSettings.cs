@@ -29,8 +29,9 @@ internal sealed class OwnSettings
     public const string FileName = "settings.json", Format = "magic600-own-settings", NotRead = FileName + " is not read";
     public const int Version = 1;
     private const string Off = "Your settings of sound, marks and display are not in use: ", Damaged = FileName + " is damaged", Held = FileName + " cannot be read",
-        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out", Names = "button_names", Uses = "button_uses/", Came = "parts_came", Worn = "look/", Rerun = "write/rerun";
-    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { Came, "high_contrast", "reduced_motion", "piece_buttons", Rest, Names, Rerun }).ToArray();
+        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out", Names = "button_names", Uses = "button_uses/", Came = "parts_came", Worn = "look/", Rerun = "write/rerun",
+        ReviewSummaryPath = "review/summary", PinnedCapPath = "piece/pinned_cap", SecondPlacePath = "second/place", RerunPausedPath = "write/rerun_paused", ShowAllPartsPath = "show_all_parts", StyleIdPath = "style/id", StyleEffects = "style/effects/", StyleSwaps = "style/swaps/";
+    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { Came, "high_contrast", "reduced_motion", "piece_buttons", Rest, Names, Rerun, ReviewSummaryPath, PinnedCapPath, SecondPlacePath, RerunPausedPath, ShowAllPartsPath, StyleIdPath }).ToArray();
 
     private enum Found { None, Good, Damaged, Held }
     private readonly string _path;
@@ -70,6 +71,8 @@ internal sealed class OwnSettings
     public Needs? Parts { get; init; }
     /// <summary>Whether the cells of a notebook run again after an edit (write.rerun); null where no window has notebooks.</summary>
     public RerunSetting? Cells { get; init; }
+    /// <summary>P11.4: window-level settings (review.summary, pinned pages cap, second window place, pause all cells, style id).</summary>
+    public WindowSettings? Window { get; init; }
     /// <summary>The customisations are out of use, as in safe mode: this start comes up as the program ships it, and the file keeps what it has.</summary>
     public bool Plain { get; init; }
     /// <summary>Carries a write to the disk beside the window. It touches the file and nothing else.</summary>
@@ -84,7 +87,7 @@ internal sealed class OwnSettings
     public static SoundChoice? Sound { get; internal set; }
 
     /// <summary>Whether a place in the list of own changes is one of these settings, and not the customisations'.</summary>
-    public static bool Holds(string place) => Regex.IsMatch(place, @"\Atheme\.(contrast|motion|rewards|buttons|sound|cue)(\.|\z)");
+    public static bool Holds(string place) => Regex.IsMatch(place, @"\Atheme\.(contrast|motion|rewards|buttons|sound|cue|effect|swap)(\.|\z)");
 
     /// <summary>Maps a settings id, own-change place, or file path to one of the three script run-only keys, or null.</summary>
     public static string? RunOnlyPath(string place) => place switch
@@ -128,6 +131,12 @@ internal sealed class OwnSettings
         foreach (var (path, value) in _start)
             if (IsSide(path)) { if (path.StartsWith(SideSizes.PinPath, StringComparison.Ordinal)) Sides?.Lay(path, value!.GetValue<bool>()); else Sides?.Lay(path, value!.GetValue<int>()); }
             else if (path == Rerun) { if (Cells != null) Cells.On = value!.GetValue<bool>(); }
+            else if (path == RerunPausedPath) { if (Window != null) Window.RerunPaused = value!.GetValue<bool>(); }
+            else if (path == ReviewSummaryPath) { if (Window != null) Window.ReviewSummary = value!.GetValue<bool>(); }
+            else if (path == PinnedCapPath) { Window?.SetPinnedCap(value!.GetValue<int>()); }
+            else if (path == SecondPlacePath) { Window?.SetSecondWindowPlace(value?.GetValue<string>()); }
+            else if (path == StyleIdPath) { if (Window != null) Window.StyleId = value!.GetValue<string>(); }
+            else if (path == ShowAllPartsPath) { Parts?.ShowAll(value!.GetValue<bool>()); }
             else if (path == Came) Parts?.Restore(value!.GetValue<string>());
             else if (!path.StartsWith(Worn, StringComparison.Ordinal)) Set(look, path, value);
             else if (Given != null && !Plain && Wear(look, path[Worn.Length..], value?.GetValue<string>())) worn.Add((path, value));
@@ -235,7 +244,18 @@ internal sealed class OwnSettings
         foreach (var use in look.ButtonNames.Counts) values[Uses + use.Key] = use.Value.ToString(CultureInfo.InvariantCulture);
         if (Sides != null) foreach (var (path, json) in Sides.Kept()) values[path] = json;
         if (Parts?.Store() is { Length: > 0 } came) values[Came] = JsonSerializer.Serialize(came);
+        if (Parts is { All: true }) values[ShowAllPartsPath] = "true";
         if (Cells != null) values[Rerun] = Json(Cells.On);
+        if (Window != null)
+        {
+            if (!Window.ReviewSummary) values[ReviewSummaryPath] = "false";
+            if (Window.RerunPaused) values[RerunPausedPath] = "true";
+            if (Window.PinnedCap != PiecePages.DefaultCap) values[PinnedCapPath] = Window.PinnedCap.ToString(CultureInfo.InvariantCulture);
+            if (!string.IsNullOrWhiteSpace(Window.SecondWindowPlace)) values[SecondPlacePath] = JsonSerializer.Serialize(Window.SecondWindowPlace);
+            if (!string.IsNullOrWhiteSpace(Window.StyleId) && Window.StyleId != PlainStyle.Id) values[StyleIdPath] = JsonSerializer.Serialize(Window.StyleId);
+        }
+        foreach (var style in look.AllEffects) foreach (var eff in style.Value) values[StyleEffects + style.Key + "/" + eff.Key] = eff.Value.ToString(CultureInfo.InvariantCulture);
+        foreach (var style in look.AllSwaps) foreach (var sw in style.Value) values[StyleSwaps + style.Key + "/" + sw.Key] = JsonSerializer.Serialize(sw.Value);
         if (!rests) foreach (var (path, value) in _kept!.Where(entry => entry.Key.StartsWith(Worn, StringComparison.Ordinal))) values[path] = value;
         else if (Given?.Invoke() is { } given)
         {
@@ -266,6 +286,18 @@ internal sealed class OwnSettings
         if (path == Rest) { FilterRest.Set(look, value!.GetValue<string>()); return; }
         if (path == Names) { look.ButtonNames.SetMode(value!.GetValue<string>()); return; }
         if (path.StartsWith(Uses, StringComparison.Ordinal)) { look.ButtonNames.SetCount(path[Uses.Length..], value!.GetValue<int>()); return; }
+        if (path.StartsWith(StyleEffects, StringComparison.Ordinal))
+        {
+            string[] seg = path[StyleEffects.Length..].Split('/', 2);
+            if (seg.Length == 2) look.SetEffect(seg[0], seg[1], value!.GetValue<int>());
+            return;
+        }
+        if (path.StartsWith(StyleSwaps, StringComparison.Ordinal))
+        {
+            string[] seg = path[StyleSwaps.Length..].Split('/', 2);
+            if (seg.Length == 2) look.SetSwap(seg[0], seg[1], value?.GetValue<string>());
+            return;
+        }
         bool on = value!.GetValue<bool>();
         if (path == "sound/on") look.Sound.Muted = !on;
         else if (path.StartsWith(Cues, StringComparison.Ordinal)) look.Sound.Set(path[Cues.Length..], on);
@@ -280,7 +312,10 @@ internal sealed class OwnSettings
 
     private static bool Fits(string path, JsonNode? value) => path.StartsWith(SideSizes.WidthPath, StringComparison.Ordinal) || path.StartsWith(SideSizes.SeatPath, StringComparison.Ordinal) ? value is JsonValue wide && wide.GetValueKind() == JsonValueKind.Number && wide.TryGetValue(out int width) && width is >= 1 and <= SideSizes.Widest
         : path.StartsWith(Worn, StringComparison.Ordinal) ? value?.GetValueKind() is null or JsonValueKind.String
-        : path == Came ? value?.GetValueKind() == JsonValueKind.String
+        : path == Came || path == StyleIdPath ? value?.GetValueKind() == JsonValueKind.String
+        : path == SecondPlacePath || path.StartsWith(StyleSwaps, StringComparison.Ordinal) ? value?.GetValueKind() is null or JsonValueKind.String
+        : path == PinnedCapPath ? value is JsonValue cap && cap.GetValueKind() == JsonValueKind.Number && cap.TryGetValue(out int capN) && capN is >= WindowSettings.MinPinnedCap and <= WindowSettings.MaxPinnedCap
+        : path.StartsWith(StyleEffects, StringComparison.Ordinal) ? value is JsonValue eff && eff.GetValueKind() == JsonValueKind.Number && eff.TryGetValue(out int pct) && pct is >= Appearance.EffectMin and <= Appearance.EffectMax
         : path == Rest ? value is JsonValue word && word.TryGetValue(out string? way) && FilterRest.Words.Contains(way)
         : path == Names ? value is JsonValue mode && mode.TryGetValue(out string? name) && ButtonNames.IsMode(name)
         : path.StartsWith(Uses, StringComparison.Ordinal) ? value is JsonValue used && used.GetValueKind() == JsonValueKind.Number && used.TryGetValue(out int n) && n is >= 1 and <= ButtonNames.KnownAfter
@@ -295,7 +330,13 @@ internal sealed class OwnSettings
         IEnumerable<string> uses = root["button_uses"] is JsonObject used ? used.Select(u => u.Key).Where(ButtonNames.IsKey).Take(ButtonNames.MaxEntries) : Array.Empty<string>();
         IEnumerable<string> worn = root["look"] is JsonObject look ? look.Select(line => Worn + line.Key) : Array.Empty<string>();
         IEnumerable<string> sides = SideSizes.Paths.SelectMany(part => root[part[..^1]] is JsonObject set ? set.Select(one => part + one.Key) : Array.Empty<string>());
-        foreach (string path in Fields.Concat(cues.Select(cue => Cues + cue)).Concat(uses.Select(use => Uses + use)).Concat(worn).Concat(sides))
+        IEnumerable<string> styleEffects = root["style"] is JsonObject stE && stE["effects"] is JsonObject effs
+            ? effs.SelectMany(s => s.Value is JsonObject kinds ? kinds.Where(k => Appearance.EffectIds.Contains(k.Key)).Select(k => StyleEffects + s.Key + "/" + k.Key) : Array.Empty<string>())
+            : Array.Empty<string>();
+        IEnumerable<string> styleSwaps = root["style"] is JsonObject stS && stS["swaps"] is JsonObject sws
+            ? sws.SelectMany(s => s.Value is JsonObject parts ? parts.Select(p => StyleSwaps + s.Key + "/" + p.Key) : Array.Empty<string>())
+            : Array.Empty<string>();
+        foreach (string path in Fields.Concat(cues.Select(cue => Cues + cue)).Concat(uses.Select(use => Uses + use)).Concat(worn).Concat(sides).Concat(styleEffects).Concat(styleSwaps))
         {
             JsonNode? at = root; bool there = true, fits = true;
             foreach (string name in path.Split('/'))

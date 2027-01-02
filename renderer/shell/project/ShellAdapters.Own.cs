@@ -44,9 +44,14 @@ internal sealed class OwnStageAdapter : IOwnStageHost
     {
         if (_seat is not { } seat) return SessionRows.NoSession;
         string? why = _view.Show(name, text, this);
+        _shows = ServiceAnswers.Hash(text);
         if (_view.IsOpen) PlacePane(seat);
         return why;
     }
+
+    private string? _shows;
+    /// <summary>P7.41: the stage of this text goes, since its author's consent was taken back.</summary>
+    public void Withdrawn(string digest) { if (_view.IsOpen && _shows == digest) Close(); }
 
     public void Close() { _view.Close(this); DropPane(); }
     public void Step() => _view.Follow(this);
@@ -91,7 +96,12 @@ internal sealed class OwnStageAdapter : IOwnStageHost
 
     public string? OpenOwn() => Call((l, h) => l.OpenOwnView(h));
     public void CloseOwn() => Call((l, h) => l.CloseOwnView(h));
-    public string? Ask(string name, string text) => Call((l, h) => l.CheckOwnStage(h, name, text));
+    // P7.42: the host is told of the text before it reads it. What it does not know by its bytes is another author's.
+    public string? Ask(string name, string text) => Call((l, h) =>
+    {
+        l.ProgramText(h, ServiceAnswers.Hash(text), "opened", string.Empty);
+        return l.CheckOwnStage(h, name, text);
+    });
     public string? State() => _seat is { Library: { } l } s && s.Host != IntPtr.Zero && l.OwnStage(s.Host) == HostLibrary.Ok ? l.Answer(s.Host) : null;
 
     private string? Call(Func<HostLibrary, IntPtr, int> call) => _seat is not { Library: { } l } s || s.Host == IntPtr.Zero ? SessionRows.NoSession

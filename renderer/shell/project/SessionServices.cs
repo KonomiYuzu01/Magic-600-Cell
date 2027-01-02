@@ -35,19 +35,22 @@ internal interface IServiceHost
     /// <summary>The host writes the unsaved documents by itself; <paramref name="now"/>: at once. Another number than before says that
     /// <see cref="Documents"/> has something new to tell of it. It waits for nothing.</summary>
     ulong KeepTexts(bool now) => 0;
+    /// <summary>Begins a look at the disk for the files in the box. What it finds is in <see cref="Documents"/> once that says it looks no more.</summary>
+    (bool Taken, string Answer, string Why) LookAtBox() => (false, "", "");
 }
 
 /// <summary>One thing that would be lost when the window closes, by its name. SaveAs: the document that can be saved before, by
 /// its id. Copies: it is the field's refused text, which can be copied. Saved: the yes to the question loses nothing of it, since the
 /// session writes it into its log then. Of: exactly what is lost, its text or how far it has come, where the name does not say it: a
-/// yes to a question is for that and for nothing that has the same name later.</summary>
-internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false, string Of = "")
+/// yes to a question is for that and for nothing that has the same name later. Written: text that the solver wrote outside the
+/// editor's documents (such as an unsaved claim), so a measured run ends as unsaved without offering the editor's Copy button.</summary>
+internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false, string Of = "", bool Written = false)
 {
     public const string Lost = "This would be lost:", Kept = "This would be saved:";
     /// <summary>Whether it is a text that the solver wrote or a file takes, so that a unit that closes over it ends as unsaved. A word
     /// that only stands typed, a record's words and a recording are asked for in the window and change no exit code: the judge takes a
     /// unit's end for whole only at 0.</summary>
-    public bool Text => SaveAs != null || Copies || Saved;
+    public bool Text => SaveAs != null || Copies || Saved || Written;
 
     /// <summary>The things of a question, each under the heading that says what the yes does with it.</summary>
     public static IEnumerable<(string Heading, IReadOnlyList<Loss> Things)> Under(IReadOnlyList<Loss> things) =>
@@ -135,7 +138,7 @@ internal sealed class SessionServices
     private const string New = "file.document.new", Open = "file.document.open", Save = "file.document.save",
         SaveAs = "file.document.save_as", Compile = "file.document.compile", Close = "file.document.close",
         Export = "file.log.export", Check = "file.log.check", Import = LogImport.Row,
-        MacroExport = MacroFiles.ExportRow, MacroCheck = MacroFiles.CheckRow, MacroImport = MacroFiles.ImportRow,
+        MacroExport = MacroFiles.ExportRow, MacroCheck = MacroFiles.CheckRow, MacroImport = MacroFiles.ImportRow, Certificate = MacroChecks.CertificateRow,
         Start = RecordingCall.Start, Stop = RecordingCall.Stop, Play = RecordingCall.Play, Convert = RecordingCall.Convert,
         OpenView = "view.open", CloseView = "view.close", Exit = "app.exit";
     private const string Discard = "discard";
@@ -146,7 +149,7 @@ internal sealed class SessionServices
     public const string NoPath = "give a path", NoName = "give the recording a name", NoTarget = "choose draft or source",
         NoStep = "a step is a whole number, counted from 0", BusyWords = Unsent.Busy,
         OtherNow = "nothing was done: the file was chosen for another solve or a closed document";
-    private const string LogEnd = ".c600log", ScriptEnd = ".6cs", MacroEnd = MacroFiles.Extension;
+    private const string LogEnd = ".c600log", ScriptEnd = ".6cs", NotebookEnd = ".6nb", BoxRow = FileBox.Row, MacroEnd = MacroFiles.Extension, CertificateEnd = ".json";
 
     /// <summary>The store and the compiler of the window's document set outside sample mode. The host reads, writes and
     /// compiles, so nothing is read here, and a write or a compile that came here would be a mistake.</summary>
@@ -219,6 +222,7 @@ internal sealed class SessionServices
     public SessionServices(DocumentSet set, SessionFeed feed, IServiceHost host, LogImport? question = null, Unsent? unsent = null)
     {
         (Set, _feed, _host, Question, Unsent) = (set, feed, host, question ?? new LogImport(), unsent ?? new Unsent());
+        Notebooks = new NotebookField(this);
         Field = new ScriptField(this);
         _seen = (long)feed.Latest;
         Enter(feed.Last?.Opening);
@@ -242,12 +246,72 @@ internal sealed class SessionServices
     public LogImport Question { get; }
 
     public MacroFiles Macros { get; } = new();
+    /// <summary>W4.12: the folder of the open solve where it is a practice copy, or null.</summary>
+    public Func<string?>? Copy { get; set; }
+
+    /// <summary>P7: the files of the box as the session last listed them. They are the open solve's alone.</summary>
+    public IReadOnlyList<BoxFile> Box { get; private set; } = Array.Empty<BoxFile>();
+    /// <summary>The opening of the session that the window is in, or null.</summary>
+    public string? Opening => _opening;
+    /// <summary>The notebook that the solver made as a note, until its page has the text that it begins with.</summary>
+    public HeldDocument? Note { get; set; }
+    // A look at the disk goes on beside the window: the list is read again every so many steps until it says that none does.
+    private const int LookSteps = 12;
+    private int _looks;
+    private bool _looking;
+    // The open documents that the window does not show, whose names it said.
+    private IReadOnlyList<string> _strange = Array.Empty<string>();
+
+    /// <summary>Asks for a look at the disk for the files of the box. What it finds comes with a later list.</summary>
+    public void LookAtBox()
+    {
+        if (_opening != null && !_absent.ContainsKey("documents") && _host.LookAtBox().Taken) (_looking, _looks) = (true, LookSteps);
+    }
+
+    /// <summary>Sends the row of the box for a press of the solver's. Why it was not done, or null.</summary>
+    public string? SetBox(string args, UserEvent by)
+    {
+        if (Absent(New) is { } no) return no;
+        using var given = JsonDocument.Parse(args);
+        return Send(BoxRow, given.RootElement, by, Expect.Opening(_opening!)).Why is var why && why == null ? RefreshAfter() : why;
+
+        string? RefreshAfter() { Settle(); return null; }
+    }
+
+    /// <summary>The folders in which a practice copy has files of its own, by their names: those in its `files`, and none where that does not read.</summary>
+    internal static string[] CopyFolders(string? copy)
+    {
+        try { return copy != null && Path.Combine(copy, "files") is var own && Directory.Exists(own) ? Directory.GetDirectories(own).Select(folder => Path.GetFileName(folder)).Order(StringComparer.Ordinal).ToArray() : []; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
     public Func<(IReadOnlyList<SolveMacro> Macros, string? Why)>? ExportTargets { get; set; }
+    public Func<(SolveMacro? Macro, string? Why)>? Certified { get; set; }
+    private SolveMacro? _certified;
     public Func<IEnumerable<string>>? KnownMacros { get; set; }
     private bool JumbleOn => _feed.Last?.Moment is { Mode: not "jumble_off" };
 
     /// <summary>The editor's code field.</summary>
     public ScriptField Field { get; }
+
+    /// <summary>P7: the open notebooks.</summary>
+    public NotebookField Notebooks { get; }
+
+    // What was typed goes to its documents: first from the field, which may have a cell of a notebook, then the notebooks themselves.
+    private void ReadTexts()
+    {
+        Field.Read();
+        Notebooks.Read();
+    }
+
+    // What the window shows is what the session has: the notebook first, whose cell the field may have.
+    private void BindTexts()
+    {
+        Field.Read();
+        Notebooks.Bind();
+        Field.Bind();
+    }
+
+    private string? Holds(Document document) => Field.Held(document) ?? Notebooks.Held(document);
 
     /// <summary>The solver's texts that wait for the session, the field's among them.</summary>
     public Unsent Unsent { get; }
@@ -257,7 +321,7 @@ internal sealed class SessionServices
     public void Give()
     {
         Gather?.Invoke();
-        Field.Read();
+        ReadTexts();
         Unsent.Go();
     }
 
@@ -285,7 +349,7 @@ internal sealed class SessionServices
         }
         if (!_host.Waits)
         {
-            Field.Read();
+            ReadTexts();
             Unsent.Go();
         }
         _host.KeepTexts(true);
@@ -349,7 +413,7 @@ internal sealed class SessionServices
     }
 
     public static bool Handles(string command) =>
-        DocumentSet.Handles(command) || command is Export or Check or Import or MacroExport or MacroCheck or MacroImport or Start or Stop or Play or Convert or OpenView or CloseView;
+        DocumentSet.Handles(command) || command is Export or Check or Import or MacroExport or MacroCheck or MacroImport or Certificate or Start or Stop or Play or Convert or OpenView or CloseView;
 
     /// <summary>Why a row cannot run now, or null. It reads nothing of the host.</summary>
     public string? Reason(string command, string? argument)
@@ -364,13 +428,13 @@ internal sealed class SessionServices
             return Refuses(command, argument, null);
         }
         var (document, rest) = Target(command, argument);
-        return document == null ? $"no open document `{rest}`" : Field.Held(document) ?? Refuses(command, rest, document);
+        return document == null ? $"no open document `{rest}`" : Holds(document) ?? Refuses(command, rest, document);
     }
 
     /// <summary>The document whose unsaved text a close would drop, where the row says nothing of it, or null: the solver is asked
     /// then, and a program is refused.</summary>
     public HeldDocument? Closing(string command, string? argument) =>
-        command == Close && Absent(command) == null && Field.Held() == null && Target(command, argument) is ({ Dirty: true } document, null) && Field.Held(document) == null
+        command == Close && Absent(command) == null && Field.Held() == null && Target(command, argument) is ({ Dirty: true } document, null) && Holds(document) == null
             ? document.Held : null;
 
     /// <summary>The solver's yes to dropping this text (<see cref="Closing"/>). Where the document has another unsaved text by now,
@@ -394,7 +458,7 @@ internal sealed class SessionServices
     // Whether the solver ran a row of files and named none: the file dialog asks for it (Choose).
     private bool Unnamed(string command, string? argument) => command switch
     {
-        Open or Export or MacroExport or MacroCheck => string.IsNullOrWhiteSpace(argument),
+        Open or Export or MacroExport or MacroCheck or Certificate => string.IsNullOrWhiteSpace(argument),
         SaveAs => string.IsNullOrWhiteSpace(Target(command, argument).Argument),
         // With a log shown the row is about that one.
         Import => LogImport.Word(argument) == null && Set.Active.Kind != DocumentKind.Log,
@@ -415,14 +479,17 @@ internal sealed class SessionServices
             return null;
         }
         var of = command == SaveAs ? Target(command, argument).Document : null;
+        // The certificate is of the macro that was chosen when the solver asked for it, whatever they choose while the dialog stands.
+        var certified = command == Certificate ? Certified?.Invoke().Macro : null;
         var (opening, held) = (_opening, of?.Held);
         var kind = command is MacroExport or MacroCheck or MacroImport ? new FileKind("Macro sets", MacroEnd)
-            : of?.Kind == DocumentKind.Script ? new FileKind("Scripts", ScriptEnd) : new FileKind("Logs", LogEnd);
-        var name = command == MacroExport ? "macros" + MacroEnd : of == null || of.Kind == DocumentKind.Session ? SessionId : of.Name;
+            : command == Certificate ? new FileKind("Certificates of macros", CertificateEnd)
+            : of?.Kind == DocumentKind.Script ? new FileKind("Scripts", ScriptEnd) : of?.Kind == DocumentKind.Notebook ? new FileKind("Notebooks", NotebookEnd) : new FileKind("Logs", LogEnd);
+        var name = command == MacroExport ? "macros" + MacroEnd : command == Certificate ? certified?.Name + " certificate" + CertificateEnd : of == null || of.Kind == DocumentKind.Session ? SessionId : of.Name;
         name = name.EndsWith(kind.Endings[0], StringComparison.OrdinalIgnoreCase) ? name : name + kind.Endings[0];
         FileQuestion question = command switch
         {
-            Open => new(FileAsk.Open, title, null, new FileKind("Logs and scripts", LogEnd, ScriptEnd)),
+            Open => new(FileAsk.Open, title, null, new FileKind("Logs, scripts and notebooks", LogEnd, ScriptEnd, NotebookEnd)),
             Import or MacroCheck or MacroImport => new(FileAsk.Open, title, null, kind),
             Export => new(FileAsk.Save, title, name, kind, new FileKind("Logs of version 0.4", ".c600.json")),
             _ => new(FileAsk.Save, title, name, kind),
@@ -436,7 +503,9 @@ internal sealed class SessionServices
                 return;
             }
             var asked = UserEvent.Click("file dialog");
+            _certified = certified;
             Report(command, command is Import or MacroImport ? Imports(command, path, asked) : Act(command, of == null ? path : of.Id + ":" + path, asked, dialogAsked?.Invoke() == true));
+            _certified = null;
         });
     }
 
@@ -463,6 +532,8 @@ internal sealed class SessionServices
                         : _awaited.Exists(job => job.For is { } log && log.Is(Set.Active.Held)) ? LogImport.Checking : null);
             case MacroExport:
                 return JumbleOn ? MacroFiles.JumbleOn : ExportTargets?.Invoke() is { Why: { } why } ? why : ExportTargets == null || ExportTargets().Macros.Count == 0 ? SolveMacros.NeedsMacro : null;
+            case Certificate:
+                return JumbleOn ? MacroFiles.JumbleOn : Certified?.Invoke() is not { } certified ? SolveMacros.NeedsMacro : certified.Macro == null && _certified == null ? certified.Why ?? SolveMacros.NeedsMacro : null;
             case MacroCheck:
                 return JumbleOn ? MacroFiles.JumbleOn : Macros.Checking ? MacroFiles.CheckingWords : null;
             case MacroImport:
@@ -563,7 +634,7 @@ internal sealed class SessionServices
     /// session has something else by now, the host does nothing.</summary>
     public void Replace(Replacing file, UserEvent asked)
     {
-        if ((Absent(file.Row) ?? (Find(file.Of.Id) is { } document ? Field.Held(document) : Field.Held())) is { } no)
+        if ((Absent(file.Row) ?? (Find(file.Of.Id) is { } document ? Holds(document) : Field.Held())) is { } no)
         {
             Tell(file.Row, no, true);
         }
@@ -587,7 +658,7 @@ internal sealed class SessionServices
             return $"no open document `{id}`";
         }
         Question.Shown(Set.Active);
-        Field.Bind();
+        BindTexts();
         _changed = true;
         // A file that did not open when it was looked at may do so now.
         _unread |= Set.Active.Held is { Place: HeldDocument.Changed, Disk: null };
@@ -762,13 +833,15 @@ internal sealed class SessionServices
             if (hadUnsaved && _failed != null) UnitEnd.Loses();
         }
         if (Field.Kept is { } kept) UnitEnd.Keeps(kept.Text);
+        foreach (var (_, text) in Notebooks.Kept) UnitEnd.Keeps(text);
         if (others.Any(l => l.Text)) UnitEnd.Unentered();
         return new Parting(Array.Empty<string>(), Array.Empty<Loss>(), null);
     }
 
     // What the session cannot keep: the field's refused text and the other parts' losses.
     private IEnumerable<Loss> Rest(IReadOnlyList<Loss> others) =>
-        (Field.Kept is { } text ? new[] { new Loss($"{text.Name}: the text that the session did not take", Copies: true, Of: text.Text) } : Array.Empty<Loss>()).Concat(others);
+        (Field.Kept is { } text ? new[] { new Loss($"{text.Name}: the text that the session did not take", Copies: true, Of: text.Text) } : Array.Empty<Loss>())
+        .Concat(Notebooks.Kept.Select(one => new Loss($"{one.Name}: the text that the session did not take", Copies: true, Of: one.Text))).Concat(others);
 
     // The files that wait for the solver's yes, such as one that they chose while the window was closing. The question of the close takes
     // the place of the one about a file.
@@ -789,7 +862,7 @@ internal sealed class SessionServices
         // What waited goes before anything is read anew.
         if (Unsent.Why != null && !_host.Waits)
         {
-            Field.Read();
+            ReadTexts();
             Unsent.Go();
         }
         if (_opening != null)
@@ -798,6 +871,7 @@ internal sealed class SessionServices
             {
                 (_news, _unread) = (news, true);
             }
+            if (_looking && --_looks <= 0) (_looks, _unread) = (LookSteps, true);
             Refresh(false);
             TakeResults();
             if (!_unread && !_begin && _logs.Count > 0 && _awaited.Count == 0 && _logs.Dequeue() is var log && Set.Documents.Any(document => document.Held == log && document.Lamp == CompileLamp.NotCompiled))
@@ -807,7 +881,7 @@ internal sealed class SessionServices
         }
         // Another document, or other bytes of the log: the question was about what is shown no more.
         Question.Shown(Set.Active);
-        Field.Bind();
+        BindTexts();
     }
 
     /// <summary>The host took a version of a module of the solver's own (m6h_set_program), which is the session's active one from
@@ -856,9 +930,9 @@ internal sealed class SessionServices
             {
                 _awaited.Remove(awaited);
                 // The file came to be there after the export was admitted.
-                if (awaited is { Row: Export or MacroExport, File: { } file } && Meets(receipt))
+                if (awaited is { Row: Export or MacroExport or Certificate, File: { } file } && Meets(receipt))
                 {
-                    Asking(awaited.Row == MacroExport ? new Replacing(MacroExport, _session, file, null, Payload: awaited.Format) : new Replacing(Export, _session, file, awaited.Format));
+                    Asking(awaited.Row != Export ? new Replacing(awaited.Row, _session, file, null, Payload: awaited.Format) : new Replacing(Export, _session, file, awaited.Format));
                 }
                 if (awaited.Row == MacroCheck) Macros.EndCheck(job);
             }
@@ -869,7 +943,7 @@ internal sealed class SessionServices
         {
             return;
         }
-        if (row.StartsWith("file.document.", StringComparison.Ordinal) && row != Compile || RecordingCall.Is(row))
+        if (row.StartsWith("file.document.", StringComparison.Ordinal) && row != Compile || RecordingCall.Is(row) || row == BoxRow)
         {
             _moved++;
             _unread = true;
@@ -892,6 +966,7 @@ internal sealed class SessionServices
         _begin = _first = _unread = _viewsUnread = _opening != null;
         (_gap, _failed, _pause, _waits, _wanted, _recordings, Recording) = (false, null, 0, 0, null, null, null);
         Back = Kept = Array.Empty<string>();
+        (Box, Note, _looking, _strange) = (Array.Empty<BoxFile>(), null, false, Array.Empty<string>());
         (_news, _keeping, _stuck, _brought) = (0, null, null, null);
         _absent.Clear();
         _off.Clear();
@@ -1043,8 +1118,16 @@ internal sealed class SessionServices
             held.Add(read);
         }
         _unread = false;
+        Set.CopyFolders = CopyFolders(Copy?.Invoke());
         Set.Hold(held);
+        foreach (var document in Set.Documents) document.Pinned = told.Pinned.GetValueOrDefault(document.Id, document.Pinned);
         (_session, _recordings, Back, Kept) = (told.Session, told.Recordings, told.Back, told.Kept);
+        (Box, _looking) = (told.Box, told.Looking);
+        if (told.Unknown.Except(_strange).Any())
+        {
+            Tell(Open, "of a kind that this version does not know, and not shown: " + string.Join(", ", told.Unknown), true);
+        }
+        _strange = told.Unknown;
         if (_first && told.Active is { } active)
         {
             Set.Activate(active);
@@ -1123,8 +1206,13 @@ internal sealed class SessionServices
         switch (command)
         {
             case New:
-                var made = Send(command, new { kind = rest }, asked, expect);
-                return made.Why != null ? made : made.Told is { Made: true, Of: { File: null } of } && of.Kind == (rest == "log" ? DocumentKind.Log : DocumentKind.Script) ? Shows(made) : Unknown();
+                var made = Send(command, new { kind = rest == DocumentSet.NoteWord ? "notebook" : rest }, asked, expect);
+                if (made.Why != null || made.Told is not { Made: true, Of: { File: null } of } || of.Kind != DocumentSet.KindOf(rest))
+                {
+                    return made.Why != null ? made : Unknown();
+                }
+                Note = rest == DocumentSet.NoteWord ? of : null;
+                return Shows(made);
             case Open:
                 return OpenFile(rest!, asked, expect);
             case Save:
@@ -1159,6 +1247,12 @@ internal sealed class SessionServices
                 if (exportWhy != null || targets.Count == 0) return new Did(exportWhy ?? SolveMacros.NeedsMacro);
                 var (mDest, mWhy) = FileOf(rest!);
                 return mDest == null ? new Did(mWhy) : Write(new Replacing(command, _session, mDest, null, Payload: JsonSerializer.Serialize(targets.Select(m => new { record = m.Record, version = m.Version }))), asked, replace);
+            case Certificate:
+                var (macro, notWhy) = _certified is { } kept ? (kept, null) : Certified?.Invoke() ?? (null, SolveMacros.NeedsMacro);
+                _certified = null;
+                if (macro == null) return new Did(notWhy ?? SolveMacros.NeedsMacro);
+                var (place, noPlace) = FileOf(rest!);
+                return place == null ? new Did(noPlace) : Write(new Replacing(command, _session, place, null, Payload: macro.Reference), asked, replace);
             case MacroCheck:
                 var (mFile, chkWhy) = FileOf(rest!);
                 if (mFile == null) return new Did(chkWhy);
@@ -1269,18 +1363,20 @@ internal sealed class SessionServices
             Question.Drop(told.File, told.Digest);
             return did;
         }
-        Tell(Import, LogImport.DoneLine(log, LogImport.Kept(did.Call!.Answer)));
+        Tell(Import, LogImport.DoneLine(log, LogImport.Kept(did.Call!.Answer)) + (TreeWords.LeftOut(did.Call!.Answer) is { } left ? ". " + left : ""));
         return did;
     }
 
     // A check of a file ended. One that passed stands for an import of these bytes; an import that waits for it asks, where its log
     // is still the document shown at these bytes.
-    private void Checked(Awaited job, ToldFinding found)
+    private void Checked(Awaited job, ToldFinding found, string answer)
     {
         var passes = found is { State: not null, Problems.Count: 0 } && found.Gates.All(gate => gate.Passed);
         if (passes)
         {
             Question.Pass(found.Of, found.Digest);
+            // What the moves alone leave behind stays in the file: the engine's own sentence, before the yes and after it (P3.23).
+            if (TreeWords.LeftOut(answer) is { } left) Question.Says(found.Of, found.Digest, left);
         }
         if (job.For is not { } asked || Find(asked.Id) is not { } log || !asked.Is(log.Held) || log.Held!.Edit != asked.Edit)
         {
@@ -1328,6 +1424,8 @@ internal sealed class SessionServices
             ? Await(Export, new { history = SessionId, format = file.Format, destination = file.File, notebooks = false }, asked, null, file.File, file.Format, false, Expect.Opening(file.Of.Opening, replace))
             : file.Row == MacroExport
                 ? Await(MacroExport, new { macros = JsonDocument.Parse(file.Payload!).RootElement, destination = file.File }, asked, null, file.File, file.Payload, false, Expect.Opening(file.Of.Opening, replace))
+            : file.Row == Certificate
+                ? Await(Certificate, new { macro = JsonDocument.Parse(file.Payload!).RootElement, destination = file.File }, asked, null, file.File, file.Payload, false, Expect.Opening(file.Of.Opening, replace))
                 : Saved(file.Of, Send(SaveAs, new { document = file.Of.Id, destination = file.File }, asked, Expect.Document(file.Of, replace)), SaveAs, file.File);
         // The call itself says so, or the job that it started and that was over before it returned: the file came in between.
         if (did.Said && (ServiceAnswers.IsThere(did.Call?.Answer) || did.Call is { Job: not null, Receipt: { } end } && Meets(end)))
@@ -1442,15 +1540,15 @@ internal sealed class SessionServices
     // One answer: whether it is of what was asked for. Where the document or the folder is another one by now, it says nothing.
     private bool Take(Awaited job, JsonElement value)
     {
-        if (job.Row is Export or MacroExport)
+        if (job.Row is Export or MacroExport or Certificate)
         {
-            if (ServiceAnswers.Exported(value) != (job.Row == MacroExport ? "c600-macro-set" : job.Format!, job.File!))
+            if (ServiceAnswers.Exported(value) != (job.Row == MacroExport ? "c600-macro-set" : job.Row == Certificate ? "c600-macro-certificate" : job.Format!, job.File!))
             {
                 return false;
             }
             if (SameFolder(job.Folder, FolderOf(job.File)))
             {
-                Tell(job.Row, "saved " + Path.GetFileName(job.File) + ServiceAnswers.Without(value));
+                Tell(job.Row, "saved " + Path.GetFileName(job.File) + ServiceAnswers.Without(value) + (job.Row == MacroExport ? "; " + MacroFiles.NoSockets.TrimEnd('.') : ""));
             }
             return true;
         }
@@ -1465,7 +1563,7 @@ internal sealed class SessionServices
         }
         if (job.Of is not { } asked)
         {
-            Checked(job, found);
+            Checked(job, found, value.GetRawText());
             if (job.For == null && SameFolder(job.Folder, FolderOf(job.File)))
             {
                 // The file may have changed since its check read it, so the message names the bytes.

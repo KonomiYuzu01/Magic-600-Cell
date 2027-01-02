@@ -52,10 +52,11 @@ public sealed class StatusPatterns
     public const byte RoleNone = 0, RoleTarget = 1, RoleWanted = 2, RoleInTheWay = 3;
     public const float RoleWidthMin = 0.01f, RoleWidthMax = 0.25f;
 
-    public static PreviewFeed RepairFeed(Preview? preview, long revision, byte[]? moving, byte[]? prefix)
+    /// <summary>old: the pair of views says that the preview is out of date, though its picture still stands.</summary>
+    public static PreviewFeed RepairFeed(Preview? preview, long revision, byte[]? moving, byte[]? prefix, bool old = false)
     {
         if (preview == null || moving == null) return default;
-        if (preview.Status == PreviewStatus.Stale || (preview.Status == PreviewStatus.Ready && preview.Head != revision))
+        if (old || preview.Status == PreviewStatus.Stale || (preview.Status == PreviewStatus.Ready && preview.Head != revision))
             return new(null, null, moving);
         return preview.Status == PreviewStatus.Ready ? new(moving, prefix, null) : default;
     }

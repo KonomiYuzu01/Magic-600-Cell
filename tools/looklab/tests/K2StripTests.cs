@@ -110,7 +110,7 @@ internal static partial class Program
         {
             Sent.Add(row + " " + args); Check(!confirms, "the strip confirms something by itself"); JsonNode given = JsonNode.Parse(args)!; string? refused = null; var outcome = CommandOutcome.Committed;
             if (row == "setup.search") { string named = (string)given["for"]!; refused = No(named, out int position); outcome = CommandOutcome.NoEffect; if (refused == null) search = (named, position, A!.Value, B!.Value); }
-            else if (row == "setup.row.use") { if (Core.Length == 0) refused = "put your macro into Core first"; else Workspace++; }
+            else if (row == "setup.row.use") { if (Core.Length == 0) refused = "put your macro into the act first"; else Workspace++; }
             else if (row == "target.current.set") { (Wanted, Target, NamedAt) = ((int)given["piece"]!, (int)given["destination"]!, State); Workspace++; }
             else if (row == "orbit.switch") { (Target, A, B, Orbit) = (null, null, null, (int)given["orbit"]!); Workspace++; }
             // roles.rs, assigned: the orbit and the other roles are the layer's to judge.
@@ -319,7 +319,7 @@ internal static partial class Program
         }
         K2StripHost moved = K2StripListed(); moved.Change(() => moved.Target = 600); moved.Frames(); Equal(moved.Strip.Reason, "you name another place or other buffers now, so press the search again"); Check(bridge.Contains(moved.Strip.Reason!, StringComparison.Ordinal), "not the host's sentence");
         // Core is empty: no way can be used, and each can be previewed.
-        K2StripHost empty = K2StripListed(change: one => one.Core = []); Equal(empty.Strip.NoUse, SolveStrip.EmptyCore); Check(layer.Contains("\"" + SolveStrip.EmptyCore + "\"", StringComparison.Ordinal), "not the layer's sentence"); empty.Strip.Preview(empty.Strip.Ways!.Ways[0]); Equal(empty.Sent.Count, 2);
+        K2StripHost empty = K2StripListed(change: one => one.Core = []); Equal(empty.Strip.NoUse, SolveStrip.EmptyCore); Check(layer.Contains("\"put your macro into Core first\"", StringComparison.Ordinal), "the layer has another reason"); empty.Strip.Preview(empty.Strip.Ways!.Ways[0]); Equal(empty.Sent.Count, 2);
         empty.Change(() => empty.Core = new[] { 3 }); empty.Frames(); Equal(empty.Strip.NoUse, null); empty.Busy = "a turn has no answer yet"; empty.Strip.Search("target"); Equal((empty.Sent.Count, empty.Said.Single()), (2, "setup.search: a turn has no answer yet"));
         Check(Read("app/Chrome/Ui/SetupSlotView.cs").Contains("use.Disabled = why != null; use.TooltipText = why ??", StringComparison.Ordinal), "a way that cannot be used does not say why");
     }

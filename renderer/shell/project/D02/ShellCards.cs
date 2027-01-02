@@ -51,6 +51,17 @@ internal sealed class ShellCards
     /// <summary>K2: the pieces that the cards and the pages follow.</summary>
     internal static IEnumerable<int> Followed => (_shown?._cards.Cards.Where(c => c.Kind == PinnedCardKind.TrackedPiece).Select(c => c.Subject) ?? []).Concat(ShellAdapters.Piece.Followed);
 
+    /// <summary>W5.1: whether a pinned cap card for <paramref name="cap"/> is open and visible.</summary>
+    internal static bool HasOpenCardFor(int cap) =>
+        _shown is { _panel: { } panel } && GodotObject.IsInstanceValid(panel) && panel.IsVisibleInTree()
+        && _shown._cards.Cards.Any(c => c.Kind == PinnedCardKind.Card && c.Subject == cap);
+
+    /// <summary>W5.1: refreshes cap cards in a live solve when covers arrive or clear.</summary>
+    internal static void RefreshLive()
+    {
+        if (_shown is { } cards && ShellJumble.Solving) cards.Bind();
+    }
+
     /// <summary>P5: the cards for the part that shows them from now on (<see cref="PiecePageView.Caps"/>). Out of their dock before that
     /// part takes its place, since the dock frees what it held.</summary>
     internal static PinnedCardsPanel? Hand => _shown is { _panel: { } panel } && GodotObject.IsInstanceValid(panel) ? panel : null;
@@ -177,8 +188,12 @@ internal sealed class ShellCards
             NumeralKind.Value when slot.Unit is { } unit => slot.Shown + " " + unit,
             _ => slot.Shown,
         }, slot.Value.Kind != NumeralKind.Pending)).ToList();
-        // K2 P7: nothing gives the caps that a cap covers in a live solve yet, so its card does not name them.
-        if (ShellJumble.Solving) return fields;
+        // W5.1, W5.2: live cap card covers from CapFactsModel (asked only when card is open and cap is named).
+        if (ShellJumble.Solving)
+        {
+            fields.AddRange(ShellAdapters.CapFacts.CardCovers(cap));
+            return fields;
+        }
         CapCovers? covers = record == null ? null : CapCovers.FromRecord(record);
         fields.Add(new CardField("covered by", CapIds(covers?.CoveredBy)));
         fields.Add(new CardField("covers", CapIds(covers?.CoversCaps)));

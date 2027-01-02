@@ -190,6 +190,9 @@ public sealed class SoundSet
     public static double TurnTailGain(double elapsedSeconds) =>
         elapsedSeconds <= TurnFadeFrom ? 1.0 : Math.Exp(-(elapsedSeconds - TurnFadeFrom) / TurnFadeTau);
 
+    // Clears reward spacing when a pending reward was hushed or its step was taken back before sounding.
+    public void ForgetPendingReward() => (_lastRewardStart, _lastRewardEnd) = (null, null);
+
     // Chooses one sound by name (SOUND.3 to .5, plus SOUND.10 reward spacing).
     // Returns null if this style has no file for that name (SOUND.16).
     public SoundPlay? Choose(string name, SoundOptions? options = null)
@@ -204,6 +207,8 @@ public sealed class SoundSet
         double now = _seconds();
         int variant = PickVariant(name, entry.Variants, now);
         if (name == "preview") _lastPreview = variant;
+        // A commit closes what the preview left open, and a drop lets it go: the next commit has no preview to follow.
+        else if (name is "commit" or "drop") _lastPreview = null;
 
         double level = 1.0 - Math.Clamp(opt.Softer, 0.0, 1.0);
         double pitch = opt.Pitch;

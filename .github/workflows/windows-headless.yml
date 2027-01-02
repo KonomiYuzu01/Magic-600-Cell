@@ -126,7 +126,8 @@ jobs:
     if: needs.plan.outputs.mode == 'full'
     name: LookLab Godot lane (headless)
     runs-on: windows-2025
-    timeout-minutes: 60
+    # The lane was 28 min old on 2 January 2027 when its longest walks were still to come, and then again with their planted faults.
+    timeout-minutes: 100
     env:
       # The environment tools/ci/run_headless.py gives each check on the shards.
       PYTHONDONTWRITEBYTECODE: "1"
@@ -186,8 +187,8 @@ jobs:
 
       - name: Run LookLab's core check and its headless Godot lane
         # Every Godot run of the lane passes --headless: no window opens and nothing renders on a
-        # GPU, so a pass is headless evidence, not Windows/DirectX evidence. The graphics lanes
-        # (--godot-gpu, --stills) run only on the owner's machine.
+        # GPU, so a pass is headless evidence, not Windows/DirectX evidence. The graphics lane
+        # (--godot-gpu) runs only on the owner's machine.
         run: python tools/looklab/check.py --godot
 
       - name: Compile the staged product shell (compile only)

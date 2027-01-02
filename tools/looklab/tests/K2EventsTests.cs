@@ -24,7 +24,6 @@ internal static partial class Program
         ("SM02ASolveThatDidNotReadGoesOn", SM02ASolveThatDidNotReadGoesOn),
         ("SM02OnlyTheHostsMomentsCount", SM02OnlyTheHostsMomentsCount),
         ("SM02WhatComesHomeIsToldOnce", SM02WhatComesHomeIsToldOnce),
-        ("SM02TheRouteIsTheHosts", SM02TheRouteIsTheHosts),
         ("SM02ALostReceiptIsNotPassedOver", SM02ALostReceiptIsNotPassedOver),
         ("SM02NothingStaysAfterASwitch", SM02NothingStaysAfterASwitch),
         ("SM02NoFrameWaitsForAReading", SM02NoFrameWaitsForAReading),
@@ -50,7 +49,7 @@ internal static partial class Program
         public ulong Revision = 1;
         public bool Complete, Fails;
         // Where the next turn goes, as m6h_press_facts numbers it: a phase, 4 more while turns go into the draft, 0 for none.
-        public int Route = 1, Routed;
+        
         public readonly List<string> Asked = new();
         public Action? Meanwhile;
 
@@ -175,7 +174,6 @@ internal static partial class Program
         public void Frame(ulong? adopted = null, bool busy = false)
         {
             Take(); Events.Step(adopted ?? Host.Revision, Host, busy);
-            if (!busy && Events.AsksRoute()) { Host.Routed++; Events.Route(Host.Route == 0 ? null : Host.Route >= 4); }
         }
         public string Told() { string all = string.Join(" ", told); told.Clear(); return all; }
         public string Drawn() { string all = string.Join(" ", drawn); drawn.Clear(); return all; }
@@ -323,22 +321,6 @@ internal static partial class Program
         Sequence(window.All.TakeLast(2).Select(one => (one.Id, one.Block, one.Orbit)), new (string, string?, int?)[] { ("s1:11:block.joined:current", "current", null), ("s1:11:block.joined:home", "home", null) });
     }
 
-    // Never 4, for the place where the next turn goes: a receipt that moved nothing does not say whether it changed, and the host does.
-    private static void SM02TheRouteIsTheHosts()
-    {
-        (K2EvHost host, K2EvWindow window) = K2EvOpen(); Equal(host.Routed, 1, "the route of an opening is asked once"); for (int n = 0; n < 20; n++) window.Frame(); Equal(host.Routed, 1, "the route is asked in each frame");
-        void Goes(int to, string told, bool? draft, string what) { host.Route = to; host.Did("input.destination.set", "no_effect"); window.Frame(); Equal(window.Told(), told, what); if (told.Length > 0) Equal(window.All[^1].Draft, draft, what); }
-        Goes(1, "", null, "the row that changes nothing"); Goes(5, "RouteSwitched@10", true, "into the draft"); Goes(6, "", null, "another phase of the draft"); Goes(2, "RouteSwitched@10", false, "back to the puzzle");
-        SolveEvent[] both = window.All.Where(one => one.Kind == SolveKind.RouteSwitched).ToArray(); Check(both.Length == 2 && both[0].Id != both[1].Id && both.All(one => one.Id.StartsWith("s1:1:", StringComparison.Ordinal)), "two changes have one name, or a passing one is told of for ever"); window.Frame(); Equal(window.Drawn(), "RouteSwitched@10 RouteSwitched@10", "it is not drawn once each");
-        // Without a route, as with Jumble on, there is none to change: the next one is learned.
-        Goes(0, "", null, "no route"); Goes(5, "", null, "the first one after it"); Goes(1, "RouteSwitched@10", false, "and then a change");
-        // Another solve has its own, and what the window waits for is asked later and not lost.
-        host.Route = 5; host.Open("s2"); window.Switch(); window.Frame(); Equal(window.Told(), "", "another solve's route is a change"); int asked = host.Routed; host.Route = 1; host.Turn(); window.Frame(busy: true); Equal((window.Told(), host.Routed), ("Committed@1", asked), "a key on its way is not waited for");
-        window.Frame(); Equal((window.Told(), host.Routed), ("RouteSwitched@1", asked + 1));
-        // The window asks the host for its own number, once a receipt, and never while a key is on its way.
-        string live = Repo(K2P2Source + "SolveEventsLive.cs"); Check(Regex.IsMatch(live, @"!seat\.Waits\(\) && _now\.AsksRoute\(\)\s*&& library\.KeyFacts\(seat\.Host, out var facts\) == HostLibrary\.Ok"), "the route is asked otherwise"); Check(live.Contains("_now.Route(facts.Route == 0 ? null : (facts.Route & HostLibrary.RouteDraft) != 0);", StringComparison.Ordinal), "the route is not the host's");
-    }
-
     // Never 5. The host keeps a limited number of receipts, and lets go of the oldest.
     private static void SM02ALostReceiptIsNotPassedOver()
     {
@@ -396,7 +378,7 @@ internal static partial class Program
         Check(host.Asked.Count > 0 && host.Asked.All(asked => JsonNode.Parse(asked)!["read"]!.GetValue<string>() == "solve.completion"), "the stream asks for something else");
         string model = Repo("tools/looklab/app/Chrome/Model/SolveEvents.cs"), live = Repo(K2P2Source + "SolveEventsLive.cs");
         foreach (string call in new[] { ".Send", ".Run(", ".Invoke(_", "InvokeOn", "Lifecycle(", "UserEvent", ".Cancel(", "ClearPreview", ".Recover", "DllImport" }) Check(!model.Contains(call, StringComparison.Ordinal) && !live.Contains(call, StringComparison.Ordinal), "an event can do more than tell: " + call);
-        Sequence(Regex.Matches(live, @"\blibrary\.(\w+)\(").Select(call => call.Groups[1].Value).Distinct().OrderBy(name => name, StringComparer.Ordinal), new[] { "Answer", "KeyFacts", "PreviewState", "SolveRead" }, "the host is asked for something else");
+        Sequence(Regex.Matches(live, @"\blibrary\.(\w+)\(").Select(call => call.Groups[1].Value).Distinct().OrderBy(name => name, StringComparer.Ordinal), new[] { "Answer", "PreviewState", "SolveRead" }, "the host is asked for something else");
         // A listener that fails keeps nobody else from hearing.
         int heard = 0; window.Events.Happened += _ => throw new InvalidOperationException("a listener"); window.Events.Happened += _ => heard++; int failures = Safe.Failures; host.Turn(); window.Frame(); Equal(heard, 1); Check(Safe.Failures > failures, "the failure is not reported"); Safe.Reset();
     }
@@ -404,18 +386,24 @@ internal static partial class Program
     private static void SM02EveryKindNamesItsSource()
     {
         // K0 of the ADR round: seven kinds that parts and styles are built for before anything raises them. They stand at the end, so that no kind from before has another number.
-        string[] later = { "shadow.shown", "shadow.kept", "goal.named", "branch.opened", "branch.taken", "branch.dropped", "layer.touched" }, still = later.Except(new[] { "layer.touched", "shadow.shown", "shadow.kept" }).ToArray(); Equal((int)SolveKind.JobDone, 18); Equal(Enum.GetValues<SolveKind>().Length, 26);
+        string[] later = { "shadow.shown", "shadow.kept", "goal.named", "branch.opened", "branch.taken", "branch.dropped", "layer.touched" }, still = Array.Empty<string>(); Equal((int)SolveKind.JobDone, 17); Equal(Enum.GetValues<SolveKind>().Length, 25);
         Sequence(SolveEvents.Sources.Select(one => one.Kind), Enum.GetValues<SolveKind>().OrderBy(kind => Array.IndexOf(SolveEvents.Sources.Select(one => one.Kind).ToArray(), kind)), "a kind is in no list, or in it twice"); Check(SolveEvents.Sources.All(one => one.From.Length > 0), "a kind says nothing of its source");
         Sequence(SolveEvents.Sources.Where(one => one.From == SolveEvents.NoneYet).Select(one => one.Name), still);
-        Sequence(SolveEvents.Sources.Where(one => !one.Durable).Select(one => one.Name), new[] { "route.switched", "preview.shown", "preview.dropped", "preview.stale", "command.refused", "job.done" }.Concat(later.Except(new[] { "branch.taken" })));
-        // The table of sounds has the same names, with one row for the two ends of a preview, and hears a repeated turn as a turn.
+        Sequence(SolveEvents.Sources.Where(one => !one.Durable).Select(one => one.Name), new[] { "preview.shown", "preview.dropped", "preview.stale", "command.refused", "job.done" }.Concat(later.Except(new[] { "branch.taken" })));
+        // The table of sounds has the same names, with its own rows for commits, jumps, running/faulting jobs and window acts.
         string[] names = SolveEvents.Sources.Select(one => one.Name).ToArray(), heard = SmTable().Events.Select(one => one.Id).ToArray();
-        Sequence(names.Except(heard), new[] { "turn.redone", "preview.dropped", "preview.stale" }.Concat(later)); Sequence(heard.Except(names), new[] { "preview.gone" });
+        Sequence(names.Except(heard), new[] { "preview.dropped", "preview.stale" }.Concat(later));
+        Sequence(heard.Except(names), new[] { "operation.committed", "history.jumped.forward", "job.running", "job.fault", "preview.gone", "steps.ready", "hand.taken", "dial.stop", "turn.settled", "room.changed", "find.opened", "filter.changed", "part.unfolded" });
         (K2EvHost host, K2EvWindow window) = K2EvOpen(); void Is(string told, Action does) { does(); window.Frame(); Equal(window.Told(), told); }
         Is("Committed@11", () => host.Turn()); Is("TurnedBack@12", () => host.Turn(how: "undo")); Is("Redone@13", () => host.Turn(how: "redo")); Is("Jumped@15", () => host.Turn(how: "undo", steps: 2)); Is("Jumped@16", () => host.Turn(row: "session.rollback"));
         Is("LockSet@17", () => host.Did("protection.orbit.set")); Is("LockReleased@18", () => host.Did("protection.orbit.unlock")); foreach (string row in new[] { "orbit.switch", "buffer.assign", "target.current.set" }) Is("StripChanged@" + (host.Order + 1), () => host.Did(row));
         Is("Refused@21", () => host.Did("twist.apply", "refused")); Is("", () => host.Did("twist.apply", "no_effect")); Is("", () => host.Did("protection.orbit.set", "cancelled")); Is("", () => host.Did("jumble.on")); Is("JobDone@22", () => host.Did("operation.preview", "cancelled", 4)); Equal(window.All[^1].Job, new SolveJobEnd("session", 4, "operation.preview", TaskState.Cancelled));
         Is("JobDone@23 Committed@23", () => host.Turn(row: "recording.play", source: "job", job: 5));
+        // P3: a goal that is named, and a line that is opened, taken or hidden. One that is shown again is not told of, and neither is the end of a goal.
+        foreach (var (row, kind, sent) in new (string, string, object?)[] { ("solve.goal.begin", "GoalNamed", new { name = "ring" }), ("solve.goal.name", "GoalNamed", null), ("session.branch.open", "BranchOpened", null), ("session.branch.take", "BranchTaken", null), ("session.branch.drop", "BranchDropped", new { line = 3, on = true }), ("session.branch.drop", "", new { line = 3, on = false }), ("solve.goal.end", "", null) })
+        {
+            (K2EvHost lines, K2EvWindow seen) = K2EvOpen(); lines.Did(row, args: sent); seen.Frame(); Equal(seen.Told().Split('@')[0], kind, row);
+        }
         SessionJob view = new("view", 9, "c", "r", "filter.preview", true); window.Events.Jobs(Array.Empty<SessionJob>(), _ => TaskState.Ok); window.Events.Jobs(new[] { view }, _ => TaskState.Ok); Equal(window.Told(), ""); window.Events.Jobs(Array.Empty<SessionJob>(), _ => TaskState.Failed); Equal(window.Told(), "JobDone@23"); Equal(window.All[^1].Job, new SolveJobEnd("view", 9, "filter.preview", TaskState.Failed));
         // A preview that is committed is no dropped one, and neither is told of one that no frame showed.
         window.Events.Preview(K2EvPreview(3)); window.Events.Preview(K2EvPreview(null, ended: 3, how: "dropped")); Equal(window.Told(), ""); window.Events.Preview(K2EvPreview(4, true)); window.Events.Preview(K2EvPreview(4, true)); window.Events.Preview(K2EvPreview(6)); window.Events.Preview(K2EvPreview(6, true)); Equal(window.Told(), "PreviewShown@23 PreviewDropped@23 PreviewShown@23");

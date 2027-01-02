@@ -67,7 +67,8 @@ public sealed partial class ChromeFrame
         var stops = SeatStops(); Control? owner = GetViewport().GuiGetFocusOwner(); string? now = Choice.Chosen != null && !Choice.Kept ? SeatSteps.Views : null;
         if (owner != null && stops.FirstOrDefault(stop => stop.Body == owner || stop.Body.IsAncestorOf(owner)) is { Id: not null } at) { now = at.Id; lastIn[at.Id] = owner; }
         PaneRect Box(Control of) { Rect2 box = of.GetGlobalRect(); return new PaneRect((int)box.Position.X, (int)box.Position.Y, (int)box.Size.X, (int)box.Size.Y); }
-        string? to = SeatSteps.To(stops.Select(stop => (stop.Id, Box(stop.Body))).Append((SeatSteps.Views, Box(Global))).ToArray(), now, by);
+        // The sheet after a finished orbit lies over the seats, and is the first one from wherever the keyboard is (P4.16).
+        string? to = by > 0 && now != Parts.Handover && Lies(Parts.Handover) && stops.Any(stop => stop.Id == Parts.Handover) ? Parts.Handover : SeatSteps.To(stops.Select(stop => (stop.Id, Box(stop.Body))).Append((SeatSteps.Views, Box(Global))).ToArray(), now, by);
         if (to == null || to == now) return;
         if (to == SeatSteps.Views) { owner?.ReleaseFocus(); Choose(Choice.Last == ViewChoice.Local && LocalHide.Hidden ? ViewChoice.Global : Choice.Last); return; }
         Control target = stops.First(stop => stop.Id == to).Target;

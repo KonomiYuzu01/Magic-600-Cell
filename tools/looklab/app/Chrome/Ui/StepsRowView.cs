@@ -36,7 +36,16 @@ public sealed partial class StepsRowView : VBoxContainer, IPartControl
         undo.Pressed += () => Said(model.Back(UserEvent.Click("steps")));
         empty.Pressed += () => Said(model.Empty(UserEvent.Click("steps")));
         model.Changed += Tell; PartStyles.Changed += Dress;
+        // A tile of the shelf that is let go over the rows is added at their end, as Enter on it adds it.
+        foreach (Control under in new Control[] { list, list.Scroll }) under.SetDragForwarding(new Callable(), Callable.From((Vector2 _, Variant data) => Takes(data)), Callable.From((Vector2 _, Variant data) => Let(data)));
     }
+
+    // What a dragged macro comes to: null, or why it was not added. Null where the window has no shelf.
+    public Func<string, UserEvent, string?>? Drops { get; set; }
+    private bool Takes(Variant data) => Drops != null && data.VariantType == Variant.Type.String && data.AsString().StartsWith(LibraryModel.PreviewArgument, StringComparison.Ordinal);
+    private void Let(Variant data) { if (Takes(data)) Said(Drops!(data.AsString(), UserEvent.Click("steps"))); }
+    public override bool _CanDropData(Vector2 at, Variant data) => Takes(data);
+    public override void _DropData(Vector2 at, Variant data) => Let(data);
 
     // The tab of the centre that the layouts open for the steps (SolvingSteps). It is made before the part is put, which takes its place; without
     // it the part would stand in the drawer of its seat, and the tab would say that the steps are not open.

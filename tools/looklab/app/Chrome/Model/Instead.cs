@@ -16,19 +16,15 @@ public static class Instead
         ["session.report"] = "use \"Read recorded completion\"",
         ["session.scramble"] = "choose Mixed in \"New solve\"",
         ["jumble.scramble"] = "choose Mixed in \"New solve\"",
-        ["session.branch.select"] = "mark the place with \"Save checkpoint\"; \"Restore checkpoint\" goes back to it from any branch",
         ["solve.open"] = "use \"Resume\"",
-        ["file.session.backup"] = "use \"Export C600 or MPUlt log\": the file holds the whole solve",
+        ["file.session.backup"] = "use \"Export C600 or MPUlt log\": the file holds the steps of the solve, and no notebook",
         ["file.proof.export"] = "use \"Export C600 or MPUlt log\" and choose the 0.4 proof log",
         ["jumble.checkpoint.check"] = "\"Restore checkpoint\" checks the state itself",
         ["jumble.word.commit"] = "use \"Preview\", then Commit",
         ["input.destination.set"] = "press a turn twice to make it, or + after the first press to keep it as a step",
         ["operation.cleanup.from_prepare"] = "choose There in the menu of a step: the way back follows by itself",
         ["twist.apply"] = "turn with the keys, the grips of a held cap or the ring",
-        ["view.findings"] = "use \"Check full effect\"",
-        ["view.reason"] = "\"Check full effect\" gives its reason",
         ["view.recommendations"] = "the choice is yours; \"Setup search\" looks for what you name",
-        ["view.journal.delta"] = "choose the entry in the History panel, then \"Open a view\"",
         ["view.entry_slots"] = "open the orbit on the rail: it lists what is left",
         ["view.residuals"] = "open the orbit on the rail: it lists what is left",
         ["buffer.analyse"] = "open the orbit on the rail: Buffer A and Buffer B stand there",
@@ -38,14 +34,7 @@ public static class Instead
         ["structure.find"] = "\"Locate named object\" finds a piece or a place by its name",
         ["structure.select"] = "select a sticker: Local shows its cell",
         ["structure.filter.compose"] = "choose the parts with \"Edit focus layer\"",
-        ["macro.compose"] = "use \"Add selected macro to the steps\" for each",
-        ["macro.operand.set"] = "use \"Add selected macro to the steps\" for each",
         ["macro.replace"] = "take the step out of the row, then \"Add selected macro to the steps\"",
-        ["macro.filter"] = "search by name in the Library",
-        ["macro.variant.create"] = "open the macro's blocks in the Library, change them and save under a new name",
-        ["macro.metadata.set"] = "choose the macro in the Library: its tile is set there",
-        ["type.scale.set"] = "set Display scale in the Appearance panel",
-        ["history.dock.mode"] = "use \"History: show moves or layout\"",
         ["list.move"] = "the arrow keys move in a list",
         ["palette.pin"] = "press the pin on the row itself",
         ["keymap.defaults"] = "choose a shipped set with \"Key set\"",
@@ -55,8 +44,6 @@ public static class Instead
         ["jumble.observe"] = "the cap map and the two views show the facts",
         ["jumble.twist.append"] = "use \"Name a cap\", then turn with the keys",
         ["jumble.release.check"] = Try,
-        ["jumble.certificate.inspect"] = Try,
-        ["jumble.straddlers"] = "try the turn: its check in Local names the pieces in the way",
     };
 
     private const string Try = "try the turn: its check opens in Local";
@@ -66,18 +53,10 @@ public static class Instead
     {
         ["target.frame.set"] = "\"Set Target\" takes a piece to its home",
         ["intent.set"] = "note it with \"Write the record's words\"",
-        ["reference.set"] = "keep a word with \"Save as macro\"",
         ["block.reference.set"] = "\"Add to Home block\" puts a place in with the piece that belongs there",
         ["worksheet.save"] = "keep the turns with \"Save as macro\"",
         ["worksheet.load"] = "bring kept turns back with \"Add selected macro to the steps\"",
-        ["worksheet.compare"] = LibraryShows,
-        ["macro.compare"] = LibraryShows,
-        ["macro.library.check"] = Alone,
-        ["macro.reference.check"] = Alone,
-        ["endgame.configure"] = "build it as a macro of your own",
-        ["endgame.choices"] = "build it as a macro of your own",
-        ["endgame.check"] = "keep the turns as steps and use \"Check full effect\"",
-        ["file.certificate.export"] = "\"Save the record as a file\" keeps what the solve recorded",
+        ["worksheet.compare"] = ShelfShows,
         ["file.keymap.export"] = Keys,
         ["file.keymap.check"] = Keys,
         ["keymap.edit"] = Keys,
@@ -102,24 +81,13 @@ public static class Instead
         ["display.mode.set"] = Scene,
         ["display.adjust"] = "use \"Scale view\" for the size and \"Set scene look\" for the light",
         ["display.adaptive.toggle"] = Motion,
-        ["motion.preset.set"] = Motion,
         ["work.fullscreen.toggle"] = "use \"Maximise the pair\"",
         ["work.surface.show"] = Surface,
         ["work.surface.close"] = Surface,
         ["panel.mount"] = Slot,
         ["panel.unmount"] = Slot,
-        ["jumble.covers"] = Try,
-        ["jumble.nu"] = "\"Focus: one alignment domain\" shows the pieces of a domain",
-        ["jumble.correction.lookup"] = Try,
-        ["jumble.corrections.check"] = Try,
-        // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P3, P5, P6, P9, P12).
-        ["solve.goal.begin"] = Place, ["solve.goal.name"] = Place, ["solve.goal.end"] = Place,
-        ["solve.plan.set"] = Orbit, ["solve.plan.take"] = Orbit,
-        ["session.branch.open"] = Branch, ["session.branch.take"] = Branch, ["session.branch.name"] = Branch, ["session.branch.drop"] = Branch,
-        ["macro.socket.set"] = "open the macro's blocks in the Library, change them and save under a new name",
-        ["recording.stretch.set"] = "\"Save the record as a file\" keeps what the solve recorded",
-        ["research.claim.make"] = Run, ["research.claim.edit"] = Run,
-        ["file.box.set"] = "open the file with \"Open document\"", ["file.log.summary"] = "open the log with \"Open document\"",
+        // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P5, P9, P12).
+        ["file.log.summary"] = "open the log with \"Open document\"",
     };
 
     // Rows that are no part of the table: only a sample carries them out, or nothing does.
@@ -132,12 +100,11 @@ public static class Instead
         [ArmedJump.Row] = "use \"Switch working orbit\"",
         [LocalPlans.DefaultRow] = Cell, [FreeViews.ReturnRow] = "use \"Close a view\"",
         [ResearchRows.RunView] = "\"Read research record\" shows what the run recorded", [ResearchRows.Trace] = "\"Run independent check\" checks the whole record",
-        ["jumble.focus.straddlers"] = Try, ["jumble.corrections.mark"] = Try, ["jumble.seat.hold"] = "use \"Name a cap\", then turn with the keys",
+        ["jumble.seat.hold"] = "use \"Name a cap\", then turn with the keys",
     };
 
-    private const string Place = "mark the place with \"Save checkpoint\"", Orbit = "choose the next orbit with \"Switch working orbit\"", Run = "\"Read research record\" shows what the run recorded",
-        Branch = "mark the place with \"Save checkpoint\"; \"Restore checkpoint\" goes back to it from any branch";
-    private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", LibraryShows = "the Library shows the effect of each macro", Alone = "preview the macro alone from the Library",
+    private const string Run = "\"Read research record\" shows what the run recorded";
+    private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", ShelfShows = "the shelf shows the effect of each macro",
         Script = "take turns out with \"Copy history entries as script\"", Keys = "choose a set with \"Key set\"", Grip = "turn with the keys", Cell = "select a sticker: Local shows its cell",
         Scene = "use \"Set scene look\"", Motion = "use \"Set reduced motion\"", Surface = "each one is a pane of this window", Slot = "a program's panel opens in Script panel 1";
 

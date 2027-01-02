@@ -146,6 +146,18 @@ public sealed partial class JumbleHost
     // K2 P7: what Global's border says of those facts, and of an exit that pieces off the lattice refused, with its tooltip.
     public Func<string?> FactsLine { get; set; } = () => null;
     public Func<(string Words, string Pieces)?> ExitLine { get; set; } = () => null;
+    // P8: the models of the dial, the gauges, the line of N, the rows side by side and the facts of the named cap. Only a live solve has them.
+    public JumbleTable? Table { get; private set; }
+    public void Sit(JumbleTable table) { if (!Samples) Table ??= table; }
+    // P8.6: whether the live orbit rail stands in view, and the live ν row at N = 0.
+    public bool RailVisible => rail != null && GodotObject.IsInstanceValid(rail) && rail.IsVisibleInTree();
+    private IReadOnlyList<int>? liveNu;
+    public void SetLiveNu(IReadOnlyList<int>? row) { if (Samples) return; liveNu = row; BandNu(); }
+    // K2 W5.4: listed straddler pieces for the named blocked cap while the Straddlers head has "Show these in both views" active.
+    public Func<int, IReadOnlyCollection<int>?>? LiveStraddlers { get; set; }
+    private IReadOnlyCollection<int>? PiecesAcross(int cap) => LiveStraddlers is { } ask ? ask(cap) : null;
+    private bool liveStraddlersDimmed;
+    private int liveStraddlersVersion;
 
     public JumbleHost(ChromeFrame frame, IJumbleSource source, IReadOnlyDictionary<string, string> names, string emptySentence, string emptyBody,
         string unit = "seams", string above = "above 6", bool samples = true)
@@ -183,8 +195,8 @@ public sealed partial class JumbleHost
         }
         else
         {
-            // They are in no tree, so nothing else lets them go.
-            frame.TreeExiting += () => { foreach (Control unshown in new Control[] { FilterEditor, NuStrip, Words, Corrections }) if (GodotObject.IsInstanceValid(unshown)) unshown.Free(); };
+            // They are in no tree unless attached (NuStrip joins the live rail in Solving), so free only unparented ones.
+            frame.TreeExiting += () => { foreach (Control unshown in new Control[] { FilterEditor, NuStrip, Words, Corrections }) if (GodotObject.IsInstanceValid(unshown) && unshown.GetParent() == null) unshown.Free(); };
         }
         _ = new DockSetting(Settings, frame.Model);
         frame.Model.Changed += Place;
@@ -296,6 +308,9 @@ public sealed partial class JumbleHost
             {
                 PredicateLayer next = layer.Id switch
                 {
+                    JumbleFocus.Straddlers when !Samples => named is int liveCap && map.Class(liveCap) == CapClass.Blocked && PiecesAcross(liveCap) is { Count: > 0 } livePieces
+                        ? new PredicateLayer(JumbleFocus.Straddlers, "Straddlers", Numeral.Of(livePieces.Count), true)
+                        : new PredicateLayer(JumbleFocus.Straddlers, "Straddlers", Numeral.Of(0), false),
                     JumbleFocus.Straddlers => JumbleFocus.StraddlersOf(named, named is int n && RecordSource != null ? RecordSource(n) : null),
                     JumbleFocus.Domain when Style is { } style && style.DomainIndex(domainShown) is int d => JumbleFocus.DomainOf(style, d),
                     JumbleFocus.Height when Style != null && heightShown is int k => JumbleFocus.HeightOf(Style, k),
@@ -304,6 +319,38 @@ public sealed partial class JumbleHost
                 };
                 layers.AddPredicate(next);
             }
+    }
+
+    // K2 W5.4: marks the listed straddlers and dims the rest in Global and Local only (never touching the cap map).
+    public void SyncLiveStraddlers(int? cap, IReadOnlyCollection<int>? pieces)
+    {
+        if (Samples) return;
+        bool active = Source.State.Mode && cap is int c && Naming.Named == c && map.Class(c) == CapClass.Blocked && pieces is { Count: > 0 };
+        liveStraddlersVersion++;
+        if (active)
+        {
+            var layer = new PredicateLayer(JumbleFocus.Straddlers, "Straddlers", Numeral.Of(pieces!.Count), true);
+            foreach (FocusLayers layers in Layers)
+            {
+                layers.AddPredicate(layer);
+                if (layers.Focused != JumbleFocus.Straddlers) layers.Focus(JumbleFocus.Straddlers);
+                if (layers.Inactive == InactiveMode.Normal) { layers.Cycle(); liveStraddlersDimmed = true; }
+            }
+        }
+        else
+        {
+            foreach (FocusLayers layers in Layers)
+            {
+                if (layers.Focused == JumbleFocus.Straddlers && liveStraddlersDimmed && layers.Inactive == InactiveMode.Dimmed)
+                {
+                    layers.Cycle();
+                    layers.Cycle();
+                }
+                layers.RemovePredicate(JumbleFocus.Straddlers);
+            }
+            liveStraddlersDimmed = false;
+        }
+        Reoverlay();
     }
 
     // The solver picked a repair row (a digit, Enter, or its preview button), with the event that did it. Only a pick
@@ -550,6 +597,8 @@ public sealed partial class JumbleHost
         LiveRepairs?.ForgetSolve();
         Stage.Forget();
         Corrections.Model?.Forget();
+        liveNu = null;
+        Table?.Forget();
         FollowLocal();
         Place();
     }
@@ -859,8 +908,8 @@ public sealed partial class JumbleHost
     {
         this.strip = strip; this.rail = rail;
         if (rail != null && GodotObject.IsInstanceValid(rail)) { rail.AddBand(NuStrip); rail.OrderChanged += BandNu; }
-        // D02-10: the Word panel's log tab reads the rail's atlas and order where the frame has a rail.
-        if (rail != null && GodotObject.IsInstanceValid(rail))
+        // D02-10: the Word panel's log tab reads the rail's atlas and order where the frame has a sample rail.
+        if (Samples && rail != null && GodotObject.IsInstanceValid(rail))
         {
             var before = Words.Rail;
             Words.Rail = () => GodotObject.IsInstanceValid(rail) ? (rail.Demo.Atlas, rail.ByOrbitId) : before();
@@ -884,7 +933,9 @@ public sealed partial class JumbleHost
     private void BandNu()
     {
         IReadOnlyList<int> order = rail != null && GodotObject.IsInstanceValid(rail) ? rail.Cells().Select(c => c.Orbit).ToArray() : Enumerable.Range(0, OrbitAtlas.Count).ToArray();
-        Nu = NuBand.ForState(nuConstants, order, Source.State, nuState?.N, nuState?.Nu);
+        Nu = Samples
+            ? NuBand.ForState(nuConstants, order, Source.State, nuState?.N, nuState?.Nu)
+            : NuBand.ForState(JumbleTable.NuConstants, order, Source.State, Source.State.LatticeFlag ? 0L : (long?)null, liveNu);
         if (GodotObject.IsInstanceValid(NuStrip)) NuStrip.SetBand(Nu);
     }
 

@@ -21,6 +21,7 @@ mod reference;
 mod find;
 mod fourth;
 mod locks;
+mod moved;
 mod piece;
 mod places;
 mod tree;
@@ -63,8 +64,8 @@ fn named(name: &str, version: u64) -> Value {
 
 fn beside(effects: &Effects, names: &crate::find::Names) -> Beside {
     let (effects, names) = (effects.clone(), names.clone());
-    let (setups, pieces, laying, fourth) = Default::default();
-    Beside { setups, effects, laying, fourth, names, pieces, documents: [0; 2], source: None, route: Route::START }
+    let (setups, pieces, moved, laying, fourth) = Default::default();
+    Beside { setups, effects, laying, fourth, names, pieces, moved, documents: [0; 2], source: None, route: Route::START }
 }
 
 /// The value at `at`, field names separated by `.`.
@@ -110,6 +111,24 @@ fn library(limit: u64, after: Option<&Value>) -> Value {
 
 fn bare(read: &str) -> Value {
     json::object([("read", text(read))])
+}
+
+/// The arguments of `row` for the turn of cap 0 by `item` of the pinned menu, whose binding the row takes as `field`.
+fn turn_args(row: &str, field: &str, item: u64, revision: Value) -> Value {
+    let (_, exact, menu) = model();
+    let menu = Menu::from_record(exact, menu).unwrap();
+    let pin = MenuPin { set: menu.identity.clone(), order: menu.order.clone() };
+    let request = menu_request(&pin.set, &pin.order, item);
+    let binding = Binding { request, cap: 0, operation: Operation::MenuDirect, menu: Some(pin) };
+    let Value::Object(mut fields) = binding.to_json() else { panic!("a binding is an object") };
+    let cap = fields.remove("cap").unwrap();
+    let Value::Object(mut args) = json::object([("cap", cap), (field, Value::Object(fields))]) else {
+        panic!("arguments are an object")
+    };
+    if row.starts_with("jumble.") {
+        args.insert("revision".into(), revision);
+    }
+    Value::Object(args)
 }
 
 struct Solve {
@@ -205,20 +224,8 @@ impl Solve {
 
     /// The turn of cap 0 by `item` of the pinned menu, whose binding the row takes as `field`.
     fn turn(&mut self, row: &str, field: &str, item: u64) {
-        let (_, exact, menu) = model();
-        let menu = Menu::from_record(exact, menu).unwrap();
-        let pin = MenuPin { set: menu.identity.clone(), order: menu.order.clone() };
-        let request = menu_request(&pin.set, &pin.order, item);
-        let binding = Binding { request, cap: 0, operation: Operation::MenuDirect, menu: Some(pin) };
-        let Value::Object(mut fields) = binding.to_json() else { panic!("a binding is an object") };
-        let cap = fields.remove("cap").unwrap();
-        let Value::Object(mut args) = json::object([("cap", cap), (field, Value::Object(fields))]) else {
-            panic!("arguments are an object")
-        };
-        if row.starts_with("jumble.") {
-            args.insert("revision".into(), self.layer.revision().to_json());
-        }
-        self.run(row, Value::Object(args));
+        let args = turn_args(row, field, item, self.layer.revision().to_json());
+        self.run(row, args);
     }
 
     fn cross(&mut self, row: &str) {

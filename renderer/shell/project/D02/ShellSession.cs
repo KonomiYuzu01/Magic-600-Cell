@@ -166,7 +166,7 @@ internal static class ShellSession
         cell.Update(facts);
         if (frame is not { } host) return;
         OpenSolve open = ShellAdapters.Lifecycle.Open;
-        var (copy, row) = StateBand.Practice(practice, PracticeWindow.Own, open.Practice);
+        var (copy, row) = StateBand.Practice(practice, PracticeWindow.Own, open.Practice, ShellAdapters.Overlay.Session.Practice);
         host.States.Say(Special.Practice, copy, () =>
         {
             if (sampleOn) { practice = false; Refresh(); }
@@ -177,6 +177,9 @@ internal static class ShellSession
 
     /// <summary>K2 P3: the session's recorder started or stopped, so the band above the views says so.</summary>
     internal static void Recorded() => Refresh();
+
+    /// <summary>W4.8: the host said whose customisations are in use, which the copy's band goes by.</summary>
+    internal static void Customised() => Refresh();
 
     public static void Dump(Utf8JsonWriter json)
     {

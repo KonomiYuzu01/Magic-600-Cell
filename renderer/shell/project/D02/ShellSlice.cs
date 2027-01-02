@@ -199,8 +199,10 @@ public static class ShellSlice
     private static void Judge(HostLibrary library, IntPtr host, ulong revision)
     {
         var asked = Model.Checking;
+        Func<int, int, SliceAnswer> ask = (c, item) => Answer(library, host, revision, c, item);
+        if (ShellJumble.Table is { } table) ask = table.Dial.Watching(ask);
         if (Model.Judge(ShellRaw.On ? null : ShellTurn.Cap, revision, ShellJumble.Host?.Checks,
-            turn => Answer(library, host, turn.Revision, turn.Twist.Cap, turn.Twist.Item)))
+            turn => turn.Revision == revision ? ask(turn.Twist.Cap, turn.Twist.Item) : Answer(library, host, turn.Revision, turn.Twist.Cap, turn.Twist.Item)))
         {
             Restyle = true;
             if (SliceKeys.Ended(Model, asked, ShellTurn.Cap, revision) is { } none) Tell(none);
@@ -267,7 +269,9 @@ public static class ShellSlice
         }
         Judge(library, host, revision);
         // The host checks one turn at a time, so the one that was let go goes first.
-        Stretch.Step(ShellJumble.Host?.Naming.Named, revision, _locks, Model.Checking != null, (cap, item) => Answer(library, host, revision, cap, item));
+        Func<int, int, SliceAnswer> askStretch = (cap, item) => Answer(library, host, revision, cap, item);
+        if (ShellJumble.Table is { } table) askStretch = table.Dial.Watching(askStretch);
+        Stretch.Step(ShellJumble.Host?.Naming.Named, revision, _locks, Model.Checking != null, askStretch);
         (int, ulong, bool)? inside = ShellTurn.Cap is int cap ? (cap, revision, ShellTurn.Row is not null) : null;
         if (inside != _inside)
         {

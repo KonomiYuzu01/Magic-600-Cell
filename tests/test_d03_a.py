@@ -517,9 +517,12 @@ FOCUS_ALLOWLIST = {
     "DraftLine.cs": 4,
     "FrameParts.cs": 1,  # the band's buttons while the pointer presses, so that they take no keys from the view; the next key makes Tab reach them
     "FrameSeats.cs": 1,  # the tools of a column while the pointer presses, as the band's buttons; the next key makes Tab reach them
+    "OrbitRail.cs": 1,  # the cells while the pointer lies over them, as the band's buttons; F7 and Tab reach them
+    "HeldLineUi.cs": 1,  # its buttons while the pointer presses, as the band's; the next key makes Tab reach them
     "LocksPanel.cs": 1,  # no site: it asks whether the control to go back to takes the keys
     "NuBand.cs": 1,
     "PanelStateBox.cs": 1,
+    "PlanFields.cs": 1,  # no site: it asks whether the control to go back to takes the keys
     "ResearchPane.cs": 1,  # the line of the box that is typed in, kept while it is scrolled out of sight: Tab goes past what nobody sees
     "RunLine.cs": 1,  # a line that holds no result; one that holds a result is reached by Tab
     "SessionPanels.cs": 1,
@@ -1092,10 +1095,11 @@ class A14SeatKeysAndTextFocus(unittest.TestCase):
             self.assertIn(restored, check)
 
     def test_the_a5_lane_counts_the_used_keys_part(self):
-        # Block 1's follow-up keeps the set of used keys as a view part ("frame.keyuse"), the sixteenth.
+        # Block 1's follow-up keeps the set of used keys as a view part ("frame.keyuse"), the sixteenth; LL took the
+        # greybox's three parts and its pane check out with the page (k2-round/LL.md, LL.3), so thirteen parts, six checks.
         self.assertIn('app.ViewParts["frame.keyuse"]', text(LAB / "app" / "Live" / "LabFrame.cs"))
-        self.assertIn("restart=kept parts=16 checks=7", text(LAB / "lane_a5.py"))
-        self.assertIn("restart=kept parts=16 checks=7", text(LAB / "README.md"))
+        self.assertIn("restart=kept parts=13 checks=6", text(LAB / "lane_a5.py"))
+        self.assertIn("restart=kept parts=13 checks=6", text(LAB / "README.md"))
 
 
 
@@ -1402,7 +1406,7 @@ class A19SettingsSearch(unittest.TestCase):
 
     def test_one_list_holds_every_setting(self):
         model = text(LAB / "app" / "Chrome" / "Model" / "Settings.cs")
-        self.assertIn("public sealed record Setting(string Id, string Area, string Label, string Panel, string Control, string Value, string Default, bool ThisRun = false)", model)
+        self.assertIn("public sealed record Setting(string Id, string Area, string Label, string Panel, string Control, string Value, string Default, bool ThisRun = false, string Explanation = \"\")", model)
         self.assertIn("public bool Differs => !string.Equals(Value, Default, StringComparison.Ordinal);", model)
         self.assertIn('public const string Group = "Settings", Row = "settings.show", Mark = "*", None = "none";', model)
         for area in ('AppearanceArea = "Appearance"', 'MotionArea = "Motion"', 'KeysArea = "Keys"', 'TuningArea = "Tuning"'):

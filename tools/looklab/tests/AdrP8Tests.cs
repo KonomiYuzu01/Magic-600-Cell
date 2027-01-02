@@ -10,7 +10,7 @@ using Magic600.Chrome;
 // and the gauges.
 internal static partial class Program
 {
-    static partial void AdrP8Tests(List<(string Name, Action Run)> tests) => tests.AddRange(AdrP8All());
+    static partial void AdrP8Tests(List<(string Name, Action Run)> tests) { tests.AddRange(AdrP8All()); tests.AddRange(AdrP8WindowAll()); }
 
     private static IEnumerable<(string Name, Action Run)> AdrP8All() => new (string, Action)[]
     {
@@ -40,6 +40,15 @@ internal static partial class Program
         ("AdrP8OneFactIsAskedForAtATime", AdrP8OneFactIsAskedForAtATime),
         ("AdrP8NoWordRanks", AdrP8NoWordRanks),
         ("AdrP8TheFakeHostSpeaksAsTheRealOne", AdrP8TheFakeHostSpeaksAsTheRealOne),
+        ("AdrP8UndecidedHasItsWord", AdrP8UndecidedHasItsWord),
+        ("AdrP8TheDialSaysOfWhichStateItSpeaks", AdrP8TheDialSaysOfWhichStateItSpeaks),
+        ("AdrP8NoTwoNumbersOfTheDialTouch", AdrP8NoTwoNumbersOfTheDialTouch),
+        ("AdrP8TheWholeRoomStandsOnOneHead", AdrP8TheWholeRoomStandsOnOneHead),
+        ("AdrP8NothingIsAskedForWhatIsNotShown", AdrP8NothingIsAskedForWhatIsNotShown),
+        ("AdrP8ThePreviewGivesItsTurnsOnce", AdrP8ThePreviewGivesItsTurnsOnce),
+        ("AdrP8WithoutARowNothingIsLaid", AdrP8WithoutARowNothingIsLaid),
+        ("AdrP8ABlockedCapBarsItsPlacesWithItsPieces", AdrP8ABlockedCapBarsItsPlacesWithItsPieces),
+        ("AdrP8AnotherSolveLeavesNothing", AdrP8AnotherSolveLeavesNothing),
     };
 
     // The row of steps as IStepsHost has it: the first press puts a loose step, the same turn once more says yes to it.
@@ -666,7 +675,7 @@ internal static partial class Program
         var ranks = new Regex(@"\b(best|better|good|great|worse|worst|bad|recommend\w*|suggest\w*|prefer\w*|optimal|ideal|improv\w*|safe\w*|favou?r\w*|winner|rank\w*|progress|should|try this|closer|ahead|warning|danger\w*)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         Check(ranks.IsMatch("This is the better one") && ranks.IsMatch("Recommended"), "the list of words finds nothing");
         int read = 0; string readouts = Read("app/Chrome/Model/JumbleReadouts.cs");
-        foreach (string source in new[] { "TwistDial", "JumbleTrend", "RepairCompare", "CapFacts" }.Select(name => Read("app/Chrome/Model/" + name + ".cs")).Append(readouts[readouts.IndexOf("public sealed record Gauge(", StringComparison.Ordinal)..]))
+        foreach (string source in new[] { "TwistDial", "JumbleTrend", "RepairCompare", "CapFacts", "JumbleTable" }.Select(name => Read("app/Chrome/Model/" + name + ".cs")).Append(readouts[readouts.IndexOf("public sealed record Gauge(", StringComparison.Ordinal)..]))
             foreach (string row in source.Split('\n').Select(row => row.Trim()).Where(row => !row.StartsWith("//", StringComparison.Ordinal)))
                 foreach (Match text in Regex.Matches(row, "\"((?:[^\"\\\\]|\\\\.)*)\"")) { read++; Check(!ranks.IsMatch(text.Groups[1].Value), "a word that ranks: " + text.Groups[1].Value); }
         Check(read > 150, "only " + read + " texts were read");
@@ -687,5 +696,122 @@ internal static partial class Program
         // The letter of a word is the one that the engine's own test asks with.
         string letter = new AfterWord(new[] { (57, 20) }, 17).Request(); Check(tests.Contains("fn letters_json", StringComparison.Ordinal) && tests.Contains("\"menu_direct\"", StringComparison.Ordinal), "the engine's test asks in another way");
         Equal(letter, $"{{\"kind\":\"after\",\"letters\":[{{\"cap\":57,\"letter\":{{\"request\":\"LX9B1|M|{PinnedMenu.Identity}|{PinnedMenu.Pin}|20\\n\",\"operation\":{{\"kind\":\"menu_direct\"}},\"menu\":{{\"set\":\"{PinnedMenu.Identity}\",\"order\":\"{PinnedMenu.Pin}\"}}}}}}],\"cap\":17}}");
+    }
+
+    // ----- the half with a frame: what its models say -----
+
+    private static void AdrP8UndecidedHasItsWord()
+    {
+        SliceAnswer undecided = SliceAnswer.Read("""{"status":"ok","admissible":false,"failing_status":"uncertain"}""", 2); Equal(undecided, SliceAnswer.Undecided);
+        Equal((undecided.Word, SliceAnswer.Failed.Word, SliceAnswer.Pending.Word, SliceAnswer.Read(K2P7Yes(150), 2).Word, SliceAnswer.Read(K2P7No(150, "7"), 2).Word), ("undecided", "no answer", "checking", "possible", "blocked"));
+        var stretch = new TwistStretch(); stretch.Mark(2, 3); stretch.Start(150, 300, 0); stretch.Step(150, 300, 0, false, (_, _) => undecided); stretch.Step(150, 300, 0, false, (_, _) => SliceAnswer.Failed);
+        Equal((stretch.Cells(0)[^1], stretch.Cells(1)[^1]), ("undecided", "no answer"));
+        // The turn that was let go comes down with the reason, and is no kept check.
+        var window = new K2P7Window { Says = """{"status":"ok","admissible":false,"failing_status":"uncertain"}""" }; window.LetGo(2);
+        Equal((window.Down, window.Kept.Entries.Count, window.Slice.Refusal), (true, 0, "Undecided: the exact check stopped at its limit."));
+        Check(Read("app/Chrome/Ui/TwistStretchView.cs").Contains("answer.State == SliceState.Undecided ? ScriptList.StateGlyph(t, \"pending\", \"Undecided: \"", StringComparison.Ordinal), "the stretch draws an undecided check as a failure");
+    }
+
+    private static void AdrP8TheDialSaysOfWhichStateItSpeaks()
+    {
+        var table = new JumbleTable(AdrP8Seats()); var steps = new AdrP8Steps(); table.Steps = steps; table.Stand(true, AdrP8Digest(4), 9, LiveJumble.Unknown with { Opening = "o1" }, 57, 0);
+        Func<int, int, SliceAnswer> ask = table.Dial.Watching((_, item) => item == 20 ? SliceAnswer.Read(K2P7Yes(57).Replace("\"item\":2", "\"item\":20"), 20) : SliceAnswer.Undecided); ask(57, 30);
+        DialPlace open = table.Dial.Place(table.Dial.PlaceOf(30)), unknown = table.Dial.Place(table.Dial.PlaceOf(40)), rest = table.Dial.Place(0);
+        Equal((table.Dial.Words(open, table.Row), TwistDial.Says(open, table.Row), TwistDial.Speaks(table.Row)), (table.Dial.Words(open), "undecided", null)); Check(table.Dial.Words(open).EndsWith(" · undecided", StringComparison.Ordinal), table.Dial.Words(open));
+        // One kept step, then two: a checked place names the state that it is of. One that nothing is known of has nothing to name.
+        int told = 0; table.RowChanged += () => told++; table.Press(table.Dial.PlaceOf(20), AdrP8Hand); Equal((told, table.Dial.Loose(table.Row)), (1, (int?)table.Dial.PlaceOf(20))); steps.Keep();
+        Equal((TwistDial.Says(open, table.Row), TwistDial.Speaks(table.Row), table.Dial.Loose(table.Row)), ("undecided before your kept step", "Before your kept step", null));
+        Check(table.Dial.Words(open, table.Row).EndsWith(" · undecided before your kept step", StringComparison.Ordinal), table.Dial.Words(open, table.Row));
+        table.Press(table.Dial.PlaceOf(21), AdrP8Hand); steps.Keep(); Equal((TwistDial.Speaks(table.Row), TwistDial.Says(unknown, table.Row), TwistDial.Says(rest, table.Row)), ("Before your 2 kept steps", "not known", TwistDial.Resting));
+        Check(!table.Dial.Words(unknown, table.Row).Contains("before", StringComparison.Ordinal), "nothing is known, and it is of a state");
+        // A loose twist of another cap lies on no place.
+        table.Press(table.Dial.PlaceOf(22), AdrP8Hand); table.Stand(true, AdrP8Digest(4), 9, LiveJumble.Unknown, 58, 0); Equal(table.Dial.Loose(table.Row), null);
+    }
+
+    private static void AdrP8NoTwoNumbersOfTheDialTouch()
+    {
+        foreach (double radius in new[] { 40.0, 70, 95, 120, 160, 400 })
+            foreach (double wide in new[] { 9.0, 12, 16, 24 })
+            {
+                int every = TwistDial.Every(radius, wide); Equal(60 % every, 0); double apart = 2 * radius * Math.Sin(Math.PI * every / 60); Check(apart >= wide || every == 12, $"numbers of {wide} touch at {radius}");
+                Check(every == 1 || 2 * radius * Math.Sin(Math.PI / 60) < wide, "fewer numbers than there is room for");
+            }
+    }
+
+    private static void AdrP8TheWholeRoomStandsOnOneHead()
+    {
+        (LiveReads reads, _) = K2P7Shown(); LiveJumble live = reads.Now; var table = new JumbleTable(AdrP8Seats()); table.Shown(Parts.Gauges, true);
+        JumbleHead?[] heads() => new[] { table.Dial.At, table.Line.At, table.Compare.At, table.Facts.At };
+        table.Stand(true, live.Digest, live.Revision, live, 57, live.Protection); var head = new JumbleHead("o1", live.Revision, live.Digest); Check(heads().All(at => at == head), "two heads"); Equal((table.Why, table.Dial.Cap, table.Facts.Named), (null, (int?)57, (int?)57));
+        table.Follow(_ => throw new InvalidOperationException("the host refused"), live); Equal(table.Gauges.N.NowText, "4,492");
+        // The next state is shown before anything is known of it: the opening is the solve's, and the numbers of the state before are gone in the same frame.
+        table.Stand(true, AdrP8Digest(8), 3, LiveJumble.Unknown, 57, 0); Check(heads().All(at => at == new JumbleHead("o1", 3, AdrP8Digest(8))), "a part stays at the state before"); var host = new AdrP8Host { Head = table.Dial.At! };
+        table.Follow(host.Observe, LiveJumble.Unknown); Equal((table.Gauges.N.NowText, table.Gauges.N.Needle), ("not known yet", null)); table.Follow(host.Observe, live); Equal(table.Gauges.N.Needle, null, "the record of the state before gives a number");
+        // Jumble off and a state that was not read are not the same.
+        table.Stand(false, AdrP8Digest(8), 4, LiveJumble.Unknown, null, 0); table.Follow(host.Observe, LiveJumble.Unknown); Equal((table.Why, table.Gauges.N.NowText, table.Press(3, AdrP8Hand)), ("Jumble is off", "Jumble is off", "Jumble is off.")); Check(heads().All(at => at == null), "a head without Jumble");
+        table.Stand(true, "", 5, LiveJumble.Unknown, 57, 0); table.Follow(host.Observe, LiveJumble.Unknown); Equal((table.Why, table.Gauges.N.NowText, table.Press(3, AdrP8Hand)), (LiveJumble.NotYet, LiveJumble.NotYet, LiveJumble.NotYet + "."));
+    }
+
+    private static void AdrP8NothingIsAskedForWhatIsNotShown()
+    {
+        (LiveReads reads, _) = K2P7Shown(); LiveJumble live = reads.Now; int cap = K2P7Blocked(live.Facts!.Caps); var table = new JumbleTable(AdrP8Seats()); var host = new AdrP8Host { Head = new JumbleHead("o1", live.Revision, live.Digest), Instead = request => request.Contains("\"straddlers\"", StringComparison.Ordinal) ? AdrP8Says("straddlers", "pending", new JumbleHead("o1", live.Revision, live.Digest), cap) : null };
+        host.Way.Add((1, 634)); RepairListModel list = AdrP8List(host, cap);
+        string[] asks() { host.Questions.Clear(); table.Stand(true, live.Digest, live.Revision, live, cap, 0); table.Follow(host.Observe, live); return host.Questions.Select(q => JsonDocument.Parse(q).RootElement.GetProperty("kind").GetString()!).ToArray(); }
+        table.Stand(true, live.Digest, live.Revision, live, cap, 0); foreach (RepairRow row in list.Rows.Take(3)) Equal(table.Compare.Press(list, row, AdrP8Hand), null); table.Preview(7, _ => K2P4Real("menu word", "result", ("value.id", 7UL), ("value.base", live.Digest))); table.Facts.Press(CapFactKind.Straddlers, AdrP8Hand);
+        int measured = 0; table.Measured += () => measured++; Sequence(asks(), Array.Empty<string>(), "no part is shown"); Equal(measured, 0, "the gauges are worked out for nobody");
+        table.Shown(Parts.Dial, true); table.Shown(Parts.CapMap, true); Sequence(asks(), Array.Empty<string>(), "the dial asks nothing of its own");
+        // The line alone wants its page; the gauges want the preview's word and the line, for the end of their scale, and no row of the list.
+        table.Shown(JumbleTable.LinePart, true); Sequence(asks(), new[] { "trend" }); table.Shown(JumbleTable.LinePart, false); table.Shown(Parts.Gauges, true); Sequence(asks().Order(), new[] { "after" }, "the line is whole by now"); Check(measured > 0, "the gauges wait");
+        // With the repairs: three rows and the preview, never more words than four, and one fact. The window's own count at that cap goes first.
+        table.Shown(Parts.Repairs, true); string[] all = asks(); Equal((all.Count(k => k == "after"), all.Count(k => k == "straddlers"), all.Length), (4, 0, 4)); live.Facts.Caps.Count(cap, Numeral.Of(40), null); all = asks(); Equal((all.Count(k => k == "after"), all.Count(k => k == "straddlers"), all.Length), (4, 1, 5));
+        // Nothing new: the gauges are not worked out again, until a number is there.
+        measured = 0; asks(); asks(); Equal(measured, 0, "the gauges are worked out at rest"); host.After = (_, _) => host.Numbers(4492, 4100, cap: (cap, 40, 60)); asks(); Equal(measured, 1); Equal(table.Gauges.N.ThenText, "4,100");
+        table.Shown(Parts.Repairs, false); table.Shown(Parts.Gauges, false); Sequence(asks(), Array.Empty<string>(), "what left the screen goes on");
+    }
+
+    private static void AdrP8ThePreviewGivesItsTurnsOnce()
+    {
+        string digest = AdrP8Digest(5), real = K2P4Real("menu word", "result", ("value.id", 7UL), ("value.base", digest));
+        Sequence(PreviewTurns.Read(real, 7, digest)!, new[] { (0, 1), (3, 2) });
+        foreach (string none in new[] { K2P4Real("menu word", "result", ("value.id", 8UL), ("value.base", digest)), K2P4Real("menu word", "result", ("value.id", 7UL)), K2P4Real("menu word", "result", ("value.id", 7UL), ("value.base", digest), ("value.letters", null)),
+            K2P4Real("menu word", "result", ("value.id", 7UL), ("value.base", digest), ("stale", true)), real.Replace(PinnedMenu.Pin + "|1", "other|1"), "{}", "[]", "", "no" }) Equal(PreviewTurns.Read(none, 7, digest), null, none.Length > 60 ? none[..60] : none);
+        var table = new JumbleTable(AdrP8Seats()); int read = 0; string? gives = null; string? result(ulong id) { read++; return gives; } void stand(string state, ulong revision, int? cap = 57) => table.Stand(true, state, revision, LiveJumble.Unknown with { Opening = "o1" }, cap, 0);
+        stand(digest, 2); table.Preview(null, result); Equal((read, table.Compare.Preview), (0, null)); table.Preview(7, result); table.Preview(7, result); Equal((read, table.Compare.Preview), (2, null), "an answer that is not there is asked for again");
+        gives = real; for (int frame = 0; frame < 5; frame++) table.Preview(7, result); Equal(read, 3, "one result is read once"); Equal(table.Compare.Preview!.Cap, 57); Sequence(table.Compare.Preview!.Letters, new[] { (0, 1), (3, 2) });
+        // Another named cap is another question about the same word. At another state the word is another one's.
+        stand(digest, 2, 58); table.Preview(7, result); Equal((read, table.Compare.Preview!.Cap), (3, (int?)58)); stand(AdrP8Digest(6), 3); table.Preview(7, result); Equal(table.Compare.Preview, null, "the preview of the state before"); table.Preview(7, result); Equal(read, 4);
+        stand(digest, 4); table.Preview(7, result); Check(table.Compare.Preview != null, "back at its state"); table.Preview(null, result); Equal(table.Compare.Preview, null, "the preview was let go");
+    }
+
+    private static void AdrP8WithoutARowNothingIsLaid()
+    {
+        var table = new JumbleTable(AdrP8Seats()); table.Stand(true, AdrP8Digest(4), 9, LiveJumble.Unknown with { Opening = "o1" }, 57, 0); Equal((table.Steps, table.Row), (null, StepsRow.Empty));
+        Equal((table.Press(5, AdrP8Hand), table.Dial.Chosen), (JumbleTable.NoRow, (int?)5)); Equal(table.Key(null, "I", AdrP8Hand), JumbleTable.NoRow); Equal(table.Take(AdrP8Hand), JumbleTable.NoRow);
+        var (first, second) = (new AdrP8Steps(), new AdrP8Steps()); int told = 0; table.RowChanged += () => told++; table.Steps = first; table.Steps = first; Equal(told, 1); Equal(table.Press(5, AdrP8Hand), null); Equal((first.Turns.Count, told), (1, 2));
+        // A row that was taken away tells the dial nothing more.
+        table.Steps = second; Equal(told, 3); first.Put(StepTurns.Of(57, 1), AdrP8Hand); Equal(told, 3, "the row before is still heard"); table.Steps = null; Equal((table.Press(5, AdrP8Hand), second.Turns.Count), (JumbleTable.NoRow, 0));
+        // No named cap: that is said before anything about a row.
+        table.Stand(true, AdrP8Digest(4), 9, LiveJumble.Unknown, null, 0); Equal(table.Press(5, AdrP8Hand), TwistDial.NoCap);
+    }
+
+    private static void AdrP8ABlockedCapBarsItsPlacesWithItsPieces()
+    {
+        (LiveReads reads, _) = K2P7Shown(); LiveJumble live = reads.Now; int cap = K2P7Blocked(live.Facts!.Caps); live.Facts.Caps.Count(cap, Numeral.Of(2), null); var head = new JumbleHead("o1", live.Revision, live.Digest);
+        var table = new JumbleTable(AdrP8Seats()); table.Steps = new AdrP8Steps(); table.Shown(Parts.Dial, true); table.Shown(Parts.Repairs, true); string row(int piece) => $"{{\"h_above\":[1,0,1],\"h_below\":[0,1,2],\"orbit\":3,\"piece\":{piece},\"vertex_above\":1,\"vertex_below\":0}}";
+        string? observe(string request) => AdrP8Says("straddlers", "complete", head, cap, $"{{\"blocked\":true,\"cap\":{cap},\"next\":null,\"rows\":[{row(17)},{row(41)}],\"total\":2}}"); void frame(int? named) { table.Stand(true, live.Digest, live.Revision, live, named, 0); table.Follow(observe, live); }
+        frame(cap); Check(table.Dial.Places.Skip(1).All(place => place.State == DialState.Blocked && place.Pieces.Count == 0) && table.Dial.Place(0).State == DialState.Rest, "a blocked cap has a place that is not blocked"); Check(table.Press(5, AdrP8Hand)!.StartsWith("Blocked: a piece lies across", StringComparison.Ordinal), "why");
+        // "Look" opens the pieces of the cut; from then on every place names them, also with that page closed again.
+        table.Facts.Press(CapFactKind.Straddlers, AdrP8Hand); frame(cap); frame(cap); Sequence(table.Dial.Place(5).Pieces, new[] { 17, 41 }); table.Facts.Press(CapFactKind.Nu, AdrP8Hand); table.Follow(_ => AdrP8Says("nu", "pending", head), live); Sequence(table.Dial.Place(5).Pieces, new[] { 17, 41 }, "the pieces went with their page");
+        // Another cap has nothing of this one. A cap of another class bars none of its twists, and calls none possible.
+        int free = Enumerable.Range(0, 600).First(c => live.Facts.Caps.Class(c) is not (CapClass.Blocked or CapClass.Pending)); frame(free); Check(table.Dial.Places.Skip(1).All(place => place.State == DialState.Unknown && place.Pieces.Count == 0), "a cap's class says something of its twists");
+    }
+
+    private static void AdrP8AnotherSolveLeavesNothing()
+    {
+        (LiveReads reads, _) = K2P7Shown(); LiveJumble live = reads.Now; var table = new JumbleTable(AdrP8Seats()); var host = new AdrP8Host { Head = new JumbleHead("o1", live.Revision, live.Digest) }; host.Way.Add((1, 634)); table.Shown(Parts.Gauges, true);
+        table.Stand(true, live.Digest, live.Revision, live, 57, 0); table.Preview(7, _ => K2P4Real("menu word", "result", ("value.id", 7UL), ("value.base", live.Digest))); table.Follow(host.Observe, live); Check(table.Line.Rows.Count == 1 && table.Compare.Preview != null && table.Gauges.N.End > 0, "the solve has something to leave");
+        table.Forget(); Equal((table.Dial.At, table.Dial.Cap, table.Line.At, table.Line.Rows.Count, table.Compare.Preview, table.Compare.Rows.Count, table.Facts.Named, table.Why), (null, null, null, 0, null, 0, null, LiveJumble.Off));
+        // The next one is at the same state: its opening is its own, and until that is told nothing is asked.
+        host.Questions.Clear(); table.Stand(true, live.Digest, live.Revision, LiveJumble.Unknown, null, 0); table.Follow(host.Observe, LiveJumble.Unknown); Equal((host.Questions.Count, table.Why, table.Gauges.N.End), (0, LiveJumble.NotYet, null));
     }
 }

@@ -11,30 +11,37 @@ namespace Magic600.Chrome;
 // is a change, so several can be put back one after another.
 public sealed partial class OwnChangesSheet : ChromeOverlay
 {
-    public const string SheetName = "OwnChangesSheet", RowsName = "OwnChangesRows", StateName = "OwnChangesState", KeepName = "OwnChangeKeep", BackName = "OwnChangeBack", KeepAllName = "OwnChangesKeepAll";
+    public const string SheetName = "OwnChangesSheet", RowsName = "OwnChangesRows", CopyName = "OwnChangesCopy", StateName = "OwnChangesState", KeepName = "OwnChangeKeep", BackName = "OwnChangeBack", KeepAllName = "OwnChangesKeepAll", CopySixCsName = "OwnChangeCopySixCs";
     private const int Shown = 10;
 
     // The row to run, and the place of the change; none for all of them.
     public event Action<string, string?>? Asked;
+    // P11.7: fired when "Copy as .6cs" places a hand-moved layout arrangement on the clipboard.
+    public event Action<OwnChange, string>? Copied;
+    // Clipboard writer hook (defaults to DisplayServer.ClipboardSet).
+    public Action<string>? CopyText { get; set; }
     public IReadOnlyList<OwnChange> Changes { get; private set; } = Array.Empty<OwnChange>();
     // The place of the chosen line.
     public string? Chosen { get; private set; }
-    private string? state;
+    private string? state, copy;
 
     public OwnChangesSheet(Func<TokenSet> tokens) : base(tokens, .5f, .12f) { Name = SheetName; }
 
     // `standing` is how the session's last change of the customisations stands, where that is not "in use", or null.
-    public void Show(IReadOnlyList<OwnChange> changes, string? standing)
+    // `where` is whose settings these are, in a practice copy (CopyWords), or null.
+    public void Show(IReadOnlyList<OwnChange> changes, string? standing, string? where = null)
     {
+        copy = where;
         Fill(changes, standing);
         if (changes.Count > 0) Open();
     }
 
     // The same list over what stands now; it closes with the last change.
-    public void Refresh(IReadOnlyList<OwnChange> changes, string? standing)
+    public void Refresh(IReadOnlyList<OwnChange> changes, string? standing, string? where = null)
     {
         if (!IsOpen) return;
-        if (changes.Count == 0) Close(); else if (!changes.SequenceEqual(Changes, OwnChanges.Same) || standing != state) Fill(changes, standing);
+        bool other = copy != where; copy = where;
+        if (changes.Count == 0) Close(); else if (!changes.SequenceEqual(Changes, OwnChanges.Same) || standing != state || other) Fill(changes, standing);
     }
 
     private void Fill(IReadOnlyList<OwnChange> changes, string? standing)
@@ -46,6 +53,7 @@ public sealed partial class OwnChangesSheet : ChromeOverlay
         TokenSet t = Tokens(); SessionWidgets.Clear(Panel);
         var column = new VBoxContainer();
         column.AddChild(ChromeWidgets.Text(OwnChanges.Title, "SheetTitle", true));
+        if (copy != null) { Label whose = ChromeWidgets.Text(copy, "DimLabel", true); whose.Name = CopyName; column.AddChild(whose); }
         if (standing != null) { Label line = ChromeWidgets.Text(standing, "DimLabel", true); line.Name = StateName; column.AddChild(line); }
         var rows = new VBoxContainer { Name = RowsName, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         rows.AddChild(Line("", "", "Now", "Before", null, null, "Row"));
@@ -75,6 +83,20 @@ public sealed partial class OwnChangesSheet : ChromeOverlay
         holder.SetMeta("place", change.Place); holder.SetMeta("kept", change.Kept);
         holder.GuiInput += e => { if (e is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) Choose(change.Place); };
         void Press(string command, string? place) { if (holder.IsVisibleInTree()) Ask(command, place); }
+        if (OwnChanges.AsSixCs(change) is { } sixCs)
+        {
+            Button copySixCs = ChromeWidgets.Tool(OwnChanges.CopySixCs, OwnChanges.CopySixCsHelp);
+            copySixCs.Name = CopySixCsName;
+            copySixCs.FocusMode = FocusModeEnum.All;
+            copySixCs.AccessibilityName = OwnChanges.CopySixCs + " for " + change.Name;
+            copySixCs.Pressed += () =>
+            {
+                if (!holder.IsVisibleInTree()) return;
+                (CopyText ?? DisplayServer.ClipboardSet)(sixCs);
+                Safe.Raise(Copied, change, sixCs);
+            };
+            actions.AddChild(copySixCs);
+        }
         if (change.Waits)
         {
             Button keep = SessionWidgets.RowTool(OwnChanges.KeepRow, OwnChanges.KeepHelp + " (Enter)", t, Press, change.Place, textSize: true); keep.Name = KeepName; keep.FocusMode = FocusModeEnum.All; actions.AddChild(keep);

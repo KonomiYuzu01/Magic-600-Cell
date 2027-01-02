@@ -10,13 +10,25 @@ internal static class PartDress
 {
     public static Color Ink(string part, string role) => ChromeBody.Engine(PartStyles.Now.Ink(part, role));
     public static (Font Font, int Size) Face(string part, TextRole role, TokenSet tokens) { TextLook look = PartStyles.Now.Of(part).Type[role]; return (ChromeTheme.Face(tokens, look.Face, look.Weight >= 600), (int)Math.Round(look.Size)); }
+    // Dresses the label in the part's face for the role. The font and its size measure what it will say.
+    public static (Font Font, int Size) Wear(Label label, string part, TextRole role, Color ink, TokenSet tokens)
+    {
+        var (font, size) = Face(part, role, tokens); label.AddThemeFontOverride("font", font); label.AddThemeFontSizeOverride("font_size", size); label.AddThemeColorOverride("font_color", ink);
+        return (font, size);
+    }
+
+    // The same for a field that is written in.
+    public static void Wear2(TextEdit field, string part, TextRole role, Color ink, TokenSet tokens)
+    {
+        var (font, size) = Face(part, role, tokens); field.AddThemeFontOverride("font", font); field.AddThemeFontSizeOverride("font_size", size); field.AddThemeColorOverride("font_color", ink);
+    }
 
     // A sentence below a list, in the width that there is.
     public static Label Says(string part, PartCell cell, TokenSet tokens)
     {
         Label label = ChromeWidgets.Text(cell.Text); (label.AutowrapMode, label.SizeFlagsHorizontal) = (TextServer.AutowrapMode.WordSmart, Control.SizeFlags.ExpandFill);
         if (!PartStyles.Stands) return label;
-        var (font, size) = Face(part, cell.Type, tokens); label.AddThemeFontOverride("font", font); label.AddThemeFontSizeOverride("font_size", size); label.AddThemeColorOverride("font_color", Ink(part, cell.Ink));
+        Wear(label, part, cell.Type, Ink(part, cell.Ink), tokens);
         return label;
     }
 }
@@ -60,6 +72,9 @@ public sealed partial class PartLines : Control, IKeepsKeys
     // The last row came into sight. A row was dragged out and let go at this point of the window.
     public event Action? End;
     public event Action<PartLine, Vector2>? Dropped;
+    // A row was dragged and let go on another one of this list. The right button on a row, at this point of the screen.
+    public event Action<PartLine, PartLine>? Laid;
+    public event Action<PartLine, Vector2>? Menu;
     // Which rows can be dragged out.
     public Func<PartLine, bool> Drags { get; set; } = _ => false;
 
@@ -250,10 +265,15 @@ public sealed partial class PartLines : Control, IKeepsKeys
                 if (Drags(line)) { drag = (line, press.Position, false); return; }
                 Press(line, press.Position);
                 return;
+            case InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: true } right when Menu != null:
+                AcceptEvent(); GrabFocus();
+                if (RowAt(right.Position.Y) is >= 0 and var asked && shown.Take(asked + 1).LastOrDefault(row => row.Stop && (row.Key == shown[asked].Key || row.Of != null && Equals(row.Of, shown[asked].Of))) is { Gone: false } of) { Choose(of.Key); Menu(of, GetScreenTransform() * right.Position); }
+                return;
             case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when drag is { } ends:
                 AcceptEvent(); drag = null; MouseDefaultCursorShape = CursorShape.Arrow;
                 if (!ends.Goes) { if (shown.FirstOrDefault(one => one.Key == ends.Row.Key) is { Gone: false } still) Press(still, ends.From); }
                 else if (!Scroll.GetGlobalRect().HasPoint(up.GlobalPosition)) Dropped?.Invoke(ends.Row, up.GlobalPosition);
+                else if (Laid != null && RowAt(up.Position.Y) is >= 0 and var on0 && shown[on0].Key != ends.Row.Key) Laid(ends.Row, shown[on0]);
                 return;
             case InputEventKey { Pressed: true, MetaPressed: false } key:
                 string name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));

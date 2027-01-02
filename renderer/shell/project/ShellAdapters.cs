@@ -103,7 +103,7 @@ internal interface IPartAdapter : IShellAdapter
 /// One adapter for each later package of K2's wiring round 1. Each is made in the package's own file, beside its
 /// interface: ShellAdapters.Lifecycle.cs (P2), ShellAdapters.Services.cs (P3), ShellAdapters.Research.cs (P8),
 /// ShellAdapters.Overlay.cs (C1, C2), ShellAdapters.Views.cs (V1), ShellAdapters.Filters.cs (P5), ShellAdapters.Observation.cs (P7), ShellAdapters.History.cs and ShellAdapters.Macros.cs (P4). The history comes first: a
-/// row that names one of its entries is its own. The steps come before the rest: a turn is theirs (ShellAdapters.Steps.cs). Only the
+/// row that names one of its entries is its own. The third view takes its `view.open` from the past's view and the services. The steps come before the rest: a turn is theirs (ShellAdapters.Steps.cs). Only the
 /// preview comes before them, since they read what it says of theirs (ShellAdapters.Preview.cs).
 /// The live solve's parts have theirs in ShellAdapters.Rail.cs, ShellAdapters.Strip.cs and ShellAdapters.Draft.cs.
 /// </summary>
@@ -112,21 +112,19 @@ internal static partial class ShellAdapters
     public const string NotBuilt = RowWords.NotBuilt;
 
     private static IShellAdapter[]? _all;
-    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Preview, Steps, Draft, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Practice, Find, Solves, Record, Modules, Crossing, Signs, Left };
+    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Preview, Steps, Draft, Macros, Lifecycle, Sound, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Practice, Find, Solves, Record, Modules, Crossing, Signs, Box, Notebook, Left, CapFacts, Third, Rings, Settings };
 
     /// <summary>The built package that carries out this row, or null: then the shell's own rows answer for it. Sample mode
     /// keeps its own rows.</summary>
     public static IShellAdapter? Owner(string command, string? argument) =>
         ShellChrome.SampleOn ? null : All.FirstOrDefault(adapter => adapter.Missing == null && adapter.Handles(command, argument));
 
-    /// <summary>Puts up what the parts of a live solve hand over: the rail over the two views, and in the right column the steps of
-    /// solving from top to bottom. Where no part hands over a control, the frame is as if it had no such place: no pane, no
+    /// <summary>Puts up what the parts of a live solve hand over: in the right column the steps of solving from top to bottom. Where no part hands over a control, the frame is as if it had no such place: no pane, no
     /// gap. Never in sample mode, whose own parts stand there.</summary>
     public static void Place(ChromeFrame frame, CommandRegistry registry)
     {
         Control? part(IPartAdapter of) => of.Missing == null ? of.Part(frame, registry) : null;
-        if (part(Rail) is { } rail) frame.SetPairHead(rail);
-        // The steps' own part takes the pane's place (ShellParts.Bring), with the Target above its rows.
+        // The rail is a part of its own (ShellParts.Brought). The steps' own part takes the pane's place (ShellParts.Bring), with the Target above its rows.
         if (part(Strip) is not { } target) return;
         StepsRowView.Place(frame);
         Steps.Above = target;

@@ -450,6 +450,11 @@ impl SolveTree {
         self.said.get(&line)?.name.as_deref()
     }
 
+    /// The step after which the line `line` leaves another one, or none of a solve's first line and of a line that is not there.
+    pub fn leaves(&self, line: u64) -> Option<u64> {
+        self.steps.get(&self.lines.get(&line)?.head)?.out.map(|left| left.step)
+    }
+
     /// The solve in which the solver was after the act `order`, by the action that began it.
     pub fn solve_of(&self, order: u64) -> Option<u64> {
         self.steps.get(&order).map(|step| step.solve)

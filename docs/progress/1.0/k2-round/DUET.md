@@ -29,6 +29,28 @@ For Claude working on a Linux machine of its own, without this project's Windows
 - "Works in the window" or "fast": you cannot see it. Say what was tested.
 - Writing in what the PC builds at the same time: `S7`, `GRAPHITE*`, `PAPER*`, and the signs in `tools/design/signs/`; `Ui/Style/`, `Model/Style/` (but for the sound, below), `ShellChrome.cs` beyond the one line that a piece needs.
 
+## Since 2 January 2027, 04:05 Pacific: finish what is in hand, begin nothing new
+
+The owner's word. It wins over the queues and over "Build" in the next section.
+
+1. **Begin no new piece on your own. What the owner gives you in your chat is the exception and goes first:** build it, finish it, join it, then stop. A piece counts as begun when its branch has a commit of its own. What is not begun stays in the queue for later.
+2. Finish what is begun, in this order: `repair-saves` first, with the row on a text that gets the path of another file of the same name; then the windows that are begun, each to the numbers that already work. A number that cannot be finished is left out cleanly: nothing half switched on, and its line under "Half".
+3. Push after each part, so that nothing is lost if the work ends early. What compiles and works is joined into `duet/joined`; what does not stays on its branch, named in the status.
+4. At the end, after the pieces that the owner gave too, `duet/joined` compiles, its window tests are green but for the known differences of Linux, and the status is up to date. Then write this line at the very top of the status, under its title, and stop: `**Stopped: nothing is in work.**`
+
+The PC waits for that line, then builds the program and tries the joined pieces in the real window.
+
+## The owner's rule of 2 January 2027, in force until the project is finished
+
+It wins over every order further down. In this round almost all work builds the real product. Only lost work, wrong results, crashes, a crossed solve boundary and what blocks the second solver run are looked at. **A module is repaired once: when everything that the round builds in it is built.** Then all its repairs are written first, the code is compiled, the module is tested once, and it is left alone. So, from now on:
+
+1. **The saves close first**, with one builder: finish `w12-host` (its two open rows), then what is open of `repair-saves`, in one go; compile; test the saves once; one read; join; done. Then the same with `repair-boundary`, whose module, the check and the run of scripts, gets nothing new in this round. `repair-models` stops now: commit and push what is there. Its rows are repaired with the window of P3, P4 or P7, when that window is built.
+2. **Build.** Take `w4-copy` and what follows it in the queue below, and the windows of the second queue whose models are in `duet/joined` (P3, P4, P6, P7, P11). Keep at least three pieces in work at once, each on a branch of its own that touches no file of another.
+3. Nobody looks for faults in what stands. A fault that somebody meets on the way goes as one line into the status, under "Faults by module", with its file and line, and the building goes on. The one exception is a fault that keeps the program from compiling or starting, since nothing can be built on it.
+4. A piece is written to its end, compiled, and then tried once: its own tests and the page or window that shows it. What does not work in the piece itself is put right before it is joined: that is building, not repair.
+5. A piece is whole when its numbers work **in the program**, with the window. A model without its window is no finished number; build no further models ahead of the windows.
+6. At the top of the status stand two lists of numbers, kept after each join: "in the program" and "half: model or host only". The PC tries the first list in the real window and enters it in `state.tsv`.
+
 ## The queue
 
 In this order. "Model" means the classes without Godot and their tests; the control is then built from them.

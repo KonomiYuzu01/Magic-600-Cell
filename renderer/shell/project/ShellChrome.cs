@@ -203,15 +203,24 @@ public sealed class ShellChrome
         // ADR-D03 B9 (ADR-D03.35): with D02 on, a completion stands only while its step is applied, its mark sits on the
         // History entry that earned it, and rewards off hides only the mark's drawing.
         if (history != null) history.EarnedMarks = ShellJumble.On;
-        frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));
+        frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ChromeBody.PaneState("notdrawn", "History: " + Stands));
         foreach (var panel in ShellParts.Panels.Where(panel => ShellParts.Here(panel.Id)))
         {
-            // K2 P4: the Library is the open solve's own. The sample window puts its library there itself.
-            frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)
-                : ChromeBody.PaneState("notdrawn", panel.Title + ": " + Stands), draws: panel.Id is "slot.1" or "slot.2");
+            frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, ChromeBody.PaneState("notdrawn", panel.Title + ": " + Stands), draws: panel.Id is "slot.1" or "slot.2");
         }
+        bool legacyDocks = !ShellJumble.Solving;
         var appearance = new AppearancePanel(look);
-        frame.AddDockPanel(DockSide.Right, "appearance", "Appearance", "panel.appearance", appearance);
+        if (legacyDocks)
+        {
+            frame.AddDockPanel(DockSide.Right, "appearance", "Appearance", "panel.appearance", appearance);
+        }
+        else
+        {
+            // P11.1: SettingsPageView replaces the Appearance, Tuning and Tokens docks; keep the hidden AppearancePanel alive for RowsSettings/Overlay.
+            appearance.Visible = false;
+            frame.AddChild(appearance);
+            frame.AddDockPanel(DockSide.Right, "appearance", "Settings", "panel.appearance", ChromeBody.PaneState("notdrawn", "Settings: " + Stands));
+        }
         // B30: the tuning panel beside History and Appearance; its knobs edit the appearance through the Appearance panel.
         if (ShellJumble.On)
         {
@@ -229,10 +238,11 @@ public sealed class ShellChrome
             };
             var tuning = Tuning;
             tuning.Simulated += () => ShellStyle.SetSimulation(tuning.Model.Simulating == null ? null : tuning.Model.Matrix);
-            frame.AddDockPanel(DockSide.Right, Magic600.Chrome.Tuning.PanelId, Magic600.Chrome.Tuning.Title, Magic600.Chrome.Tuning.Glyph, Tuning);
+            if (legacyDocks) frame.AddDockPanel(DockSide.Right, Magic600.Chrome.Tuning.PanelId, Magic600.Chrome.Tuning.Title, Magic600.Chrome.Tuning.Glyph, Tuning);
+            else { Tuning.Visible = false; frame.AddChild(Tuning); }
         }
-        var specimen = new TokenSpecimen();
-        frame.AddDockPanel(DockSide.Left, "tokens", "Tokens", "panel.tokens", specimen);
+        TokenSpecimen? specimen = legacyDocks ? new TokenSpecimen() : null;
+        if (specimen != null) frame.AddDockPanel(DockSide.Left, "tokens", "Tokens", "panel.tokens", specimen);
         foreach (var pane in ShellParts.Panes.Where(pane => ShellParts.Here(pane.Id)))
         {
             // The sample's preview view is a free view bound to the preview (ADR-D01.42). Outside it a preview stands in the two views.
@@ -300,7 +310,7 @@ public sealed class ShellChrome
             appearance.Edit(a => a.Restore(overlay.Look), true, true);
             frame.ApplyTokens(look.Resolve());
         }
-        if (live) foreach (ChromeCommand row in OwnModules.Rows) registry.Add(row);
+        if (live) foreach (ChromeCommand row in OwnModules.Rows.Concat(OwnTools.Rows)) registry.Add(row);
         if (live) foreach (ChromeCommand row in LeftPieces.Rows) registry.Add(row);
         if (live && !SampleOn) foreach (ChromeCommand row in ResearchDesk.WindowRows) registry.Add(row);
         var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry, ShellJumble.Solving ? SampleRows.Has : null) : null;
@@ -401,7 +411,7 @@ public sealed class ShellChrome
         palette.DraftRows.UnionWith(d03Drafts);
         palette.DraftRows.UnionWith(ShellResearch.DraftIds);
         palette.DraftRows.Add(OverlaySession.RetryRow);
-        palette.DraftRows.UnionWith(OwnChanges.Rows.Concat(OwnModules.Rows).Concat(LeftPieces.Rows).Concat(ResearchDesk.WindowRows).Select(row => row.Id));
+        palette.DraftRows.UnionWith(OwnChanges.Rows.Concat(OwnModules.Rows).Concat(OwnTools.Rows).Concat(LeftPieces.Rows).Concat(ResearchDesk.WindowRows).Select(row => row.Id));
         // K2: what no build has answered yet is not offered to the solver. A row of the command table stays, with its reason.
         if (ShellJumble.Solving) commands.Leaves = row => palette.DraftRows.Contains(row.Command) && RowWords.Plain(Unavailable(row.Command, row.Argument)) == NotHere;
         palette.Contexts = () => frame.KeyPort?.GuiGetFocusOwner() is TextEdit ? [Editor.EditorPlace.Pane, .. frame.KeyContexts()] : frame.KeyContexts();
@@ -444,7 +454,7 @@ public sealed class ShellChrome
         // help; its List button opens the list, and the key sets are the keymaps folder's presets.
         if (sample == null)
         {
-            keyMap = new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys, Refuses = (row, argument) => gated(row, argument) is { } why && why != HostPreview.KeysFirst ? why : null, SeatsTurn = () => ShellJumble.Host?.Naming.Named != null };
+            keyMap = new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys, Refuses = (row, argument) => gated(row, argument) is { } why && why != HostPreview.KeysFirst ? why : null, SeatsTurn = () => ShellJumble.Host?.Naming.Named != null, Copy = () => ShellAdapters.Overlay.Copy };
             keyMap.List += sheet.Open;
             frame.Overlays.AddChild(keyMap);
             keySets = KeySets.Load(Path.Combine(folder, "keymaps"), registry, keymap);
@@ -462,6 +472,7 @@ public sealed class ShellChrome
             if (radial.Held) radial.Close();
             if (keyMap is { Shown.Held: true }) keyMap.Shown.Release(double.PositiveInfinity);
             _preview?.Slider.Lost();
+            ShellAdapters.Settings.FocusLost();
         };
         // ADR-D03 A8: keyboard.disclosure.set acts on this key map (RowsA, D02 on).
         RowsA.Keys = keyMap;
@@ -871,7 +882,8 @@ public sealed class ShellChrome
             if (Tuning != null) Tuning.DefaultMarks = true;
             KeySettings? KeysNow() => keyMap == null ? null : new KeySettings(sample != null ? sample.Scripts.Preset : keySets?.Name ?? KeySets.Default, keyMap.Disclosure.On, keyMap.Disclosure.Default,
                 sample != null, sample?.Scripts.Overrides.Bindings.Count ?? 0, sample?.Scripts.Overrides.Radials.Count ?? 0);
-            IReadOnlyList<Setting> SettingsNow() => SettingsList.Of(appearance.Look, KeysNow(), Tuning != null, startTheme, id => overlay.Settings?.IsRunOnly(id) == true);
+            ShellAdapters.Settings.Bind(this, appearance, Tuning, KeysNow, (row, arg) => ExecuteAt(row, arg, null, UserEvent.Click("settings")), startTheme);
+            IReadOnlyList<Setting> SettingsNow() => legacyDocks ? SettingsList.Of(appearance.Look, KeysNow(), Tuning != null, startTheme, id => overlay.Settings?.IsRunOnly(id) == true) : ShellAdapters.Settings.All();
             commands.Settings = SettingsNow; RowsA.Settings = SettingsNow;
             if (keyMap != null) { keyMap.Settings = () => KeysNow()!; keyMap.Ask += (askedRow, askedWith) => Execute(askedRow, askedWith); }
             RowsA.ShowSetting = picked =>
@@ -1221,6 +1233,7 @@ public sealed class ShellChrome
             frame.AddChild(jumbleClock);
             // Step C-.40: on the base puzzle Local draws cell 0 without a Jumble cap, so the Jumble empty sentence stays hidden.
             host.SetDrawnWithoutCap(live && !ShellLocal.Plan.Jumble);
+            ShellJumble.SeatKeys = _seatKeys;
             ShellJumble.Host = host;
             // B15: the tint channel and the focus layers, drawn by the core.
             ShellTint.Attach(host, frame);
@@ -1236,7 +1249,7 @@ public sealed class ShellChrome
 
         void Dress()
         {
-            if (GodotObject.IsInstanceValid(specimen)) specimen.Show(frame.Tokens);
+            if (specimen != null && GodotObject.IsInstanceValid(specimen)) specimen.Show(frame.Tokens);
             if (GodotObject.IsInstanceValid(gallery)) gallery!.Rebuild();
             if (GodotObject.IsInstanceValid(history)) history!.Refresh();
         }

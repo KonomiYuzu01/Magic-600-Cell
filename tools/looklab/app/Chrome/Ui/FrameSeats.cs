@@ -131,7 +131,7 @@ public sealed partial class ChromeFrame
         Control stands = part.MayLeave ? MayLeave(part, kind) : part.Body;
         if (name != null) SetContent(name, stands);
         else if (SideOf(kind.Seat) is { } side) AddDockPanel(side, name = part.Id, kind.Name, glyph ?? "panel." + part.Id, stands);
-        else AddPane(name = part.Id, kind.Name, stands);
+        else AddPane(name = part.Id, kind.Name, stands, openings: part is IDrawnPart drawn ? drawn.Openings : null, filled: () => part.Filled);
         Keep(name, part); if (part.MayLeave) HandOver(Parts.UnitOf(part.Id)!);
     }
 
@@ -464,7 +464,7 @@ public sealed partial class ChromeFrame
         Laps.Step("PutGrips"); seats.MoveChild(pictures, overViews); PutGrips(); Laps.Step("band");
         foreach (Control? old in stand ? new[] { wasBar } : new Control?[] { wasGlobal, wasLocal, wasBar }) Spend(old); FreeSpent();
         // The band lies over the views and follows their edges, so it stays with them.
-        if (stand && window.HasNode("BandPlace")) PlaceBandAgain(); else AddBand(window, Global, Tokens.Px("status.height"));
+        if (stand && window.HasNode("BandPlace")) { if (bandInLine != (BandLine != null)) ShowStates(); PlaceBandAgain(); } else AddBand(window, Global, Tokens.Px("status.height"));
         window.MoveChild(above, -1); KeyCaps?.Dress();
         Laps.Step("BesideViews"); BesideViews = Places.Views.SelectMany(view => Beside(view)).ToArray();
         Laps.Step("LayLayers"); LayLayers(); Laps.Step("FollowSeats"); FollowSeats(anew, otherRoom, size); BarSeated();
@@ -564,7 +564,7 @@ public sealed partial class ChromeFrame
         string? text = Model.FocusMode || Written() is not { } writes ? null : Standing().FirstOrDefault(one => one.Id == writes).Stored;
         // What each room had open is known for the next style.
         Store.Leaves(Seating); grips.Clear();
-        foreach (SeatBox box in boxes.Values) box.Hold(null, Array.Empty<(string, Control)>()); EmptySeats(); viewsFor.Goes(); barFor.Goes();
+        foreach (SeatBox box in boxes.Values) box.Hold(null, Array.Empty<(string, Control)>()); EmptySeats(); viewsFor.Goes(); barFor.Goes(); BarBack();
         foreach (string part in mounts.Keys.ToArray()) Unmount(part);
         foreach (Control? made in new[] { Global, Local, topBar }) Spend(made); shut.Clear(); openings = Array.Empty<PaneRect>(); third = null; comes = null;
         ChromeWidgets.Detach(below); ChromeWidgets.Detach(above); boxes.Clear(); seats = null; Places = null; laidSet = null; BesideViews = Array.Empty<PaneRect>(); opened.Clear(); settles = 0; enters = false; opens = null;
@@ -621,7 +621,7 @@ public sealed partial class ChromeFrame
         if (Away(one.Id)) surfaces!.Front(Parts.UnitOf(one.Id)!.Id);
         if (plans != null) { if (Drawing(one.Stored) ? picked && Seating.PutToolsAway() : picked ? Seating.Pick(one.Id) : Seating.Show(one.Id)) dirty = true; return; }
         if (one.Stored is not { } stored) return;
-        if (dockPanels.FirstOrDefault(panel => panel.Id == stored) is { } dock) Reveal(dock.Side, stored); else Model.Bring(stored);
+        if (dockPanels.FirstOrDefault(panel => panel.Id == stored) is { } dock) Reveal(dock.Side, stored); else if (!OpenSheet(one.Id, stored)) Model.Bring(stored);
     }
     private void CloseSeat() { if (Seating.CloseDrawer()) dirty = true; }
     // The part of a panel or a pane by its stored name, in a style with plans. False: it is there already, or there are no plans.

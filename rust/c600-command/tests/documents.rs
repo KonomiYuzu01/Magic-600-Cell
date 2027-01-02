@@ -332,6 +332,25 @@ fn without_a_document_service_every_document_row_is_not_built() {
     assert_eq!(f.live(), before);
 }
 
+/// Never: an export takes along what nobody ticked, or a service that writes a log alone is asked for more and does not say
+/// so. A tick that is no tick is refused (K2 W12.7).
+#[test]
+fn an_export_asks_only_for_what_was_ticked() {
+    for tick in ["notebooks", "plan_notes"] {
+        let mut f = fixture(&[], true);
+        let with = |value: Value| {
+            let Value::Object(mut args) = args_of(LOG_EXPORT_ROW) else { unreachable!() };
+            args.insert(tick.to_owned(), value);
+            Value::Object(args)
+        };
+        assert_eq!(code_of(&f.press(LOG_EXPORT_ROW, with(text("yes")))), code::ARGUMENT_FORM, "{tick}");
+        assert_eq!(code_of(&f.press(LOG_EXPORT_ROW, with(Value::Bool(true)))), code::ROW_NOT_BUILT, "{tick}");
+        assert_eq!(f.fake.calls().owned, 0, "{tick}");
+        let receipt = f.press(LOG_EXPORT_ROW, with(Value::Bool(false)));
+        assert!(matches!(receipt.status, Status::Running(_)), "{tick}: {receipt:?}");
+    }
+}
+
 /// ADR-D01.79 to .81: a new document, an open, a save, a save as, a close and the exit's save are answered at once from
 /// the service; a compile, a check and an export run as jobs on the exclusive lane. None takes an action number or
 /// changes the labels, the revision or the journal: opening or compiling a log binds no live state. (This service names

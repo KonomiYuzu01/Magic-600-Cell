@@ -1,9 +1,10 @@
 {
   "format": "magic600-design-sound-events",
-  "version": 1,
+  "version": 2,
   "events": [
     {
       "id": "solve.finished",
+      "sound": "reward",
       "meaning": "Every labelled sticker is home.",
       "motion": null,
       "seen": "The sentence of a finished solve.",
@@ -12,6 +13,7 @@
     },
     {
       "id": "colours.restored",
+      "sound": "small-reward",
       "meaning": "Every cell shows one colour, and pieces of the same colours are still exchanged.",
       "motion": "reward.mark",
       "seen": "The number of pieces that are left, and their marks.",
@@ -20,6 +22,7 @@
     },
     {
       "id": "orbit.finished",
+      "sound": "reward",
       "meaning": "Every piece of an orbit is home.",
       "motion": "orbit.complete",
       "seen": "The solved mark on the orbit's cell.",
@@ -28,6 +31,7 @@
     },
     {
       "id": "block.joined",
+      "sound": "small-reward",
       "meaning": "A block is joined to what is solved.",
       "motion": "reward.mark",
       "seen": "The changed mark.",
@@ -36,6 +40,7 @@
     },
     {
       "id": "piece.placed",
+      "sound": "small-reward",
       "meaning": "A piece is home for the first time.",
       "motion": "reward.mark",
       "seen": "The changed mark.",
@@ -43,16 +48,18 @@
       "on": true
     },
     {
-      "id": "job.done",
-      "meaning": "A background job ended, in whatever way.",
-      "motion": "task.done",
-      "seen": "The state glyph of the job's row.",
-      "cue": "cue.task",
+      "id": "turn.committed",
+      "sound": "turn",
+      "meaning": "A commit of one turn.",
+      "motion": "twist.committed",
+      "seen": "The stickers in their new places.",
+      "cue": "cue.twist",
       "on": true
     },
     {
-      "id": "turn.committed",
-      "meaning": "A turn or a whole operation is committed.",
+      "id": "operation.committed",
+      "sound": "commit",
+      "meaning": "A commit of a row of steps or a macro.",
       "motion": "twist.committed",
       "seen": "The stickers in their new places.",
       "cue": "cue.twist",
@@ -60,6 +67,7 @@
     },
     {
       "id": "turn.back",
+      "sound": "undo",
       "meaning": "One step is turned back.",
       "motion": "twist.committed",
       "seen": "The stickers in their earlier places.",
@@ -67,31 +75,62 @@
       "on": true
     },
     {
+      "id": "turn.redone",
+      "sound": "redo",
+      "meaning": "One step is repeated.",
+      "motion": "twist.committed",
+      "seen": "The stickers in their new places.",
+      "cue": "cue.twist",
+      "on": true
+    },
+    {
       "id": "history.jumped",
-      "meaning": "The puzzle goes to another place in its history, over more than one step.",
+      "sound": "undo",
+      "meaning": "The puzzle jumps back in its history, over more than one step.",
       "motion": "cursor.rollback",
       "seen": "The cursor at the entry.",
-      "cue": null,
+      "cue": "cue.history",
       "on": false
     },
     {
-      "id": "route.switched",
-      "meaning": "Draft and Direct change places.",
-      "motion": "route.switch",
-      "seen": "The mark on its new side.",
-      "cue": "cue.route",
+      "id": "history.jumped.forward",
+      "sound": "redo",
+      "meaning": "The puzzle jumps forward in its history, over more than one step.",
+      "motion": "cursor.rollback",
+      "seen": "The cursor at the entry.",
+      "cue": "cue.history",
       "on": false
     },
     {
-      "id": "next.activated",
-      "meaning": "Next becomes the Target.",
-      "motion": "next.activate",
-      "seen": "The Target shows the piece's home and Next is unset.",
-      "cue": "cue.next",
+      "id": "job.done",
+      "sound": "done",
+      "meaning": "A background job ended, in whatever way.",
+      "motion": "task.done",
+      "seen": "The state glyph of the job's row.",
+      "cue": "cue.task",
+      "on": true
+    },
+    {
+      "id": "job.running",
+      "sound": "run",
+      "meaning": "A job or a script still runs 400 ms after its start.",
+      "motion": null,
+      "seen": "The running glyph of the job or script.",
+      "cue": "cue.task",
+      "on": true
+    },
+    {
+      "id": "job.fault",
+      "sound": "fault",
+      "meaning": "A job stopped by a fault of the program.",
+      "motion": null,
+      "seen": "The row in Problems and the lamp in the bar.",
+      "cue": "cue.fault",
       "on": false
     },
     {
       "id": "lock.set",
+      "sound": "lock",
       "meaning": "A lock is set.",
       "motion": "lock.set",
       "seen": "The lock mark, partial or whole.",
@@ -100,6 +139,7 @@
     },
     {
       "id": "lock.released",
+      "sound": "unlock",
       "meaning": "A lock is released.",
       "motion": "lock.release",
       "seen": "No lock mark.",
@@ -107,7 +147,17 @@
       "on": false
     },
     {
+      "id": "next.activated",
+      "sound": "take",
+      "meaning": "Next becomes the Target.",
+      "motion": "next.activate",
+      "seen": "The Target shows the piece's home and Next is unset.",
+      "cue": "cue.next",
+      "on": false
+    },
+    {
       "id": "strip.changed",
+      "sound": "take",
       "meaning": "An item of the strip changed.",
       "motion": "strip.change",
       "seen": "The item shows its new value.",
@@ -116,41 +166,107 @@
     },
     {
       "id": "preview.shown",
+      "sound": "preview",
       "meaning": "A preview is on the screen.",
       "motion": "twist.preview",
       "seen": "The preview mark on the frame and the pending chip.",
-      "cue": null,
+      "cue": "cue.preview",
       "on": false
     },
     {
       "id": "preview.gone",
+      "sound": "drop",
       "meaning": "A preview is dropped or out of date.",
       "motion": null,
       "seen": "No preview mark on the frame.",
-      "cue": null,
+      "cue": "cue.preview",
+      "on": false
+    },
+    {
+      "id": "steps.ready",
+      "sound": "check-ok",
+      "meaning": "The row of steps is complete and can be committed.",
+      "motion": null,
+      "seen": "Commit stands ready on the row of steps.",
+      "cue": "cue.ready",
       "on": false
     },
     {
       "id": "command.refused",
+      "sound": "refuse",
       "meaning": "A command did not run.",
       "motion": null,
       "seen": "The words of the refusal.",
-      "cue": null,
+      "cue": "cue.refused",
+      "on": false
+    },
+    {
+      "id": "hand.taken",
+      "sound": "take",
+      "meaning": "A grip, macro or marker is taken.",
+      "motion": null,
+      "seen": "The held grip, macro or marker.",
+      "cue": "cue.hand",
+      "on": false
+    },
+    {
+      "id": "dial.stop",
+      "sound": "stop",
+      "meaning": "The dial reaches a stop.",
+      "motion": null,
+      "seen": "The marked stop on the dial.",
+      "cue": "cue.hand",
+      "on": false
+    },
+    {
+      "id": "turn.settled",
+      "sound": "settle",
+      "meaning": "A held turn falls into its stop.",
+      "motion": null,
+      "seen": "The loose step at its stop.",
+      "cue": "cue.hand",
+      "on": false
+    },
+    {
+      "id": "room.changed",
+      "sound": "room",
+      "meaning": "The window goes to another room.",
+      "motion": null,
+      "seen": "The active room tab in the bar.",
+      "cue": "cue.room",
+      "on": false
+    },
+    {
+      "id": "find.opened",
+      "sound": "find",
+      "meaning": "The finder opens or goes to its hit.",
+      "motion": null,
+      "seen": "The open finder or the ring at the hit.",
+      "cue": "cue.find",
+      "on": false
+    },
+    {
+      "id": "filter.changed",
+      "sound": "filter",
+      "meaning": "The filter's sentence changes.",
+      "motion": null,
+      "seen": "The filter sentence above the views.",
+      "cue": "cue.filter",
+      "on": false
+    },
+    {
+      "id": "part.unfolded",
+      "sound": "grow",
+      "meaning": "A part unfolds or a level of the lessons opens.",
+      "motion": null,
+      "seen": "The unfolded part or open lesson sheet.",
+      "cue": "cue.grow",
       "on": false
     }
   ],
   "jumbling": {
     "motion": "jumble.sweep",
     "cue": "cue.jumble_twist"
-  },
-  "repeat": {
-    "events": [
-      "turn.committed",
-      "turn.back"
-    ],
-    "variants": 4,
-    "within": 0.4,
-    "steps": 3
   },
   "jobs": [
     "file.log.export",

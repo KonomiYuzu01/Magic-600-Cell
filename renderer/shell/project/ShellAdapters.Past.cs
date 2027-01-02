@@ -23,7 +23,7 @@ internal sealed class PastAdapter : IPastHost
     public long? Compared => _view.IsOpen ? _view.Wanted : null;
     public Action? Shown { get; set; }
 
-    public bool Handles(string command, string? arg) => PastView.Handles(command, arg);
+    public bool Handles(string command, string? arg) => PastView.Handles(command, arg) && !ShellAdapters.Third.Handles(command, arg);
     public string? Unavailable(string command, string? arg) => _view.Unavailable(command, arg, _seat?.Feed.Last != null);
     public void Take(CommandReceipt receipt) => _view.Take(receipt, this);
     public void Closed() { _view.CloseSolve(this); DropPane(); Tell(); }

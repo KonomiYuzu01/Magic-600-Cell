@@ -15,7 +15,7 @@ namespace Magic600.Shell.Editor;
 public sealed unsafe class EditorLibrary : IDisposable
 {
     /// <summary>The C interface this shell speaks; the library's m6e_abi_version must answer it.</summary>
-    public const uint AbiVersion = 5;
+    public const uint AbiVersion = 6;
 
     public const int Ok = 0;
     public const int InvalidArgument = 1;

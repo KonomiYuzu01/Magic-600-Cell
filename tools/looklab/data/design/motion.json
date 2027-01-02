@@ -24,7 +24,7 @@
       "duration": "twist",
       "curve": "enter",
       "static": "The preview mark on the frame and the pending chip.",
-      "cue": null
+      "cue": "cue.preview"
     },
     {
       "id": "view.transition",
@@ -72,7 +72,7 @@
       "duration": "base",
       "curve": "standard",
       "static": "The cursor at the entry.",
-      "cue": null
+      "cue": "cue.history"
     },
     {
       "id": "reward.mark",
@@ -121,14 +121,6 @@
       "curve": "standard",
       "static": "No lock mark.",
       "cue": "cue.lock"
-    },
-    {
-      "id": "route.switch",
-      "meaning": "The Draft or Direct mark changes sides and the grip marker changes pattern.",
-      "duration": "flash",
-      "curve": "standard",
-      "static": "The mark on its new side.",
-      "cue": "cue.route"
     },
     {
       "id": "slice.turn",

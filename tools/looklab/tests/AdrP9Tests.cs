@@ -14,7 +14,7 @@ using Magic600.Chrome;
 // AdrP9TheFakeSpeaksAsTheEngine holds its sentences against the engine's source. What must never happen has a test each.
 internal static partial class Program
 {
-    static partial void AdrP9Tests(List<(string Name, Action Run)> tests) => tests.AddRange(AdrP9All());
+    static partial void AdrP9Tests(List<(string Name, Action Run)> tests) => tests.AddRange(AdrP9All().Concat(AdrP9WindowAll()));
 
     private static IEnumerable<(string Name, Action Run)> AdrP9All() => new (string, Action)[]
     {
