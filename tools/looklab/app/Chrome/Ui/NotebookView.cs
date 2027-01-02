@@ -90,16 +90,16 @@ public sealed partial class NotebookView : VBoxContainer, IPartControl
         title.Name = "NotebookTitle"; title.SizeFlagsHorizontal = SizeFlags.ExpandFill; title.CustomMinimumSize = new Vector2(72, 0); head.AddChild(title);
         Button Made(string id, string icon, string word, string tip, Action press, bool toggle = false)
         {
-            var button = new OwnedButton(id, "", tip, toggle); ChromeIcons.Named(button, icon, t, t.Px("icon.small"), icon, word);
-            button.Pressed += () => { t.ButtonNames.Use(icon); press(); }; head.AddChild(button); return button;
+            var button = new OwnedButton(id, icon.Length == 0 ? word : "", tip, toggle); if (icon.Length > 0) ChromeIcons.Named(button, icon, t, t.Px("icon.small"), icon, word);
+            button.Pressed += () => { if (icon.Length > 0) t.ButtonNames.Use(icon); press(); }; head.AddChild(button); return button;
         }
         run = Made("NotebookRun", "console.result", "Run", "Runs this cell. It commits nothing (Ctrl+Enter)", () => desk.Run(seat.Page?.Chosen));
         from = Made("NotebookRunFrom", "glyph.preview", "Run from here", "Runs this script and every one below it, one after the other (Shift+F5)", () => desk.RunFrom(seat.Page?.Chosen));
-        pause = Made("NotebookPause", "command.pause", "Pause", "No cell of this notebook runs again by itself after an edit, for as long as it is open", desk.Pause, true);
+        pause = Made("NotebookPause", "", "Pause", "No cell of this notebook runs again by itself after an edit, for as long as it is open", desk.Pause, true);
         text = Made("NotebookText", "workspace.reference", "Text", "A new text below this cell", () => desk.Add(Next, PageCellKind.Text));
         script = Made("NotebookScript", "library.tool", "Script", "A new script below this cell (B)", () => desk.Add(Next, PageCellKind.Script));
         picture = Made("NotebookPicture", "workspace.gallery", "Picture", "A picture from a file, below this cell (P)", () => desk.Add(Next, PageCellKind.Picture));
-        convert = Made("NotebookConvert", "workspace.reference", NotebookDesk.AsNotebook, "A new notebook with this script as its cell. The script's file stays as it is", seat.AsNotebook);
+        convert = Made("NotebookConvert", "", NotebookDesk.AsNotebook, "A new notebook with this script as its cell. The script's file stays as it is", seat.AsNotebook);
         fresh = Made("NotebookNew", "command.bar", "New notebook", "A new, empty notebook", () => seat.New("notebook"));
         due = true; if (on) Refresh();
     }

@@ -66,6 +66,9 @@ internal interface IServicesAdapter : IShellAdapter
     /// <summary>The open script that the field shows as the session has it, or null (<see cref="ScriptField.Shows"/>).</summary>
     Document? Shows { get; }
 
+    /// <summary>What the field shows, by its id: the same, or the cell of a notebook.</summary>
+    string? Script { get; }
+
     /// <summary>A new script with a text that the host gave (<see cref="ScriptField.Fresh"/>): null, or why there is none.</summary>
     string? Fresh(string text, Action? own = null);
 
@@ -404,6 +407,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
     public void Typed() => _services?.Field.Typed();
 
     public Document? Shows => _services?.Field.Shows;
+
+    public string? Script => Shows?.Id ?? _services?.Field.Cell?.Id;
 
     public void Copy() => _services?.Field.Copy(DisplayServer.ClipboardSet);
 

@@ -38,7 +38,7 @@ const KEY: &str = "Ctrl+Shift+KeyR";
 
 #[test]
 fn the_abi_versions() {
-    assert_eq!(m6e_abi_version(), 5);
+    assert_eq!(m6e_abi_version(), 6);
     assert_eq!(m6h_abi_version(), 19);
 }
 

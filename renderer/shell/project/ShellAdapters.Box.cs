@@ -68,6 +68,6 @@ internal sealed class BoxAdapter : IBoxAdapter, IBoxHost
     public void Look() => Services?.LookAtBox();
     public string? Run(string row, string args, UserEvent by) => Services is { } services ? services.SetBox(args, by) : SessionRows.NoSession;
     public void Document(string row, string? argument, UserEvent by) => _seat?.Run(row, argument, by);
-    public void ToCell(string file, string cell) => _seat?.Run("file.document.open", file, UserEvent.Click("box"));
+    public void ToCell(string file, string cell) => ShellAdapters.Notebook.ToCell(file, cell);
     public void Say(string words, bool warns) => _seat?.Frame.Say(words, warns);
 }
