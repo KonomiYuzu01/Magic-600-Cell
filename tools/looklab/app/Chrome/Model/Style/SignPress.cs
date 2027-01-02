@@ -187,15 +187,16 @@ public sealed record SignWear(SignCut Cut, int Down, IReadOnlyList<SignTone> Ton
     public const double Step = .25, Ground = .6, Second = .72, Off = .45;
 
     // on: the ink of the words beside it, in this state. ink: the colour table, for the colour of its kind; null where the sign has one colour that
-    // means something, such as that of an error. dimmed: `on` is the ink of what is off already. still: reduced motion.
-    public static SignWear Of(SignKind kind, PartStates states, Rgb on, Func<string, Rgb>? ink = null, bool high = false, bool still = false, double since = 0, bool dimmed = false)
+    // means something, such as that of an error. dimmed: `on` is the ink of what is off already. small: below
+    // the size of the full drawing, where one pixel in the second ink is too weak to carry an outline. still: reduced motion.
+    public static SignWear Of(SignKind kind, PartStates states, Rgb on, Func<string, Rgb>? ink = null, bool high = false, bool still = false, double since = 0, bool dimmed = false, bool small = false)
     {
         if ((states & PartStates.Disabled) != 0) return new SignWear(new SignCut(true, 0), 0, new[] { new SignTone(SignInk.Ink, on, dimmed ? 1 : Off) }, null);
         bool busy = (states & PartStates.Busy) != 0, chosen = (states & PartStates.Chosen) != 0, near = (states & (PartStates.Hover | PartStates.Pressed)) != 0; int corner = busy && !still ? 1 + (int)(Math.Max(0, since) / Step) % 4 : 1;
         Rgb tint = ink != null && kind is not (SignKind.None or SignKind.Sign or SignKind.Glyph) ? ink("kind." + kind.ToString().ToLowerInvariant()) : on;
         return new SignWear(new SignCut(false, busy || chosen ? corner : 0), (states & PartStates.Pressed) != 0 ? 1 : 0, new[]
         {
-            new SignTone(SignInk.Ground, tint, high || near ? 1 : Ground), new SignTone(SignInk.Part, tint, 1), new SignTone(SignInk.Second, on, high ? 1 : Second), new SignTone(SignInk.Ink, on, 1),
+            new SignTone(SignInk.Ground, tint, high || near ? 1 : Ground), new SignTone(SignInk.Part, tint, 1), new SignTone(SignInk.Second, on, high || small ? 1 : Second), new SignTone(SignInk.Ink, on, 1),
         }, busy ? SignLamp.Waits : chosen ? SignLamp.On : null);
     }
 }
