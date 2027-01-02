@@ -45,6 +45,7 @@ internal static class ShellParts
         new(Parts.Handover, chrome => ShellAdapters.Rail.HandOver, "mark.committed"),
         new(Parts.Piece, chrome => ShellAdapters.Piece.Pages(chrome.Frame), "palette.pin"), new(Parts.Locks, chrome => ShellAdapters.Piece.Locks(chrome.Frame), "lock"),
         new(Parts.Steps, chrome => ShellAdapters.Steps.Part(chrome.Frame, chrome.Registry), "command.bar"),
+        new(Parts.Dial, chrome => ShellJumble.Dial(chrome.Frame, chrome.RunAsked), "glyph.turn"),
         new(Parts.Shelf, chrome => ShellAdapters.Macros.Shelf(chrome.Frame, chrome.Registry), "panel.library"), new(Parts.Source, chrome => ShellAdapters.Macros.Source(chrome.Frame), "glyph.macro"),
         new(Parts.Notebook, chrome => ShellAdapters.Notebook.Part(chrome.Frame)),
         new(Parts.Box, chrome => ShellAdapters.Box.Part(chrome.Frame), "workspace.reference"),
@@ -61,6 +62,8 @@ internal static class ShellParts
                 if (one.Make(chrome) is { } part) chrome.Frame.Put(part, one.Glyph);
                 else if (ShellJumble.Solving) Safe.Report($"the part {one.Part} was not made, and this window stands without it");
             });
+        // P8.6: wire the live OrbitRail to JumbleHost for exact-lattice undefined and live ν band at N = 0.
+        if (chrome.Jumble is { Samples: false } && ShellAdapters.Rail.LiveRail is OrbitRail liveRail) chrome.Jumble.Solving(null, liveRail);
         // The rooms have other plans while the Jumble puzzle is on.
         void Follow(JumbleState now) => chrome.Frame.Jumbling = now.Mode;
         ShellJumble.Feed.Changed += Follow; chrome.Frame.TreeExiting += () => ShellJumble.Feed.Changed -= Follow; Follow(ShellJumble.Feed.State);

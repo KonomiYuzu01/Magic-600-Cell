@@ -145,6 +145,7 @@ internal sealed class RepairsAdapter
             return;
         }
         _nextProgress = 0;
+        D02.ShellJumble.Table?.Compare.Listing(cap);
         var (sent, command) = owner.SendRepairAsk(ask.Row, ask.Args, asked);
         if (_model.Sent(sent, command) is { } fetch) StartFetch(fetch);
     }

@@ -69,7 +69,7 @@ public sealed partial class TwistStretchView : VBoxContainer
     private Control Answer(int at)
     {
         TokenSet t = tokens(); SliceAnswer? answer = at < model.Answers.Count ? model.Answers[at] : null;
-        Label? state = answer == null ? null : answer.State != SliceState.Checked ? ScriptList.StateGlyph(t, "failed", "No answer") : answer.Allowed ? ScriptList.StateGlyph(t, "ok", "OK") : ScriptList.StateGlyph(t, "failed", "Blocked");
+        Label? state = answer == null ? null : answer.State == SliceState.Undecided ? ScriptList.StateGlyph(t, "pending", "Undecided: " + CapStraddlers.AtLimit) : answer.State != SliceState.Checked ? ScriptList.StateGlyph(t, "failed", "No answer") : answer.Allowed ? ScriptList.StateGlyph(t, "ok", "OK") : ScriptList.StateGlyph(t, "failed", "Blocked");
         return Row(model.Cells(at), state, answer?.State == SliceState.Checked ? "text" : "text.dim");
     }
 

@@ -85,6 +85,6 @@ public sealed class TwistStretch
     {
         string number = Items[at].ToString(CultureInfo.InvariantCulture), turn = PinnedMenu.Turn(Cap!.Value, Items[at]);
         if (at < answers.Count && answers[at].Check is { } check) return KeptChecks.Cells(new CheckRow(0, 0, Cap.Value, Items[at], check)).Skip(2).Prepend(turn).Prepend(number).ToArray();
-        return new[] { number, turn, at < answers.Count ? "no answer" : Running ? "…" : "missing" };
+        return new[] { number, turn, at < answers.Count ? answers[at].Word : Running ? "…" : "missing" };
     }
 }
