@@ -20,6 +20,8 @@ public sealed record OwnChange(string Place, string Name, string Now, string Bef
     public bool Waits => !Kept && CanKeep;
     // The solver's file does not have it, and the next start on this computer has it again: closing loses nothing.
     public bool Here { get; init; }
+    // P11.7: the arrangement JSON for a layout moved by hand, used by "Copy as .6cs"; null for non-layout changes.
+    public string? Arrangement { get; init; }
 }
 
 public static class OwnChanges
@@ -31,6 +33,7 @@ public static class OwnChanges
         new ChromeCommand(OpenRow, Title, "view", new[] { "any" }, OpenHelp), new ChromeCommand(KeepRow, "Keep changes", "view", new[] { "any" }, KeepHelp), new ChromeCommand(BackRow, "Put back a change", "view", new[] { "any" }, BackHelp),
     };
     public const string Title = "Own changes", Keep = "Keep", KeepAll = "Keep all", Back = "Put back";
+    public const string CopySixCs = "Copy as .6cs", CopySixCsHelp = "Copies this layout arrangement as a 600 Cell Script line to the clipboard", CopiedSixCs = "Copied arrangement as .6cs";
     public const string OpenHelp = "Lists what is not as the program ships it: now, before, keep and put back";
     public const string KeepHelp = "Writes your changes to your customisations; closing the program loses what is marked \"" + NotKept + "\"";
     public const string BackHelp = "Puts one change back to what the program ships, in your customisations too";
@@ -67,4 +70,12 @@ public static class OwnChanges
     public static string LostLine(OwnChange change) => change.Name + ": " + change.Now + (change.CanKeep || change.Note == null ? "" : "; " + change.Note);
     public static string BackLine(OwnChange change) => Back + ": " + LayoutPreviews.ChangeLine(new PreviewChange(change.Name, change.Now, change.Before));
     public static string StepName(OwnChange change) => Back + ": " + change.Name;
+
+    // P11.7: formats a hand-moved layout arrangement as a .6cs command line; returns null for non-layout changes.
+    public static string? AsSixCs(OwnChange change) => string.IsNullOrWhiteSpace(change.Arrangement) ? null : AsSixCs(change.Arrangement!);
+    public static string AsSixCs(string arrangement)
+    {
+        string text = arrangement.Contains('\'') ? arrangement : arrangement.Replace('"', '\'');
+        return CallLine.Echo(LayoutPreviews.ApplyRow, "arrange:" + text);
+    }
 }

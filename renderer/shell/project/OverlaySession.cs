@@ -943,11 +943,23 @@ public sealed partial class OverlaySession
     // One value of the appearance `look`, and the one in the appearance `stood`.
     private PreviewChange LookLine(string name, string look, string stood)
     {
-        string[] at = name.Split('.', 3); string? family = at.Length == 3 ? at[1] : null;
+        string[] at = name.Split('.', 3);
+        if (at[0] == "effect" && at.Length == 3)
+        {
+            string style = SettingsList.StyleTitle(at[1]), kind = SettingsList.Title(at[2]);
+            return new PreviewChange($"{kind} ({style})", Values(stood).TryGetValue(name, out string? w) ? w + "%" : "100%", Values(look).TryGetValue(name, out string? v) ? v + "%" : "100%");
+        }
+        if (at[0] == "swap" && at.Length == 3)
+        {
+            string style = SettingsList.StyleTitle(at[1]), part = SettingsList.SwapPartTitle(at[2]);
+            return new PreviewChange($"{part} swap ({style})", Values(stood).TryGetValue(name, out string? w) ? SettingsList.StyleTitle(w) : "Own", Values(look).TryGetValue(name, out string? v) ? SettingsList.StyleTitle(v) : "Own");
+        }
+        string? family = at.Length == 3 ? at[1] : null;
         string id = at[0] == "knob" ? "tuning.knob." + at[^1] : at[0] == "override" ? "tuning.role." + at[^1] : name == "motion" ? "motion.reduced" : "appearance." + name;
         Setting? In(string stored) => SettingsList.Named(SettingsList.Of(LookIn(stored, _window!.Look, family), null, true), id);
         Setting? now = In(look);
-        return new PreviewChange((now?.Label ?? SoundChoice.Words(name) ?? name) + (family == null ? "" : " (" + _window!.Look.Themes.First(t => t.Id == family).Name + ")"), In(stood)?.Value,
+        string? familyName = family == null ? null : _window!.Look.Themes.FirstOrDefault(t => t.Id == family)?.Name ?? SettingsList.StyleTitle(family);
+        return new PreviewChange((now?.Label ?? SoundChoice.Words(name) ?? name) + (familyName == null ? "" : " (" + familyName + ")"), In(stood)?.Value,
             now?.Value ?? Values(look).GetValueOrDefault(name, ""));
     }
 

@@ -76,6 +76,11 @@ public sealed partial class OverlaySession
         var all = new List<OwnChange>(); var places = live.Keys.Union(file.Keys).ToList();
         OwnChange Change(string place, IReadOnlyList<string> covers, PreviewChange line)
         {
+            string? arrangement = null;
+            if (place.StartsWith("layouts.", StringComparison.Ordinal) && live.TryGetValue(place, out string? liveLayout))
+            {
+                try { arrangement = JsonNode.Parse(liveLayout)?["arrangement"]?.ToJsonString(); } catch (JsonException) { }
+            }
             // The program's own settings are written as they change, so they never wait for a "Keep".
             if (covers.Any(OwnSettings.Holds))
             {
@@ -88,7 +93,7 @@ public sealed partial class OverlaySession
             bool stands = covers.Any(live.ContainsKey), same = covers.All(p => live.GetValueOrDefault(p) == file.GetValueOrDefault(p));
             bool kept = why != null ? !stands : same, here = !kept && Settings?.Brings(place) == true;
             return new OwnChange(place, line.What, line.After, line.Before ?? OwnChanges.Shipped, kept, why == null,
-                why != null ? (here ? OwnChanges.HereOnly : stands ? OwnChanges.CannotKeep : NotInUse) + ": " + why : same ? null : here ? OwnChanges.HereOnly : OwnChanges.NotKept) { Covers = covers, Here = here };
+                why != null ? (here ? OwnChanges.HereOnly : stands ? OwnChanges.CannotKeep : NotInUse) + ": " + why : same ? null : here ? OwnChanges.HereOnly : OwnChanges.NotKept) { Covers = covers, Here = here, Arrangement = arrangement };
         }
         // The keys of a key set are one change, whether the set is in use or its keys are kept.
         if (SetIn(live) is { } set)
