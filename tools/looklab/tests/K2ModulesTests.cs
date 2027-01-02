@@ -53,9 +53,9 @@ internal static partial class Program
     private static void K2ModulesSearchOffersBothNewDocuments()
     {
         PaletteModel model = D03RunFixPalette(true); model.Forms = LiveArguments.Form; const string row = "file.document.new"; string label = model.Label(row);
-        foreach (string query in new[] { label, "new doc", row }) Sequence(model.Find(query).Where(one => one.Command == row).Select(one => (one.Argument, one.Label)), new (string?, string)[] { ("log", label + ": Log"), ("script", label + ": Script") }, query);
+        foreach (string query in new[] { label, "new doc", row }) Sequence(model.Find(query).Where(one => one.Command == row).Select(one => (one.Argument, one.Label)), new (string?, string)[] { ("log", label + ": Log"), ("script", label + ": Script"), ("notebook", label + ": Notebook"), ("note", label + ": Note") }, query);
         Equal(model.Find("new doc script").First().Id, row + "|script"); Check(model.Find(label).All(one => !model.Lacks(one)), "a press asks for the word once more");
-        Equal((model.Find("> " + row + " script").Single().Argument, model.Lacking("> " + row)?.Command), ("script", row), "typed whole, and with no word"); Check(model.Needs(row, null).EndsWith("it needs log or script, as in " + row + "(\"script\");", StringComparison.Ordinal), model.Needs(row, null));
+        Equal((model.Find("> " + row + " script").Single().Argument, model.Lacking("> " + row)?.Command), ("script", row), "typed whole, and with no word"); Check(model.Needs(row, null).EndsWith("it needs log, script, notebook or note, as in " + row + "(\"notebook\");", StringComparison.Ordinal), model.Needs(row, null));
         model.Forms = SampleArguments.Form; Equal(model.Find(label).Single().Id, row + "|", "the sample's list");
     }
 
@@ -136,6 +136,10 @@ internal static partial class Program
         public void Save(Action<string?> then) { Saves++; Saving?.Invoke(); then(NotSaved); }
         public void Prepare(string request, string name, IReadOnlyList<string> scripts) => Prepared.Add(request + " " + name + " [" + string.Join(", ", scripts) + "]");
         public void Say(string words, bool warns) => Said.Add((warns ? "! " : "") + words);
+        // K2 P7.38 to P7.41: the sheet that stands, its yes, and the texts whose drawings went.
+        public ConsentAsk? Sheet; public Action? Agrees; public readonly List<string> Gone = new();
+        public void Consents(ConsentAsk ask, Action agrees) => (Sheet, Agrees) = (ask, agrees);
+        public void Withdrawn(string digest) => Gone.Add(digest);
         public ModulePress Find(string line, string word) => Desk.List!.Lines.First(one => one.Name.StartsWith(line, StringComparison.Ordinal)).Presses.Single(press => press.Word == word);
         public static K2ModulesDesk Open(string? answer = null) { var window = new K2ModulesDesk(); window.Desk.Look(); window.Done(answer ?? K2ModulesList()); return window; }
     }
@@ -258,7 +262,7 @@ internal static partial class Program
     // applies, activates or runs. From the second window it is refused, as New and Open are.
     private static void K2ModulesOnlyTheSolversHand()
     {
-        Equal(OwnModules.Rows.Single().Id, OwnModules.OpenRow); string adapter = Repo("renderer/shell/project/ShellAdapters.Modules.cs"), editor = Repo("renderer/shell/project/ShellAdapters.Editor.cs"), sheet = Repo("tools/looklab/app/Chrome/Ui/OwnModulesSheet.cs");
+        Sequence(OwnModules.Rows.Select(row => row.Id), new[] { OwnModules.OpenRow, OwnModules.SaveRow, OwnModules.PackageRow }, "the rows"); string adapter = Repo("renderer/shell/project/ShellAdapters.Modules.cs"), editor = Repo("renderer/shell/project/ShellAdapters.Editor.cs"), sheet = Repo("tools/looklab/app/Chrome/Ui/OwnModulesSheet.cs");
         Check(!Regex.IsMatch(adapter + sheet, @"Commit\(|ApplyRow|Activate\(|SetProgram|RegisterRow|Services\.Invoke|\.Send\("), "the list does more than prepare"); K2P4InOrder(adapter, "the row", "public void Execute(", "asked == null", "SessionGate.SolverOnly");
         K2P4InOrder(adapter, "a call to the host", "OverlayCopies(", "Answer(", "Follow()"); K2P4InOrder(adapter, "a step", "public void Step(ulong adopted)", "Step();"); K2P4InOrder(editor, "the button", "Press(ModulesRow, ", "UserEvent.Click(\"editor\")");
         K2P4InOrder(Repo(K2ModulesPanel).Split("private void Keep()")[1], "the offer to keep", "Held() ?? ShellAdapters.Overlay.Session.Off", "return;", "ShellAdapters.Modules.Keep("); Check(Repo("renderer/shell/project/ShellAdapters.cs").Split("IShellAdapter[] { ")[1].Split(" }")[0].Split(", ").Contains("Modules"), "the list has no seat");
@@ -310,6 +314,6 @@ internal static partial class Program
         Check(adapter.Split("string? IModulesWindow.Fresh(string text)")[1].Split("\n    }\n")[0].Contains("Services.Fresh(text);", StringComparison.Ordinal), "a text of the host is the solver's own");
         Check(Repo(K2ModulesPanel).Contains("internal void Own(string text) => Context.Host.ProgramText(Context.HostHandle, ServiceAnswers.Hash(text), Typed, string.Empty);", StringComparison.Ordinal), "the route of an example");
         // Two scripts can have one text, so the host is told which of them the field shows.
-        Check(Repo(K2ModulesPanel).Contains("route == Opened && _script != null ? JsonSerializer.Serialize(new[] { _script }) : string.Empty", StringComparison.Ordinal), "the script that was opened");
+        Check(Repo(K2ModulesPanel).Contains("route == Opened && _script != null && !NotebookField.IsCell(_script) ? JsonSerializer.Serialize(new[] { _script }) : string.Empty", StringComparison.Ordinal), "the script that was opened");
     }
 }

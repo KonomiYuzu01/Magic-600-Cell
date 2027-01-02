@@ -158,7 +158,8 @@ public sealed class EditorPanel : IShellModule
     private readonly Label _refused;
     /// <summary>Whose the shown script is, when it is not the solver's own, and what the host said of its record of the solver's
     /// scripts: it says each line once, so it stays here.</summary>
-    private readonly Label _whose, _record;
+    private readonly Label _whose, _record, _library_;
+    private readonly HFlowContainer _takes = new() { Visible = false };
     // Q9.4: editor menu (wrapping switch), cursor reference popup, inline find/replace bar, and persisted wrap settings.
     private readonly MenuButton _menu;
     private readonly EditorWrapSettings _wrap;
@@ -314,6 +315,8 @@ public sealed class EditorPanel : IShellModule
         _choice.AddChild(take);
         upper.AddChild(_choice);
         upper.AddChild(_whose = Words());
+        upper.AddChild(_library_ = Words());
+        upper.AddChild(_takes);
         upper.AddChild(_record = Words());
         upper.AddChild(_other = Words());
         // In the frame Problems has them.
@@ -356,7 +359,7 @@ public sealed class EditorPanel : IShellModule
         _code.TextChanged += _lookup.TextChanged;
         column.AddChild(new EditorRunKey
         {
-            Typing = () => _focused, Run = RunAtCaret, Lookup = OpenLookup, Find = OpenFind, Nearer = key => EditorRunKey.Nearest(key, _code, Offers, _lookup, _find),
+            Typing = () => _focused, Run = RunAtCaret, Lookup = OpenLookup, Save = SaveToLibrary, Find = OpenFind, Nearer = key => EditorRunKey.Nearest(key, _code, Offers, _lookup, _find),
         });
         if (!pane)
         {
@@ -369,6 +372,7 @@ public sealed class EditorPanel : IShellModule
         ShellAdapters.Surfaces.Changed += Moved;
         ShellAdapters.Lifecycle.ModeChanged += Crossed;
         ShellAdapters.Overlay.Session.Changed += ModulesChanged;
+        ShellAdapters.Modules.Changed += Reshelve;
     }
 
     /// <summary>The window, the root control, the log and the host the shell gave this panel.</summary>
@@ -626,7 +630,7 @@ public sealed class EditorPanel : IShellModule
             if (Host.ProgramText(Handle, run.Digest, Opened, string.Empty) != HostLibrary.Ok) return null;
             using var told = JsonDocument.Parse(Host.Answer(Handle));
             var (author, lineage, puzzle) = (told.RootElement.GetProperty("author").GetString()!, told.RootElement.GetProperty("lineage").GetRawText(), told.RootElement.GetProperty("identity").GetRawText());
-            var stands = ScriptImports.In(run.Text) && Host.OverlayCopies(Handle, ScriptImports.Ask) == HostLibrary.Ok ? Host.Answer(Handle) : string.Empty;
+            var stands = ScriptImports.In(run.Text) && Host.OverlayCopies(Handle, ScriptImports.For(run.Text)) == HostLibrary.Ok ? Host.Answer(Handle) : string.Empty;
             // The host goes by the text that the field shows, and that is another one.
             if (panel._ask is { } field) Host.ProgramText(Handle, field.Digest, Opened, panel._script is { } script && !NotebookField.IsCell(script) ? JsonSerializer.Serialize(new[] { script }) : string.Empty);
             return new TextAsk(run.Text, run.Digest, author, lineage, Modules: ScriptImports.With(puzzle, stands));
@@ -793,7 +797,8 @@ public sealed class EditorPanel : IShellModule
             Tell(_whose, ScriptField.Whose(author, lineage));
             _keep.Visible = false;
         }
-        var stands = ScriptImports.In(text) && Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.Ask) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
+        var stands = ScriptImports.In(text) && Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.For(text)) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
+        Shelf(text, digest, stands);
         var ask = new TextAsk(text, digest, author, lineage, Modules: ScriptImports.With(puzzle, stands));
         if (ask.Same(_ask))
         {
@@ -1053,8 +1058,51 @@ public sealed class EditorPanel : IShellModule
         EditorLookupPopup.InsertForm(_code, ScriptReference.IsGlslStage(_code.Text) ? entry.Name : entry.Template, replace);
     }
 
+    private string? _agreed;
+    /// <summary>A consent was taken back: the next press asks again.</summary>
+    internal void Withdrawn() => _agreed = null;
+
+    // ----- P7.34 to P7.36: the text and the solver's library -----
+
+    /// <summary>The text that the field shows, or null while no script is there.</summary>
+    internal string? InHand => _code.Editable ? _code.Text : null;
+
+    internal void SaveToLibrary()
+    {
+        if ((Held() ?? ShellAdapters.Overlay.Session.Off) is { } held) { Say($"not saved: {held}"); return; }
+        SyncNow();
+        ShellAdapters.Modules.Save(_code.Text);
+    }
+
+    private (string Line, string Takes) _shelved;
+    private void Shelf(string text, string digest, string stands)
+    {
+        var (line, takes) = (ShellAdapters.Modules.Line(text, digest), OwnLibrary.Takes(stands));
+        var now = (line, string.Join("\n", takes.Select(one => $"{one.Word} {one.Start} {one.End} {one.Text} {one.Why}")));
+        if (now == _shelved) return;
+        _shelved = now;
+        Tell(_library_, line.Length == 0 ? null : line);
+        foreach (var child in _takes.GetChildren()) { _takes.RemoveChild(child); child.QueueFree(); }
+        _takes.Visible = takes.Count > 0;
+        foreach (var one in takes) _takes.AddChild(Press(one.Word, () => Take(one, digest), one.Help));
+    }
+
+    // One edit, and so one step of the field's own way back.
+    private void Take(ModuleTake take, string digest)
+    {
+        if (ServiceAnswers.Hash(_code.Text) != digest || !_code.Editable) { Say("the text changed since; look at the line once more"); return; }
+        var (from, to) = (LookupInsert.LineCol(_code.Text, take.Start), LookupInsert.LineCol(_code.Text, take.End));
+        if (from.Line != to.Line) { Say("the import does not stand on one line, so change it by hand"); return; }
+        EditorLookupPopup.ReplaceWord(_code, from.Line, from.Column, to.Column, take.Text);
+        Say($"uses {OwnLibrary.Called(take.Module, take.To)} now; Ctrl+Z brings version {take.From} back" + (take.Why is { } why ? $". {why}" : ""));
+    }
+
+    private void Reshelve() { if (_ask != null) _dirty = true; }
+
+    // With a word selected it is the word, which becomes a macro; without one the whole script.
     private void SaveSelectionToLibrary()
     {
+        if (!_code.HasSelection()) { SaveToLibrary(); return; }
         var text = _code.HasSelection() ? _code.GetSelectedText() : string.Empty;
         if (ShellAdapters.Macros.NameWord(text) is { } why) Say(why);
     }
@@ -1287,6 +1335,18 @@ public sealed class EditorPanel : IShellModule
         SyncNow();
         // The field has a text here, so the library is asked about one.
         var ask = _ask!;
+        // P7.40: another author's script has its sheet before its first run. The host lets none run without it either.
+        if (ask.Author == "imported" && _agreed != ask.Digest)
+        {
+            var digest = ask.Digest;
+            ShellAdapters.Modules.Consent(digest, () =>
+            {
+                if (_ask?.Digest != digest) { Say(EditorWords.ChangedUnchecked); return; }
+                _agreed = digest;
+                Activate();
+            });
+            return;
+        }
         // The library's handle is the worker's until it has no text left.
         var over = _press.Why(Here, ask);
         var step = _press.Step(Here, ask, _checked?.Of, _checks.Busy);
@@ -1463,7 +1523,7 @@ public sealed class EditorPanel : IShellModule
         }
 
         public string Stands(string text) =>
-            ScriptImports.In(text) && Host.OverlayCopies(Handle, ScriptImports.Ask) == HostLibrary.Ok ? Host.Answer(Handle) : string.Empty;
+            ScriptImports.In(text) && Host.OverlayCopies(Handle, ScriptImports.For(text)) == HostLibrary.Ok ? Host.Answer(Handle) : string.Empty;
 
         public bool Active(string module) => panel._active.ContainsKey(module);
 
@@ -1937,6 +1997,7 @@ public sealed class EditorPanel : IShellModule
         ShellAdapters.Surfaces.Changed -= Moved;
         ShellAdapters.Lifecycle.ModeChanged -= Crossed;
         ShellAdapters.Overlay.Session.Changed -= ModulesChanged;
+        ShellAdapters.Modules.Changed -= Reshelve;
         ShellAdapters.Services.Edits(null);
         _checks?.End();
         _back?.End();

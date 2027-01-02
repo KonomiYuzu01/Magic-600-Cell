@@ -26,6 +26,9 @@ internal static class ScriptImports
     /// <summary>The question to m6h_overlay_copies whose answer m6e_set_modules takes.</summary>
     public const string Ask = """{"do":"stands"}""";
 
+    /// <summary>The same for one text: of the library only the versions that it uses, and the newer ones that it can take.</summary>
+    public static string For(string text) => JsonSerializer.Serialize(new { @do = "stands", text });
+
     /// <summary>Whether <paramref name="text"/> may import a module, so that the question is worth asking.</summary>
     public static bool In(string text) => text.Contains("import", StringComparison.Ordinal);
 

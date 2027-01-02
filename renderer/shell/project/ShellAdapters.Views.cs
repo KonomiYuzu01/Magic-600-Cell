@@ -12,6 +12,9 @@ namespace Magic600.Shell;
 /// the panel's rules are in <see cref="OwnView"/>.</summary>
 internal interface IViewsAdapter : IShellAdapter
 {
+    /// <summary>P7.41: what another author drew goes at once, since the solver took a consent back.</summary>
+    void Withdrawn();
+
     /// <summary>Esc: a script waits for a click no more. False when none did.</summary>
     bool Escape();
 
@@ -359,6 +362,13 @@ internal sealed class ViewsAdapter : IViewsAdapter
             panel.Details = code == HostLibrary.Ok ? _view.Details(library.Answer(seat.Host)) : new[] { library.LastError(seat.Host) };
         }
         _picked = at;
+    }
+
+    public void Withdrawn()
+    {
+        if (_seat is not { } seat || !_view.Withdraw()) return;
+        _panel?.Refresh();
+        Tell(seat);
     }
 
     // Runs the program that drew once more, with the marked rows or with its last inputs: the solver pressed the panel's button.

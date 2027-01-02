@@ -22,13 +22,16 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
     private ModuleDesk? _desk;
 
     public string? Missing => null;
-    public bool Handles(string command, string? argument) => command == OwnModules.OpenRow;
+    public bool Handles(string command, string? argument) => command is OwnModules.OpenRow or OwnModules.SaveRow or OwnModules.PackageRow;
     // In safe mode the window lays nothing, so there is no list either.
-    public string? Unavailable(string command, string? argument) => ShellAdapters.Overlay.Session.Off;
+    public string? Unavailable(string command, string? argument) => ShellAdapters.Overlay.Session.Off
+        ?? (command == OwnModules.SaveRow && ShellAdapters.Editor.Panel?.InHand == null ? "no script is open in the editor" : null);
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (asked == null) { Say(SessionGate.SolverOnly, true); return; }
+        if (command == OwnModules.SaveRow) { ShellAdapters.Editor.Panel?.SaveToLibrary(); return; }
+        if (command == OwnModules.PackageRow) { Package(argument); return; }
         _sheet?.Show(_desk?.List, Samples);
         _desk?.Look();
     }
@@ -38,7 +41,8 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
         if (ShellChrome.SampleOn || ShellAdapters.Overlay.Session.Off != null) return;
         (_seat, _desk, _sheet) = (seat, new ModuleDesk(this), new OwnModulesSheet(() => seat.Frame.Tokens));
         _sheet.Pressed += _desk.Press;
-        _desk.Changed += () => _sheet?.Refresh(_desk?.List, Samples);
+        _sheet.Package += () => { _sheet?.Close(); Package(null); };
+        _desk.Changed += () => { _sheet?.Refresh(_desk?.List, Samples); Changed?.Invoke(); };
         seat.Frame.Overlays.AddChild(_sheet);
     }
 
@@ -49,6 +53,50 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
     /// <summary>The list as it was read last, for the shelf of the tools, and the question for it.</summary>
     public ModuleList? List => _desk?.List;
     public void Look() => _desk?.Look();
+    /// <summary>The list was read anew: what the editor says of its text may be another thing now.</summary>
+    public event Action? Changed;
+
+    /// <summary>What a text is in the solver's library (P7.34). The list is asked for once by this; every save and press reads it anew.</summary>
+    public string Line(string text, string digest)
+    {
+        if (_desk is not { } desk || OwnModules.NameOf(text) == null) return "";
+        if (desk.List == null && !_looked) { _looked = true; desk.Look(); }
+        return desk.List is { } list ? OwnLibrary.Line(list.Library, text, digest) : "";
+    }
+
+    public void Save(string text) => _desk?.Save(text);
+    /// <summary>Runs <paramref name="runs"/> once the solver's consent for the open script of another author stands (P7.40).</summary>
+    public void Consent(string digest, Action runs) => _desk?.Script(digest, runs);
+
+    private QuestionSheet? _asks;
+    void IModulesWindow.Consents(ConsentAsk ask, Action agrees)
+    {
+        if (_seat is not { } seat) return;
+        _sheet?.Close();
+        if (_asks == null) seat.Frame.Overlays.AddChild(_asks = new QuestionSheet(() => seat.Frame.Tokens));
+        _asks.Ask(ConsentAsk.Question, ask.Lines(), [], new(ConsentAsk.AgreeWord, agrees), null, ConsentAsk.DeclineWord);
+    }
+
+    void IModulesWindow.Withdrawn(string digest)
+    {
+        ShellAdapters.Views.Withdrawn();
+        ShellAdapters.Own.Withdrawn(digest);
+        ShellAdapters.Editor.Panel?.Withdrawn();
+    }
+
+    // P7.38: one local file. What it is, the host says; nothing of it runs here.
+    private const long Most = 2 << 20;
+    private void Package(string? path)
+    {
+        if (_seat is not { } seat) return;
+        if (path == null) { FileDialogs.Ask(seat, OwnModules.PackageRow, new FileQuestion(FileAsk.Open, OwnModules.PackageTitle, null, new FileKind("Packages", ".json"), new FileKind("All files", ".*")), files => { if (files.Count > 0) Package(files[0]); }); return; }
+        try
+        {
+            if (new System.IO.FileInfo(path).Length > Most) { Say($"{System.IO.Path.GetFileName(path)} has more than 2 MiB, so it is no package.", true); return; }
+            _desk?.Package(System.IO.File.ReadAllText(path));
+        }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { Say($"{System.IO.Path.GetFileName(path)} cannot be read.", true); }
+    }
 
     /// <summary>The program's own modules by their names, for a field that names one (P4.8). They are asked for once.</summary>
     public IReadOnlyList<string> Names()
@@ -60,7 +108,7 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
     private bool _looked;
 
     public void Step(ulong adopted) => _desk?.Step();
-    public void Detach() => (_seat, _desk, _sheet, _looked) = (null, null, null, false);
+    public void Detach() => (_seat, _desk, _sheet, _looked, _asks) = (null, null, null, false, null);
 
     /// <summary>The solver's press on "Keep as" in the editor. <paramref name="lineage"/> is what the host says that the text is a copy
     /// of, as a JSON array.</summary>

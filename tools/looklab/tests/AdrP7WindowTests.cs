@@ -17,7 +17,7 @@ internal static partial class Program
         AdrP7WAnUnknownKindLeavesTheOthers, AdrP7WTheRowsKnowANotebook, AdrP7WTheBoxLooksOnce, AdrP7WTheBoxSaysOneWord, AdrP7WTheBoxesPresses,
         AdrP7WAnOpenNotebookIsTheSessions, AdrP7WANoteBeginsWithAText, AdrP7WNoTypedTextOfANotebookIsLost, AdrP7WAnotherTextOfTheSessionKeepsThePlace,
         AdrP7WTheKeysOfTheCells, AdrP7WAScriptHasOneCell, AdrP7WTheNames, AdrP7WTheWordsUnderACell,
-        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads, AdrP7WWhatAnAnswerSaysOfANotebook, AdrP7WPicturesComeIn, AdrP7WAPictureIsLookedFor,
+        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads, AdrP7WWhatAnAnswerSaysOfANotebook, AdrP7WTheLibrarySaysItsVersions, AdrP7WTheLibrarysPresses, AdrP7WAForeignTextAsksFirst, AdrP7WPicturesComeIn, AdrP7WAPictureIsLookedFor,
     }.Select(test => (test.Method.Name, test)));
 
     // ----- documents (P7.1, P7.2) -----
@@ -347,5 +347,63 @@ internal static partial class Program
         // A problem stands at its cell and its line (P7.12), and one of a file that is no notebook at its line alone.
         string Found(string at) => ServiceAnswers.Found(JsonDocument.Parse($$"""{"document":"n","sha256":"{{new string('a', 64)}}","passed":false,"state":null,"problems":[{{{at}}"code":"X1:y","message":"no such word"} ]}""").RootElement, "document")!.Problems[0];
         Equal((Found("\"cell\":2,\"line\":5,"), Found("\"cell\":null,\"line\":5,"), Found("\"cell\":3,\"line\":null,"), Found("")), ("cell 2, line 5: no such word", "line 5: no such word", "cell 3: no such word", "no such word"));
+    }
+
+    // ----- the library and other authors (P7.34 to P7.41) -----
+
+    private static string P7Digest(char of) => new(of, 64);
+    private static object P7Consent(char of, long? agreed, long? withdrawn, string? why = null) => new { digest = P7Digest(of), script = (bool?)null, id = "x", title = "Ring tools", author = "Ada", capabilities = new[] { "read", "view" }, entries = agreed == null ? new object[] { new { name = "marks", kind = "command", asks = new[] { "read", "view" }, reads_state = true, in_a_solve = "It reads the state of your solve, so in a solve it shows nothing." }, new { name = "star", kind = "view", asks = new[] { "canvas" }, reads_state = false, in_a_solve = (string?)null } } : null, in_a_solve = (string?)null, sheet = "sheet-" + of, agreed, withdrawn, reason = why };
+    private static object P7Version(int version, char of, bool removed = false, string? reason = null, object? consent = null) => new { version, digest = P7Digest(of), removed, saved = 1, origin = removed ? null : consent == null ? "own" : "imported", reason, consent };
+    private static string P7Library(object? foreign = null) => JsonSerializer.Serialize(new
+    {
+        version = 1, safe_mode = false, modules = new[] { "words" }, entries = Array.Empty<object>(), copies = Array.Empty<object>(), consents = Array.Empty<object>(), take = Array.Empty<object>(), told = Array.Empty<string>(),
+        library = new object[]
+        {
+            new { name = "cycles", versions = new[] { P7Version(1, 'a', removed: true), P7Version(2, 'b', removed: true, reason: "its text is gone"), P7Version(3, 'c'), P7Version(4, 'd') }, used_by = new[] { new { name = "rings", version = 2, on = 3, newest = true } } },
+            new { name = "marks", versions = new[] { P7Version(1, 'e', consent: foreign ?? P7Consent('e', null, null, "another author wrote it, and you have not agreed to it")) }, used_by = Array.Empty<object>() },
+        },
+    });
+
+    private static void AdrP7WTheLibrarySaysItsVersions()
+    {
+        using JsonDocument answer = JsonDocument.Parse(P7Library()); ModuleList list = ModuleList.Of(answer.RootElement);
+        Equal(string.Join("\n", list.Lines.Skip(1).Select(line => $"{line.Name} | {line.Stands} | {string.Join(" ", line.Presses.Select(press => press.Word))}")), "cycles version 1 | removed, can be brought back | Bring back\ncycles version 2 | removed | \ncycles version 3 | your own module \u00b7 used by rings version 2 | Open Remove\ncycles version 4 | your own module \u00b7 the newest | Open Remove\nmarks version 1 | by Ada, waits for your consent \u00b7 the newest | Open Read and agree Remove");
+        string Line(char of, string module = "cycles") => OwnLibrary.Line(list.Library, $"edition \"6cs-1\";\nmodule {module} requires [];\n", P7Digest(of));
+        Equal((Line('c'), Line('d'), Line('a'), Line('9'), Line('c', "other")), ("cycles, version 3; the newest is 4", "cycles, version 4; the newest", "cycles, version 1, removed; the newest is 4", "cycles, not in the library as it stands here; the newest is 4", ""), "what a text is");
+        // The edits that take newer versions, and none where the host has none.
+        ModuleTake take = OwnLibrary.Takes("""{"version":1,"stands":[],"take":[{"name":null,"module":"cycles","from":3,"to":4,"edit":{"start":30,"end":38,"text":"cycles@4"}}]}""").Single(); Equal((take.Word, take.Start, take.End, take.Text, take.Why), ("Take cycles version 4", 30, 38, "cycles@4", null)); Equal((OwnLibrary.Takes("").Count, OwnLibrary.Takes("""{"version":1,"stands":[]}""").Count), (0, 0));
+        // The rows keep their kind: a version is no module of the program.
+        Check(ModuleRows.Of([], list.Lines).Where(row => row.Line.Under).All(row => row.Of == null && row.Key.StartsWith("file ", StringComparison.Ordinal)), "a version stands for a module"); Equal(ModuleRow.Column(list.Lines[1].Presses[0]), 2);
+    }
+
+    private static void AdrP7WTheLibrarysPresses()
+    {
+        K2ModulesDesk window = K2ModulesDesk.Open(P7Library()); int asked = window.Asked.Count;
+        // The first press on Remove says who uses it and removes nothing; another press in between begins anew.
+        window.Desk.Press(window.Find("cycles version 3", "Remove")); Equal((window.Asked.Count, window.Said[^1]), (asked, "! cycles version 3 is used by rings version 2. Solves that are closed cannot be looked into. Press Remove once more to remove it."));
+        window.Desk.Press(window.Find("cycles version 4", "Remove")); Equal(window.Said[^1], "! No module of the library uses cycles version 4. Solves that are closed cannot be looked into. Press Remove once more to remove it."); Equal(window.Asked.Count, asked);
+        window.Desk.Press(window.Find("cycles version 4", "Remove")); Equal(window.Asked[^1], $$"""{"do":"remove","name":"{{P7Digest('d')}}"}"""); window.Done(null, "the open script ring.6cs uses it"); Equal(window.Said[^1], "! the open script ring.6cs uses it"); Equal(window.Works, "list", "a refused removal leaves an old list"); window.Done(P7Library());
+        window.Desk.Press(window.Find("cycles version 1", "Bring back")); Equal(window.Asked[^1], $$"""{"do":"restore","name":"cycles","version":1,"digest":"{{P7Digest('a')}}"}"""); window.Done(P7Library()); Check(!window.Desk.Waits, "it waits for more");
+        window.Desk.Press(window.Find("cycles version 3", "Open")); Equal(window.Asked[^1], $$"""{"do":"text","module":"cycles@3","digest":"{{P7Digest('c')}}"}"""); window.Done(K2ModulesText("cycles", "the text")); Equal(window.Fresh.Single(), "the text"); window.Done(P7Library());
+        // A save is a new version, and its refusal stands as it came.
+        window.Desk.Save("no head"); Equal(window.Said[^1], "! not saved: " + OwnLibrary.NoName); const string text = "module cycles requires [];"; window.Desk.Save(text); Equal(window.Asked[^1], JsonSerializer.Serialize(new { @do = "save", text })); window.Desk.Save(text); Equal(window.Said[^1], "! " + OwnModules.Busy);
+        window.Done("""{"version":1,"module":"cycles","number":5,"digest":"x","origin":"own","told":[]}"""); Equal((window.Said[^1], window.Works), ("saved to the library as cycles version 5", "list")); window.Done(P7Library()); window.Desk.Save("module words requires [];"); window.Done(null, "words is a module of the program"); Equal(window.Said[^1], "! words is a module of the program");
+    }
+
+    private static void AdrP7WAForeignTextAsksFirst()
+    {
+        K2ModulesDesk window = K2ModulesDesk.Open(P7Library()); int asked = window.Asked.Count; window.Desk.Press(window.Find("marks version 1", "Read and agree")); Equal(window.Asked.Count, asked, "the host hears of a sheet that is only shown");
+        Equal(string.Join("\n", window.Sheet!.Lines()), "Ring tools, by Ada\nModule marks, digest eeeeeeeeeeee\nmarks: reads the state of your solve, changes what the views show. It draws nothing in a view. It reads the state of your solve, so in a solve it shows nothing.\nstar: draws on a page of its own. Its drawing names no piece.\nIt never commits a turn.");
+        window.Agrees!(); Equal(window.Asked[^1], $$"""{"do":"agree","digest":"{{P7Digest('e')}}","sheet":"sheet-e"}"""); window.Done("""{"version":1,"module":"marks","number":1,"digest":"x","agreed":true,"told":[]}"""); Equal(window.Said[^1], "You agreed to marks version 1. It stands in your library."); window.Done(P7Library(P7Consent('e', 5, null)));
+        // Taken back: what it drew goes, and the list says so.
+        window.Desk.Press(window.Find("marks version 1", "Take consent back")); Equal(window.Asked[^1], $$"""{"do":"withdraw","digest":"{{P7Digest('e')}}"}"""); window.Done("""{"version":1,"digest":"x","told":[]}"""); Equal((window.Gone.Single(), window.Said[^1]), (P7Digest('e'), "marks version 1 runs no more.")); window.Done(P7Library(P7Consent('e', 5, 6, "you took your consent back"))); Check(window.Find("marks version 1", "Read and agree") is { Consent.Withdrawn: true }, "no way back to a consent");
+        // A package: what its file has, and nothing before the yes.
+        window.Sheet = null; window.Desk.Package("{file}"); Equal(window.Asked[^1], """{"do":"package","text":"{file}"}"""); window.Done(JsonSerializer.Serialize(new { version = 1, id = "x", title = "T", author = "B", file = "t.6cs", module = "t", digest = P7Digest('f'), digest_matches = true, capabilities = Array.Empty<string>(), entries = Array.Empty<object>(), in_a_solve = (string?)null, sheet = "s1", consent = (object?)null })); Equal((window.Sheet!.Sheet, window.Sheet.Holds, window.Works), ("s1", false, "")); window.Desk.Package("{other}"); window.Done(null, "its digest is another one"); Equal(window.Said[^1], "! its digest is another one");
+        // An open script at its first run: the sheet, and the run only after the yes was written down. With a consent that holds it runs at once.
+        int runs = 0; string Script(object? consent) => JsonSerializer.Serialize(new { version = 1, module = "t", digest = P7Digest('f'), capabilities = new[] { "read" }, entries = Array.Empty<object>(), in_a_solve = (string?)null, sheet = "s2", consent });
+        window.Desk.Script(P7Digest('f'), () => runs++); window.Done(Script(null)); Equal((runs, window.Sheet!.Sheet), (0, "s2")); window.Agrees!(); Equal(runs, 0, "it runs before the consent is written down"); window.Done("""{"version":1,"module":null,"number":null,"digest":null,"agreed":false,"told":["the disk is full"]}"""); Equal((runs, window.Said[^1]), (0, "! Your consent was not written down. the disk is full")); window.Done(P7Library());
+        window.Agrees!(); window.Done("""{"version":1,"module":null,"number":null,"digest":null,"agreed":true,"told":[]}"""); Equal((runs, window.Said[^1]), (1, "You agreed to this text.")); window.Done(P7Library()); window.Desk.Script(P7Digest('f'), () => runs++); window.Done(Script(P7Consent('f', 5, null))); Equal(runs, 2);
+        // A drawing of that author goes with the consent, and does not come back by a reading of the same one.
+        Check(Repo("tools/looklab/app/Chrome/Model/OwnView.cs").Contains("if (generation == hides) { Clear(); return; }", StringComparison.Ordinal), "a drawing that went comes back");
     }
 }
