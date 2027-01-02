@@ -21,6 +21,7 @@ mod fourth;
 mod locks;
 mod piece;
 mod places;
+mod tree;
 
 const SECRET: [u8; 32] = [7; 32];
 

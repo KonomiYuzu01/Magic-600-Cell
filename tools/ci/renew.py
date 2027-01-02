@@ -60,7 +60,8 @@ DESIGN = "tools/looklab/data/design/keymap.json"
 KEEPS = r'env::var(_os)?\("C600_(WRITE_[A-Z_]+|DOCS_BLESS)"'
 # The file of this one is written after a review only, as its test says.
 REVIEWED = {"C600_WRITE_EVIDENCE"}
-KEPT = ("tools/looklab/tests/host_*.json", "renderer/bridge/host/tests/data/solve-readings.json")  # written whole
+KEPT = ("tools/looklab/tests/host_*.json", "renderer/bridge/host/tests/data/solve-readings.json",
+        "renderer/bridge/host/tests/data/solve-tree.json")  # written whole
 CARGO = ("cargo",)
 # Files that a step makes whole from their sources: a conflict in one of them is settled by making it anew.
 MADE = {TABLE, *SCENARIOS, INVENTORY, *LANGUAGE_PAGES, GLOSSARY, SITTING}

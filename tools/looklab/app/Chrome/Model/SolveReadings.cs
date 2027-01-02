@@ -114,7 +114,11 @@ public sealed record SolveWitness(string? Literal, string Before, string After);
 // One entry of a history. Entry is its stable number, by which alone something is asked of it (SolveRequests.Action); its
 // place in the list says nothing. State: applied, undone, not_undoable, or how it ended, with the entry EndedBy.
 public sealed record SolveEntry(long Entry, string Class, string? Row, string State, long? EndedBy, long Letters, string? Utc, SolveOrigin? Origin,
-    SolveWitness? Witness, SolvePlace? Partial, IReadOnlyDictionary<string, SolveAction> Actions, string? Notice, string? Import = null);
+    SolveWitness? Witness, SolvePlace? Partial, IReadOnlyDictionary<string, SolveAction> Actions, string? Notice, string? Import = null)
+{
+    // The line of the solve on which it stands (solve.tree). Only the moves have one.
+    public long? Line { get; init; }
+}
 
 // A rollback that the last step belongs to: Landed of Of steps to the entry Target are done, and Resume goes on with it.
 public sealed record SolveRollback(long Order, string? Gesture, string Direction, long Landed, long Of, long? Target, SolveAction? Resume);
@@ -312,7 +316,7 @@ public static class SolveRequests
         return new(e.GetProperty("entry").GetInt64(), e.GetProperty("class").GetString()!, Words(e, "row"), e.GetProperty("state").GetString()!, Number(e, "ended_by"), e.GetProperty("letters").GetInt64(),
             Words(e, "utc"), Origin(e.GetProperty("origin")),
             witness.ValueKind == JsonValueKind.Null ? null : new(Words(witness, "literal"), witness.GetProperty("pre").GetString()!, witness.GetProperty("post").GetString()!),
-            Place(e.GetProperty("partial")), actions, Notice(e), MacroFiles.ReadImport(e));
+            Place(e.GetProperty("partial")), actions, Notice(e), MacroFiles.ReadImport(e)) { Line = e.TryGetProperty("line", out _) ? Number(e, "line") : null };
     }
 
     private static SolveRollback? Rollback(JsonElement of) => of.ValueKind == JsonValueKind.Null ? null
