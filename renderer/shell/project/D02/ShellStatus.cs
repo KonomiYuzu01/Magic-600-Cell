@@ -239,7 +239,7 @@ internal static class ShellStatus
     }
 
     // The pieces that the touched layers hold in the picture of this revision. The host is asked again only for other layers or another revision, and after
-    // a refusal at the next step.
+    // a refusal at the next step: until then nothing is lit, since the pieces of the earlier picture would be wrong ones.
     private static int[] Lit(HostLibrary bridge, IntPtr handle, ulong revision)
     {
         var (slots, orbits) = Touched();
@@ -248,12 +248,12 @@ internal static class ShellStatus
         if (slots.Count > 0)
         {
             var mask = new byte[Pieces];
-            if (bridge.StatusTargets(handle, revision, StatusPatterns.MarkCode(ProtectionKinds.Position), slots.Select(slot => (uint)slot).ToArray(), mask) != HostLibrary.Ok) return lit;
+            if (bridge.StatusTargets(handle, revision, StatusPatterns.MarkCode(ProtectionKinds.Position), slots.Select(slot => (uint)slot).ToArray(), mask) != HostLibrary.Ok) return [];
             found.UnionWith(PieceIds(mask));
         }
         if (orbits.Count > 0)
         {
-            if ((ShellAdapters.Piece as PieceAdapter)?.Places is not { } places) return lit;
+            if ((ShellAdapters.Piece as PieceAdapter)?.Places is not { } places) return [];
             foreach (int orbit in orbits) found.UnionWith(places.PiecesIn(orbit));
         }
         litOf = (slots, orbits, revision);
@@ -266,7 +266,7 @@ internal static class ShellStatus
         StatusPatterns.PreviewFeed repairPreview, StatusPatterns.Fixture? sample, bool fromSample, int[] touched, int[]? moved)
     {
         var protectedPieces = marks.SelectMany(set => set).ToHashSet();
-        var fed = StatusPatterns.PreviewStatuses(Pieces, protectedPieces.Concat(touched).Concat(ShellPreview.Back?.Outlined ?? []).ToHashSet(), preview, repairPreview);
+        var fed = StatusPatterns.PreviewStatuses(Pieces, protectedPieces.Concat(touched).Concat(ShellPreview.Back?.Locked ?? []).ToHashSet(), preview, repairPreview);
         fed[StatusPatterns.Protected - 1] = protectedPieces.Count > 0 ? protectedPieces.ToArray() : null;
         var statuses = new int[fed.Length][];
         var sources = new string[statuses.Length];

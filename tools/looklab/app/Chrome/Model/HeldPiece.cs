@@ -59,6 +59,8 @@ public sealed class HeldPiece
     /// <summary>Whether the views outline this piece. A piece that is outlined is not dimmed.</summary>
     public bool Holds(int piece) => pieces.Contains(piece);
     public IReadOnlyCollection<int> Outlined => pieces;
+    /// <summary>Those of them that a closed layer or a locked orbit holds. What only crosses a cut is in no layer.</summary>
+    public IReadOnlyCollection<int> Locked { get; private set; } = Array.Empty<int>();
     public bool HoldsCap(int cap) => caps.Contains(cap);
     /// <summary>A closed layer holds pieces back that the host counted or meant and did not name, or cannot be judged. A turn on the way can move
     /// such a piece and bring it home, and what the refused row would move is not what the preview moves: nothing tells which they are
@@ -94,11 +96,11 @@ public sealed class HeldPiece
     }
 
     /// <summary>
-    /// The host's answer to a turn of the row that has no picture (m6h_turn_held): every closed layer that holds something of it, each with its
-    /// pieces, or the cap whose cut is crossed. turn: what the window calls the step, which the line names. It stands beside the preview's
+    /// The host's answer to a turn of the row that has no picture (m6h_turn_held), or to a refused word of it: every closed layer that holds
+    /// something of it, each with its pieces, or the cap whose cut is crossed. turn: what the window calls the one step, which the line names. It stands beside the preview's
     /// reasons, as a refused row's does. False where nothing holds the turn, or the answer does not read; then what stood before stands on.
     /// </summary>
-    public bool TakeTurn(string answer, string turn, PairStand now, ulong stands)
+    public bool TakeTurn(string answer, string? turn, PairStand now, ulong stands)
     {
         if (CommandReceipt.Tried(() => Read(answer, turn)) is not { Length: > 0 } read) return false;
         Set(word.At(now, stands) ? word : Held.None, new(now, stands, true, read));
@@ -107,14 +109,6 @@ public sealed class HeldPiece
 
     /// <summary>The locks are others now, or the solve is: nobody knows what holds the word or the turn back until it is asked for again.</summary>
     public void Forget() => Set(Held.None, Held.None);
-
-    /// <summary>The solver put away what was refused last. What the preview that stands is held back by goes with the preview.</summary>
-    public bool PutAway(UserEvent? asked)
-    {
-        if (asked == null || row.Reasons.Count == 0) return false;
-        Set(word, Held.None);
-        return true;
-    }
 
     private static HeldReason? OfRefusal(string? code, string? message)
     {
@@ -158,6 +152,7 @@ public sealed class HeldPiece
         HeldReason[] now = refused.Reasons.Concat(preview.Reasons).ToArray(); Reasons = now;
         HashSet<int> Of(HeldKind kind) => now.SelectMany(reason => reason.Things).Where(thing => thing.Kind == kind).Select(thing => thing.Id).ToHashSet();
         (pieces, caps) = (Of(HeldKind.Piece), Of(HeldKind.Cap));
+        Locked = now.Where(reason => reason.Layer != null || reason.Orbit != null).SelectMany(reason => reason.Things).Where(thing => thing.Kind == HeldKind.Piece).Select(thing => thing.Id).ToHashSet();
         Safe.Raise(Changed);
     }
 

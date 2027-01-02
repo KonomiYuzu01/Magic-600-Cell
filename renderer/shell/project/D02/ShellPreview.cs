@@ -111,8 +111,12 @@ namespace Magic600.Shell.D02
         private static byte[]? BrightAt(ShellPreview current, ulong revision) =>
             current.pair.Aside || current.Model.Done || current.Model.Pending is not { } pending || (ulong)pending.Head != revision ? null : current.cycle ?? current.moved;
         /// <summary>How a view shows its pieces once the rest is dimmed for the preview that stands in it (<see cref="PairDim"/>).</summary>
+        /// <remarks>The core's ID pass has no answer for a dimmed sticker (styledIdPs, ADR-D01.46), so beside a preview no press could take a cap that it does not
+        /// move, and no word could be made by mouse alone. Until the core tells this dimming from the solver's own, the rest is not dimmed.</remarks>
         internal static (InactiveMode Mode, bool[]? Outside) Over((InactiveMode Mode, bool[]? Outside) view, ulong revision) =>
-            active is { } current ? PairDim.Over(view, current.pair.Sight, BrightAt(current, revision), current.held) : view;
+            active is { } current ? PairDim.Over(view, current.pair.Sight, BrightAt(current, revision), current.held, PicksDimmed) : view;
+        /// <summary>Whether a press takes a sticker that is dimmed for a preview.</summary>
+        private static readonly bool PicksDimmed = false;
         /// <summary>What just moved in the picture of this revision, or null. next: it is the picture that comes, and no view has it yet.</summary>
         internal static int[]? SettledAt(ulong revision, bool next) => active is { } current ? current.justMoved.Shown(next ? current.pair.StandsNext : current.pair.Stands, revision) : null;
         internal static Rgb? PreviewColour => active is { Pending: true } current ? current.frame.Tokens.Colour("state.preview") : null;
@@ -144,7 +148,10 @@ namespace Magic600.Shell.D02
             current.justMoved.Follow(receipt);
             // Another lock: what was said of the closed ones may be true no more.
             if (receipt.Moment?.Protection is { } locks) { if (current.locks != null && current.locks != locks) current.held.Forget(); current.locks = locks; }
-            if (current.held.Take(receipt, current.At, current.Id)) current.turnedCap = null;
+            if (!current.held.Take(receipt, current.At, current.Id)) return;
+            current.turnedCap = null;
+            // The receipt has the sentence alone. The host's answer for the refused word has every piece too, and every layer.
+            if (receipt is { Row: PreviewWords.BuildRow, Job: { } job } && ((ICommitHost)current).Result(job) is { } answer) current.held.TakeTurn(answer, null, current.At, current.Id);
         }
         /// <summary>The receipt that came before the frame stood, as the one that opens a solve.</summary>
         internal static void Opened(CommandReceipt receipt) => active?.justMoved.Follow(receipt);

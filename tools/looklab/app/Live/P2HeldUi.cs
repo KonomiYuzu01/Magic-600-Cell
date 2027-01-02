@@ -35,7 +35,7 @@ internal static class P2HeldUi
         if (card) foreach (SubViewport view in session.FindChildren("*", nameof(SubViewport), true, false).OfType<SubViewport>()) view.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
 
         var held = new HeldPiece(); var line = new HeldLine(held); var seen = new List<string>(); held.Looked += thing => seen.Add(thing.Name); int edition = 0, gave = 0;
-        var box = new HeldLineUi(line, () => frame.Tokens, () => gave++); frame.OnViews.AddChild(box); frame.Recoloured += box.Dress; frame.Rebuilt += box.Dress; int built = 0; frame.Rebuilt += () => built++; (double, double)? cap = null;
+        var box = new HeldLineUi(line, () => frame.Tokens, () => gave++); frame.OnViews.AddChild(box); frame.Recoloured += box.Dress; frame.Rebuilt += box.Dress; int built = 0, alerts = 100; frame.Rebuilt += () => built++; (double, double)? cap = null;
         PieceBox[] Views() => new[] { frame.Global, frame.Local }.Where(view => view != null && view.IsVisibleInTree()).Select(view => view!.Slot.GetGlobalRect()).Select(at => new PieceBox(at.Position.X, at.Position.Y, at.Size.X, at.Size.Y)).ToArray();
         var step = new P5LocksUi.Each(() => { if (box.Wants) box.Step(Views(), () => cap); if (fault == OverFault && box.Visible) box.Position = port.GetMousePosition() - box.Size / 2; }); host.AddChild(step);
         void Button(Vector2 at, bool down) => port.PushInput(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = down, Position = at, GlobalPosition = at, ButtonMask = down ? MouseButtonMask.Left : 0 }, true);
@@ -74,9 +74,11 @@ internal static class P2HeldUi
             Button same; int was; do { was = built; same = Looks()[0]; await Frames(6); } while (built != was); Check(Looks()[0] == same, at + ": the lines are made anew at each step");
             // The two rows: Down, Enter, Up, Esc.
             seen.Clear(); line.Open(); box.Ask(); await Frames(4); string on = Keys(); await Press(Key.Down); string below = Keys(); await Press(Key.Enter); await Press(Key.Up); string above = Keys(); Check((on, below, above) == ("HeldLook1", "HeldLook1", "HeldLook0") && seen.Count == 1, $"{at}: the keys go {on}, {below}, {above}, and looked at {seen.Count}");
-            await Shot(at + "-keys"); gave = 0; await Press(Key.Escape); Check(!box.Visible && held.Reasons.Count == 0 && gave == 1, $"{at}: Esc leaves the lines, or the keyboard on them ({gave})");
+            await Shot(at + "-keys"); gave = 0; await Press(Key.Escape); Check(!box.Visible && line.Shown.Count == 0 && held.Reasons.Count > 0 && gave == 1, $"{at}: Esc leaves the lines, or the keyboard on them ({gave})");
             // Close, with the mouse.
-            await Hold(two); await Click(((Button)box.FindChild("HeldClose", true, false)).GetGlobalRect().GetCenter()); Check(!box.Visible && held.Reasons.Count == 0, at + ": Close does nothing");
+            await Hold(two); await Click(((Button)box.FindChild("HeldClose", true, false)).GetGlobalRect().GetCenter()); Check(!box.Visible && line.Shown.Count == 0 && held.Reasons.Count > 0, at + ": Close does nothing");
+            // The frame builds itself anew: what is said, what goes and what the solver puts away afterwards are seen all the same.
+            held.Forget(); await Frames(2); int before2 = built; frame.SetAlert(++alerts, ""); await Frames(4); Check(built > before2, at + ": the frame did not build itself"); await Hold(Cut); Whole(at + ", after a rebuild"); frame.SetAlert(++alerts, ""); await Frames(4); Check(box.Visible, at + ": a rebuild takes the lines away"); held.Forget(); await Frames(4); Check(!box.Visible, at + ": the lines stay after their reason is gone");
             // The size of the window changes under it.
             await Hold(two); tree.Root.Size = new Vector2I(1000, 640); await Rest(); Whole(at + ", then a smaller window");
         }

@@ -11,8 +11,6 @@ public sealed class HeldLine
 {
     /// <summary>How many lines stand at once. A word can touch more layers; the keys go on to those.</summary>
     public const int Most = 4;
-    /// <summary>The pixels between the point where the hand was and the box.</summary>
-    public const double Gap = 18;
     public const string FindingsRow = "view.findings", ReasonRow = "view.reason", LookWord = "Look", CloseWord = "Close";
     public const string Nothing = "Nothing holds a turn or a word back now", NoThing = "The session names no piece here";
 
@@ -87,11 +85,10 @@ public sealed class HeldLine
         Safe.Raise(Changed);
     }
 
-    /// <summary>The solver puts the lines away. The outlines of a preview that stands stay as long as it does, and the two rows bring the lines back.</summary>
+    /// <summary>The solver puts the lines away. What they say stays true as long as the step or the preview stands, so the outlines stay too, and the two rows bring the lines back.</summary>
     public void Close(UserEvent? asked)
     {
         if (asked == null || away) return;
-        if (held.PutAway(asked) && held.Reasons.Count == 0) return;
         away = held.Reasons.Count > 0;
         Safe.Raise(Changed);
     }
@@ -102,11 +99,11 @@ public sealed class HeldLine
 
     /// <summary>
     /// Where the box stands: beside the point where the hand was, to the right of it and below, else on the other sides, whole inside one view and
-    /// never over the point. hand: where the pointer was at the press. For a key it is where a view
+    /// never over the point, with the gap between them. hand: where the pointer was at the press. For a key it is where a view
     /// shows the cap that it turned. A point
     /// that lies in no view has the nearest one, and without any the box stands at the foot of the first. Null where no view has the room.
     /// </summary>
-    public static PieceBox? Place((double X, double Y)? hand, IReadOnlyList<PieceBox> views, double width, double height)
+    public static PieceBox? Place((double X, double Y)? hand, IReadOnlyList<PieceBox> views, double width, double height, double gap)
     {
         if (views.Count == 0) return null;
         double Off((double X, double Y) at, PieceBox view) => Math.Pow(Math.Max(0, Math.Max(view.X - at.X, at.X - view.Right)), 2) + Math.Pow(Math.Max(0, Math.Max(view.Y - at.Y, at.Y - view.Bottom)), 2);
@@ -117,8 +114,8 @@ public sealed class HeldLine
         PieceBox? over = null;
         foreach (PieceBox view in fit.OrderBy(view => Off(at, view)))
         {
-            double right = Within(at.X + Gap, width, view.X, view.Width), left = Within(at.X - Gap - width, width, view.X, view.Width);
-            double below = Within(at.Y + Gap, height, view.Y, view.Height), above = Within(at.Y - Gap - height, height, view.Y, view.Height);
+            double right = Within(at.X + gap, width, view.X, view.Width), left = Within(at.X - gap - width, width, view.X, view.Width);
+            double below = Within(at.Y + gap, height, view.Y, view.Height), above = Within(at.Y - gap - height, height, view.Y, view.Height);
             foreach (var (x, y) in new[] { (right, below), (right, above), (left, below), (left, above) })
                 if (at.X <= x || at.X >= x + width || at.Y <= y || at.Y >= y + height) return new PieceBox(x, y, width, height);
             over ??= new PieceBox(right, below, width, height);

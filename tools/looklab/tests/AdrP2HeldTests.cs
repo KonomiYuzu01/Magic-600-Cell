@@ -60,9 +60,11 @@ internal static partial class Program
         { var held = Held(); held.Follow(AdrP2There, 0); Equal(held.Reasons.Count, 1, "a step of the window takes it away"); held.Follow(at, preview); Equal((held.Reasons.Count, held.Holds(40)), (0, false), what + " keeps the reason of the one before"); }
         // Another lock: what was said may be true no more.
         var opened = Held(); opened.Forget(); Equal(opened.Reasons.Count, 0, "the line says that a layer is closed which was opened");
-        // It stands beside the preview's own reasons, and the solver puts away only what was refused last.
+        // It stands beside the preview's own reasons, and goes with the state of its own.
         var both = new HeldPiece(); both.Take(AdrP2Blocked, AdrP2There, AdrP2There, 3, true); both.TakeTurn(AdrP2Held(AdrP2Touched), "C58", AdrP2There, 3); Equal(both.Reasons.Count, 4);
-        Check(!both.PutAway(null), "it goes without the solver"); Check(both.PutAway(AdrP2Key("Esc")) && both.Reasons.Count == 1 && both.HoldsCap(57), "the preview's own reason goes too"); Check(!both.PutAway(AdrP2Key("Esc")), "there is nothing more to put away");
+        // A refused word has the same answer: what crosses the cut is outlined, and the sentence names the turn. It is no layer, so no piece of it has the sign of one.
+        both.TakeTurn(AdrP2Blocked, null, AdrP2There, 4); Equal((both.Reasons.Count, both.HoldsCap(57), both.Holds(40), both.Holds(177119), both.Reasons[0].Turn), (1, true, true, true, 2), "a word that a cut holds back outlines nothing"); Equal(both.Reasons[0].Line.Contains("C58", StringComparison.Ordinal), true);
+        Equal(both.Locked.Count, 0, "a piece that crosses a cut has the sign of a closed layer"); both.TakeTurn(AdrP2Held(AdrP2Touched), "C58", AdrP2There, 4); Sequence(both.Locked.Order(), new[] { 7, 9 });
     }
 
     private static void AdrP2HTheLinesAndTheirLook()
@@ -77,8 +79,8 @@ internal static partial class Program
         looked.Clear(); held.TakeTurn(AdrP2Cut, "C58", AdrP2There, 0); foreach (int _ in new int[3]) line.Look(line.At, AdrP2Key("Enter")); Sequence(looked, new[] { "C58", PlaceNames.Piece(40), PlaceNames.Piece(177119) });
         // Up and Down stop at the ends. A change of what stands begins at the first line again.
         held.TakeTurn(AdrP2Held(AdrP2Touched), "C58", AdrP2There, 0); Equal(line.At, 0); foreach (var (by, at) in new[] { (-1, 0), (1, 1), (1, 2), (1, 2), (-1, 1) }) { line.Move(by); Equal(line.At, at); }
-        // Close: what was refused goes, and its outline with it.
-        line.Close(null); Equal(line.Shown.Count, 3, "it closes by itself"); line.Close(AdrP2Key("Esc")); Equal((line.Shown.Count, held.Holds(7), line.Reason), (0, false, HeldLine.Nothing));
+        // Close puts the lines away. While the step stands its reason is true, so the outline stays and the two rows bring the lines back.
+        line.Close(null); Equal(line.Shown.Count, 3, "it closes by itself"); line.Close(AdrP2Key("Esc")); Equal((line.Shown.Count, held.Holds(7), line.Reason), (0, true, null), "a step that is held back says that nothing holds it"); line.Open(); Equal(line.Shown.Count, 3);
         // What holds a preview back stays outlined while the preview stands, and the two rows bring the line back.
         held.Take(AdrP2Blocked, AdrP2There, AdrP2There, 3, true); line.Close(AdrP2Key("Esc")); Equal((line.Shown.Count, held.Holds(40), line.Reason), (0, true, null)); Check(!line.Look(0, AdrP2Key("Enter")), "a line that is not there looks"); line.Open(); Sequence(line.Shown, new[] { 0 });
         line.Close(AdrP2Key("Esc")); held.TakeTurn(AdrP2Held(AdrP2Touched), "C58", AdrP2There, 3); Equal(line.Shown.Count, 4, "a new reason is not said");
@@ -102,7 +104,7 @@ internal static partial class Program
         // Each refusal is said where the hand was then, the same turn a second time too. What the solver does with the lines moves nothing, and no reason that goes does.
         var held = new HeldPiece(); var line = new HeldLine(held); Equal(line.Said, 0); held.TakeTurn(AdrP2Held(AdrP2Touched), "C58", AdrP2There, 0); Equal(line.Said, 1); held.TakeTurn(AdrP2Held(AdrP2Touched), "C58", AdrP2There, 0); Equal(line.Said, 2, "the second refusal stands at the first one's place");
         line.Look(1, UserEvent.Click("look")); line.Move(1); Equal(line.Said, 2, "a press on the lines moves them");
-        held.Take(AdrP2Blocked, AdrP2There, AdrP2There, 3, true); Equal(line.Said, 3); held.TakeTurn(AdrP2Held(AdrP2Touched), "C58", AdrP2There, 3); Equal(line.Said, 4); line.Close(UserEvent.Click("close")); line.Open(); Equal((line.Said, line.Shown.Count), (4, 1), "what is left is said anew"); held.Forget(); Equal(line.Said, 4);
+        held.Take(AdrP2Blocked, AdrP2There, AdrP2There, 3, true); Equal(line.Said, 3); held.TakeTurn(AdrP2Held(AdrP2Touched), "C58", AdrP2There, 3); Equal(line.Said, 4); line.Close(UserEvent.Click("close")); line.Open(); Equal((line.Said, line.Shown.Count), (4, 4), "what comes back is said anew"); held.Forget(); Equal(line.Said, 4);
     }
 
     private static void AdrP2HTheBoxStandsWhereTheHandWas()
@@ -112,14 +114,14 @@ internal static partial class Program
         // In each view and in each of its corners: whole in that view, near the hand and never under it.
         foreach (PieceBox view in views) foreach (double x in new[] { view.X + 1, view.X + view.Width / 2, view.Right - 1 }) foreach (double y in new[] { view.Y + 1, view.Y + view.Height / 2, view.Bottom - 1 })
         {
-            PieceBox box = HeldLine.Place((x, y), views, 300, 90)!.Value; string where = $"{x}, {y}: {box}"; Check(view.Holds(box), "outside the view at " + where); Check(!Over(box, x, y), "over the hand at " + where);
-            Check(Math.Max(Math.Max(box.X - x, x - box.Right), 0) <= HeldLine.Gap && Math.Max(Math.Max(box.Y - y, y - box.Bottom), 0) <= HeldLine.Gap, "far from the hand at " + where);
+            PieceBox box = HeldLine.Place((x, y), views, 300, 90, 18)!.Value; string where = $"{x}, {y}: {box}"; Check(view.Holds(box), "outside the view at " + where); Check(!Over(box, x, y), "over the hand at " + where);
+            Check(Math.Max(Math.Max(box.X - x, x - box.Right), 0) <= 18 && Math.Max(Math.Max(box.Y - y, y - box.Bottom), 0) <= 18, "far from the hand at " + where);
         }
         // A press in a part beside the views has the nearest view; a key whose cap no view shows has the foot of the first.
-        Check(local.Holds(HeldLine.Place((1270, 300), views, 300, 90)!.Value) && global.Holds(HeldLine.Place((20, 700), views, 300, 90)!.Value), "the line is in the far view"); Equal(HeldLine.Place(null, views, 300, 90), new PieceBox(200, 550, 300, 90));
+        Check(local.Holds(HeldLine.Place((1270, 300), views, 300, 90, 18)!.Value) && global.Holds(HeldLine.Place((20, 700), views, 300, 90, 18)!.Value), "the line is in the far view"); Equal(HeldLine.Place(null, views, 300, 90, 18), new PieceBox(200, 550, 300, 90));
         // A view without the room gives it to the other one. With no room anywhere there is no box; where it fits it is never missing.
-        Check(global.Holds(HeldLine.Place((800, 300), views, 600, 90)!.Value), "a line that does not fit is cut off"); Equal((HeldLine.Place((10, 50), views, 900, 90), HeldLine.Place((10, 50), Array.Empty<PieceBox>(), 10, 10)), ((PieceBox?)null, (PieceBox?)null));
-        Check(HeldLine.Place((350, 340), new[] { global }, 690, 590) is not null, "a large box that fits is not shown");
+        Check(global.Holds(HeldLine.Place((800, 300), views, 600, 90, 18)!.Value), "a line that does not fit is cut off"); Equal((HeldLine.Place((10, 50), views, 900, 90, 18), HeldLine.Place((10, 50), Array.Empty<PieceBox>(), 10, 10, 18)), ((PieceBox?)null, (PieceBox?)null));
+        Check(HeldLine.Place((350, 340), new[] { global }, 690, 590, 18) is not null, "a large box that fits is not shown");
     }
 
     private static void AdrP2HTheLineHasItsRowsAndItsSeat()
@@ -131,6 +133,8 @@ internal static partial class Program
         // The reason of the loose step is the host's, asked once for each step without a picture, and never the window's own.
         string draw = K2P4Between(steps, "private void Draw(AdapterSeat seat", "\n    }\n"); K2P4InOrder(draw, "a turn without a picture", "if (_none is not null)", "library.TurnHeld(", "D02.ShellPreview.TurnHeld(", "model.NotDrawn(");
         K2P4InOrder(Repo(K2P4Shell + "HostLibrary.Held.cs"), "the export", "HeldExports", "\"m6h_turn_held\"", "public int TurnHeld("); Check(Repo(K2P4Shell + "HostLibrary.cs").Contains("HeldExports", StringComparison.Ordinal), "the window starts without the call");
+        // A refused word is asked for in full: its receipt names one piece or none, and the answer of its own job all of them.
+        K2P4InOrder(K2P4Between(Repo(K2P4PreviewSource), "internal static void Took(CommandReceipt receipt)", "\n        }\n"), "a refused word", "held.Take(receipt", "PreviewWords.BuildRow, Job:", ".Result(job)", "held.TakeTurn(answer, null,");
         // Both views outline the pieces: over the state that is drawn, and not ahead of a commit that ends the refusal.
         string style = Repo(K2P4Shell + "D02/ShellStyle.cs"); K2P4InOrder(K2P4Between(style, "public static int Apply(", "\n    }\n"), "the outline", "ShellPreview.Back", "library.SetPieceStyle(host, revision, HostLibrary.StyleOutline");
         Check(!K2P4Between(style, "private static void SendHeld(", "\n    }\n").Contains("Back", StringComparison.Ordinal), "the outline of an old refusal goes ahead to the next state");
@@ -153,7 +157,7 @@ internal static partial class Program
         int[] marked = { 1 }, touched = { 2, 3 }; byte[] moving = new byte[8]; moving[2] = moving[4] = 1; var feed = new StatusPatterns.PreviewFeed(moving, null, null);
         int[]?[] said = StatusPatterns.PreviewStatuses(8, marked.Concat(touched), null, feed); Sequence(said[StatusPatterns.Conflict - 1]!, new[] { 2 }, "what the layer holds and nothing moves is lit, or what it moves is not");
         string status = Repo(K2P4Shell + "D02/ShellStatus.cs"), encode = K2P4Between(status, "private static (byte[] Bytes, string[] Sources, HashSet<int> Conflicts) Encode(", "\n    }\n");
-        K2P4InOrder(status, "the layers of P5", "Touched", "ShellAdapters.Piece.Touched"); K2P4InOrder(encode, "what is touched", "protectedPieces", "PreviewStatuses(Pieces, protectedPieces.Concat(touched)", "fed[StatusPatterns.Protected - 1] = protectedPieces.Count > 0");
+        K2P4InOrder(status, "the layers of P5", "Touched", "ShellAdapters.Piece.Touched"); K2P4InOrder(encode, "what is touched", "protectedPieces", "PreviewStatuses(Pieces, protectedPieces.Concat(touched).Concat(ShellPreview.Back?.Locked ?? [])", "fed[StatusPatterns.Protected - 1] = protectedPieces.Count > 0");
         // The window's own marks alone bar a commit (RepairPreview.Conflicts): a layer is the host's to judge.
         Equal(K2P4Between(status, "internal static IEnumerable<int> ProtectedPieces =>", ";").Trim(), "Marks.SelectMany(set => set)", "a layer that lights up bars a commit in the window");
         // The state that a commit hands out has no preview, so nothing of it is touched.
@@ -168,7 +172,11 @@ internal static partial class Program
         var host = new AdrP2Host(); host.Hold(12); host.Step(3); var (mode, outside) = PairDim.Over(none, host.Sight, moved, held); Equal(mode, InactiveMode.Dimmed); Sequence(outside!, new[] { false, true, false, false, true }, "what is held back is dimmed");
         // At every stop, and at "before"; not once the word is made or put away.
         foreach (string stop in new[] { "5", "start" }) { host.Pair.Move(stop, AdrP2Key("x")); host.Step(2); Equal(PairDim.Over(none, host.Sight, moved, held).Mode, InactiveMode.Dimmed, stop); }
-        host.Pair.Cancel(AdrP2Key("Esc")); host.Step(); Equal(PairDim.Over(none, host.Sight, moved, held), none);
+        PairSight sight = host.Sight; host.Pair.Cancel(AdrP2Key("Esc")); host.Step(); Equal(PairDim.Over(none, host.Sight, moved, held), none);
+        // The core gives no sticker that is dimmed to a press. So the window leaves the rest as it is until the core does, or no turn could be put on a cap by a press beside a
+        // preview; what a closed layer holds is bright all the same, and a view that hides pieces goes on hiding them.
+        bool[] filter = { false, true, true, true, false }; Equal(PairDim.Over(none, sight, moved, held, false), none, "the rest is dimmed, and a press takes nothing of it"); var (own, left) = PairDim.Over((InactiveMode.Dimmed, filter), sight, moved, held, false); Equal(own, InactiveMode.Dimmed); Sequence(left!, new[] { false, true, true, false, false });
+        var (hides, gone) = PairDim.Over((InactiveMode.Hidden, filter), sight, moved, held, false); Equal(hides, InactiveMode.Hidden); Sequence(gone!, new[] { false, true, true, false, false }); Check(K2P4Between(Repo(K2P4PreviewSource), "Over((InactiveMode Mode, bool[]? Outside) view", ";").Contains("PicksDimmed)", StringComparison.Ordinal), "the window dims what no press can take");
         // In the window: after what the solver's own filter leaves out, and before anything is sent. What the list marks is bright alone.
         string apply = K2P4Between(Repo(K2P4Shell + "D02/ShellStyle.cs"), "public static int Apply(", "\n    }\n"); K2P4InOrder(apply, "the dimming", "WithFilter(global, filter, counted)", "WithFilter(local, filter, counted)", "ShellPreview.Over(global, revision)", "ShellPreview.Over(local, revision)", "ShellPreview.Counted(", "library.SetPieceStyle(");
         string bright = K2P4Between(Repo(K2P4PreviewSource), "private static byte[]? BrightAt(", ";"); K2P4InOrder(bright, "what is bright", "pair.Aside", "cycle ?? current.moved"); Check(!bright.Contains("PreviewStatus.Ready", StringComparison.Ordinal), "an old preview that stands loses its dimming");

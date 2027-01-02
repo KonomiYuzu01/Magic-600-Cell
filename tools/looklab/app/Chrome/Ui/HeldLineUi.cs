@@ -28,9 +28,11 @@ public sealed partial class HeldLineUi : PanelContainer
     {
         (this.line, this.tokens, this.back) = (line, tokens, back);
         (Name, Visible, MouseFilter, ThemeTypeVariation) = ("HeldLine", false, MouseFilterEnum.Stop, "OverlayBox");
-        AddChild(rows); line.Changed += Again;
+        AddChild(rows);
     }
 
+    // The frame takes its parts out of the window and puts them back each time it builds itself.
+    public override void _EnterTree() { line.Changed -= Again; line.Changed += Again; due = true; }
     public override void _ExitTree() { line.Changed -= Again; }
     private void Again() => due = true;
 
@@ -67,7 +69,7 @@ public sealed partial class HeldLineUi : PanelContainer
         Vector2? at = hand is { } press ? GetParentControl()!.GetGlobalTransform().AffineInverse() * press : null;
         // What stands stays where it is while its words change. What is said anew stands where the hand was then.
         PieceBox own = new(Position.X, Position.Y, need.X, need.Y);
-        PieceBox? box = stood && said == line.Said && views.Any(view => view.Holds(own)) ? own : HeldLine.Place(at is { } point ? (point.X, point.Y) : cap(), views, need.X, need.Y);
+        PieceBox? box = stood && said == line.Said && views.Any(view => view.Holds(own)) ? own : HeldLine.Place(at is { } point ? (point.X, point.Y) : cap(), views, need.X, need.Y, tokens().Px("space.4"));
         (Visible, said, tight) = (box != null, line.Said, box == null ? views.ToArray() : null);
         if (box is { } place) (Position, Size) = (new Vector2((float)place.X, (float)place.Y), need);
         if (kept) if (Visible) Take(); else back();
