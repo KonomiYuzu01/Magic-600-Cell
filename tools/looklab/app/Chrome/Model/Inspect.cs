@@ -66,7 +66,9 @@ public sealed record PieceInspection(uint Id, uint Sticker, int? Cell, bool Jumb
 {
     // The sticker by its cell in the solved puzzle, once the names are there; and the cell where it is now.
     public string Named => PlaceNames.Known((int)Id) != null ? "sticker " + CapNaming.Cell(PiecePlace.CellOf((int)Sticker)) : FormattableString.Invariant($"sticker {Sticker}");
-    public string Where => Cell is int cell ? "cell " + CapNaming.Cell(cell) : "off lattice";
+    public string Where => InPreview ? "in a preview" : Cell is int cell ? "cell " + CapNaming.Cell(cell) : "off lattice";
+    // ADR-D01.10: it was seen in a preview, where the cell under the pointer is not the one that the piece has in the puzzle.
+    public bool InPreview { get; init; }
     public string Line
     {
         get

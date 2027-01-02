@@ -15,11 +15,11 @@ internal static partial class ShellAdapters
 /// <summary>The round of the ADR changes, P1: the one way to turn, and the row of steps. <see cref="StepsModel"/> has the rules. This class
 /// brings it the keys, the seven grips, the ring and the receipts, sends what it asks for by the one way to the session
 /// (<see cref="SessionGate"/>), and draws the shadow of a turn that no step stands before. The shadow of a longer row is the session's own
-/// preview, which <see cref="D02.ShellPreview"/> draws.</summary>
+/// preview, which <see cref="D02.ShellPreview"/> draws and says when it stands.</summary>
 internal sealed class StepsAdapter : IShellAdapter, IStepsSession
 {
     public const string EmptyRow = "operation.new", LastRow = StepsModel.LastRow, OtherWayRow = "twist.inverse.toggle";
-    private const string NoCap = "no cap is held; choose a sticker or a cell first", NotHere = "it is off in this run";
+    private const string NotHere = "it is off in this run";
 
     private readonly TurnGhost<HostLibrary.TwistRow> _ghost = new();
     private StepsModel? _model;
@@ -30,12 +30,14 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
     private SolveMoment? _moment;
     // The press behind each act of the row: what waits for a picture is sent some frames later, and is the act of that press still.
     private ConditionalWeakTable<UserEvent, object> _presses = new();
-    // The cap that was turned last. Without Jumble it is the held one while no sticker is chosen.
-    private int _cap;
+    // The held cap without Jumble.
+    private readonly TurnCap _cap = new();
     // What the last step drew of the loose step, and how much of it: the next step knows that a frame showed it.
     private ulong? _drew;
     private float _phase = 1;
     private (int Cell, int Item, ulong Revision)? _none;
+    /// <summary>The cap of the turn that is drawn alone, and the pieces that it carries, one byte each; null while none is.</summary>
+    public (int Cap, byte[] Pieces)? Carried { get; private set; }
     private bool _byHand, _again, _otherWay, _unread;
     private Func<string, bool>? _held;
     private ulong _adopted;
@@ -53,6 +55,18 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
 
     /// <summary>The model, for the slider and Commit (P2).</summary>
     public StepsModel? Model => _model;
+    /// <summary>What the pair of views needs to know of the row.</summary>
+    public PairRow? PairRow => _model is { } model && _seat != null ? new(model.Shadow, model.State, model.Preview, model.Busy, model.Refusal) { Led = _grips?.Hand is { } hand && hand.Revision == _adopted } : null;
+    /// <summary>The steps are in sight.</summary>
+    public bool Seen => _view is { } view && GodotObject.IsInstanceValid(view) && view.IsVisibleInTree();
+
+    /// <summary>Yes to the row, or to its first turns, from the one press that commits what the views show.</summary>
+    public string? Make(UserEvent asked, int? first)
+    {
+        if (_model is not { } model) return SessionRows.NoSession;
+        Pressed(asked);
+        return model.Make(asked, first);
+    }
 
     /// <summary>Whether a turning key is the row's. A run that is measured or brings its own session keeps the keys' direct way.</summary>
     public bool Takes => _model != null && _seat != null && !WindowInput.Measured;
@@ -84,7 +98,8 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         string? label(string row) => registry.Commands.TryGetValue(row, out var command) ? command.Label : null;
         var model = _model = new StepsModel(this);
         var desk = _desk = new DeskChange(label);
-        return _view = new StepsRowView(model, () => frame.Tokens, () => (_seat is { } seat && (Jumbled ? model.CanBackHere : seat.Feed.Last?.Desk.Undo != null), Jumbled ? null : desk.Words), Above, ShellAdapters.Draft.Below(frame, label));
+        ShellAdapters.Draft.Make(label);
+        return _view = new StepsRowView(model, () => frame.Tokens, () => (_seat is { } seat && (Jumbled ? model.CanBackHere : seat.Feed.Last?.Desk.Undo != null), Jumbled ? null : desk.Words), Above);
     }
 
     public void Attach(AdapterSeat seat)
@@ -118,7 +133,8 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         _ghost.Clear();
         _shapes.Clear();
         (_model, _view, _grips, _desk, _moment, _corners, _shown, _drew, _none, _handRow, Above, Pointed) = (null, null, null, null, null, null, null, null, null, null, null, null);
-        (_cap, _phase, _byHand, _again, _otherWay, _unread, PointedAtNone, TookPart, _held, _shapesOf) = (0, 1, false, false, false, false, false, false, null, (-1, 0, ""));
+        _cap.Open(D02.ShellPick.Made); Carried = null;
+        (_phase, _byHand, _again, _otherWay, _unread, PointedAtNone, TookPart, _held, _shapesOf) = (1, false, false, false, false, false, false, null, (-1, 0, ""));
     }
 
     private bool Jumbled => _moment?.Mode == SolveCrossing.JumbleOn;
@@ -128,7 +144,7 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         var was = _moment;
         _moment = receipt.Moment;
         // Another solve has another cap under the hand, and other locks give a turn another picture.
-        if (was?.Opening != _moment?.Opening) (_cap, _otherWay) = (0, false);
+        if (was?.Opening != _moment?.Opening) { _cap.Open(D02.ShellPick.Made); _otherWay = false; }
         if (was?.Protection != _moment?.Protection) _again = true;
         if (was?.Workspace != _moment?.Workspace || was?.Opening != _moment?.Opening) _desk?.Due();
         TookPart = _model?.MakesPart == true && receipt is { Row: PreviewWords.CommitRow, Outcome: CommandOutcome.Committed };
@@ -144,21 +160,21 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
 
     // ----- the turns -----
 
-    /// <summary>The cap that a key turns: the one that Jumble's grip holds; without Jumble the cell of the chosen sticker, or else the one that
-    /// was turned last.</summary>
-    private int? Held(ulong? adopted = null)
+    /// <summary>The cap that a key turns: the one that Jumble's grip holds, or without Jumble the one of <see cref="TurnCap"/>.</summary>
+    private (int? Cap, string? Why) Held()
     {
-        if (Jumbled) return D02.ShellGrip.Model.Ready ? D02.ShellGrip.Model.Cap : null;
-        return Chosen(adopted) ?? _cap;
+        if (Jumbled) return D02.ShellGrip.Model.Ready ? (D02.ShellGrip.Model.Cap, null) : (null, TurnCap.None);
+        return _cap.Of(D02.ShellPick.CapAt(_adopted), D02.ShellPick.Made);
     }
 
-    private static int? Chosen(ulong? adopted) => (adopted is { } at ? D02.ShellPick.NowAt(at) : D02.ShellPick.Selection)?.Cell is { } cell ? (int)cell : null;
-
-    /// <summary>A turning key went down (Shell.SendTurn). One that repeats because it is held never comes here.</summary>
-    public void Key(string chord, int item)
+    /// <summary>A turning key went down (Shell.SendTurn). One that repeats because it is held never comes here. ofClick: it was for the piece of a
+    /// click that was on its way (<see cref="MotionKey.OfClick"/>).</summary>
+    public void Key(string chord, int item, int? ofClick = null)
     {
-        if (Held() is { } cap) Turn(cap, item, UserEvent.Key(chord));
-        else Say(StepsModel.TurnRow, NoCap);
+        if (ofClick is { } click && click != D02.ShellPick.Count) { Say(StepsModel.TurnRow, Presses.ClickMoved); return; }
+        var (held, why) = Held();
+        if (held is { } cap) Turn(cap, item, UserEvent.Key(chord));
+        else Say(StepsModel.TurnRow, why ?? TurnCap.None);
     }
 
     /// <summary>The turn of a key or of a held seat's key, the other way round while that is asked for.</summary>
@@ -172,7 +188,7 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         if (asked is null) { Say(StepsModel.TurnRow, SessionGate.SolverOnly); return; }
         // The turn that Local's slice shows, or has checked and offers to Enter, is another one: this press is the newer, so Enter is its.
         D02.ShellSlice.Escape();
-        _cap = cap;
+        _cap.Turned(cap, D02.ShellPick.Made);
         Pressed(asked);
         var turn = StepTurns.Of(cap, item);
         if ((led is { } degrees ? model.Lead(turn, asked, degrees) : model.Put(turn, asked)) is { } why) Say(StepsModel.TurnRow, why);
@@ -196,8 +212,8 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         StepsModel.KeepRow or PreviewWords.BuildRow => argument == null,
         StepsModel.EditRow => argument is null or SolveDraft.TakesBack,
         EmptyRow or LastRow or OtherWayRow => true,
-        // Another preview that stands is made by its own number. A loose step is what the solver did last, so it comes first.
-        PreviewWords.CommitRow => model.HasLoose || model.Preview != null || D03.RowsA.Presented is not { Holds: true },
+        // What stands in the views is committed there (ShellAdapters.Preview.cs). This is for a row that has no picture yet.
+        PreviewWords.CommitRow => true,
         _ => false,
     };
 
@@ -232,7 +248,7 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
             StepsModel.KeepRow => model.Keep(asked),
             PreviewWords.BuildRow => model.Look(asked),
             EmptyRow => model.Empty(asked),
-            PreviewWords.CommitRow => model.Make(asked),
+            PreviewWords.CommitRow => Make(asked, null),
             _ => model.Last(asked),
         };
         if (why != null) Say(command, why);
@@ -248,9 +264,12 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         if (_seat is not { } seat) return new SentCall(SentState.NotSent, Why: SessionRows.NoSession);
         if (seat.Registry.Commands.TryGetValue(row, out var command) && D02.ShellExplore.State.Gate(command) is { } paused) return new SentCall(SentState.NotSent, Why: paused);
         SentCall? sent = null;
-        void Go() => sent = seat.Send(row, args, asked);
+        PairStand? stood = row == PreviewWords.BuildRow ? D02.ShellPreview.Stand : null;
+        // The row's preview is committed by the one call that holds the host's digest against the one that it named.
+        void Go() => sent = D02.ShellPreview.Make(row, args, () => seat.Send(row, args, asked));
         if (asked != null && _presses.TryGetValue(asked, out var at)) seat.AsPress((long)at, Go); else Go();
         seat.Follow();
+        if (stood is { } made) D02.ShellPreview.Pair?.Requested(sent, made);
         // The shadow showed the turn on its way, so its commit moves nothing once more.
         if (row == JumbleTurnRow.Row)
         {
@@ -266,7 +285,8 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         return seat.Feed.Args(row) is { } args ? RowWords.Plain(SolveHistory.NotRun(Send(row, args, asked))) : StepsModel.NoBack;
     }
 
-    HostPreview? IStepsSession.Preview() => _seat is { Library: { } library } seat && library.PreviewState(seat.Host) == HostLibrary.Ok ? HostPreview.Read(library.Answer(seat.Host)) : null;
+    /// <summary>The row makes what counts as shown, and that is what both views have shown.</summary>
+    HostPreview? IStepsSession.Preview() => _seat is { Library: { } library } seat && library.PreviewState(seat.Host) == HostLibrary.Ok ? D02.ShellPreview.Judged(HostPreview.Read(library.Answer(seat.Host))) : null;
 
     string? IStepsSession.Result(ulong preview) => _seat is { Library: { } library } seat && library.PreviewResult(seat.Host, preview) == HostLibrary.Ok ? library.Answer(seat.Host) : null;
 
@@ -300,8 +320,8 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
     {
         _adopted = adopted;
         if (_seat is not { Library: { } library } seat || _model is not { } model) return;
-        // What the last step drew stood in the frame that has just been shown.
-        if (_drew is { } edition) { _drew = null; model.Drawn(edition); }
+        // What the last step drew stood in the frame that has just been shown, unless both views still had another preview there.
+        if (_drew is { } edition && D02.ShellPreview.StateInViews) { _drew = null; model.Drawn(edition); }
         var waits = D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;
         model.Step(adopted, waits);
         Draw(seat, library, model, adopted);
@@ -322,7 +342,7 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
     private void Clear(AdapterSeat seat, HostLibrary library)
     {
         library.SetTransform(seat.Host, 0, null, 0, null, 0);
-        _phase = 1;
+        (_phase, Carried) = (1, null);
     }
 
     // The one turn that is drawn on its way: under the hand, else where the ring points, else the loose step that stands alone.
@@ -336,7 +356,7 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
             if (had.Row is not { } led) return;
             _ghost.Clear();
             library.SetTransform(seat.Host, led.Revision, led.Plane, -(float)(hand.Degrees * Math.PI / 180), led.Moving, (float)(1 - hand.Done));
-            (_byHand, _phase) = (true, 1);
+            (_byHand, _phase, Carried) = (true, 1, (hand.Cap, led.Moving));
             return;
         }
         var shadow = model.Shadow is { Preview: null } alone && alone.Revision == adopted ? alone : null;
@@ -354,7 +374,7 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         {
             if (row is null) { Clear(seat, library); return; }
             library.SetTransform(seat.Host, row.Revision, row.Plane, -(float)(TurnWay.Degrees(row.Angle * 180 / Math.PI, way) * Math.PI / 180), row.Moving, phase);
-            _phase = phase;
+            (_phase, Carried) = (phase, _ghost.Of is { } of ? (of.Cell, row.Moving) : null);
         });
         if (_unread) { (_unread, _again) = (false, true); return; }
         if (none) _none = _ghost.Of; else if (_none != _ghost.Of) _none = null;
@@ -383,7 +403,7 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
     {
         if (_grips is not { } grips || !GodotObject.IsInstanceValid(grips)) return;
         (int Cap, int Item)? loose = model.Row.Loose is { } step ? StepTurns.Read(step.Word, Jumbled) : null;
-        int? cap = !Takes || _moment is null ? null : Jumbled ? Held(adopted) : Chosen(adopted) ?? loose?.Cap;
+        int? cap = !Takes || _moment is null ? null : Jumbled ? Held().Cap : _cap.Shown(D02.ShellPick.CapAt(adopted), D02.ShellPick.Made) ?? loose?.Cap;
         if (cap is null && loose is null || (ShellAdapters.Piece as PieceAdapter)?.Places is not { } places)
         {
             if (_shown != null) grips.Show(0, adopted, [], null, null);

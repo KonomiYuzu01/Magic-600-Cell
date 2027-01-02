@@ -83,7 +83,7 @@ internal static partial class Program
         run.Host = K2P4State(70, true); Equal(run.Preview.Cancel(), null, "an Esc at the letters on the screen"); Equal((run.Model.Pending, run.Stage.Word.Letters.Count), ((Preview?)null, 0));
         // An Esc at letters that were never behind another word needs no frame.
         run = new K2P4Preview(70) { Host = K2P4State(70) }; Equal(run.Preview.Cancel(), null); Equal(run.Stage.Word.Letters.Count, 0, "an ordinary Esc");
-        Check(Repo(K2P4PreviewSource).Contains("case CancelRow: if (preview.Cancel() is { } unseen) Refuse(CancelRow, unseen); break;", StringComparison.Ordinal), "the window does not say why");
+        K2P4InOrder(K2P4Method("private string? Cancel(UserEvent? asked)"), "a double press", "preview.Unseen() is { } unseen) return unseen;", "parts.Run(CancelRow, null, asked)");
     }
 
     private static void K2WaitingStagedLettersOutliveAnotherWordsCommit()

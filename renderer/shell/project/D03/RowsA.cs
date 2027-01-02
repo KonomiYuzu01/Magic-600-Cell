@@ -63,9 +63,6 @@ public sealed class RowsA : IShellRows
     internal static System.Func<IReadOnlyList<Setting>>? Settings { get; set; }
     internal static System.Action<Setting>? ShowSetting { get; set; }
 
-    /// <summary>The shell's preview of a repair (D02 on, outside sample mode), once ShellChrome has attached it.</summary>
-    internal static ShellPreview? Presented { get; set; }
-
     /// <summary>A13 (ADR-D03.7; CR-D03-5): the rows the layout keys run with D02 on: the command table's work.layout.set
     /// for a named layout ("layout:solve"), and two toggle rows for focus mode and the maximised pair. Each is a step of
     /// the layout history; none is workspace.set, whose undo class is the session's.</summary>
@@ -92,7 +89,7 @@ public sealed class RowsA : IShellRows
         {
             return;
         }
-        Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null; Frame = null; OpenRadial = null; OpenRadialEditor = null;
+        Owner = null; Dock = null; Look = null; Keys = null; KeySetNames = null; ApplyKeySet = null; Frame = null; OpenRadial = null; OpenRadialEditor = null;
         Settings = null; ShowSetting = null;
         RowsC.Forget();
     }
@@ -103,7 +100,6 @@ public sealed class RowsA : IShellRows
     public bool Handles(string command, string? argument) => command switch
     {
         "history.show" or "history.entry.toggle" => GodotObject.IsInstanceValid(Dock),
-        CommitRow => Presented != null,
         ContrastRow => GodotObject.IsInstanceValid(Look),
         KeyDisclosure.Row => GodotObject.IsInstanceValid(Keys),
         KeymapFileRow => ApplyKeySet != null,
@@ -125,7 +121,6 @@ public sealed class RowsA : IShellRows
     {
         // LabDemo's own words for the sample History's row.
         "history.entry.toggle" when argument == null => "it needs the id of an entry",
-        CommitRow => Presented?.Unavailable(ShellPreview.CommitRow),
         // Look Lab's words for an argument a row does not take.
         ContrastRow when argument is not (null or "on" or "off") => "nothing to do for " + argument,
         KeyDisclosure.Row => KeyDisclosure.Unavailable(argument),
@@ -161,7 +156,6 @@ public sealed class RowsA : IShellRows
             case "history.show" when GodotObject.IsInstanceValid(Dock): Dock!.Show(argument == "layout"); break;
             case "history.entry.toggle" when argument != null && GodotObject.IsInstanceValid(Dock): Dock!.Toggle(argument); break;
             // The preview's own commit path, with the user event that asked: the palette passes none, so it never commits.
-            case CommitRow: Presented?.Execute(ShellPreview.CommitRow, argument, asked); break;
             case KeyDisclosure.Row when GodotObject.IsInstanceValid(Keys): Keys!.Disclosure.Set(argument); break;
             case KeymapFileRow when KeySetOf(argument) is { } name: ApplyKeySet?.Invoke(name); break;
             // C20: Apply of a prepared layout, the solver's action: one named step of the layout history.

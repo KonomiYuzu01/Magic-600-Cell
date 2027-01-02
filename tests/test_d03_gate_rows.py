@@ -24,7 +24,7 @@ import d02_run  # noqa: E402
 import gate_d02  # noqa: E402
 import presentmon_gate  # noqa: E402
 
-D03_ROWS = {"D11": ("GS 11", 3, "After"), "D24": ("12.6 row 24", 4, "Both"), "D13": ("12.6 row 13", 2, None)}
+D03_ROWS = {"D11": ("GS 11", 2, "After"), "D24": ("12.6 row 24", 2, "Before"), "D13": ("12.6 row 13", 2, None)}
 # What a gate row's views may not do: hide pieces, filter them or hide Local (full detail, R5 section 4).
 NOT_FULL_DETAIL = ("filter.", "hide", "view.local")
 
@@ -75,9 +75,9 @@ def d03_dumps(row: str, side: str | None = "default", status: str = "ready", pan
                 "bound": {"digest": SHOWN if last else "bbef1c8ec0de78dead1473322a8c1236e48f9ccfe0017ce724461bb7f37ae299",
                           "revision": 3393 if last else 3323}}
         if spec.get("preview") is not None:
-            dump["preview"] = {"pane": False, "overlay": False, "side": "Both", "scrub": 0, "word_commit": False}
+            dump["preview"] = {"pane": False, "overlay": False, "side": "After", "scrub": 0, "word_commit": False}
             if staged:
-                dump["preview"].update(pane=True, side=spec["preview"] if do != "text 2" else "Both", scrub=3,
+                dump["preview"].update(pane=True, side=spec["preview"] if do != "text 2" else "After", scrub=3,
                                        id=7, status="ready", protection="", conflicts=0)
             if last:
                 dump["preview"].update(pane=pane, side=side, status=status)
@@ -126,7 +126,7 @@ class RowsTest(unittest.TestCase):
         self.assertEqual({row for row, spec in gate_d02.ROWS.items() if spec.get("d03")}, set(D03_ROWS))
 
     def test_the_preview_rows_stage_a_repair_and_set_its_side_before_the_turning(self):
-        for row, command in (("D11", "command preview.side.after"), ("D24", "command preview.side.both")):
+        for row, command in (("D11", "command preview.side.after"), ("D24", "command preview.side.before")):
             with self.subTest(row=row):
                 steps = script(row)["steps"]
                 said = [step_text(step) for step in steps[:-1]]
@@ -180,11 +180,11 @@ class WorkloadTest(unittest.TestCase):
 
     def test_a_preview_not_ready_on_its_side_is_invalid(self):
         for row in ("D11", "D24"):
-            other = "Both" if row == "D11" else "After"
+            other = "Before" if row == "D11" else "After"
             for name, dumps in (("the other side", d03_dumps(row, side=other)),
                                 ("stale", d03_dumps(row, status="stale")),
-                                ("its pane closed", d03_dumps(row, pane=False)),
-                                ("never staged", [{**dump, "preview": {"pane": False, "side": "Both", "scrub": 0}}
+                                ("not drawn", d03_dumps(row, pane=False)),
+                                ("never staged", [{**dump, "preview": {"pane": False, "side": "After", "scrub": 0}}
                                                   for dump in d03_dumps(row)])):
                 with self.subTest(row=row, case=name):
                     problems = gate_d02.d03_problems(dumps, row)
@@ -219,7 +219,7 @@ class WorkloadTest(unittest.TestCase):
             write_d03_run(out, "D24")
             said: list[str] = []
             self.assertEqual(gate_d02.rescore_row(out, "D24", said.append), 0, said)
-            self.assertTrue(said[0].startswith("D02_GATE row=D24 panes=4 "), said)
+            self.assertTrue(said[0].startswith("D02_GATE row=D24 panes=2 "), said)
             for name, (dumps, panes) in {"the After side only": (d03_dumps("D24", side="After"), None),
                                          "three panes drawn": (None, 3)}.items():
                 with self.subTest(case=name):
@@ -236,7 +236,7 @@ class WorkloadTest(unittest.TestCase):
             with self.subTest(row=row):
                 spec = presentmon_gate.ROWS[row]
                 self.assertEqual(presentmon_gate.d03_checks(spec, d03_dumps(row)), ([], []))
-                problems, reasons = presentmon_gate.d03_checks(spec, d03_dumps(row, zoom=2.0, side="Before"))
+                problems, reasons = presentmon_gate.d03_checks(spec, d03_dumps(row, zoom=2.0, side=None))
                 self.assertEqual(len(problems), 1, problems)
                 self.assertEqual(reasons, ["d03-workload-not-the-rows"])
         self.assertEqual(presentmon_gate.d03_checks(presentmon_gate.ROWS["G4"], []), (None, []))

@@ -295,7 +295,6 @@ internal static partial class Program
             ("D02PreviewFollowsOnlyTheStagedWord", D02PreviewFollowsOnlyTheStagedWord),
             ("D02PreviewScrubCancelAndCommitRefusals", D02PreviewScrubCancelAndCommitRefusals),
             ("D02PreviewComparisonUsesFourPanes", D02PreviewComparisonUsesFourPanes),
-            ("D02PreviewOverlayRowIsDraft", D02PreviewOverlayRowIsDraft),
             ("D02A1RepairCommitsAsOneTransaction", D02A1RepairCommitsAsOneTransaction),
             ("D02A1WitnessComesFromThePickedTuple", D02A1WitnessComesFromThePickedTuple),
             ("D02A1SecondPickReplacesThePendingRepair", D02A1SecondPickReplacesThePendingRepair),

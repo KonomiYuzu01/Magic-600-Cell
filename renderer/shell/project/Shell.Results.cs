@@ -264,6 +264,7 @@ public partial class Shell : ISessionHost
     private void Confirmed(ulong sequence)
     {
         _chrome?.Feed.Presented(sequence);
+        repairPreview?.Seen(sequence);
         if (_chrome is null || _chrome.Feed.Picture == PictureState.Current)
         {
             _recovery.Drawn();

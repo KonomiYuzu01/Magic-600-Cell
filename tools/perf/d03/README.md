@@ -78,14 +78,13 @@ runner: it has no GPU, so its results rehearse the flow and are never evidence),
    runs out is logged and the run goes on). Leave the machine alone until the summary prints.
    - D03's gate rows run by the method that row 11 names, `renderer/shell/gate_d02.py`'s rows and
      `tools/perf/d02/gate_row.py`, with the same bars (an average of at least 30 fps, a 99th percentile of at most
-     33.3 ms): row 11 as `D11` (the full chrome, two views and the preview view on its After side: three panes,
-     Global's camera turning), row 24 as `D24` (the preview view's Before and After: four panes, the camera
-     turning) and the pan half of row 13 as `D13` (Global zoomed to 16 times, panned by Ctrl+left drags while it is
+     33.3 ms): row 11 as `D11` (the full chrome and two views that draw the preview's After, Global's camera
+     turning), row 24 as `D24` (the same at the preview's Before; its four panes stay open until the third view is there) and the pan half of row 13 as `D13` (Global zoomed to 16 times, panned by Ctrl+left drags while it is
      measured). Their scripts are `renderer/shell/d02_scripts/gate-d11.json`, `gate-d24.json` and `gate-d13.json`
      on the `wj-ia-300` fixture (owner, 27 December 2026). Each row runs `gate_d02.py --row <row> --foreground` once, then, after
      `presentmon_run.py check`, three cold runs on the PresentMon route (the same rows in
      `tools/perf/d02/presentmon_gate.py`, which also checks that each run carried the row's workload: the preview
-     view staged on its side, the camera turning, or the pan at the zoom). A part passes only when both pass. About
+     staged and drawn at its end, the camera turning, or the pan at the zoom). A part passes only when both pass. About
      45 min for the three rows.
    - ADR-D02's R5 reruns: scenes G4, G5 (route row G5S), G6, G7 (G7T), G10 (G10S) and G11 (G11S), each three cold
      runs of `tools/perf/d02/presentmon_run.py run --runs 1` (a 192 s trace with PresentMon, the gate's conditions,

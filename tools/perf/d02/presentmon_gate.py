@@ -135,13 +135,12 @@ ROWS = {
                         'twists swept')},
     # ADR-D03's gate rows (renderer/shell/gate_d02.py's D11, D24 and D13; ADR-D03 section 9 owes the four-pane row on
     # this route, three cold runs): `d03`, `preview`, `pan` and `zoom` as there, checked by gate_d02.d03_problems.
-    'D11': {'script': 'gate-d11', 'state': 'wj-ia-300', 'panes': 3, 'sweeps': False, 'turns': True, 'r5': (),
+    'D11': {'script': 'gate-d11', 'state': 'wj-ia-300', 'panes': 2, 'sweeps': False, 'turns': True, 'r5': (),
             'd02': False, 'd03': 'GS 11', 'preview': 'After',
-            'views': 'the full chrome, two views and the preview view (its After side), Global turning with the camera'},
-    'D24': {'script': 'gate-d24', 'state': 'wj-ia-300', 'panes': 4, 'sweeps': False, 'turns': True, 'r5': (),
-            'd02': False, 'd03': '12.6 row 24', 'preview': 'Both',
-            'views': ("the full chrome, two views and the preview view's Before and After: four panes, Global turning "
-                      'with the camera')},
+            'views': "the full chrome and two views that draw the preview's After, Global turning with the camera"},
+    'D24': {'script': 'gate-d24', 'state': 'wj-ia-300', 'panes': 2, 'sweeps': False, 'turns': True, 'r5': (),
+            'd02': False, 'd03': '12.6 row 24', 'preview': 'Before',
+            'views': "the full chrome and two views that draw the preview's Before, Global turning with the camera"},
     'D13': {'script': 'gate-d13', 'state': 'wj-ia-300', 'panes': 2, 'sweeps': False, 'turns': False, 'r5': (),
             'd02': False, 'd03': '12.6 row 13', 'pan': True, 'zoom': 16.0,
             'views': 'the full chrome and two views, Global zoomed to 16 times and panned by Ctrl+left drags'},

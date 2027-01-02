@@ -169,6 +169,9 @@ public sealed class CorePlaces
     public int Orbits => orbitPieces.Length;
     public int PiecesOf(int orbit) => orbit >= 0 && orbit < orbitPieces.Length ? orbitPieces[orbit].Length : 0;
 
+    // The pieces of an orbit by their numbers, which are also those of its places.
+    public IReadOnlyList<int> PiecesIn(int orbit) => orbit >= 0 && orbit < orbitPieces.Length ? orbitPieces[orbit] : Array.Empty<int>();
+
     // The slot that stands for a position of an orbit (sample data), or null.
     public int? Slot(int orbit, int position) => position >= 0 && position < PiecesOf(orbit) ? firstSlot[orbitPieces[orbit][position]] : null;
 

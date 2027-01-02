@@ -57,6 +57,6 @@ internal sealed partial class PartButton : Button, IKeepsKeys
         Pressed += () => { if (mouse) Callable.From(() => { if (IsInstanceValid(this) && HasFocus()) ReleaseFocus(); }).CallDeferred(); };
     }
     public bool ByKey => !mouse;
-    public bool Keeps(string key) => key is "Space" or "Enter" or "Kp Enter";
+    public bool Keeps(string key) => CommitHand.Presses(key, !Disabled);
     public override void _GuiInput(InputEvent input) { if (input is InputEventMouseButton { Pressed: true }) mouse = true; else if (input is InputEventKey { Pressed: true }) mouse = false; }
 }

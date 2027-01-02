@@ -273,8 +273,6 @@ internal static partial class Program
         Check(view.Contains("room.AddChild(reason); room.AddChild(rows); scroll.AddChild(room);", StringComparison.Ordinal), "the ways or the reason stand outside of the room"); Check(view.Contains("head.Visible = scroll.Visible = covers.Visible = source.Opened;", StringComparison.Ordinal), "a part of the slot comes and goes with the list");
         // The same list stays as it is drawn, with its place in the scroll.
         host = K2StripListed(); StripWays before = host.Strip.Ways!; host.Change(() => host.Core = new[] { 1 }); host.Frames(); Check(!ReferenceEquals(before, host.Strip.Ways) && host.Strip.Ways!.Same(before) && !before.Same(null), "the same list is drawn anew"); Check(view.Contains("if (list == null || !list.Same(drawn))", StringComparison.Ordinal), "each reading draws the rows anew");
-        // Preview and commit stand in a pane of their own beside the steps, whose pane scrolls.
-        Check(Repo(K2P4Shell + "SolvingSteps.cs").Contains("model.Drop(Preview, Pane, DropZone.Left)", StringComparison.Ordinal), "the preview stands in the steps");
     }
 
     // D-096: a list goes with its place or its buffers. When these come back, by an undo for one, the list does not: a press asks for it.

@@ -3108,14 +3108,14 @@ class D02Repair(unittest.TestCase):
         self.assertNotIn("PreviewArgs(", preview)
         # K2 P4-02: the call goes through the session's gate, with the solver's action behind it, and by no other way.
         self.assertEqual(preview.count("library.Invoke("), 0)
-        # K2 P4-05: the model names the row: the word commit row for a menu word, the host's own one for a program's word.
-        self.assertEqual(preview.count("send(preview.CommitRow, "), 1)
-        self.assertIn("return WordCommit.Refused(send(preview.CommitRow, args, asked));", preview)
-        self.assertIn("string? error = CommitWord(preview.CommitArgs(), asked);", preview)
+        # K2 P4-05: the preview's word names the row: the word commit row for a menu word, the host's own one for a program's word.
+        self.assertEqual(preview.count("send(row, args, asked)"), 1)
+        self.assertIn("(row, args) == (word.Row, word.Args) ? current.Make(word, go) : go();", preview)
+        self.assertIn("string? error = WordCommit.Refused(sent);", preview)
         self.assertIn("protectedPieces: () => ShellStatus.ProtectedPieces, wordCommit: () => wordCommit ? null : WordCommit.Missing", preview)
         self.assertIn("wordCommit = library.Palette(host) == HostLibrary.Ok && WordCommit.Offered(library.Answer(host));", preview)
         self.assertIn('json.WriteBoolean("word_commit", current.wordCommit);', preview)
-        self.assertIn("committed(string.Join(\" \", pending.Moves), revision);\n                ShellStyle.Committed(revision);", preview)
+        self.assertIn('committed(Model.Pending is { } shown ? string.Join(" ", shown.Moves) : "", now);\n                ShellStyle.Committed(now);', preview)
         model = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "RepairPreview.cs")
         self.assertEqual(model.count("WordCommit.Args("), 1)
         self.assertIn("public string CommitRow => Foreign?.Row ?? WordCommit.Row;", model)
@@ -4398,19 +4398,17 @@ class D02TrackJ(unittest.TestCase):
 
     def test_j1_counts_every_draft_section_the_product_registers(self):
         """D02-19: J1's rows are every row of every section of command-rows-d02.json, which the product registers
-        (commands by ShellJumble.AddRows, grip by GripFrame.AddDraftRows, preview by ShellPreview.AddRows). A session
-        that never types the preview overlay row, or a build whose palette has no route to it, fails J1 by its name."""
+        (commands by ShellJumble.AddRows, grip by GripFrame.AddDraftRows). A session that never types one of them, or a
+        build whose palette has no route to it, fails J1 by its name."""
         track = shell_module("track_j")
         source = shell_module("d02_run").data()
         drafts = json.loads(text(ROOT / "tools" / "looklab" / "data" / "design" / "command-rows-d02.json"))
         sections = {name: rows for name, rows in drafts.items() if isinstance(rows, list)}
-        self.assertEqual(set(sections), {"commands", "grip", "preview"})
-        self.assertIn('GetProperty("preview")', text(PROJECT / "D02" / "ShellPreview.cs"))
-        self.assertIn("ShellPreview.AddRows(registry, folder)", text(PROJECT / "ShellChrome.cs"))
+        self.assertEqual(set(sections), {"commands", "grip"})
         rows = track.operations(source["table"], source["rows"])
         for name, section in sections.items():
             self.assertLessEqual({row["id"] for row in section}, set(rows), name)
-        overlay = "preview.overlay.script.toggle"
+        overlay = "grip.frame.next"
         named = track.labels(source["table"], source["rows"])
         steps = [{"op": row} for row in rows if row != overlay]
         session = {"format": track.FORMAT, "observation": [], "not_run": {},

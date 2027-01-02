@@ -170,7 +170,7 @@ internal static partial class Program
         Equal(Notes("[]", "[]", 0).Item1, "No Target, buffer or piece is chosen"); Equal(Notes(one, "[]", 1).Item1, null);
         // The window asks the host and works nothing out; the list holds no control that commits.
         string shell = Repo(K2P4PreviewSource), list = Read("app/Chrome/Ui/CheckListUi.cs");
-        Check(shell.Contains("library.PreviewLook(host, facts.Id,", StringComparison.Ordinal) && shell.Contains("CommitLook.Read(library.Answer(host), facts.Id)", StringComparison.Ordinal), "the counts are not the host's");
+        Check(shell.Contains("library.PreviewLook(host, id,", StringComparison.Ordinal) && shell.Contains("CommitLook.Read(library.Answer(host), id)", StringComparison.Ordinal), "the counts are not the host's");
         Check(!list.Contains("operation.execute", StringComparison.Ordinal) && !list.Contains("_Process", StringComparison.Ordinal), "the list commits or works while nothing happens");
     }
 
@@ -184,7 +184,7 @@ internal static partial class Program
         foreach ((string what, Action change) in new (string, Action)[] { ("a Target", () => { host.Target = 364; host.Workspace++; }), ("a buffer", () => { host.A = 512; host.Workspace++; }), ("an orbit", () => { host.Orbit = 30; host.Workspace++; }), ("an undo", () => host.Workspace--), ("a lock", () => host.Protection++), ("another piece", () => piece = 9), ("no piece", () => piece = null) })
         { int before = read; change(); Frame(); Frame(); Equal(read, before + 1, what + " leaves the old list"); Check(list.Follow(7, 3), what + " closes the list"); }
         list.Toggle(); host.Workspace++; Check(!list.Old(Now()), "a closed list is read");
-        K2P4InOrder(Read("app/Chrome/Ui/CheckListUi.cs"), "the control", "State.Old(Of?.Invoke())) Follow(true);", "State.Took(Of?.Invoke()); Fill(Read!());"); K2P4InOrder(Repo(K2P4PreviewSource), "the window", "bar.Look.Of = () => (ShellAdapters.Piece.Picked?.Piece, stands());", "bar.Look.Step();", "_chrome?.Feed.Last?.Moment");
+        K2P4InOrder(Read("app/Chrome/Ui/CheckListUi.cs"), "the control", "State.Old(Of?.Invoke())) Follow(true);", "State.Took(Of?.Invoke()); Fill(Read!());"); K2P4InOrder(Repo(K2P4PreviewSource), "the window", "object? ICommitHost.LookOf => (ShellAdapters.Piece.Picked?.Piece, stands());", "parts.Step(stands());", "_chrome?.Feed.Last?.Moment");
     }
 
     // Q5.1: by itself for long macros alone, or never, or always, once for each preview; the solver's own press stands until the next.

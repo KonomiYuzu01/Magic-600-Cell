@@ -404,7 +404,7 @@ internal static partial class Program
     private static void SM02EveryKindNamesItsSource()
     {
         // K0 of the ADR round: seven kinds that parts and styles are built for before anything raises them. They stand at the end, so that no kind from before has another number.
-        string[] later = { "shadow.shown", "shadow.kept", "goal.named", "branch.opened", "branch.taken", "branch.dropped", "layer.touched" }, still = later.Except(new[] { "layer.touched" }).ToArray(); Equal((int)SolveKind.JobDone, 18); Equal(Enum.GetValues<SolveKind>().Length, 26);
+        string[] later = { "shadow.shown", "shadow.kept", "goal.named", "branch.opened", "branch.taken", "branch.dropped", "layer.touched" }, still = later.Except(new[] { "layer.touched", "shadow.shown", "shadow.kept" }).ToArray(); Equal((int)SolveKind.JobDone, 18); Equal(Enum.GetValues<SolveKind>().Length, 26);
         Sequence(SolveEvents.Sources.Select(one => one.Kind), Enum.GetValues<SolveKind>().OrderBy(kind => Array.IndexOf(SolveEvents.Sources.Select(one => one.Kind).ToArray(), kind)), "a kind is in no list, or in it twice"); Check(SolveEvents.Sources.All(one => one.From.Length > 0), "a kind says nothing of its source");
         Sequence(SolveEvents.Sources.Where(one => one.From == SolveEvents.NoneYet).Select(one => one.Name), still);
         Sequence(SolveEvents.Sources.Where(one => !one.Durable).Select(one => one.Name), new[] { "route.switched", "preview.shown", "preview.dropped", "preview.stale", "command.refused", "job.done" }.Concat(later.Except(new[] { "branch.taken" })));

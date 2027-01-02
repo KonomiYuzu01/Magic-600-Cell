@@ -12,7 +12,7 @@ using Magic600.Chrome;
 // Program.cs registers this list once.
 internal static partial class Program
 {
-    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) { tests.AddRange(AdrP2All()); tests.AddRange(AdrP2Models()); tests.AddRange(AdrP2Repairs()); tests.AddRange(AdrP2Slider()); tests.AddRange(AdrP2Commit()); }
+    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) { tests.AddRange(AdrP2All()); tests.AddRange(AdrP2Models()); tests.AddRange(AdrP2Repairs()); tests.AddRange(AdrP2Slider()); tests.AddRange(AdrP2Commit()); tests.AddRange(AdrP2Seats()); }
 
     private static IEnumerable<(string Name, Action Run)> AdrP2All() => new (string, Action)[]
     {
@@ -71,6 +71,8 @@ internal static partial class Program
         public int Letters { set => turning = value; }
         // A job's length in steps of the window; whether frames come; which views the window has flagged; what the next calls answer.
         public int Slow;
+        // How many steps after the number the receipt of a job comes.
+        public int Late; private readonly List<(int Steps, CommandReceipt Receipt)> post = new();
         // Takes: whether the host gives both views the preview that they are to draw (K2ViewSeatsTests). Where it does not, both keep the state.
         // Dark: for how many readings the host has no whole answer yet, and Asked how many there were. Says: what else its answer says. Keys: a key is on its way.
         public int Dark, Asked;
@@ -170,7 +172,7 @@ internal static partial class Program
                     bool there = Pending == whole && ended == null;
                     if (there) Put(word, from, mine);
                     CommandReceipt told = there ? Told("cut", ("preview", Pending), ("job", 3)) : Told("cut", ("outcome", "refused"), ("message", "the preview is not there any more"));
-                    if (Steps != null) Steps.Take(told); else Pair.Take(told);
+                    if (Late > 0) post.Add((Late, told)); else if (Steps != null) Steps.Take(told); else Pair.Take(told);
                 };
                 return new SentCall(SentState.Running, 3);
             }
@@ -216,6 +218,7 @@ internal static partial class Program
         {
             for (int i = 0; i < times; i++)
             {
+                for (int at = post.Count - 1; at >= 0; at--) { var (steps, receipt) = post[at]; if (steps > 1) post[at] = (steps - 1, receipt); else { post.RemoveAt(at); if (Steps != null) Steps.Take(receipt); else Pair.Take(receipt); } }
                 job?.Invoke();
                 Pair.Follow(new PairNow(At, State(), new PairReport(At.Revision, Adopted, drawn), confirmed, Views) { Row = Steps?.Row ?? Row, Keys = Keys }, Result);
                 Steps?.Model.Step(Adopted, false);
@@ -244,8 +247,8 @@ internal static partial class Program
             // Between a commit and its picture the last frame stays.
             if (flags.Values.Any(flag => flag != 0) && !Current) { if (Adopted == At.Revision - 1) return; Check(false, "a view with a preview's flag and no preview is not drawn"); }
             drawn = new PairDrawn(++sequence, Adopted, flags.Values.Any(flag => flag != 0) ? Pending : 0, shown, flags.Values.Count(flag => flag == 2), flags.Values.Count(flag => flag == 6));
-            // The host counts one view that leaves nothing out.
-            bool whole = Current && shown == letters.Length && turned == 0 && Views.Any(view => !view.Part && !view.Filtered && flags.GetValueOrDefault(view.Name) == 2);
+            // The host counts one view that shows the whole puzzle, whatever its filter leaves out (preview.rs, shows_preview).
+            bool whole = Current && shown == letters.Length && turned == 0 && Views.Any(view => !view.Part && flags.GetValueOrDefault(view.Name) == 2);
             if (!whole) Presented = false;
             if (!Confirms) return;
             confirmed = sequence;
@@ -539,8 +542,8 @@ internal static partial class Program
         // A view in two halves has two panes, and each has to show it.
         var halves = new PairNow(host.At, host.State(), new PairReport(2, 2, new PairDrawn(90, 2, host.Pending, 12, 2, 0)), 90, AdrP2Pair) { Panes = 3 }; pair.Follow(halves, host.Result); Equal(pair.Refusal, PreviewPair.OneViewOnly);
         pair.Follow(halves with { Report = new PairReport(2, 2, new PairDrawn(91, 2, host.Pending, 12, 3, 0)), Confirmed = 91 }, host.Result); Equal(pair.Refusal, null);
-        // Where every view leaves pieces out the host never counts it, so the button says what helps, at a stop between too.
-        host = new AdrP2Host { Views = new[] { new PairView("Global", 40, Filtered: true), new PairView("Local", Part: true) } }; pair = host.Pair; host.Hold(12); host.Step(4); Equal(pair.Refusal, PreviewPair.PartsOnly); pair.Move("5", AdrP2Key("Left")); Equal(pair.Commit(AdrP2Key("Enter")), PreviewPair.PartsOnly); Equal((host.Sent.Count, pair.Waits), (0, false));
+        // Where no view is whole the host never counts it, so the button says what helps, at a stop between too.
+        host = new AdrP2Host { Views = new[] { new PairView("Local", 40, true) } }; pair = host.Pair; host.Hold(12); host.Step(4); Equal(pair.Refusal, PreviewPair.PartsOnly); pair.Move("5", AdrP2Key("Left")); Equal(pair.Commit(AdrP2Key("Enter")), PreviewPair.PartsOnly); Equal((host.Sent.Count, pair.Waits), (0, false));
         // The report as the host writes it (renderer/bridge/host/src/preview.rs, m6h_preview_report; the recorded answers have none).
         const string report = "{\"adopted_revision\":2,\"drawn\":{\"panes\":[{\"vertex_evals\":9,\"view\":\"Preview after\"},{\"vertex_evals\":9,\"view\":\"Preview before\"},{\"vertex_evals\":9,\"view\":\"Preview after\"},{\"vertex_evals\":9,\"view\":\"Own\"}],\"prefix\":5,\"preview_id\":7,\"revision\":2,\"sequence\":41},\"head_revision\":3}";
         Equal(PairReport.Read(report), new PairReport(3, 2, new PairDrawn(41, 2, 7, 5, 2, 1))); Equal(PairReport.Read("{\"adopted_revision\":2,\"drawn\":null,\"head_revision\":2}"), new PairReport(2, 2, null)); Equal(PairReport.Read("{}"), null);
@@ -705,11 +708,11 @@ internal static partial class Program
 
     private static void AdrP2EachViewSaysWhatItLeavesOut()
     {
-        var host = new AdrP2Host { Views = new[] { new PairView("Global", 3094, Filtered: true), new PairView("Local", 1, true) } }; var pair = host.Pair; host.Step(); Check(pair.Hidden.All(view => view.Line == null), "it is said without a preview");
+        var host = new AdrP2Host { Views = new[] { new PairView("Global", 3094), new PairView("Local", 1, true) } }; var pair = host.Pair; host.Step(); Check(pair.Hidden.All(view => view.Line == null), "it is said without a preview");
         host.Hold(12); host.Step(2); Sequence(pair.Hidden, new (string, string?)[] { ("Global", "3,094 moved pieces are not in this view"), ("Local", HiddenEffect.Line(1, true)) }); Check(pair.Hidden[1].Line!.StartsWith("1 moved piece is not in this view; ", StringComparison.Ordinal), "a crop has no number");
         // It is said at every stop, and in the corner picture as in the pair.
         foreach (string stop in new[] { "5", "start" }) { pair.Move(stop, AdrP2Key("x")); Equal(pair.Hidden[0].Line, "3,094 moved pieces are not in this view", stop); }
-        host.Views = new[] { new PairView("Corner", 12, Filtered: true) }; host.Step(); Sequence(pair.Hidden, new (string, string?)[] { ("Corner", "12 moved pieces are not in this view") });
+        host.Views = new[] { new PairView("Corner", 12) }; host.Step(); Sequence(pair.Hidden, new (string, string?)[] { ("Corner", "12 moved pieces are not in this view") });
         host.Views = AdrP2Pair; host.Step(); Equal(pair.Hidden[0].Line, null, "a view that shows all of them says something");
     }
 

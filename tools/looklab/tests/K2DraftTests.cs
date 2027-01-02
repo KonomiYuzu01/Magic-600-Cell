@@ -38,7 +38,6 @@ internal static partial class Program
         (nameof(K2DraftSavingIsTheLibrarys), K2DraftSavingIsTheLibrarys),
         (nameof(K2DraftItReadsOnceForAState), K2DraftItReadsOnceForAState),
         (nameof(K2DraftTheStepsComeOnceIntoAChangedLayout), K2DraftTheStepsComeOnceIntoAChangedLayout),
-        (nameof(K2DraftThePreviewHasItsRoomBesideTheSteps), K2DraftThePreviewHasItsRoomBesideTheSteps),
         (nameof(K2DraftTheWindowKeepsToTheRules), K2DraftTheWindowKeepsToTheRules),
         (nameof(K2DraftThePressPreviewsWhatTheStepsShow), K2DraftThePressPreviewsWhatTheStepsShow),
         (nameof(K2DraftNoPressAndNoKeyCommits), K2DraftNoPressAndNoKeyCommits),
@@ -537,7 +536,7 @@ internal static partial class Program
         host.Line.Press(SolveDraft.EditRow, null); Check(host.Phase("Core").Open, "the key of the field");
         host.Library.Clear(); host.Opening = "o2"; host.At = 1; host.Line.Take(host.Receipt()); host.Settle(); Sequence(host.Library, new[] { "Prepare quietly" });
         // The steps and how they are judged answer before the library does.
-        Check(Repo(K2P4Shell + "ShellAdapters.cs").Contains("{ History, Steps, Draft, Macros,", StringComparison.Ordinal), "the library takes a row of the steps");
+        Check(Repo(K2P4Shell + "ShellAdapters.cs").Contains("{ History, Preview, Steps, Draft, Macros,", StringComparison.Ordinal), "the library takes a row of the steps");
     }
 
     private static void K2DraftSavingIsTheLibrarys()
@@ -577,19 +576,6 @@ internal static partial class Program
         furnished = false; Rebuilt(); Equal(K2EditorTree(model.Centre), "(pair | steps)", "after its reset");
     }
 
-    // The pick "The preview stands beside the steps", with room for both.
-    private static void K2DraftThePreviewHasItsRoomBesideTheSteps()
-    {
-        var model = new FrameModel(); var steps = new SolvingSteps(model); model.Changed += steps.Follow; steps.Show(); Equal(model.Centre.Ratio, SolvingSteps.Alone, "the steps alone");
-        model.Bring(SolvingSteps.Preview); Equal(K2EditorTree(model.Centre), "(pair | (preview | steps))"); Equal((model.Centre.Ratio, model.Centre.B!.Ratio), (SolvingSteps.Both, SolvingSteps.Part));
-        // 1,280 and 1,920 px less the rails and, at 1,920, the two open docks: every pane keeps the least width of a pane, and more for each of the two.
-        foreach (int width in new[] { 1280 - 2 * 32, 1920 - 2 * 32 - 2 * 216 }) { double both = width * (1 - SolvingSteps.Both), view = width * SolvingSteps.Both / 2; Check(both * SolvingSteps.Part >= 320 && both * (1 - SolvingSteps.Part) >= 270 && view >= FrameFit.MinViewWidth, $"too narrow at {width}: {both}, {view}"); }
-        model.Itself(() => model.Close(SolvingSteps.Preview)); Equal((K2EditorTree(model.Centre), model.Centre.Ratio), ("(pair | steps)", SolvingSteps.Alone), "the width goes back");
-        // What the solver set by hand stays: a divider, and where they put the preview.
-        model.Resize(model.Centre, .72); model.Bring(SolvingSteps.Preview); model.Itself(() => model.Close(SolvingSteps.Preview)); Equal(model.Centre.Ratio, .72, "their width"); model.Bring(SolvingSteps.Preview); model.Resize(model.Centre, .45); model.Itself(() => model.Close(SolvingSteps.Preview)); Equal(model.Centre.Ratio, .45, "their width with a preview");
-        model.Bring(SolvingSteps.Preview); Equal(model.Centre.Ratio, .45, "the views are made larger again"); model.Drop(SolvingSteps.Preview, FrameModel.Pair, DropZone.Bottom); Equal(K2EditorTree(model.Centre), "((pair / preview) | steps)", "a preview that the solver moved");
-    }
-
     private static void K2DraftTheWindowKeepsToTheRules()
     {
         string line = Read("app/Chrome/Ui/DraftLine.cs"), adapter = Repo(K2P4Shell + "ShellAdapters.Draft.cs"), live = line[line.IndexOf("// ----- the draft of a live solve", StringComparison.Ordinal)..line.IndexOf("// ADR-D03.32 (B12)", StringComparison.Ordinal)];
@@ -598,9 +584,9 @@ internal static partial class Program
         // The sample's switch sends the same words as the live one.
         Check(line.Contains("word == \"Draft\" ? \"draft\" : \"live\"", StringComparison.Ordinal) && !line.Contains("\"direct\"", StringComparison.Ordinal), "the sample sends a word that the row does not take"); var sample = new OperationDraft(); Equal((sample.SetRoute("live"), sample.Route), (null, InputRoute.Direct));
         // A watched run has no line, and nothing of the host is called after its end.
-        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Steps.cs"), "the line's place", "!D02.ShellJumble.Solving) return null;", "ShellAdapters.Draft.Below("); K2P4InOrder(adapter, "the end", "public void Detach()", "_seat = null;", "_model?.Close();");
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Steps.cs"), "where the steps stand", "!D02.ShellJumble.Solving) return null;", "ShellAdapters.Draft.Make("); K2P4InOrder(adapter, "the end", "public void Detach()", "_seat = null;", "_model?.Close();");
         // A call that no action of the solver stands behind is sent as one, and the session does not take it.
-        Check(adapter.Contains("seat.Send(row, args, _asked)", StringComparison.Ordinal) && adapter.Contains("asked is null ? null : asked with { Confirms = true }", StringComparison.Ordinal) && Regex.Matches(adapter, @"seat\.Send\(").Count == 2, "the draft answers for the solver");
+        Check(adapter.Contains("seat.Send(row, args, _asked)", StringComparison.Ordinal) && Regex.Matches(adapter, @"seat\.Send\(").Count == 1, "the draft answers for the solver");
         // The words on the screen are few and plain.
         var host = new K2DraftHost(); foreach (string words in new[] { SolveDraft.NoWord, SolveDraft.Same, SolveDraft.TooLong, SolveDraft.JumbleOff, SolveDraft.EarlierState }) Check(words.Split(' ').Length <= 8 && !Regex.IsMatch(words, @"KN\d|ADR|K2|revision|letter"), words);
     }

@@ -1788,8 +1788,11 @@ int32_t sa2_describe(sa2_context* ctx, char* buffer, uint32_t buffer_size, uint3
     return invoke(ctx, "sa2_describe", [&] {
         context(ctx);
         require_text_output(buffer, buffer_size, out_size);
-        const auto identity = sa2::scene_identity().dump();
-        const auto build = sb::sha256(std::span(reinterpret_cast<const uint8_t*>(identity.data()), identity.size()));
+        // The identity reads the core's own files, and a host asks this several times in each picture: one running core has one.
+        static const std::string build = [] {
+            const auto identity = sa2::scene_identity().dump();
+            return sb::sha256(std::span(reinterpret_cast<const uint8_t*>(identity.data()), identity.size()));
+        }();
         write_json(sa2::describe(build, removed_reason(ctx), ctx->device_epoch, ctx->created && ctx->surface != nullptr).dump(), buffer, buffer_size, out_size);
         return SA2_OK;
     });

@@ -113,7 +113,8 @@ public sealed class SolveEvents
         new(SolveKind.PreviewStale, "preview.stale", false, "the host's preview: stale"),
         new(SolveKind.Refused, "command.refused", false, "a receipt: refused"),
         new(SolveKind.JobDone, "job.done", false, "a job's receipt, or its end in the list of jobs"),
-        new(SolveKind.ShadowShown, "shadow.shown", false, NoneYet), new(SolveKind.ShadowKept, "shadow.kept", false, NoneYet), new(SolveKind.GoalNamed, "goal.named", false, NoneYet),
+        new(SolveKind.ShadowShown, "shadow.shown", false, "the loose step: a presented frame showed it"), new(SolveKind.ShadowKept, "shadow.kept", false, "the loose step: it stands in the row, and is loose no more"),
+        new(SolveKind.GoalNamed, "goal.named", false, NoneYet),
         new(SolveKind.BranchOpened, "branch.opened", false, NoneYet), new(SolveKind.BranchTaken, "branch.taken", true, NoneYet), new(SolveKind.BranchDropped, "branch.dropped", false, NoneYet),
         new(SolveKind.LayerTouched, "layer.touched", false, "the host's result of the preview that stands: its effect's touched"),
     };
@@ -169,6 +170,9 @@ public sealed class SolveEvents
     private bool stands;
     // The preview that the host was told of as one that touches a closed layer.
     private ulong touches;
+    // The loose step that the window had last, and whether it was told that its shadow stands.
+    private string? loose;
+    private bool shaded;
     private (int? Id, PreviewStatus? Status, bool Done) window;
     // The steps since the host is asked about it, or -1 when there is nothing more to ask.
     private int asks = -1;
@@ -291,7 +295,7 @@ public sealed class SolveEvents
         (left, of) = (of, its);
         waiting.Clear(); moved.Clear(); earned.Clear();
         (Present, Facts, order, uncertain) = (null, null, null, null);
-        (list, jobs, preview, stands, draft, touches) = (null, Array.Empty<SessionJob>(), 0, false, null, 0);
+        (list, jobs, preview, stands, draft, touches, loose, shaded) = (null, Array.Empty<SessionJob>(), 0, false, null, 0, null, false);
         (due, since) = (true, OrderOf(receipt));
         return true;
     }
@@ -410,6 +414,24 @@ public sealed class SolveEvents
         if (over || !stands || id != preview || id == touches) return;
         touches = id;
         Tell(new[] { OfPreview(SolveKind.LayerTouched) });
+    }
+
+    /// <summary>The row of steps as it is now. A loose step that is gone and not in the row was dropped, made or changed for another: of that the
+    /// puzzle's own events tell, or nothing does.</summary>
+    public void Shadow(StepsRow row, ShadowState state)
+    {
+        if (over || of == null) return;
+        if (loose is { } was && row.Loose?.Id != was)
+        {
+            (loose, shaded) = (null, false);
+            if (row.Steps.SelectMany(step => step.Kind == RowStepKind.Bracket ? step.There.Concat(step.Act) : new[] { step }).Any(step => step.Id == was)) Tell(new[] { Event(SolveKind.ShadowKept, Present, order, revision, was) });
+        }
+        // A listener may have left the solve.
+        if (over || row.Loose is not { } now) return;
+        loose = now.Id;
+        if (shaded || state != ShadowState.Stands) return;
+        shaded = true;
+        Tell(new[] { Event(SolveKind.ShadowShown, Present, order, revision, now.Id) });
     }
 
     private SolveEvent OfPreview(SolveKind kind) => Event(kind, Present, order, revision, "p" + Text((long)preview)) with { Preview = preview };
