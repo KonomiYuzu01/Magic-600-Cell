@@ -17,6 +17,7 @@
 //!   thread it fails: the frame thread computes none.
 //! - A check of a construction of the last buffer (K2 P6.26) has one too, and the same holds. One of 98,380 turns, among the
 //!   longest, took 58 ms in a release build on a cloud computer (`measured` in `c600-command/tests/endgame.rs`).
+//! - The comparisons and checks of the solver's macros (K2 P6.22 and P6.23) share a third one, one after the other.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -24,8 +25,8 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use c600_command::{
-    BuiltCheck, BuiltEndgame, BuiltJumbleScramble, BuiltPreview, CheckJob, CommandLayer, EndgameJob, JumbleScrambleJob,
-    PreviewJob, RunWord, Store,
+    BuiltCheck, BuiltEndgame, BuiltJumbleScramble, BuiltMacroCheck, BuiltPreview, CheckJob, CommandLayer, EndgameJob,
+    JumbleScrambleJob, MacroCheckJob, PreviewJob, RunWord, Store,
 };
 use c600_jumble::Context as Exact;
 
@@ -57,6 +58,8 @@ pub enum PreviewStep {
     Check(usize),
     /// Before the check of a construction of the last buffer.
     Endgame,
+    /// Before a comparison or a check of the solver's macros.
+    Macros,
     /// On the thread of the session, which ends: the workers were told to stop, and it waits for them next.
     Ends,
 }
@@ -110,6 +113,16 @@ fn endgame((job, watch): (EndgameJob, Option<Watch>)) -> BuiltEndgame {
     catch_unwind(AssertUnwindSafe(run)).unwrap_or(lost)
 }
 
+/// Computes the comparison or the check `job` of the solver's macros.
+fn check_macros((job, watch): (MacroCheckJob, Option<Watch>)) -> BuiltMacroCheck {
+    let lost = job.lost("the check's computation panicked");
+    let run = || {
+        watch.iter().for_each(|watch| watch(PreviewStep::Macros));
+        job.run()
+    };
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or(lost)
+}
+
 /// One thread that does jobs of kind `J` in their order and gives a `D` for each.
 pub(crate) struct Worker<J, D> {
     jobs: Option<Sender<J>>,
@@ -151,6 +164,49 @@ impl<J, D> Drop for Worker<J, D> {
     }
 }
 
+/// The checks of one kind, which have a thread of their own once there is one. The frame thread computes none.
+struct Aside<J, D> {
+    worker: Option<Worker<(J, Option<Watch>), D>>,
+    /// The answer of the newest one, should its thread be lost.
+    lost: Option<D>,
+}
+
+impl<J, D> Default for Aside<J, D> {
+    fn default() -> Self {
+        Aside { worker: None, lost: None }
+    }
+}
+
+impl<J: Send + 'static, D: Send + 'static> Aside<J, D> {
+    /// Gives `to` what is done, by `finish`, then hands the job that `next` takes from it, which comes with the answer should
+    /// it be lost, to the thread `name`, which does `work`.
+    fn turn<L>(
+        &mut self,
+        name: &str,
+        work: fn((J, Option<Watch>)) -> D,
+        watch: Option<&Watch>,
+        to: &mut L,
+        finish: impl Fn(&mut L, D),
+        next: impl FnOnce(&mut L) -> Option<(D, J)>,
+    ) {
+        while let Some(worker) = &self.worker {
+            match worker.done.try_recv() {
+                Ok(built) => finish(to, built),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.worker = None;
+                    self.lost.take().into_iter().for_each(|lost| finish(to, lost));
+                }
+            }
+        }
+        let Some((lost, job)) = next(to) else { return };
+        self.worker = self.worker.take().or_else(|| Worker::start(name, work));
+        self.lost = Some(lost);
+        let given = self.worker.as_ref().is_some_and(|worker| worker.submit((job, watch.cloned())).is_ok());
+        self.lost.take_if(|_| !given).into_iter().for_each(|lost| finish(to, lost));
+    }
+}
+
 /// The previews and checks of one session that are computed off the frame thread. It is dropped after its layer, whose
 /// end stops the worker.
 #[derive(Default)]
@@ -158,12 +214,9 @@ pub(crate) struct Computing {
     worker: Option<Worker<Job, Done>>,
     /// The answer of the newest job, should its thread be lost.
     lost: Option<BuiltPreview>,
-    checks: Option<Worker<(CheckJob, Option<Watch>), BuiltCheck>>,
-    /// The answer of the newest check, should its thread be lost.
-    lost_check: Option<BuiltCheck>,
-    endgames: Option<Worker<(EndgameJob, Option<Watch>), BuiltEndgame>>,
-    /// The answer of the newest check of a construction, should its thread be lost.
-    lost_endgame: Option<BuiltEndgame>,
+    checks: Aside<CheckJob, BuiltCheck>,
+    endgames: Aside<EndgameJob, BuiltEndgame>,
+    macros: Aside<MacroCheckJob, BuiltMacroCheck>,
     /// The picture of the pending preview, by its number, until the view draws it.
     picture: Option<(u64, Picture)>,
     watch: Option<Watch>,
@@ -209,46 +262,22 @@ impl Computing {
         }
     }
 
-    /// Gives the layer the checks that are done, then hands the one that waits to its thread.
+    /// Gives the layer the checks that are done, then hands each that waits to the thread of its kind.
     pub(crate) fn turn_checks<S: Store>(&mut self, layer: &mut CommandLayer<S>) {
-        while let Some(worker) = &self.checks {
-            match worker.done.try_recv() {
-                Ok(built) => drop(layer.finish_check_job(built)),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    self.checks = None;
-                    drop(self.lost_check.take().map(|lost| layer.finish_check_job(lost)));
-                }
-            }
-        }
-        let Some(job) = layer.take_check_job() else { return };
-        self.checks = self.checks.take().or_else(|| Worker::start("c600-shell-check", check));
-        self.lost_check = Some(job.lost("the thread that computed the check ended"));
-        let given = self.checks.as_ref().is_some_and(|worker| worker.submit((job, self.watch.clone())).is_ok());
-        if let Some(lost) = self.lost_check.take_if(|_| !given) {
-            layer.finish_check_job(lost);
-        }
-    }
-
-    /// The same for the checks of the last buffer's constructions.
-    pub(crate) fn turn_endgames<S: Store>(&mut self, layer: &mut CommandLayer<S>) {
-        while let Some(worker) = &self.endgames {
-            match worker.done.try_recv() {
-                Ok(built) => drop(layer.finish_endgame_job(built)),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    self.endgames = None;
-                    drop(self.lost_endgame.take().map(|lost| layer.finish_endgame_job(lost)));
-                }
-            }
-        }
-        let Some(job) = layer.take_endgame_job() else { return };
-        self.endgames = self.endgames.take().or_else(|| Worker::start("c600-shell-endgame", endgame));
-        self.lost_endgame = Some(job.lost("the thread that computed the check ended"));
-        let given = self.endgames.as_ref().is_some_and(|worker| worker.submit((job, self.watch.clone())).is_ok());
-        if let Some(lost) = self.lost_endgame.take_if(|_| !given) {
-            layer.finish_endgame_job(lost);
-        }
+        let Computing { checks, endgames, macros, watch, .. } = self;
+        let watch = watch.as_ref();
+        let lost = "the thread that computed the check ended";
+        checks.turn("c600-shell-check", check, watch, layer, |layer, built| drop(layer.finish_check_job(built)), |layer| {
+            layer.take_check_job().map(|job| (job.lost(lost), job))
+        });
+        let finish = |layer: &mut CommandLayer<S>, built| drop(layer.finish_endgame_job(built));
+        endgames.turn("c600-shell-endgame", endgame, watch, layer, finish, |layer| {
+            layer.take_endgame_job().map(|job| (job.lost(lost), job))
+        });
+        let finish = |layer: &mut CommandLayer<S>, built| drop(layer.finish_macro_check(built));
+        macros.turn("c600-shell-macros", check_macros, watch, layer, finish, |layer| {
+            layer.take_macro_check().map(|job| (job.lost(lost), job))
+        });
     }
 
     fn land<S: Store>(&mut self, layer: &mut CommandLayer<S>, Done { built, picture }: Done) {

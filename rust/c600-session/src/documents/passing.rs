@@ -49,7 +49,7 @@ const OVERLAY: Goes = Goes::With(
 );
 
 /// The decision for every kind of [`c600_command::layer::record_kinds`].
-const DECIDED: [(&str, Goes); 37] = [
+const DECIDED: [(&str, Goes); 38] = [
     ("session/start", Goes::With("action session")),
     ("set/", Goes::With("kind members model name revision")),
     // A frame is the window's own, and the solver writes nothing into it.
@@ -102,6 +102,8 @@ const DECIDED: [(&str, Goes); 37] = [
     ("source/recording/", Goes::With("source.edition source.recording source.calls.*.row source.calls.*.step")),
     // Positions and elements of their groups, all of them numbers.
     ("endgame/", Goes::With("parameters")),
+    // Turns, or a macro by its name.
+    ("reference/", Goes::With("word")),
     ("macro-note/", Goes::Stays),
     ("solve-note/", Goes::Stays),
     ("checkpoint/", Goes::Stays),

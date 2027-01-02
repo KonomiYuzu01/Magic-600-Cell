@@ -831,6 +831,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let check = ["take_check_job", "finish_check_job"].map(|name| (name, false));
     // K2 P6.26: the same for a check of a construction of the last buffer, which is a query too.
     let endgame = ["take_endgame_job", "finish_endgame_job"].map(|name| (name, false));
+    // K2 P6.22 and P6.23: the same for a comparison and for a check of the solver's macros, which are queries too.
+    let macro_checks = ["take_macro_check", "finish_macro_check"].map(|name| (name, false));
     // K2 P4: a test hook as `fault_replace_head` is, for a record that no journal gives; a product build has none.
     // A page of a macro's turns remembers a word that is not only the solver's own, as a page's action does.
     let library = [("macro_word", false), ("fault_replace_record", true)];
@@ -853,7 +855,9 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("ahead.rs", &[]),
         ("blocks.rs", &[]),
         ("branches.rs", &[]),
+        ("certificate.rs", &[]),
         ("check.rs", &check),
+        ("compare.rs", &macro_checks),
         ("completion.rs", &[]),
         ("compose.rs", &[]),
         ("computing.rs", &computing),
@@ -886,6 +890,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("playback.rs", &playback),
         ("preview.rs", &[]),
         ("record_file.rs", &[]),
+        ("reference.rs", &[]),
         ("roles.rs", &[]),
         ("run_preview.rs", &runs),
         ("scramble.rs", &scramble),

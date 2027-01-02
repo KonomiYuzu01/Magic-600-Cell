@@ -58,6 +58,8 @@ pub const WORD_KEY: &str = "word-key/1";
 pub const TRACE_KEY: &str = "trace-key/1";
 /// LB1.10's independence contract of 600-cell-Full's generators.
 pub const FULL_DISJOINT_SUPPORT: &str = "full-disjoint-support/1";
+/// Why a macro is not read whose keys another version's contracts made ([`Macro::read`]). Nothing says that it is damaged.
+pub(crate) const OTHER_CONTRACTS: &str = "the macro was saved under the key contracts of another version";
 /// JI.19's item bound of a menu letter's `ia16` code, `60*grip + item`.
 pub const MENU_ITEMS: usize = 60;
 
@@ -185,7 +187,7 @@ impl Macro {
     pub fn read(payload: &Value) -> Result<Macro, &'static str> {
         let read = Macro::fields(payload).ok_or("the record holds no macro")?;
         if read.keys != read.alphabet.contracts() {
-            return Err("the macro was saved under the key contracts of another version");
+            return Err(OTHER_CONTRACTS);
         }
         let letters_fit = match read.alphabet {
             Alphabet::Full => read.letters.iter().all(|&letter| letter != 0 && i32::try_from(letter).is_ok()),

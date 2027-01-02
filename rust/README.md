@@ -3954,7 +3954,9 @@ LG5.6).
     with Jumble off, waits for `macro.add` and `macro.replace`. `macro.compose`, `macro.variant.create` and the later
     row `macro.socket.set` are built since 31 December 2026, for 600-cell-Full alone but the last one:
     `c600-command/src/layer/compose.rs`, `variants.rs` and `sockets.rs` say what each writes, and
-    `c600-command/tests/making.rs` has a test for each case that must never happen;
+    `c600-command/tests/making.rs` has a test for each case that must never happen. `macro.compare`, `macro.library.check`,
+    `macro.reference.check`, `reference.set` and `file.certificate.export` are built since 2 January 2027, for 600-cell-Full alone: `c600-command/src/layer/compare.rs`, `reference.rs` and `certificate.rs` say what each answers, and
+    `c600-command/tests/compare.rs` and `c600-session/tests/certificate.rs` have the tests;
   - the window's shelf of the last buffer (P6.27). Its rows `endgame.choices`, `endgame.check` and `endgame.configure` are
     built since 2 January 2027 for 600-cell-Full alone: `c600-command/src/layer/endgame.rs` says what each answers, and
     `c600-command/tests/endgame.rs` compares 452 constructions with what 0.4's library answered;
@@ -3963,7 +3965,8 @@ LG5.6).
     macro keeps the record's block (BND.32), its source pins the record's content digest, and a reopen admits the
     write only against that record as the journal holds it, with the record's letters;
   - the word and trace keys themselves: they are the interpreter's primitives, and `c600-command` keeps no path to it
-    (ONE.48), so the layer records their contracts and `macro.compare`'s job will compute them;
+    (ONE.48), so the layer records their contracts. `macro.compare` compares no keys: the kernel plays both words, and the
+    answer compares where every sticker goes;
   - `grip.select`, `grip.anchor.set` and the transport of frames from an anchor (the map is stored as the rebind gives
     it); `FrameRef` has no settled form, so a frame is kept as given;
   - the renderer bridge's rebind: it keeps its one default slot and sends no `grip.rebind`.

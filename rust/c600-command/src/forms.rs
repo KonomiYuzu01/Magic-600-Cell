@@ -105,6 +105,7 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
             crate::layer::CanonicalObjectRef::from_json(value).map_or_else(|e| e.code != code::ARGUMENT_FORM, |_| true)
         }
         "MacroRevisionRef" => crate::layer::library::MacroRevisionRef::from_json(value).is_some(),
+        "MacroRevisionRefs" => crate::layer::compare::references(value).is_some(),
         "GoalRef" => record_ref(value, crate::layer::goals::PREFIX).is_some(),
         "StretchRef" => record_ref(value, crate::recording::STRETCH_PREFIX).is_some(),
         "LayerRef" => record_ref(value, crate::layer::locks::PREFIX).is_some(),
@@ -168,6 +169,8 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 ///   Nat}`, a job and the epoch it ran in ([`crate::filter`]; draft). What they name is checked after the forms.
 /// - `MacroRevisionRef` is `{"record": "macro/<name>", "version": Nat}`, a version of at least 1
 ///   ([`crate::layer::library`]; draft). A union with it, `macro.add`'s operand, is read by its row.
+/// - `MacroRevisionRefs` is a list of at least one `MacroRevisionRef` ([`crate::layer::compare::references`]; draft). How many a
+///   row takes, and that none comes twice, is checked after the forms.
 /// - `GoalRef`, `StretchRef`, `LayerRef`, `PlanRef` and `ClaimRef` have the same form with the prefixes `goal/`,
 ///   `stretch/`, `lock/`, `plan/` and `claim/` ([`record_ref`]). `PlanEdits`, `ClaimText` and `ClaimOrigin` are an
 ///   object or a list of at most 256 KiB (the round of the ADR changes; draft). The package that builds a row narrows its
@@ -185,7 +188,8 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 /// - `WordRefs` is a list of 1 to 64 objects, which `macro.compose` reads as `macro.add` reads its word
 ///   ([`crate::layer::compose`]; draft).
 /// - `ExactTransformRef` is `"inverse"`, `{"rotation": n}` with n from 0 to 7199, or `{"reference": {..}}`, whose word is
-///   read as `macro.add` reads one ([`crate::layer::variants`]; draft).
+///   read as `macro.add` reads one, or whose list of at most one part is what the source of a variant has there
+///   ([`crate::layer::variants`]; draft). Only `macro.reference.check` takes the list.
 /// - `ActionNumber` is a `Nat`: an action of the journal, or the line of the solve that it opened. So is
 ///   `JournalHeadRef`, the action that `session.branch.select` goes to.
 /// - `CheckpointRef` is `{"record": "checkpoint/<name>", "version": Nat}` ([`crate::layer::marks`]; draft).

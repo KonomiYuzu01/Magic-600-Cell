@@ -80,8 +80,8 @@ use c600_command::layer::kept::Boxed;
 use c600_command::layer::marks::SAVE_ROW as MARK_ROW;
 use c600_command::layer::solve_record::SOLVE_NOTE_ROW;
 use c600_command::{
-    class_before, code as layer_code, Error, History, JumbleEngine, Note, Origin, RecordWrite, StepHistory, Table,
-    Transaction, TransactionKind, UndoClass, DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
+    class_before, code as layer_code, Certificate, Error, History, JumbleEngine, Note, Origin, RecordWrite,
+    StepHistory, Table, Transaction, TransactionKind, UndoClass, DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
 };
 use c600_digest::{hex, sha256_hex, Sha256};
 use c600_editor::notebook;
@@ -3294,6 +3294,8 @@ enum Input {
     Log(LogFormat, Result<Arc<Written>, Error>, bool),
     /// A file that the layer made (K2 SM-11).
     Made(Arc<Made>),
+    /// The certificate of a macro, whose turns are played here (K2 P6.25).
+    Certificate(Arc<Certificate>),
     /// A canonical `c600-macro-set` file (K2).
     MacroSet(Arc<Vec<u8>>, usize),
 }
@@ -3366,6 +3368,9 @@ fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
             (format.name(), bytes, says.collect())
         }
         Input::Made(made) => (made.format, made.bytes.clone(), vec![(made.holds.0, Value::Int(made.holds.1 as i64))]),
+        Input::Certificate(of) => {
+            (c600_command::layer::certificate::FORMAT, of.bytes()?, vec![("turns", Value::Int(of.turns() as i64))])
+        }
         Input::MacroSet(bytes, count) => {
             (crate::persist::macro_set::FORMAT_SET, (*bytes).clone(), vec![("macros", Value::Int(count as i64))])
         }
@@ -3566,6 +3571,9 @@ macro_rules! documents {
             }
             fn reserve_made(&mut self, made: Made, name: &str) -> Result<Reserved, Error> {
                 reserve_for(self, name, |_| Ok(Input::Made(Arc::new(made))))
+            }
+            fn reserve_certificate(&mut self, certificate: Certificate, name: &str) -> Result<Reserved, Error> {
+                reserve_for(self, name, |_| Ok(Input::Certificate(Arc::new(certificate))))
             }
             fn reserve_macro_export(&mut self, export: MacroExport, name: &str) -> Result<Reserved, Error> {
                 let (n, b) = (export.1.len(), crate::persist::macro_set::write(&export.0, &export.1, &export.2)?);

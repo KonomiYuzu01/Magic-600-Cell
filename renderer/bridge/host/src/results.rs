@@ -188,7 +188,8 @@ pub const TAKEN: &str = "plan";
 pub struct Typed {
     /// `program_value`, `preview`, `preview_refused`, `comparison`, `repair_list` or `document`; `view` for a view
     /// job's; `check` for the check of a draft; `endgame_check` for that of a construction of the last
-    /// buffer ([`c600_command::layer::endgame`]); [`TAKEN`] for a take-over of the plan.
+    /// buffer ([`c600_command::layer::endgame`]); `macro_comparison`, `macro_check` and `reference_check` for what is said of
+    /// the solver's macros ([`c600_command::layer::compare`]); [`TAKEN`] for a take-over of the plan.
     pub kind: &'static str,
     /// The digest its completion names.
     pub digest: String,
@@ -605,13 +606,19 @@ impl ResultRow {
     /// Whether the result speaks of what is open `now`. A solve's does while its opening, its session and its state are
     /// open, a preview's only under the same protection and records. A research job's belongs to no opening of a solve and
     /// is judged against the research session's data.
-    /// A check's does only while nothing that it was made from was changed, not even there and back.
+    /// A check's does only while nothing that it was made from was changed, not even there and back. What is said of macros
+    /// rests on them and on no state.
     fn current(&self, now: &Now<'_>) -> bool {
         if self.owner == M6H_JOB_RESEARCH {
             return now.data.as_deref() == Some(&self.state) && self.revision.as_ref() == now.research;
         }
         let (Some(turns), Some(made)) = (now.solve, &self.made) else { return false };
         let at = &turns.position().revision;
+        if matches!(self.kind, "macro_comparison" | "macro_check" | "reference_check") {
+            return now.opening == self.opening
+                && (&at.session, at.epoch) == (&made.session, made.epoch)
+                && turns.session().is_some_and(|now| now.layer.macro_checked(self.job).is_some());
+        }
         now.opening == self.opening
             && at.digest == self.state
             && (&at.session, at.epoch) == (&made.session, made.epoch)

@@ -42,10 +42,10 @@ use super::{refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind,
 use crate::customisation::KeysInForce;
 use crate::documents::{
     basis, in_a_folder, joined, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap,
-    Made, Opened, Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, BRANCH_PATH_UNPROVED, DOCUMENT_CLOSE_ROW,
-    DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW,
-    KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, LOG_SUMMARY_ROW,
-    MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
+    Made, Opened, Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, BRANCH_PATH_UNPROVED, CERTIFICATE_ROW,
+    DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
+    DOCUMENT_SAVE_ROW, EXIT_ROW, KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
+    LOG_SUMMARY_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
 };
 use crate::forms;
 use crate::macros::{macro_record, Macro, MACRO_PREFIX};
@@ -324,6 +324,7 @@ fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
 /// Whether `row` runs as a job on the exclusive lane.
 pub(super) fn document_job(row: &str) -> bool {
     matches!(row, DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_EXPORT_ROW | BACKUP_ROW | RECORD_FILE_ROW)
+        || row == CERTIFICATE_ROW
         || matches!(row, LOG_SUMMARY_ROW | MACRO_EXPORT_ROW | MACRO_CHECK_ROW | KEYMAP_EXPORT_ROW | KEYMAP_CHECK_ROW)
 }
 
@@ -554,7 +555,13 @@ impl<S: Store> CommandLayer<S> {
             let made = (row.id == RECORD_FILE_ROW).then(|| self.record_file(&invocation.args)).transpose()?;
             let dest = text(args, "destination");
             let m_exp = (row.id == MACRO_EXPORT_ROW).then(|| self.macro_export(&args["macros"], dest)).transpose()?;
-            let (id, reserved) = if let Some(made) = made {
+            let certificate = (row.id == CERTIFICATE_ROW).then(|| self.certificate(&invocation.args)).transpose()?;
+            let (id, reserved) = if let Some((certificate, record)) = certificate {
+                let service = self.docs.service.as_mut().expect("checked above");
+                let r = service.reserve_certificate(certificate, dest)?;
+                self.certificate_hands_out(&record);
+                (self.next_job(), r)
+            } else if let Some(made) = made {
                 let r = self.docs.service.as_mut().expect("checked above").reserve_made(made, dest)?;
                 (self.next_job(), r)
             } else if let Some(export) = m_exp {
