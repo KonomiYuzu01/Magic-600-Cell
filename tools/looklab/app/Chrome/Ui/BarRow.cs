@@ -96,7 +96,7 @@ public static class BarFit
     public static void Fit(Control frame, Control bar, Control tracks, (Control Seen, Control Row) left, (Control Seen, Control Row) right)
     {
         float room = Room(tracks, frame);
-        if (room <= 0) return;
+        if (room <= 0) return; using var lap = Laps.In("BarFit");
         IShortForm[] forms = right.Row.FindChildren("*", nameof(Control), true, false).OfType<IShortForm>().ToArray();
         float first = left.Row.GetCombinedMinimumSize().X, now = right.Row.GetCombinedMinimumSize().X, saved = forms.Sum(form => form.Saved);
         float words = now + forms.Where(form => form.Short).Sum(form => form.Saved); bool brief = FrameFit.Brief(room, first, words, saved);

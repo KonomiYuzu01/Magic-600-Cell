@@ -1261,7 +1261,7 @@ public sealed class ShellChrome
             ChromeIcons.Apply(preset, "theme.select", frame.Tokens, frame.Tokens.Px("icon.small"), "preset.next");
         }
         // The views are new ones then, without the lines that stood below the old.
-        frame.Rebuilt += () => { _liveSeats.Cancel(); (_sliceShown, _localWords) = (null, null); Laps.Step("ViewReset"); ViewReset.Dress(frame, Execute); Laps.Step("Describe"); Describe(); };
+        frame.Rebuilt += () => { _liveSeats.Cancel(); (_sliceShown, _localWords) = (null, null); ViewReset.Dress(frame, Execute); Describe(); };
         frame.Recoloured += Describe;
         frame.OnLook(() => { Icons(); Dress(); });
         ShellExplore.Changed += Describe;

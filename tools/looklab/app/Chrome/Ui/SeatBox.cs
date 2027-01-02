@@ -32,6 +32,7 @@ internal sealed partial class SeatBox : Control
     /// <summary>Parts that nobody sees leave the window: for a change after which each of their texts is another one.</summary>
     public void Empty() => stand.Clear();
     public string? Part { get; private set; }
+    public void Called(string key) => Name = "Seat_" + key.Replace('.', '_');
     public Control? Of(string part) => held.FirstOrDefault(one => one.Part == part).Body;
     // The pixels that the part is high here, with the grounds round it, so that nothing of it is cut.
     public int High(string part) => !View && Of(part) is ScrollContainer mount && mount.GetChildren().OfType<Control>().FirstOrDefault() is { } body
@@ -39,7 +40,7 @@ internal sealed partial class SeatBox : Control
 
     public SeatBox(string key, bool view, Action<string> press, Action close)
     {
-        Name = "Seat_" + key.Replace('.', '_'); View = view; this.press = press; this.close = close; ClipContents = true; MouseFilter = MouseFilterEnum.Ignore;
+        Called(key); View = view; this.press = press; this.close = close; ClipContents = true; MouseFilter = MouseFilterEnum.Ignore;
         Node home = view ? this : row; string Named(Control body) => held.FirstOrDefault(one => one.Body == body).Part ?? "";
         stand = new SeatStand<Control>(body => IsInstanceValid(body) && body.GetParent() == home, body => !view && Hides(body), (body, on) => { if (body.Visible != on) body.Visible = on; },
             body => { using var lap = Laps.In("in " + Named(body)); ChromeWidgets.Detach(body); home.AddChild(body); }, body => { using var lap = Laps.In("out " + body.Name); ChromeWidgets.Detach(body); });

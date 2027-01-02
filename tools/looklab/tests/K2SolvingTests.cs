@@ -85,7 +85,7 @@ internal static partial class Program
         }
         // The button on each view names its view, takes the keyboard, and is there again after the frame is rebuilt.
         K2P4InOrder(Read("app/Chrome/Ui/ViewReset.cs"), "the button", "(frame.Global, ViewPresets.Global), (frame.Local, ViewPresets.Local)", "FocusModeEnum.All;", "run(CameraRows.ResetRow, id);");
-        Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("Icons(); ViewReset.Dress(frame, Execute); Dress(); };", StringComparison.Ordinal), "the views have no button");
+        Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("ViewReset.Dress(frame, Execute); Describe(); };", StringComparison.Ordinal), "the views have no button");
     }
 
     // Q4.1: the ring leaves the cell that it turns in sight where the pane has the room, and is always whole inside a pane that holds it.

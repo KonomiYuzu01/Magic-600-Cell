@@ -179,6 +179,8 @@ public partial class Shell : ISessionHost
         // another solve, the row is not that one's.
         var opened = _openRevision;
         ((ISessionHost)this).SettleKeys();
+        // The row may close this solve: what was arranged by hand in it is kept first.
+        if (_openRevision == opened && row != OverlaySession.KeepsLayout) ShellAdapters.Overlay.Session.KeepArrangement();
         if (_openRevision != opened)
         {
             return (false, 0, SessionRows.OtherSession);

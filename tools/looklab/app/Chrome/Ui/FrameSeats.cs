@@ -50,6 +50,7 @@ public sealed partial class ChromeFrame
     private readonly Dictionary<string, SeatBox> resting = new(StringComparer.Ordinal);
     private void EmptySeats() { foreach (SeatBox box in boxes.Values) box.Empty(); foreach (SeatBox box in resting.Values) { box.Empty(); box.QueueFree(); } resting.Clear(); }
     private readonly MadeFor viewsFor = new();
+    private static bool IsMain(SeatNow seat) => Seats.IsView(seat.Place.Seat.Id) && !seat.Drawer && seat.Place.Seat.Id != Seats.Third;
     private Control? seats, pictures;
     private readonly LayerPlace below = new("StyleBelow", false), above = new("StyleAbove", true);
     // Until when a window whose edge is dragged keeps its arrangement: a moment after its size was another one last.
@@ -395,7 +396,7 @@ public sealed partial class ChromeFrame
         if (stand) { if (Global.Slot.GetNodeOrNull(PairPlaceButton) is { } placed) { Global.Slot.RemoveChild(placed); placed.QueueFree(); } }
         else { Global = View("Global", globalContent); Local = View("Local", LocalApart ? new Control { MouseFilter = MouseFilterEnum.Pass } : localContent); Global.Bare = Local.Bare = true; }
         WireViews(OpenGround, LocalApart, stand);
-        if (window.GetNodeOrNull("BandPlace") is { } bandWas) { ChromeWidgets.Detach(band); ChromeWidgets.Detach(bandWas); bandWas.QueueFree(); }
+        if (!stand && window.GetNodeOrNull("BandPlace") is { } bandWas) { ChromeWidgets.Detach(band); ChromeWidgets.Detach(bandWas); bandWas.QueueFree(); }
 
         Laps.Step("standing, seats"); var standing = Standing().Where(one => needs?.Waits(one.Id) != true).ToList(); var ids = standing.ToDictionary(one => one.Id, StringComparer.Ordinal);
         seatedAs.Clear(); foreach (var one in standing) if (one.Stored != null) seatedAs[one.Stored] = one.Id;
@@ -416,6 +417,9 @@ public sealed partial class ChromeFrame
         Laps.Step("tools"); ListTools(); MarkTools(); shut.Clear(); foreach (Pane pane in panes.Values) if (pane.Openings != null && seatedAs.TryGetValue(pane.Id, out string? id) && Seating.Of(id) is { Drawer: true }) shut.Add(pane.Id);
 
         // First each seat that is gone gives its part back, then each part that has another seat goes there; the others are not touched.
+        // A main view that has another place now takes its seat's control along, so nothing of it is let go.
+        foreach (SeatNow seat in Seating.Now.Where(seat => seat.Open && IsMain(seat) && !boxes.ContainsKey(seat.Key)))
+            if (boxes.FirstOrDefault(one => one.Value.View && one.Value.Part == seat.Front && Seating.Now.All(now => now.Key != one.Key)) is { Value: { } moves, Key: var from }) { boxes.Remove(from); boxes[seat.Key] = moves; moves.Called(seat.Key); }
         foreach (string key in boxes.Keys.Where(key => Seating.Now.All(seat => seat.Key != key)).ToArray())
         {
             boxes.Remove(key, out SeatBox? gone); gone!.Hold(null, Array.Empty<(string, Control)>());
@@ -427,7 +431,7 @@ public sealed partial class ChromeFrame
         {
             if (!boxes.TryGetValue(seat.Key, out SeatBox? box))
             {
-                bool view = Seats.IsView(seat.Place.Seat.Id) && !seat.Drawer && seat.Place.Seat.Id != Seats.Third;
+                bool view = IsMain(seat);
                 if (!view && resting.Remove(seat.Key, out box)) boxes[seat.Key] = box; else seats.AddChild(boxes[seat.Key] = box = new SeatBox(seat.Key, view, ShowPart, CloseSeat));
             }
             using var lap = Laps.In(seat.Key); Pane[] drawn = seat.Fronts.Select(part => ids[part].Stored is { } stored ? panes.GetValueOrDefault(stored) : null).OfType<Pane>().ToArray();
@@ -441,7 +445,9 @@ public sealed partial class ChromeFrame
         // What is drawn over the pictures lies above the main views and below all that stands higher.
         Laps.Step("PutGrips"); seats.MoveChild(pictures, overViews); PutGrips(); Laps.Step("band");
         foreach (Control? old in stand ? new[] { wasBar } : new Control?[] { wasGlobal, wasLocal, wasBar }) Spend(old); FreeSpent();
-        AddBand(window, Global, Tokens.Px("status.height")); window.MoveChild(above, -1); KeyCaps?.Dress();
+        // The band lies over the views and follows their edges, so it stays with them.
+        if (stand && window.HasNode("BandPlace")) PlaceBandAgain(); else AddBand(window, Global, Tokens.Px("status.height"));
+        window.MoveChild(above, -1); KeyCaps?.Dress();
         Laps.Step("BesideViews"); BesideViews = Places.Views.SelectMany(view => Beside(view)).ToArray();
         Laps.Step("LayLayers"); LayLayers(); Laps.Step("FollowSeats"); FollowSeats(anew, otherRoom, size);
     }

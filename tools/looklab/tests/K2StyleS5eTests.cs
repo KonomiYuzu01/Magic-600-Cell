@@ -2,12 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Magic600.Chrome;
+using Magic600.Shell;
 
 // What a change of a room makes and moves (S5e). A part that comes into the window again has each of its texts shaped again, so a room that was seen
 // once is only shown again. K2StyleS5Tests registers the list.
 internal static partial class Program
 {
-    private static IEnumerable<(string Name, Action Run)> K2StyleS5eTests() => new Action[] { S5eARoomThatWasSeenIsOnlyShownAgain, S5eAnEmptiedSeatHasNothingBehind, S5eWhatStaysWasMadeForTheSame, S5eTheFrameAsksWhatStays }.Select(run => (run.Method.Name, run));
+    private static IEnumerable<(string Name, Action Run)> K2StyleS5eTests() => new Action[] { S5eARoomThatWasSeenIsOnlyShownAgain, S5eAnEmptiedSeatHasNothingBehind, S5eWhatStaysWasMadeForTheSame, S5eTheFrameAsksWhatStays, S5eAnArrangementIsKeptAfterItsPicture }.Select(run => (run.Method.Name, run));
 
     private sealed class S5ePart { public string Id = "", At = ""; public bool Shows = true; }
 
@@ -68,5 +69,19 @@ internal static partial class Program
         Check(frame.Contains("bool redressed = Themed() | newcomer; newcomer = false; if (redressed) viewsFor.Goes();", StringComparison.Ordinal) && frame.Contains("if (redressed) { Laps.Step(\"Redressed\"); Safe.Raise(Redressed); }", StringComparison.Ordinal), "who draws in the tokens does not hear of another look");
         Check(frame.Contains("public void OnLook(Action draw) { Redressed += draw; Recoloured += draw; newcomer = true; dirty = true; }", StringComparison.Ordinal), "who comes late is not dressed");
         Check(seats.Contains("viewsFor.Stays(Tokens, Labels, OpenGround, LocalApart, globalContent, localContent)", StringComparison.Ordinal), "a view stays that was made for something else");
+    }
+
+    // To keep an arrangement is a write on the disk, so the picture of the change does not wait for it. Nothing that closes the solve comes before it.
+    private static void S5eAnArrangementIsKeptAfterItsPicture()
+    {
+        const string row = "work.layout.set"; var host = new K2C1Host(); bool busy = false; K2C1Window window = HandWindow(host, () => busy);
+        window.Arrange(.6); Equal(window.Called(row), 0, "the change waits for the disk"); for (int n = 0; n < OverlaySession.Rest; n++) { window.Overlay.Drawn(); Equal(window.Called(row), 0, "the picture after it waits for the disk"); }
+        window.Overlay.Drawn(); Equal(window.Called(row), 1, "it is not kept"); window.Frame(); Equal(window.Called(row), 1, "it is kept twice");
+        window.Arrange(.7); window.Overlay.KeepArrangement(); Equal(window.Called(row), 2, "the end comes before it"); window.Overlay.KeepArrangement(); window.Frame(); Equal(window.Called(row), 2, "it is kept twice");
+        busy = true; window.Arrange(.65); window.Overlay.KeepArrangement(); window.Frame(); Equal(window.Called(row), 2, "it is kept in a turn"); busy = false; window.Frame(); Equal((window.Called(row), HandWindow(host.Reopened()).Model.PairRatio), (3, .65), "what waited for the turn");
+        // The window asks for it before any other row of the session, and before its own end, while the solve is still open.
+        string results = Repo("renderer/shell/project/Shell.Results.cs"), shell = Repo("renderer/shell/project/Shell.cs"); const string keeps = "ShellAdapters.Overlay.Session.KeepArrangement();";
+        int asks = results.IndexOf("row != OverlaySession.KeepsLayout) " + keeps, StringComparison.Ordinal), begins = shell.IndexOf("private void BeginClose()", StringComparison.Ordinal), kept = shell.IndexOf(keeps, StringComparison.Ordinal), then = shell.IndexOf("if (ClosesThen()) return;", StringComparison.Ordinal);
+        Check(asks > 0 && results.IndexOf("library.Invoke(_host, row, args", StringComparison.Ordinal) > asks && begins > 0 && kept > begins && then > kept, "a row or the end comes before the arrangement is kept"); Equal(OverlaySession.KeepsLayout, row);
     }
 }

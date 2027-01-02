@@ -139,8 +139,19 @@ public sealed partial class OverlaySession
             _pending.RemoveAt(_pending.Count - 1);
         }
         if (hand || step.State != (_pending.Count == 0 ? _window!.Tracker.Current : _pending[^1].Step).State) Pends(step, by, hand, back);
-        if (!_busy!() && !_dragging!()) Within(FlushLayout);
+        // To keep it is a write on the disk, which may take as long as a picture has. The picture of the change is a long one already, so what was
+        // arranged by hand is kept after the next two, before anything else that the session is asked, and before the end.
+        if (hand) _rests = Rest;
+        else if (!_busy!() && !_dragging!()) Within(FlushLayout);
     }
+
+    /// <summary>The row that keeps an arrangement in the open solve.</summary>
+    internal const string KeepsLayout = "work.layout.set";
+    internal const int Rest = 2;
+    private int _rests;
+
+    /// <summary>What was arranged by hand and is not kept yet is kept now: the session is about to be asked something else, or to end.</summary>
+    public void KeepArrangement() { if (_pending.Count > 0 && !_busy!() && !_dragging!()) { _rests = 0; Within(FlushLayout); } }
 
     private void Pends(LayoutStep step, long by, bool hand, bool back)
     {
@@ -158,7 +169,7 @@ public sealed partial class OverlaySession
             string? data = !hand ? Pack(tracker.Current, step) : Pack(step, step) is { } kept ? HandMark + kept : null;
             LayoutParts parts = LayoutTracker.Changed(was, step.State);
             TellsStore?.Invoke(by, parts != 0 && back ? parts | LayoutParts.Back : parts);
-            var sent = data == null ? null : Send("work.layout.set", JsonSerializer.Serialize(new { layout = new { hand1 = data } }), press);
+            var sent = data == null ? null : Send(KeepsLayout, JsonSerializer.Serialize(new { layout = new { hand1 = data } }), press);
             if (sent?.Receipt?.KeptLayout(hand) != true)
             {
                 _pending.Clear();

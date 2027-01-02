@@ -1965,6 +1965,7 @@ public partial class Shell : Control
         {
             if (_hostLibrary is { } durable) EndKeys(durable);
         }
+        ShellAdapters.Overlay.Session.KeepArrangement();
         if (ClosesThen()) return;
         // An open file dialog goes first: the engine does not end well over it.
         if (!FileDialogs.Leaves(BeginClose))

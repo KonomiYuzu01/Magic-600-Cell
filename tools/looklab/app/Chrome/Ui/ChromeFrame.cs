@@ -1265,7 +1265,8 @@ public sealed partial class ChromeFrame : Control
                 PutPlansAway(error); LeaveSeats(); DetachParts(); FreeSpent();
                 if (root != null) { RemoveChild(root); root.QueueFree(); root = null; }
             }
-        if (plans == null) { Laps.Step("Arranged"); Arranged(); }
+        if (plans == null) Laps.Step("Arranged");
+        if (plans == null) Arranged();
         if (plans == null) PlainStands();
         Laps.Step("TellShown"); TellShown();
         if (PanelStates.TwoAxes) ShowActivity();
