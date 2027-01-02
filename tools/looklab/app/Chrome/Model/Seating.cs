@@ -88,7 +88,7 @@ public sealed class Seating
     public SeatsKept Keep()
     {
         int Rank(string part) => asked.IndexOf(part) is >= 0 and var at ? at : asked.Count;
-        string[] open = Now.Where(seat => seat.Open && !seat.Drawer).SelectMany(seat => seat.Fronts.OrderByDescending(part => part == seat.Front)).Concat(waiting).Distinct().OrderBy(Rank).ToArray();
+        string[] open = Now.Where(seat => seat.Open && !seat.Drawer).SelectMany(seat => seat.Fronts.OrderByDescending(part => part == seat.Front)).Where(part => !FrameOwn.Is(part) || asked.Contains(part)).Concat(waiting).Distinct().OrderBy(Rank).ToArray();
         return new(new Dictionary<string, string>(front, StringComparer.Ordinal), Drawer, open, Now.FirstOrDefault(seat => seat.Drawer && seat.Open)?.Front, waiting.ToArray(), asked.ToArray(), false);
     }
     public void Back(SeatsKept kept)
@@ -167,6 +167,9 @@ public static class FrameOwn
 {
     public const string Top = "frame.top", Documents = "frame.documents", Seam = "frame.seam", Local = "frame.local";
     public static readonly IReadOnlyList<(string Id, string Seat, string Title)> All = Array.AsReadOnly(new[] { (Top, Seats.Over, "Puzzle"), (Documents, Seats.Over, "Documents"), (Seam, Seats.Aside, "Relations"), (Local, Seats.Aside, "Local's numbers") });
+    public static bool Is(string part) => All.Any(own => own.Id == part);
+    // One that is a line: in a seat that is higher it stands at the top, as high as it is.
+    public static bool Line(string part) => part is Top or Documents;
 }
 
 /// <summary>The ways to a part that is not on the screen: its button among the tools, the one button of the bar where the tools have no room, and a row
@@ -177,6 +180,18 @@ public static class SeatWays
     // All but the views and the lines round them, which no plan puts away.
     public static bool Listed(string part) => part is not (Parts.Global or Parts.Local or Parts.Bar or Parts.Tools or Parts.Keys or Parts.Band or Parts.Further);
     public static bool Menu(Seating seating) => seating.Of(Parts.Tools) is { Drawer: true };
+    // The sign of a part among the tools. A panel has its own, with which it was brought.
+    private static readonly IReadOnlyDictionary<string, string> Signs = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [Parts.Rail] = "glyph.orbit", [Parts.Map] = "layer.orbit", [Parts.Gauges] = "readout.queue", [Parts.Steps] = "step.forward", [Parts.Commit] = "preview.commit", [Parts.Stops] = "preview.moves",
+        [Parts.Piece] = "library.set.piece", [Parts.Locks] = "lock", [Parts.Shelf] = "panel.library", [Parts.Source] = "glyph.macro", [Parts.Stencil] = "library.template", [Parts.Timeline] = "history.branch",
+        [Parts.Notebook] = "workspace.script", [Parts.Box] = "package", [Parts.Claim] = "workspace.analyse", [Parts.Examples] = "mark.practice", [Parts.Dial] = "glyph.turn", [Parts.Repairs] = "library.tool",
+        [Parts.CapMap] = "panel.capmap", [Parts.Finish] = "workspace.finish-", [Parts.Day] = "history.replay", [Parts.Handover] = "mark.committed", [Parts.Help] = "workspace.reference", [Parts.KeyMap] = "help.keys",
+        [Parts.Console] = "panel.console", [Parts.Settings] = "panel.appearance", [Parts.History] = "panel.history", [Parts.Problems] = "panel.problems", [Parts.Tasks] = "panel.tasks", [Parts.ScriptPanel] = "panel.slot1",
+        [Parts.Functions] = "panel.scripts", [FrameOwn.Top] = "glyph.cell", [FrameOwn.Documents] = "kind.read", [FrameOwn.Seam] = "glyph.seam", [FrameOwn.Local] = "readout.position",
+        [WorkspaceSet.Parts] = "workspace.gallery", ["preview"] = "glyph.preview", ["history.view"] = "history.partial", ["OwnView"] = "mount.view",
+    };
+    public static string Sign(string stored) => Signs.TryGetValue(stored, out string? own) || Parts.OfStored(stored) is { } part && Signs.TryGetValue(part, out own) ? own : "tree.leaf";
     // The part that a call of the row names, or null where it asks for something else.
     public static string? Asked(string row, string? argument) => row == Row && argument?.StartsWith(Argument, StringComparison.Ordinal) == true ? argument[Argument.Length..] : null;
 }
@@ -189,8 +204,8 @@ public sealed record SeatsKept(IReadOnlyDictionary<string, string> Front, string
     public static readonly SeatsKept None = new(new Dictionary<string, string>(), null, Nothing, null, Nothing, Nothing, false);
     // The same for the seats of another style.
     public SeatsKept Turned() => this with { Front = None.Front, Drawer = null, ByPart = true };
-    // These were open before it, in a window that has no seats: they are its first.
-    public SeatsKept After(IEnumerable<string> open) => Turned() with { Open = open.Concat(Open).Distinct().ToArray() };
+    // These were open before it, in a window that has no seats: they are its first. What the frame is handed stands there always, and nobody opened it.
+    public SeatsKept After(IEnumerable<string> open) => Turned() with { Open = open.Where(part => !FrameOwn.Is(part)).Concat(Open).Distinct().ToArray() };
 }
 
 // The forms of the parts, each with what it worked out for the size that the part has: made anew when the size or the style is another one,

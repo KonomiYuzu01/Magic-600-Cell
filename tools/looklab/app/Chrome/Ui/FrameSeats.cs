@@ -271,20 +271,29 @@ public sealed partial class ChromeFrame
     private Button? menu;
     private string listed = "";
     /// <summary>The parts that are in the window now and can be called to the front, each with its name, for the finder.</summary>
-    public IReadOnlyList<(string Id, string Title)> Ways() => Standing().Where(one => SeatWays.Listed(one.Id)).OrderBy(one => one.Stored == null).Select(one => (one.Id, one.Title)).ToArray();
+    public IReadOnlyList<(string Id, string Title)> Ways() => Called().Select(one => (one.Id, one.Title)).ToArray();
+    // A pane that draws with the core has the third view's place, which a press on it asks for.
+    private IEnumerable<(string Id, string Home, string Title, string? Stored, Func<Control?> Body)> Called() => Standing().Where(one => one.Stored != null || SeatWays.Listed(one.Id)).OrderBy(one => one.Stored == null);
     private void ListTools()
     {
-        var all = Standing().Where(one => SeatWays.Listed(one.Id)).OrderBy(one => one.Stored == null).Select(one => (one.Id, Name: one.Stored ?? one.Id, one.Title)).ToArray();
-        string now = Tokens.Density + "|" + Tokens.DisplayScale + "|" + string.Join("|", all.Select(one => one.Name + "=" + one.Title)); if (now == listed) return;
+        // Where they lie over the window there is room for the names too.
+        bool names = SeatWays.Menu(Seating); var all = Called().Select(one => (one.Id, Name: one.Stored ?? one.Id, one.Title, Sign: dockPanels.FirstOrDefault(panel => panel.Id == one.Stored)?.Glyph ?? SeatWays.Sign(one.Stored ?? one.Id))).ToArray();
+        string now = Tokens.Density + "|" + Tokens.DisplayScale + "|" + names + "|" + string.Join("|", all.Select(one => one.Name + "=" + one.Title)); if (now == listed) return;
         listed = now; foreach (Node old in tools.GetChildren()) { tools.RemoveChild(old); old.QueueFree(); }
-        foreach (var (id, name, title) in all) { Button open = ChromeWidgets.Tool(title, title, true); open.Name = "SeatTool_" + name.Replace('.', '_'); open.SetMeta("part", id); open.SetMeta("title", title); open.Pressed += () => Picked(id); tools.AddChild(open); }
+        foreach (var (id, name, title, sign) in all)
+        {
+            Button open = ChromeWidgets.Tool("", title, true); open.Name = "SeatTool_" + name.Replace('.', '_'); open.SetMeta("part", id); open.SetMeta("title", title); open.Pressed += () => Picked(id);
+            ChromeIcons.Apply(open, sign, Tokens.Px("icon.small")); if (open.Icon == null) open.Text = title; else if (names) { ChromeIcons.Beside(open, title); open.RemoveThemeFontSizeOverride("font_size"); } open.AccessibilityName = title;
+            tools.AddChild(open);
+        }
         ToolsByKey(lastKey);
     }
     // The button of the tools, in the bar that the frame makes. It is seen where the plan that stands has no room for them.
     private Button? Menu()
     {
         menu = null; if (plans == null) return null;
-        menu = ChromeWidgets.Tool(SeatWays.MenuWord, SeatWays.MenuTip, true); menu.Name = SeatWays.MenuName; menu.Visible = SeatWays.Menu(Seating); menu.Pressed += () => Picked(Parts.Tools); ToolsByKey(lastKey);
+        menu = ChromeWidgets.Tool("", SeatWays.MenuTip, true); ChromeIcons.Named(menu, "mount.context", Tokens, Tokens.Px("icon.small"), SeatWays.MenuName, SeatWays.MenuWord); menu.Name = SeatWays.MenuName; menu.Visible = SeatWays.Menu(Seating);
+        menu.Pressed += () => { Tokens.ButtonNames.Use(SeatWays.MenuName); Picked(Parts.Tools); }; ToolsByKey(lastKey);
         return menu;
     }
     private IEnumerable<Button> ToolButtons() => tools.GetChildren().OfType<Button>().Concat(new[] { menu }.Where(one => one != null && IsInstanceValid(one)).Select(one => one!));
@@ -341,7 +350,9 @@ public sealed partial class ChromeFrame
         if (!mounts.TryGetValue(part, out ScrollContainer? mount)) mounts[part] = mount = new ScrollContainer { Name = "SeatScroll", FollowFocus = true, SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         PartGround.Wear(mount, part, open); if (body.GetParent() == mount) return mount;
         foreach (Control old in mount.GetChildren().OfType<Control>()) ChromeWidgets.Detach(old);
-        ChromeWidgets.Detach(body); body.SizeFlagsHorizontal = SizeFlags.ExpandFill; body.SizeFlagsVertical = SizeFlags.ExpandFill; mount.AddChild(body);
+        // The part has the width of its seat, and what is wider scrolls in it. A column of signs is as narrow as they are, and a bar below it would cover some.
+        if (part == Parts.Tools) mount.HorizontalScrollMode = ScrollContainer.ScrollMode.ShowNever;
+        ChromeWidgets.Detach(body); body.SizeFlagsHorizontal = SizeFlags.ExpandFill; body.SizeFlagsVertical = FrameOwn.Line(part) ? SizeFlags.ShrinkBegin : SizeFlags.ExpandFill; mount.AddChild(body);
         return mount;
     }
     private void Unmount(string part)
@@ -372,7 +383,7 @@ public sealed partial class ChromeFrame
         if (!OpenGround) { var whole = (StyleBox)Theme.GetStylebox("panel", "FrameGround").Duplicate(); whole.ContentMarginLeft = whole.ContentMarginRight = whole.ContentMarginTop = whole.ContentMarginBottom = 0; window.AddThemeStyleboxOverride("panel", whole); }
         ViewFrame wasGlobal = Global, wasLocal = Local; string? writing = Room == laidRoom ? Written() : null; writing ??= wrote; wrote = null; laidRoom = Room; paneScrolls.Clear(); localLayout = null; pairWant = () => 0;
         // What lies in Local's slot under a picture of the core is a part of its own here (FrameOwn.Local); else the content is the picture itself.
-        TopBar(); Global = View("Global", globalContent); Local = View("Local", LocalApart ? new Control { MouseFilter = MouseFilterEnum.Pass } : localContent); Global.Bare = Local.Bare = true; WireViews(OpenGround, LocalApart); ListTools();
+        TopBar(); Global = View("Global", globalContent); Local = View("Local", LocalApart ? new Control { MouseFilter = MouseFilterEnum.Pass } : localContent); Global.Bare = Local.Bare = true; WireViews(OpenGround, LocalApart);
         if (window.GetNodeOrNull("BandPlace") is { } bandWas) { ChromeWidgets.Detach(band); ChromeWidgets.Detach(bandWas); bandWas.QueueFree(); }
 
         var standing = Standing().Where(one => needs?.Waits(one.Id) != true).ToList(); var ids = standing.ToDictionary(one => one.Id, StringComparer.Ordinal);
@@ -383,7 +394,7 @@ public sealed partial class ChromeFrame
         // Focus mode, then the pair at full size in a room that is made for something else, or by the key that maximises it.
         bool focused = Model.FocusMode, large = Model.PairMaximised || Room != Room.Solve && Model is { PairPlaced: true, PairPlace: "main" };
         bool look = turned || followed == null; var own = Enters(focused);
-        Places = planChoice.Lay(set, Room, jumbling, (of, plan) => focused ? of.Focus(plan) : large ? of.Large(plan) : plan, new PlanWindow((int)size.X, (int)size.Y, Tokens.DisplayScale), settles > 0, PartStyles.Now, Safe.Report, third = WantsThird() ? PlanSet.Third : null, stands); Seating.Take(Places);
+        Places = planChoice.Lay(set, Room, jumbling, (of, plan) => focused ? of.Focus(plan) : large ? of.Large(plan) : plan, new PlanWindow((int)size.X, (int)size.Y, Tokens.DisplayScale) { BarHigh = lines.Bar, KeysHigh = lines.Keys }, settles > 0, PartStyles.Now, Safe.Report, third = WantsThird() ? PlanSet.Third : null, stands); Seating.Take(Places);
         if (own is { } kept) Seating.Back(kept); Seating.Written(writing, true); FollowModel(standing); if (!focused) Lessons();
         bool small = Places.Views.Any(view => view.Seat.Id == Seats.Corner); PlaceButton(small, !focused && !Model.PairMaximised);
         if (comes != null && Seating.Has(comes)) Seating.Show(comes); comes = null;
@@ -391,7 +402,7 @@ public sealed partial class ChromeFrame
         if (Of(Parts.Bar, null) != null || !Seating.Shows(Parts.Bar)) noticeSlot = null;
         // The text that is being written stays in sight and keeps the keyboard, also where a style or a layout opened something by itself.
         Seating.Written(writing, look);
-        MarkTools(); shut.Clear(); foreach (Pane pane in panes.Values) if (pane.Openings != null && seatedAs.TryGetValue(pane.Id, out string? id) && Seating.Of(id) is { Drawer: true }) shut.Add(pane.Id);
+        ListTools(); MarkTools(); shut.Clear(); foreach (Pane pane in panes.Values) if (pane.Openings != null && seatedAs.TryGetValue(pane.Id, out string? id) && Seating.Of(id) is { Drawer: true }) shut.Add(pane.Id);
 
         // First each seat that is gone gives its part back, then each part that has another seat goes there; the others are not touched.
         foreach (string key in boxes.Keys.Where(key => Seating.Now.All(seat => seat.Key != key)).ToArray()) { boxes[key].Hold(null, Array.Empty<(string, Control)>()); boxes[key].QueueFree(); seats.RemoveChild(boxes[key]); boxes.Remove(key); }
@@ -403,6 +414,7 @@ public sealed partial class ChromeFrame
                 seats.AddChild(boxes[seat.Key] = box = new SeatBox(seat.Key, Seats.IsView(seat.Place.Seat.Id) && !seat.Drawer && seat.Place.Seat.Id != Seats.Third, ShowPart, CloseSeat));
             Pane[] drawn = seat.Fronts.Select(part => ids[part].Stored is { } stored ? panes.GetValueOrDefault(stored) : null).OfType<Pane>().ToArray();
             box.Hold(seat.Front, seat.Open ? seat.Fronts.Select(part => (part, Body: Mounted(part, ids[part].Body(), ids[part].Stored is { } of && panes.GetValueOrDefault(of)?.Openings != null))).Where(one => one.Body != null).Select(one => (one.part, one.Body!)).ToArray() : Array.Empty<(string, Control)>(), seat.SideBySide); box.Lay(seat, seat.Place.At, part => ids[part].Title, OpenGround && !seat.Drawer && (drawn.Any(pane => pane.Openings != null) || Places.Views.Any(view => view.At.Overlaps(seat.Place.At))));
+            foreach (string part in seat.Open ? seat.Fronts : Array.Empty<string>()) if (ids[part].Body() is PanelStateBox { Content: INarrow fits }) fits.Narrow(seat.Place.At.Width < FrameFit.SideDockContentLeast(Tokens.Px("dock.width")));
             if (seat.Open) foreach (string part in seat.Fronts) if (ids[part].Stored is { } stored && panes.ContainsKey(stored) && box.Of(part) is ScrollContainer scroll) paneScrolls[stored] = scroll;
             // A part that lies round a view and over it, as a ring of orbits, leaves the view its presses.
             box.Through = !seat.Drawer && Places.Views.Any(view => view.Z < seat.Place.Z && view.At.Overlaps(seat.Place.At)) ? at => InView(at, seat.Place.Z) : null;
@@ -414,6 +426,18 @@ public sealed partial class ChromeFrame
         AddBand(window, Global, Tokens.Px("status.height")); window.MoveChild(above, -1); KeyCaps?.Dress();
         BesideViews = Places.Views.SelectMany(view => Beside(view)).ToArray();
         LayLayers();
+    }
+
+    // The bar and the line of keys have what their text makes them high, which is known once they stand. They only grow while the style, the size of the
+    // text and the names below the signs are the same: a line whose names go since it is low would else come and go.
+    private (string For, int Bar, int Keys) lines = ("", 0, 0);
+    private bool LinesGrow()
+    {
+        if (plans == null || seats == null) return false;
+        string now = $"{plans.Style}|{Tokens.DisplayScale}|{Tokens.Density}|{Tokens.ButtonNames.Mode}|{Labels}"; var was = lines; if (lines.For != now) lines = (now, 0, 0);
+        int of(string part) => Seating.Of(part) is { Drawer: false, Open: true } seat && boxes.TryGetValue(seat.Key, out SeatBox? box) ? Math.Min(box.High(part), (int)Window.Y / 5) : 0;
+        lines = (now, Math.Max(lines.Bar, of(Parts.Bar)), Math.Max(lines.Keys, of(Parts.Keys)));
+        return (was.Bar, was.Keys) != (lines.Bar, lines.Keys);
     }
 
     // Where the core draws besides the pair: the openings in panes, in the frame's own pixels. The ground hears of them when they are laid out.
