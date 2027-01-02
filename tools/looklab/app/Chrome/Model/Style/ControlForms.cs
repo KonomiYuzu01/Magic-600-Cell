@@ -13,6 +13,7 @@ namespace Magic600.Chrome;
 //   - A material is its numbers, and the file `shader` of styles/materials (its own name, where it does not say). `with` lies over the material,
 //     and the states that hold lie over that, one after the other. Lengths are pixels at text size 1, a text is an ink, {"ink": .., "cover": 0.5} a thin one.
 //   - Names with a meaning of their own: shader, seed, tiled, edges (of the nine-slice); out (how far its picture stands out over its place, for a slot or a light); spot (a lamp: material, size, left or right, top); room (the margins of the words, the same in every state);
+//     letters and weight (the size of its words and how heavy they are, the same in every state too); names ("beside": the short name of a sign stands at its right and not below it);
 //     shade (the shadow: a rise, or rise, strength, corner, ink); words (the ink of the words); mark (below); wide, high, fill and grip (the pieces
 //     of a slider, a bar or a switch, each with a material and numbers of its own). Every other name is a number of the shader.
 //   - Every state is told apart without colour, so each has a mark: hover a thin line, pressed a strong one, chosen a bar at the left, disabled a broken line,
@@ -38,7 +39,7 @@ public static class ControlSlots
     private static IEnumerable<ControlSlot> Made()
     {
         const PartStates Hover = PartStates.Hover, Pressed = PartStates.Pressed, Chosen = PartStates.Chosen, Disabled = PartStates.Disabled, Focus = PartStates.Focus;
-        foreach ((string type, string element) in new[] { ("Button", "el.button"), (MainButton, "el.button.main"), ("ToolButton", "el.button.sign"), ("OptionButton", "el.choice"), ("MenuButton", "el.choice"), (MainTool, "el.button.main"), ("FieldValue", "el.number"), ("RadialButton", "el.radial"), ("TabButton", "bar.rooms") })
+        foreach ((string type, string element) in new[] { ("Button", "el.button"), (MainButton, "el.button.main"), ("ToolButton", "el.button.sign"), ("OptionButton", "el.choice"), ("MenuButton", "el.choice"), (MainTool, "el.button.main"), ("FieldValue", "el.number"), ("RadialButton", "el.radial"), ("TabButton", "bar.rooms"), ("BarFinder", "bar.finder"), ("BarChanges", "bar.changes") })
         {
             foreach ((string name, PartStates states) in new[] { ("normal", PartStates.Rest), ("hover", Hover), ("pressed", Pressed), ("hover_pressed", Pressed | Hover), ("disabled", Disabled) }) yield return new(type, name, element, ControlPiece.Body, states);
             yield return new(type, "focus", element, ControlPiece.Ring, Focus);
@@ -70,7 +71,7 @@ public static class ControlSlots
             foreach ((string name, PartStates states) in new[] { ("selected", Chosen), ("selected_focus", Chosen | Focus), ("hovered", Hover), ("hovered_selected", Chosen | Hover), ("hovered_selected_focus", Chosen | Hover | Focus) }) yield return new(type, name, "el.row", ControlPiece.Body, states);
         }
         foreach ((string type, string element, PartStates states) in new[] { ("Chip", "el.chip", PartStates.Rest), ("Row", "el.row", PartStates.Rest), ("RowSelected", "el.row", Chosen), ("OverlayBox", "el.sheet", PartStates.Rest), ("EmptyState", "el.empty", PartStates.Rest),
-            ("PopupMenu", "el.menu", PartStates.Rest), ("PopupPanel", "el.menu", PartStates.Rest), ("TooltipPanel", "el.tip", PartStates.Rest), ("ScrollContainer", "el.form", PartStates.Rest), ("SeatDrawer", "window.drawer", PartStates.Rest) })
+            ("KeyCap", "keys.key", PartStates.Rest), ("BarClock", "bar.clock", PartStates.Rest), ("PopupMenu", "el.menu", PartStates.Rest), ("PopupPanel", "el.menu", PartStates.Rest), ("TooltipPanel", "el.tip", PartStates.Rest), ("ScrollContainer", "el.form", PartStates.Rest), ("SeatDrawer", "window.drawer", PartStates.Rest) })
             yield return new(type, "panel", element, ControlPiece.Body, states);
         yield return new("PopupMenu", "hover", "el.row", ControlPiece.Body, Chosen | Hover);
     }
@@ -94,7 +95,7 @@ public sealed record ControlMark(double Line, double Gap, double Dash, string In
 public sealed class ControlRecipe
 {
     private const string Shared = "edge", Marks = "state";
-    private static readonly string[] Own = { "shader", "seed", "tiled", "edges", "out", "room", "shade", "words", "mark", "wide", "high", "fill", "grip", "spot" };
+    private static readonly string[] Own = { "shader", "seed", "tiled", "edges", "out", "room", "shade", "words", "mark", "wide", "high", "fill", "grip", "spot", "letters", "weight", "names" };
     // The order in which the states lie over each other.
     private static readonly PartStates[] Order = { PartStates.Chosen, PartStates.Hover, PartStates.Pressed, PartStates.Waiting, PartStates.Locked, PartStates.Busy, PartStates.Focus, PartStates.Wrong, PartStates.Disabled };
     public static IReadOnlyList<PartStates> Each { get; } = Array.AsReadOnly(Order);
@@ -107,6 +108,11 @@ public sealed class ControlRecipe
     public double Scale { get; }
     // The margins of the words in pixels as they are on screen, or null where the style leaves them to the theme.
     public BakeEdges? Room { get; }
+    // The size of its words in pixels as they are on screen, and whether they are heavy, or null where the style leaves them to the theme.
+    public int? Letters { get; }
+    public bool Heavy { get; }
+    // The short name of a sign stands at its right, so that a key with a name is no higher than one without.
+    public bool NamesBeside { get; }
 
     // What is wrong with the form is a FormatException in words.
     public static ControlRecipe Read(string element, StyleForm form, StyleLook look) => new(element, form, look);
@@ -114,9 +120,12 @@ public sealed class ControlRecipe
     private ControlRecipe(string element, StyleForm form, StyleLook look)
     {
         Element = element; this.look = look; Scale = look.Tokens.DisplayScale; states = form.States; Dictionary<string, JsonElement> with = Map(form.With, "what the form has");
-        foreach (var (state, says) in states) if (state == PartStates.Rest) throw No("what holds at rest is said in `with`"); else if (Map(says, Word(state)).ContainsKey("room")) throw No($"the words of it would move when it is {Word(state)}");
+        foreach (var (state, says) in states) if (state == PartStates.Rest) throw No("what holds at rest is said in `with`"); else if (Map(says, Word(state)).Keys.Any(name => name is "room" or "letters" or "weight" or "names")) throw No($"the words of it would move when it is {Word(state)}");
         body = Over(Base(form.Material), with); fill = Piece("fill", form.Material, with); grip = Piece("grip", form.Material, with);
         Room = with.TryGetValue("room", out JsonElement room) ? Edges(room, "room").At(Scale) : null;
+        if (with.TryGetValue("letters", out JsonElement letters)) Letters = Number(letters, "letters") is >= 8 and <= 60 and var px ? (int)Math.Round(px * Scale) : throw No("letters are from 8 to 60 high");
+        if (with.TryGetValue("weight", out JsonElement weight)) Heavy = Number(weight, "weight") switch { 400 => false, 600 => true, _ => throw No("a weight is 400 or 600") };
+        if (with.TryGetValue("names", out JsonElement names)) NamesBeside = Text(names, "names") switch { "beside" => true, "below" => false, _ => throw No("names stand beside or below") };
         // Every piece in every state is worked out once, so that a wrong value is found before anything is drawn.
         foreach (ControlPiece piece in Enum.GetValues<ControlPiece>()) foreach (PartStates state in Order.Prepend(PartStates.Rest)) foreach (Func<double, double, BakeForm> layer in Layers(piece, state)) layer(40, 20);
         foreach (ControlPiece piece in Enum.GetValues<ControlPiece>()) SizeOf(piece);

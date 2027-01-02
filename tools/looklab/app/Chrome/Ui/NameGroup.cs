@@ -33,7 +33,7 @@ public abstract partial class NameMark : Node
     public override void _ExitTree() { line?.Remove(this); line = null; }
 }
 
-// The name below a button's icon. The button draws both itself, in the ink that its state gives a text: off, lit or under the pointer,
+// The name below a button's icon, or at its right where the style says so (ControlRecipe.NamesBeside). The button draws both itself, in the ink that its state gives a text: off, lit or under the pointer,
 // whenever that state comes, and in a colour that its owner set.
 public sealed partial class IconMark : NameMark
 {
@@ -53,7 +53,7 @@ public sealed partial class IconMark : NameMark
     internal static void Put(Button button, string key, string word, SignIcon? sign, TokenSet tokens)
     {
         IconMark? mark = Of(button); bool made = mark == null;
-        if (mark == null) { mark = new IconMark { Name = "ShortName" }; button.AddChild(mark, false, InternalMode.Back); button.Draw += mark.Paint; }
+        if (mark == null) { mark = new IconMark { Name = "ShortName" }; button.AddChild(mark, false, InternalMode.Back); button.Draw += mark.Paint; button.ThemeChanged += mark.Again; }
         (mark.Key, mark.Word, mark.sign, mark.pad, mark.Names) = (key, word, sign, tokens.Px("space.1"), tokens.ButtonNames);
         if (!made) mark.Again();
     }
@@ -61,10 +61,16 @@ public sealed partial class IconMark : NameMark
     internal static void Drop(Button button)
     {
         if (Of(button) is not { } mark) return;
-        mark.Show(false); button.Draw -= mark.Paint; button.RemoveChild(mark); mark.QueueFree();
+        mark.Show(false); button.Draw -= mark.Paint; button.ThemeChanged -= mark.Again; button.RemoveChild(mark); mark.QueueFree();
     }
 
-    private (Font Font, int Size) Letters() => (Button.GetThemeFont("font", "MicroLabel"), Button.GetThemeFontSize("font_size", "MicroLabel"));
+    // The type whose letters a name beside the sign has. A theme without it has the names below.
+    public const string BesideType = "Name";
+    private string Own => (Button.ThemeTypeVariation.IsEmpty ? "Button" : Button.ThemeTypeVariation.ToString()) + BesideType;
+    private bool Beside => sign != null && Button.HasThemeFontSize("font_size", Own);
+    private float Gap => 1.5f * pad;
+
+    private (Font Font, int Size) Letters() => Beside ? (Button.GetThemeFont("font", Own), Button.GetThemeFontSize("font_size", Own)) : (Button.GetThemeFont("font", "MicroLabel"), Button.GetThemeFontSize("font_size", "MicroLabel"));
 
     internal override Vector2 Room(bool named)
     {
@@ -72,6 +78,7 @@ public sealed partial class IconMark : NameMark
         (Font font, int small) = Letters(); Vector2 rest = Button.GetThemeStylebox("normal").GetMinimumSize();
         float wide = font.GetStringSize(Word, HorizontalAlignment.Left, -1, small).X, high = font.GetHeight(small);
         if (sign == null) return new Vector2(wide + rest.X, high + rest.Y).Ceil();
+        if (Beside) return new Vector2(sign.Own + Gap + wide + rest.X, Math.Max(high, sign.Own) + rest.Y).Ceil();
         return new Vector2(Math.Max(wide + 2 * pad, sign.Own + rest.X), high + sign.Own + 2 * pad).Ceil();
     }
 
@@ -94,6 +101,12 @@ public sealed partial class IconMark : NameMark
         if (!Shown) return;
         Button button = Button; (Font font, int small) = Letters();
         Drawn = Signs.InkOf(button);
+        if (Beside)
+        {
+            float line = font.GetHeight(small), at = MathF.Round((button.Size.X - sign!.Own - Gap - font.GetStringSize(Word, HorizontalAlignment.Left, -1, small).X) / 2);
+            Signs.Draw(button.GetCanvasItem(), button, new Vector2(at, MathF.Round((button.Size.Y - sign.Own) / 2)), sign.Meaning, sign.Own); at += sign.Own + Gap;
+            button.DrawString(font, new Vector2(at, MathF.Round((button.Size.Y - line) / 2) + font.GetAscent(small)), NumberKeeper.Words(button, font, small, Word, at), HorizontalAlignment.Left, -1, small, Drawn); return;
+        }
         float high = sign?.Own ?? 0, top = (button.Size.Y - high - font.GetHeight(small)) / 2, from = (button.Size.X - font.GetStringSize(Word, HorizontalAlignment.Left, -1, small).X) / 2;
         button.DrawString(font, new Vector2(from, top + high + font.GetAscent(small)), NumberKeeper.Words(button, font, small, Word, from), HorizontalAlignment.Left, -1, small, Drawn);
         if (sign != null) Signs.Draw(button.GetCanvasItem(), button, new Vector2((button.Size.X - sign.Own) / 2, top), sign.Meaning, sign.Own);

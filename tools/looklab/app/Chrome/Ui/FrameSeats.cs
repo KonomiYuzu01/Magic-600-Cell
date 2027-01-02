@@ -61,6 +61,7 @@ public sealed partial class ChromeFrame
     private void StyleChanged()
     {
         IPartStyle? now = safeLook || !PartStyles.Stands || PartStyles.IsPlain(PartStyles.Now) || ReferenceEquals(PartStyles.Now, unlaid) ? null : PartStyles.Now;
+        if (!ReferenceEquals(barBy, BarForm)) dirty = true;
         PlanSet? next = null; if (now != null) Safe.Raise(() => next = PlansOf?.Invoke(now));
         if (next == null && plans == null) return;
         StyleLayers layers = StyleLayers.None; if (next != null) Safe.Raise(() => layers = LayersOf(now!) ?? Named(now!));
@@ -446,7 +447,14 @@ public sealed partial class ChromeFrame
     {
         if (Places is not { } places) return;
         IReadOnlyList<PaneRect> ground = ViewPanes.Ground(places.Window, places.Views.Select(OpeningOf).Concat(openings).ToArray()).Concat(BesideViews).ToArray();
-        below.Laid(places, ground); above.Laid(places, ground);
+        below.Laid(places, ground); above.Laid(places, ground); RingLayers();
+    }
+    // The view that has the keyboard, for a layer that draws the ring round it.
+    private void RingLayers()
+    {
+        IRingedLayer[] ringed = LayersShown.OfType<IRingedLayer>().ToArray(); ViewFrame? chosen = null;
+        foreach (ViewFrame? view in new[] { Global, Local }) if (view != null && IsInstanceValid(view)) { view.RingedOutside = ringed.Length > 0; if (view.Focused) chosen = view; }
+        PaneRect? at = chosen == null ? null : Places?.Views.FirstOrDefault(view => view.Parts.Contains(chosen == Local ? Parts.Local : Parts.Global))?.At; foreach (IRingedLayer layer in ringed) layer.Ring(at);
     }
 
     // The views and the bar that the frame made for the last layout, freed when the next one has taken out what the host put into them.

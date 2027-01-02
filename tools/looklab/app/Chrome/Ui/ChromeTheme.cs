@@ -123,6 +123,8 @@ public static class ChromeTheme
             }
             // A key has its slot and its shadow round it, which the edge of a track would cut off.
             StyleBox tracks = theme.GetStylebox("panel", "BarTrack"); tracks.ContentMarginTop = tracks.ContentMarginBottom = (int)Math.Round(3 * t.Tokens.DisplayScale);
+            // So has a cap in the line of the keys, and its words stand that much further from it than the letters of a flat one (KeyRowBar).
+            theme.SetConstant("separation", KeyRowBar.Part, t.Px("space.3")); theme.SetConstant("between", KeyRowBar.Part, 2 * t.Px("space.3"));
             int beside = (int)t.Look!.Size("gap"); StyleBox seat = theme.GetStylebox("panel", "SeatGround"), low = theme.GetStylebox("panel", "SeatLine");
             seat.ContentMarginLeft = seat.ContentMarginRight = low.ContentMarginLeft = low.ContentMarginRight = beside; seat.ContentMarginTop = seat.ContentMarginBottom = beside * 2 / 3;
         }
@@ -130,6 +132,8 @@ public static class ChromeTheme
         // They draw as their parts drew before: the key map's body as an overlay, the others on their parents' ground.
         theme.SetTypeVariation("KeyMapBody", "PanelContainer"); theme.SetStylebox("panel", "KeyMapBody", Box(t, "popup.background", "popup.border", "radius.control", s3));
         foreach (string clear in new[] { "HelpPlate", "LearnGround", "EmptyState" }) { theme.SetTypeVariation(clear, "PanelContainer"); theme.SetStylebox("panel", clear, new StyleBoxEmpty()); }
+        // A cap of a key and the clock of the bar are chips, and the finder and the number of changes tools, until a style gives them a form.
+        foreach ((string name, string kin) in new[] { ("KeyCap", "Chip"), ("BarClock", "Chip"), ("BarFinder", "ToolButton"), ("BarChanges", "ToolButton"), ("KeyCapLabel", "CodeLabel"), ("BarClockLabel", "CodeLabel") }) theme.SetTypeVariation(name, kin);
         theme.SetTypeVariation("Chip", "PanelContainer"); theme.SetStylebox("panel", "Chip", Box(t, "panel.background", "panel.border", "radius.control", s1));
         var rowBox = Box(t, t.Lines ? "panel.background" : "popup.background", null, "radius.control", s1);
         if (t.Lines) { rowBox.BorderColor = t.C("separator"); rowBox.SetBorderWidth(Side.Bottom, t.Px("border.width")); }

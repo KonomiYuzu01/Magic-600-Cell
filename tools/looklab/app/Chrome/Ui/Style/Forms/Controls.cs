@@ -29,6 +29,10 @@ public interface IControlForm : IDrawnForm
     PartSize SizeOf(ControlPiece piece);
     // The margins of the words, the same in every state, or null for those that the theme has.
     BakeEdges? Margins { get; }
+    // The size of the words and whether they are heavy, the same in every state, or null for those that the theme has; and where the short name of a sign stands.
+    int? Letters => null;
+    bool Heavy => false;
+    bool NamesBeside => false;
     // The ink of the words in these states, or null for `today`, the one that the theme has.
     Rgb? Words(PartStates states, Rgb today);
     // The body looks different with the focus, beside the line over it.
@@ -52,6 +56,9 @@ public sealed class ControlForm : IControlForm
     }
     public PartPoint Point(string name, PartSize size) => new(size.Width / 2f, size.Height / 2f);
     public BakeEdges? Margins => recipe.Room;
+    public int? Letters => recipe.Letters;
+    public bool Heavy => recipe.Heavy;
+    public bool NamesBeside => recipe.NamesBeside;
     public Rgb? Words(PartStates states, Rgb today) => recipe.Words(states, today);
     public PartSize SizeOf(ControlPiece piece) => recipe.SizeOf(piece);
     public bool FocusInBody => recipe.FocusInBody;
@@ -251,7 +258,7 @@ public sealed partial class ControlSign : Texture2D
 // Puts the forms of the style that is on into a theme, and keeps every theme that stands in step with it.
 internal static class ControlWear
 {
-    private enum Kind { Box, Sign, Ink }
+    private enum Kind { Box, Sign, Ink, Letters }
     private sealed record Worn(WeakReference<Theme> Theme, TokenSet Tokens) { public IPartStyle? By; public HashSet<(Kind, string, string)> Added = new(); }
     private static readonly List<Worn> all = new(); private static bool waits, sweeps;
     // The boxes without a form, for one that a control has kept beyond the style that gave it.
@@ -291,6 +298,13 @@ internal static class ControlWear
             PartSize thick = slot.Piece == ControlPiece.Body && slot.Element is "el.slider" or "el.line" ? form.SizeOf(slot.Piece) : default; if (thick.Height > 0) room = new BakeEdges(thick.Width / 2, thick.Height / 2, thick.Width - thick.Width / 2, thick.Height - thick.Height / 2);
             foreach ((Side side, int own) in new[] { (Side.Left, room?.Left ?? 0), (Side.Top, room?.Top ?? 0), (Side.Right, room?.Right ?? 0), (Side.Bottom, room?.Bottom ?? 0) }) box.SetContentMargin(side, room != null ? own : Math.Max(0, was?.GetMargin(side) ?? 0));
             theme.SetStylebox(slot.Name, slot.Type, box);
+            // The words of a plate are those of the label in it, and the short name of a sign has letters of its own.
+            if (slot is { Piece: ControlPiece.Body, Name: "normal" or "panel" } && form.Letters is { } letters)
+                foreach (string type in form.NamesBeside ? new[] { slot.Type, slot.Type + IconMark.BesideType } : new[] { slot.Name == "panel" ? slot.Type + "Label" : slot.Type })
+                {
+                    Font font = ChromeTheme.Face(look!.Tokens, look.Type(slot.Name == "panel" ? TextRole.Number : TextRole.Value).Face, form.Heavy); if (!theme.HasFontSize("font_size", type) || !theme.HasFont("font", type)) added.Add((Kind.Letters, type, "font"));
+                    theme.SetFont("font", type, font); theme.SetFontSize("font_size", type, letters);
+                }
             // The ground that a text draws under its words would lie over the box.
             if (slot.Element == "el.text" && slot.Piece == ControlPiece.Body) theme.SetColor("background_color", slot.Type, Colors.Transparent);
             if (slot.Piece == ControlPiece.Body && Inks(slot) is { } name && form.Words(slot.States, Today(theme, slot.Type, name)) is { } ink) { if (!theme.HasColor(name, slot.Type)) added.Add((Kind.Ink, slot.Type, name)); theme.SetColor(name, slot.Type, new Color((float)ink.R, (float)ink.G, (float)ink.B)); }

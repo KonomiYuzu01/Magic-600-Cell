@@ -17,6 +17,9 @@ public interface IDrawnLayer : IStyleLayer
     event Action? Changed;
 }
 
+// A layer that draws the ring of the keyboard round a view itself: there it may lie outside of the opening, which cuts off all that the view draws.
+public interface IRingedLayer : IDrawnLayer { void Ring(PaneRect? view); }
+
 // A style that has layers: the frame asks it for them when it comes on.
 public interface ILayeredStyle : IPartStyle { StyleLayers Layers { get; } }
 

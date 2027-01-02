@@ -15,7 +15,7 @@ internal static class SessionCellWidgets
     }
 }
 
-public sealed partial class TimerCell : PanelContainer, IShortForm
+public sealed partial class TimerCell : PanelContainer, IShortForm, ISigns
 {
     private readonly SessionTimer timer;
     private readonly Func<TokenSet> tokens;
@@ -32,6 +32,9 @@ public sealed partial class TimerCell : PanelContainer, IShortForm
     private bool brief;
     public bool Short { get => brief; set { if (brief == value) return; brief = value; Refresh(); } }
     public float Saved { get; private set; }
+    // The style has the clock in a well of its own, with both keys as signs however wide the bar is.
+    private bool signs;
+    public bool Signs { get => signs; set { if (signs == value) return; signs = value; (ThemeTypeVariation, time.ThemeTypeVariation) = value ? ("BarClock", "BarClockLabel") : ("Chip", "CodeLabel"); Refresh(); } }
     private SolveTime? live;
     // The second that the label shows, or null: it is to be written anew. Unknown is a second of its own.
     private long? shownSecond;
@@ -98,12 +101,12 @@ public sealed partial class TimerCell : PanelContainer, IShortForm
         key.TooltipText = act + " the timer. " + SessionTimer.Certifies;
         // Both forms are measured and the one that is due stands last.
         float[] wide = new float[2];
-        foreach (bool icons in new[] { !brief, brief })
+        foreach (bool icons in signs ? new[] { true } : new[] { !brief, brief })
         {
-            Face(key, act, icons ? running ? "follow.pause" : "script.run" : null, t); Face(stay, Stay, icons ? "task.cancel" : null, t);
+            Face(key, act, icons ? running ? "follow.pause" : signs ? "motion.play" : "script.run" : null, t); Face(stay, Stay, icons ? "task.cancel" : null, t);
             wide[icons ? 1 : 0] = key.GetCombinedMinimumSize().X + (waiting ? stay.GetCombinedMinimumSize().X : 0);
         }
-        Saved = wide[0] - wide[1];
+        Saved = signs ? 0 : wide[0] - wide[1]; if (signs) (key.AccessibilityName, stay.AccessibilityName) = (act, Stay);
         key.Disabled = live is { Open: false };
         RefreshTime(); SetProcess(running);
     }
