@@ -633,7 +633,7 @@ internal static partial class Program
         // The outcome of a send is not known, and whether the engine took it all the same.
         public bool Unknown, Takes;
         public P11Today() { Page = new DayPage(this); Solve.Open("s1", 3); Take(); }
-        public void Take() { foreach (CommandReceipt receipt in CommandReceipt.Read(Solve.Since(seen))) { seen = (ulong)receipt.Sequence; Solve_ = receipt; Page.Take(receipt); } }
+        public void Take() { foreach (CommandReceipt receipt in CommandReceipt.Read(Solve.Since(seen))) { seen = (ulong)receipt.Sequence; Solve_ = receipt; if (receipt.Moment != moment) (moment, Shown) = (receipt.Moment, null); Page.Take(receipt); } }
         public CommandReceipt? Solve_;
         public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
         {
@@ -650,6 +650,8 @@ internal static partial class Program
         // What the field showed last of a stored line, with its solve: known where the page read the plan at a time when it drew nothing typed, or named no conflict.
         public (string, long, string?)? Shown; private (string, long, string?)? read_; private bool missed;
         public void Look() { if (missed) Shown = null; else if (read_ != null) Shown = read_; (read_, missed) = (null, false); }
+        // Another moment than the one that was read: nobody knows which solve stands.
+        private SolveMoment? moment;
         // Keys that wait: the host runs them before it does what it is asked for (services.rs, drain_keys). And what comes once a line is written, before the call returns.
         public Action? Waiting, After;
         public string? Prepare() { Action? keys = Waiting; Waiting = null; keys?.Invoke(); return null; }
@@ -950,8 +952,8 @@ internal static partial class Program
         sent = day.Sent.Count; day.Page.Save(P11Press); day.Page.Close(P11Press); day.Page.Close(P11Press); Equal(day.Sent.Count, sent, "a line went to another opening unasked"); Check(day.Page.TomorrowNote!.Contains("before the line of this solve was read", StringComparison.Ordinal) && day.Page.Unkept!.Contains("Of the first", StringComparison.Ordinal), day.Page.TomorrowNote); day.Page.Open(P11Press); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Of the first");
         // A line that another page wrote meanwhile is not written over before the solver was told of it.
         day.Page.Step(false); day.Page.Type("Mine"); day.Value["tomorrow"] = "From the plan"; day.Solve.Did("solve.plan.set"); day.Take(); sent = day.Sent.Count; day.Page.Save(P11Press); Equal(day.Sent.Count, sent, "a line that nobody saw is written over"); Check(day.Page.TomorrowNote!.Contains("From the plan", StringComparison.Ordinal), day.Page.TomorrowNote); day.Page.Close(P11Press); Equal(day.Sent.Count, sent, "the press that closes the page is taken for the yes"); day.Page.Open(P11Press); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Mine");
-        // Typed while the plan could not be read, and another solve came: what the field showed then was the first one's, so the line is its own.
-        day.Page.Step(false); day.Solve.Turn(); day.Take(); day.Fails = true; day.Page.Type("In the dark"); day.Page.Save(P11Press); Equal(day.Page.TomorrowNote, "not kept yet: the host is busy"); day.Fails = false; Another(41, null); sent = day.Sent.Count; day.Page.Save(P11Press); Equal((day.Sent.Count, day.Page.Tomorrow), (sent, ""), "a line of the solve before is sent"); Check(day.Page.Unkept!.Contains("In the dark", StringComparison.Ordinal), day.Page.Unkept);
+        // Typed while the plan could not be read, and the solve went on: the solver says once more that it is for this one.
+        day.Page.Step(false); day.Solve.Turn(); day.Take(); day.Fails = true; day.Page.Type("In the dark"); day.Page.Save(P11Press); Equal(day.Page.TomorrowNote, "not kept yet: the host is busy"); day.Fails = false; Another(41, null); sent = day.Sent.Count; day.Page.Save(P11Press); Equal((day.Sent.Count, day.Page.Tomorrow), (sent, "In the dark"), "a line of nobody knows which solve is sent"); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "In the dark");
         // Typed while nothing was known at all: the solver says once more that it is for this one.
         day = new P11Today { Fails = true }; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Blind"); day.Page.Save(P11Press); Equal(day.Page.TomorrowNote, "not kept yet: the host is busy"); day.Fails = false; Another(41, null); day.Page.Save(P11Press); Equal((day.Sent.Count, day.Page.Tomorrow), (0, "Blind"), "a line of nobody knows which solve is sent"); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Blind");
         // Typed while the host was busy, over a line that stands and was not to be seen; and with the solve gone on to one that has its own line.
@@ -979,7 +981,7 @@ internal static partial class Program
         void Case(string name, string? stands, Action<P11Today, Action<long, string?>> acts, P11Today? given = null)
         {
             P11Today day = given ?? new P11Today(); acts(day, (number, line) => { day.Number = number; day.Value["tomorrow"] = line; day.Solve.Did("session.reset"); day.Take(); }); int sent = day.Sent.Count; day.Refuses = null; day.Fails = false; day.Page.Close(P11Press); day.Page.Close(P11Press);
-            if ((string?)day.Value["tomorrow"] != stands) lost.Add($"{name}: {day.Value["tomorrow"]} in place of {stands ?? "nothing"}"); else if (day.Page.Unkept == null) lost.Add(name + ": nobody says that the line is not kept");
+            if (day.Sent.Count != sent || (string?)day.Value["tomorrow"] != stands) lost.Add($"{name}: {day.Value["tomorrow"]} in place of {stands ?? "nothing"}"); else if (day.Page.Unkept == null) lost.Add(name + ": nobody says that the line is not kept");
         }
         // F1 a: the first look was refused, and the host is free by the time that the letter comes. b: another page wrote, and its line was not read yet. c: a refused line of A stands in the field, and B is the solve.
         Case("F1 a", "From yesterday", (day, _) => { day.Value["tomorrow"] = "From yesterday"; day.Page.Open(P11Press); day.Page.Step(false); Equal(day.Page.Tomorrow, ""); day.Fails = false; day.Page.Type("Mine"); }, new P11Today { Fails = true });
@@ -995,6 +997,10 @@ internal static partial class Program
         // N1: the plan of B cannot be read. A's line is not B's, so what is typed there is nobody's yet, and a way back to A does not bring it there.
         foreach (bool left in new[] { false, true })
             Case("N1" + (left ? " after a leave" : ""), "First", (day, another) => { day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Fails = true; another(52, "Of B"); day.Page.Step(false); if (day.Page.Tomorrow != "" || day.Page.TomorrowNote == null) lost.Add($"N1: B shows {day.Page.Tomorrow}, {day.Page.TomorrowNote}"); day.Page.Type("For B"); day.Fails = false; if (left) { day.Page.Save(P11Press); if (day.Page.Tomorrow != "For B") lost.Add("N1: the text leaves the field of B"); } another(7, "First"); day.Page.Step(false); });
+        // The same where the letter comes before the next look: what was read before the solve changed is no base, neither for a new line nor for one that is typed on.
+        foreach (bool left in new[] { false, true })
+            foreach (bool begun in new[] { false, true })
+                Case($"N1 before a look{(left ? ", left" : "")}{(begun ? ", begun in A" : "")}", "First", (day, another) => { day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); if (begun) day.Page.Type("For"); another(52, "Of B"); day.Page.Type("For B"); if (left) day.Page.Save(P11Press); another(7, "First"); day.Page.Step(false); });
         // N4: a key that undoes the reset waits while the page is closed. It runs before anything is sent, and then another solve stands here.
         Case("N4", "Of B", (day, another) => { day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("For A"); day.Waiting = () => another(53, "Of B"); });
         Equal(string.Join("; ", lost), "", "closing the page wrote over what nobody saw");
@@ -1019,6 +1025,20 @@ internal static partial class Program
         day = new P11Today(); day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Mine"); day.Value["tomorrow"] = "Other"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Close(P11Press); if (day.Page.TomorrowNote!.Contains("once more", StringComparison.Ordinal)) lost.Add("a closing asks for one leave, and two are needed"); day.Page.Open(P11Press); day.Page.Save(P11Press); if (!day.Page.TomorrowNote!.Contains("once more", StringComparison.Ordinal)) lost.Add(day.Page.TomorrowNote);
         day.Value["tomorrow"] = "Third"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Step(false); if (!day.Page.TomorrowNote!.Contains("Third", StringComparison.Ordinal) || day.Page.TomorrowNote.Contains("Other", StringComparison.Ordinal) || day.Page.TomorrowNote.Contains("once more", StringComparison.Ordinal)) lost.Add("a line that stands no more is named: " + day.Page.TomorrowNote);
         day = new P11Today { Refuses = "the solve is busy" }; day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type(""); day.Page.Save(P11Press); day.Refuses = null; day.Solve.Open("s2"); day.Take(); day.Solve.Open("s1", 3); day.Take(); day.Page.Type("New"); day.Page.Save(P11Press); if (day.Page.TomorrowNote!.Contains("\u201c\u201d", StringComparison.Ordinal)) lost.Add("an empty quotation: " + day.Page.TomorrowNote);
+        // The page looks once more while its line is written: what is kept is kept, and it does not go a second time.
+        day = new P11Today(); day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Mine"); day.After = () => { day.After = null; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Step(false); }; day.Page.Close(P11Press); if (day.Page.Unkept != null) lost.Add("a kept line is said to be lost: " + day.Page.Unkept); day.Value["tomorrow"] = "First"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Open(P11Press); day.Page.Step(false); day.Page.Close(P11Press); if ((string?)day.Value["tomorrow"] != "First") lost.Add("a line goes twice");
+        // A key that waits leads back to B, whose older line was named before: the leave was of A's line, and sends nothing of B.
+        day = new P11Today(); day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("For B"); day.Value["tomorrow"] = "B2"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Save(P11Press); void To(long number, string line) { day.Number = number; day.Value["tomorrow"] = line; day.Solve.Did("session.reset"); day.Take(); day.Page.Step(false); } To(61, "Of A"); day.Page.Type("For A"); day.Waiting = () => To(7, "B2"); int goes = day.Sent.Count; day.Page.Save(P11Press); if (day.Sent.Count != goes) lost.Add("a leave of A's line sent B's");
+        // One leave is enough once the line was named, and the note says so; a refusal keeps its reason.
+        day = new P11Today(); day.Value["tomorrow"] = "First"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type(new string('l', 501)); day.Value["tomorrow"] = "L2"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Save(P11Press); day.Page.Close(P11Press); if (!day.Page.TomorrowNote!.Contains("once more", StringComparison.Ordinal)) lost.Add("one leave is enough: " + day.Page.TomorrowNote); day.Page.Open(P11Press); day.Page.Save(P11Press); day.Solve.Turn(); day.Take(); day.Page.Step(false); if (!day.Page.TomorrowNote!.Contains("501 characters", StringComparison.Ordinal)) lost.Add("the reason is gone: " + day.Page.TomorrowNote);
+        // A line that another page wrote and that is the typed one is no other line.
+        day = new P11Today(); day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Mine"); day.Value["tomorrow"] = "Mine"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Step(false); if (day.Page.TomorrowNote != null || day.Page.Unkept != null) lost.Add("the same line is another one: " + day.Page.TomorrowNote);
+        // Filled and emptied where nothing stood is nothing, whatever came meanwhile. Emptied after the other line was named is its end, and the note says that.
+        day = new P11Today(); day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("a"); day.Value["tomorrow"] = "From the plan"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Step(false); day.Page.Type(""); if (day.Page.Unkept != null) lost.Add("an emptied field: " + day.Page.Unkept);
+        day.Page.Type("b"); day.Value["tomorrow"] = "Later"; day.Solve.Did("solve.plan.set"); day.Take(); day.Page.Save(P11Press); day.Page.Type(""); if (!day.Page.TomorrowNote!.Contains("it goes", StringComparison.Ordinal)) lost.Add("nobody says that the line goes: " + day.Page.TomorrowNote);
+        // Until the page has looked after a change, it says neither the line nor "kept" of the solve before.
+        day = new P11Today(); day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Mine"); day.Page.Save(P11Press); Equal(day.Page.TomorrowNote, DayPage.Kept); day.Number = 62; day.Value["tomorrow"] = "Of B"; day.Solve.Did("session.reset"); day.Take(); day.Page.Step(true); if (day.Page.Tomorrow != "" || day.Page.TomorrowNote != DayPage.Looks) lost.Add($"before the look: {day.Page.Tomorrow}, {day.Page.TomorrowNote}");
+        day = new P11Today(); day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Mine"); day.After = () => { day.After = null; day.Number = 63; day.Solve.Did("session.reset"); day.Take(); }; day.Page.Save(P11Press); if (day.Page.Tomorrow != "" || day.Page.TomorrowNote != DayPage.Looks) lost.Add($"kept, under another solve: {day.Page.Tomorrow}, {day.Page.TomorrowNote}");
         Equal(string.Join("; ", lost), "", "a word goes unsaid");
     }
 
@@ -1039,14 +1059,14 @@ internal static partial class Program
             foreach (int act in order)
             {
                 string what = acts[act]; road += what + " "; (string, long, string?) now = (day.Solve_!.Opening, day.Number, (string?)day.Value["tomorrow"]); int sent = day.Sent.Count; string? note = day.Page.TomorrowNote; string field = day.Page.Tomorrow;
-                P11Typed? mine = note != null && note != DayPage.Kept && !note.StartsWith(DayPage.Unread, StringComparison.Ordinal) ? held.Last(one => one.Text == field) : null;
+                P11Typed? mine = note != null && note != DayPage.Kept && !note.StartsWith(DayPage.Unread, StringComparison.Ordinal) && note != DayPage.Looks ? held.Last(one => one.Text == field) : null;
                 switch (what)
                 {
                     case "type": case "back": case "erase":
-                        string text = what == "type" ? "t" + ++letters : what == "erase" ? "" : mine?.Base?.Item3 ?? ""; if (text == field) break; if (mine == null) held.Add(mine = new P11Typed { Base = day.Shown }); mine.Text = text; day.Page.Type(text);
-                        if (day.Page.TomorrowNote != null && !day.Page.TomorrowNote.StartsWith(DayPage.Unread, StringComparison.Ordinal) && day.Page.Tomorrow == text) break;
+                        string text = what == "type" ? "t" + ++letters : what == "erase" ? "" : mine?.Base?.Item3 ?? ""; if (text == field) break; if (mine == null) held.Add(mine = new P11Typed { Base = day.Shown }); mine.Blind |= day.Shown == null; mine.Text = text; day.Page.Type(text);
+                        if (day.Page.TomorrowNote != null && !day.Page.TomorrowNote.StartsWith(DayPage.Unread, StringComparison.Ordinal) && day.Page.TomorrowNote != DayPage.Looks && day.Page.Tomorrow == text) break;
                         // Nothing is typed there any more: the field has the stored line again, or what was typed for this solve before.
-                        Check(text == (mine.Base?.Item3 ?? "") && (mine.Base == null || mine.Base == day.Shown) && !mine.Open, $"{road}: {text} is taken for nothing"); held.Remove(mine); break;
+                        Check(text == (mine.Base?.Item3 ?? "") && (text.Length == 0 && mine.Base?.Item3 == null || mine.Base == day.Shown) && !mine.Open, $"{road}: {text} is taken for nothing"); held.Remove(mine); break;
                     case "save": day.Page.Save(P11Press); break; case "close": day.Page.Close(P11Press); day.Page.Open(P11Press); break; case "step": day.Page.Step(false); break;
                     case "plan": day.Value["tomorrow"] = "p" + ++letters; day.Solve.Did("solve.plan.set"); day.Take(); break; case "reset": To(day.Number + 1); day.Solve.Did("session.reset"); day.Take(); break; case "undo": To(Math.Max(7, day.Number - 1)); day.Solve.Did("session.undo"); day.Take(); break;
                     case "again": day.Solve.Open("s1", 3); day.Take(); day.Shown = null; break; case "busy": day.Fails = true; break; case "free": day.Fails = false; break;
@@ -1055,7 +1075,7 @@ internal static partial class Program
                 lines[day.Number] = (string?)day.Value["tomorrow"];
                 if (day.Sent.Count > sent)
                 {
-                    Check(mine!.Base == now || what == "save" && mine.Named == now, $"{road}: {mine.Text} goes over {now}, and the field showed {mine.Base}"); string? goes = (string?)JsonNode.Parse(day.Sent[^1].Args)!["plan"]![0]!["to"]; Equal(goes ?? "", mine.Text, road);
+                    Check(!mine!.Blind && mine.Base == now || what == "save" && mine.Named == now, $"{road}: {mine.Text} goes over {now}, and the field showed {mine.Base}"); string? goes = (string?)JsonNode.Parse(day.Sent[^1].Args)!["plan"]![0]!["to"]; Equal(goes ?? "", mine.Text, road);
                     if (day.Refuses == null && day.Unknown) mine.Open = true; else if (day.Refuses == null) held.RemoveAll(one => one == mine || note!.Contains(one.Text.Length > 0 ? $"\u201c{one.Text}\u201d" : "goes", StringComparison.Ordinal));
                 }
                 else if (what == "save" && mine != null && day.Page.TomorrowNote?.Contains("once more", StringComparison.Ordinal) == true) { mine.Named = now; Check(now.Item3 == null || day.Page.TomorrowNote.Contains(now.Item3, StringComparison.Ordinal), road + day.Page.TomorrowNote); }
@@ -1065,7 +1085,7 @@ internal static partial class Program
             }
         }
     }
-    private sealed class P11Typed { public string Text = ""; public (string, long, string?)? Base, Named; public bool Open; }
+    private sealed class P11Typed { public string Text = ""; public (string, long, string?)? Base, Named; public bool Open, Blind; }
     private static IEnumerable<int[]> P11Orders(int acts, int length)
     {
         for (int n = (int)Math.Pow(acts, length) - 1; n >= 0; n--) { var order = new int[length]; for (int at = 0, rest = n; at < length; at++, rest /= acts) order[at] = rest % acts; yield return order; }
