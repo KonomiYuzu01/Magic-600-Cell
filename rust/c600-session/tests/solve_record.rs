@@ -407,6 +407,13 @@ fn sample(kind: &str) -> (&'static str, Value) {
         "solving/next" => {
             ("target.next.set", object([("destination", zero()), ("piece", zero()), ("remark", text(OWN))]))
         }
+        "solving/frame" => {
+            ("target.frame.set", object([("frame", text("home")), ("state", zero()), ("target", text("d"))]))
+        }
+        "block-reference/" => {
+            let word = object([("digest", text("d")), ("record", name()), ("version", zero())]);
+            ("block.reference.set", object([("block", text("d")), ("word", word)]))
+        }
         "solving/orbit" => ("orbit.switch", object([("orbit", zero())])),
         "solving/buffer/a" | "solving/buffer/b" => ("buffer.assign", position()),
         "solving/draft/" => {

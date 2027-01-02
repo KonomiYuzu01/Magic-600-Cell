@@ -774,8 +774,11 @@ impl Copy<'_> {
         let pieces: Vec<i64> = block.members.iter().map(|member| member.piece as i64).collect();
         let stands = |state: &Snapshot| -> Result<bool, Error> {
             let found = self.layer.kernel().positions(state, &pieces)?;
+            // A block that the solver carried elsewhere by a word has other places than the homes of its pieces.
             let right = |(member, found): (&c600_command::kept::BlockMember, &c600_kernel::PiecePosition)| {
-                found.position == Some(member.place as usize) && (member.mode == BlockMode::Position || found.solved())
+                member.place == member.piece
+                    && found.position == Some(member.place as usize)
+                    && (member.mode == BlockMode::Position || found.solved())
             };
             Ok(block.members.iter().zip(&found).all(right))
         };

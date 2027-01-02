@@ -190,6 +190,16 @@ impl LogFormat {
     }
 }
 
+/// What an exported log takes along of the solver's own, each only on their tick for this one file (owner, 1 January 2027,
+/// answer 11; K2 W12.7). Without one it stays at home, and the answer says so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Along {
+    /// The notebooks of the solve, with their pictures.
+    pub notebooks: bool,
+    /// The notes at the orbits of the plan, and its line for tomorrow.
+    pub plan_notes: bool,
+}
+
 /// H-08's `CheckedFileRef` (draft): `{"file": FileRef, "sha256": 64 hexadecimal digits}`, the file a passed
 /// `file.log.check` read and the SHA-256 of the bytes it checked.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -479,12 +489,15 @@ pub trait Documents: Send {
         let reserved = self.reserve(format, destination)?;
         self.export_reserved(&reserved)
     }
-    /// Admission owns the destination until publication or cancellation.
+    /// Admission owns the destination until publication or cancellation. The log has nothing of [`Along`].
     fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error>;
-    /// The same for a log without the notebooks of the solve, which [`Documents::reserve`] takes along. A service that
-    /// cannot leave them out refuses it, so that none goes along unasked.
-    fn reserve_without_notebooks(&mut self, _format: LogFormat, _destination: &str) -> Result<Reserved, Error> {
-        Err(Error::new(code::ROW_NOT_BUILT, "this document service writes no log without the notebooks"))
+    /// The same for a log with what the solver ticked. A service that cannot take it along refuses it, so that nobody takes
+    /// the file for one that has it.
+    fn reserve_along(&mut self, format: LogFormat, destination: &str, along: Along) -> Result<Reserved, Error> {
+        match along == Along::default() {
+            true => self.reserve(format, destination),
+            false => Err(Error::new(code::ROW_NOT_BUILT, "this document service writes a log alone")),
+        }
     }
     /// The same for a file that the layer made: nothing of it is read later.
     fn reserve_made(&mut self, _made: Made, _destination: &str) -> Result<Reserved, Error> {

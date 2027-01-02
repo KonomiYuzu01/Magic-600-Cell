@@ -103,6 +103,18 @@ internal interface ISolveHost
 /// solve.</summary>
 internal enum SolveAsks { Row, Ended, Mix }
 
+/// <summary>A damaged solve, by the name that the solver knows it by and its folder, and what stays of it. Its whole steps can go into a
+/// new solve, on the solver's yes to just this number (session.rescue; renderer/bridge/host/src/lifecycle/rescue.rs). Yes and Drops:
+/// what the solver agreed before to lose of the open solve with that. Nothing of it is given up before the new solve stands.</summary>
+internal sealed record Rescue(string Given, string From, WholeSteps Whole)
+{
+    public Yes? Yes { get; init; }
+    public IReadOnlyList<Loss> Drops { get; init; } = Array.Empty<Loss>();
+}
+
+/// <summary>The press By which the solver agreed to lose these unsaved texts, each as it was shown to them.</summary>
+internal sealed record Yes(IReadOnlyList<HeldDocument> Texts, UserEvent By);
+
 /// <summary>A question to the solver: its title, its lines and its answers. The first one has the keyboard. The last answer is the one
 /// that changes nothing more, unless <see cref="Stays"/> names it: leaving the question gives it.</summary>
 internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, IReadOnlyList<string> Lines, IReadOnlyList<string> Answers)
@@ -134,6 +146,10 @@ internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, I
 
     /// <summary>How that solve is mixed once it is made, or null: it starts solved.</summary>
     public MixWish? Mix { get; init; }
+
+    /// <summary>The damaged solve that the row is about, or null. Where the question also gives something up it is asked first, and the
+    /// one about the rescue follows (<see cref="SessionLifecycle.Run"/>).</summary>
+    public Rescue? Rescue { get; init; }
 
     /// <summary>Whether it is the standing question with other lines: its buttons stay, so that a press on one is not lost.</summary>
     public bool OnlyLinesOf(SolveQuestion? standing) => standing != null && (Asks, Row, Title) == (standing.Asks, standing.Row, standing.Title)
@@ -198,6 +214,10 @@ internal sealed class SessionLifecycle
     /// question's own button. The adapter makes that event where the press arrives; nothing here makes one.</summary>
     public const string ConfirmArgument = "confirm", QuestionInput = "session question";
     public const string ConfirmWord = "Confirm", CancelWord = "Cancel", CloseWord = "Close";
+    /// <summary>The rescue of a damaged solve: the host's row, which the window has no row of its own for, since session.resume leads to
+    /// it; the title of its question and its yes.</summary>
+    public const string RescueRow = "session.rescue", DamagedTitle = "The solve is damaged", RescueWord = "Make a new solve";
+    public const string StaysDamaged = "the damaged solve stays as it is", LastDamaged = "The last solve did not open: it is damaged";
     /// <summary>The words of a mix: its stop, and the one button of a mix that ended before it was whole.</summary>
     public const string StopWord = "Stop", MixWord = "Mix it", ClearWord = "Empty the steps";
     /// <summary>The argument of session.practice that opens the last copy once more. Without one it makes a new copy.</summary>
@@ -230,6 +250,8 @@ internal sealed class SessionLifecycle
     /// <summary>The exit code of a unit that lost something with its close, or whose solve did not close whole (<see cref="UnitEnd"/>).</summary>
     public const int LostExit = 6;
     private const string UnknownOutcome = "unknown_outcome", CopyWords = ", recovery folder ";
+    // How the host refuses to open a solve whose journal is damaged, and also one that it cannot write in now.
+    private const string Damage = "KN5:unknown_outcome.read_only_recovery";
     private static readonly Regex Code = new(@"\A(?:KN\d+:)?[a-z_]+(?:\.[a-z_]+)+:\s*", RegexOptions.CultureInvariant);
     private static readonly Regex SystemNumber = new(@"\s*\(os error \d+\)", RegexOptions.CultureInvariant);
 
@@ -246,9 +268,11 @@ internal sealed class SessionLifecycle
     // Whether the start names no session and has not asked for the last solve yet, and the steps of its opening.
     private bool plain;
     private int steps;
-    // The solve that the solver opens, as they named it, what else they agreed to lose with the switch, and whether they were asked
-    // about the switch once more. The open solve can be used until then, so it is asked about when the other one stands.
-    private (string Given, IReadOnlyList<Loss> Agreed, bool Asked)? resumes;
+    // The solve that the solver opens, as they named it, what else they agreed to lose with the switch, whether they were asked about
+    // the switch once more, and their yes to lose texts that are still there. The open solve can be used until then, so it is asked about when the other one stands.
+    private (string Given, IReadOnlyList<Loss> Agreed, bool Asked, Rescue? Of, Yes? Yes)? resumes;
+    // The whole name of the solve that a plain start opens.
+    private string? last;
     private (bool Stands, ulong Done, ulong Total)? course;
 
     /// <param name="host">The host's calls.</param>
@@ -318,6 +342,8 @@ internal sealed class SessionLifecycle
     /// <summary>The folder of a solve in the list of the user's solves, by its name there, or null where the list has none. Null: the
     /// window has no list, and session.resume needs a folder.</summary>
     public Func<string, string?>? Listed { get; set; }
+    /// <summary>What stays of a damaged solve in that list, by its name there, or null where the list knows of no damage.</summary>
+    public Func<string, WholeSteps?>? Damaged { get; set; }
     /// <summary>The whole change of the window to <see cref="Open"/>, made before anything else is done for that solve: another
     /// opening, no solve, or a reset in the open one.</summary>
     public Action Changed { get; set; } = () => { };
@@ -335,7 +361,7 @@ internal sealed class SessionLifecycle
         host = null;
         Open = OpenSolve.None;
         ModeChanged = null;
-        (practised, copy, Named, Unread, Mix, unmixed, plain, looks) = (null, null, null, null, null, null, false, null);
+        (practised, copy, Named, Unread, Mix, unmixed, plain, looks, last) = (null, null, null, null, null, null, false, null, null);
         Opens(null);
         Decline();
     }
@@ -449,14 +475,15 @@ internal sealed class SessionLifecycle
             (ulong job, answer, why) = host.Begin(Request(Resume, null));
             if (answer == null) return new SolveCall(SolveEnd.Listed, NotOpened + Plain(why ?? SessionRows.NoSession));
             using JsonDocument document = JsonDocument.Parse(answer);
-            Opens(OpenSolve.Text(document.RootElement, "last") is { } name ? (job, SolveFolders.Short(name)) : null);
+            last = OpenSolve.Text(document.RootElement, "last");
+            Opens(last is { } name ? (job, SolveFolders.Short(name)) : null);
             return null;
         }
         if (++steps % Every != 0) return null;
         course = host.At(opening.Job);
         if (resumes is { } solver)
         {
-            if (!solver.Asked) return course is { Stands: false } ? null : Takes(solver.Given, solver.Agreed);
+            if (!solver.Asked) return course is { Stands: false } ? null : Takes(solver.Given, solver.Agreed, solver.Of, solver.Yes);
             // They left the question: the open solve stays.
             if (Question == null) Stops();
             return null;
@@ -464,11 +491,17 @@ internal sealed class SessionLifecycle
         (answer, why) = host.Take(opening.Job);
         if (answer == null && why == null) return null;
         Opens(null);
-        return answer == null ? new SolveCall(SolveEnd.Listed, NotOpened + Plain(why!)) : Switches(answer);
+        if (answer != null) return Switches(answer);
+        // The list says why, where it is no damage or nothing of the solve is whole.
+        return Hurt(last!, LastFolder, why!, Array.Empty<Loss>(), null, null) is { End: SolveEnd.Asked } asks ? asks with { Words = LastDamaged } : new SolveCall(SolveEnd.Listed, NotOpened + Plain(why!));
     }
 
-    private void Opens((ulong Job, string Name)? opening, string? given = null, IReadOnlyList<Loss>? agreed = null) =>
-        (Opening, resumes, course, steps) = (opening, given == null ? null : (given, agreed!, false), null, Every - 1);
+    // The folder of the solve that a plain start opens: it stands among the solver's own.
+    private string? LastFolder() => Ask("{}") is (true, var answer, _) && OpenSolve.Read(answer).Root is { } root
+        ? root.TrimEnd('/', '\\') + (root.Contains('\\') ? '\\' : '/') + last : null;
+
+    private void Opens((ulong Job, string Name)? opening, string? given = null, IReadOnlyList<Loss>? agreed = null, Rescue? of = null, Yes? yes = null) =>
+        (Opening, resumes, course, steps) = (opening, given == null ? null : (given, agreed!, false, of, yes), null, Every - 1);
 
     /// <summary>The solver stops what is being opened now, whichever that is by then, or nothing. <see cref="Step"/> says what came of
     /// it.</summary>
@@ -487,25 +520,120 @@ internal sealed class SessionLifecycle
     }
 
     // Takes over the solve that the solver opened. The open one has a say as it is now: while they are asked about it, the other waits.
-    private SolveCall? Takes(string given, IReadOnlyList<Loss> agreed)
+    // The texts that they agreed to lose go here, once the host needs nothing else for the switch: a solve that does not open takes none.
+    private SolveCall? Takes(string given, IReadOnlyList<Loss> agreed, Rescue? of, Yes? yes)
     {
-        SolveCall? call = course == null ? null : Leaving(Resume, given, agreed);
+        SolveCall? call = course == null ? null : Leaving(Resume, given, agreed, yes);
+        string? answer = null, why = null;
+        if (call == null)
+        {
+            (answer, why) = host!.Take(Opening!.Value.Job);
+            // Nothing but the texts is in the way any more (lifecycle.rs, m6h_lifecycle_take).
+            if (why != null && course != null && yes != null && why.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal))
+            {
+                call = GivesUp(given, agreed, yes);
+                (resumes, yes) = (resumes!.Value with { Yes = null }, null);
+                if (call == null) (answer, why) = host.Take(Opening!.Value.Job);
+            }
+        }
         // A text that a long act keeps back is asked about, or in the session, once that has ended. The other solve waits so long.
         if (call is { End: SolveEnd.Refused } && Texts()?.Waits != null) return null;
         if (call == null)
         {
-            (string? answer, string? why) = host!.Take(Opening!.Value.Job);
             if (answer == null && why == null) return null;
-            if (answer != null) { Opens(null); return Switches(answer); }
-            call = Fails(Resume, given, Open.Opening, why!, agreed);
+            if (answer != null) { Opens(null); return Switches(answer, of); }
+            call = Fails(Resume, given, Open.Opening, why!, agreed, of, yes);
         }
-        if (call.End == SolveEnd.Asked) resumes = resumes!.Value with { Asked = true }; else Stops();
+        // A question about a rescue is asked where the job ended with its refusal: no solve waits behind it, or it is dropped.
+        if (call.End == SolveEnd.Asked && Question?.Rescue != null)
+        {
+            if (course != null) host!.Drop(Opening!.Value.Job);
+            Opens(null);
+        }
+        else if (call.End == SolveEnd.Asked) resumes = resumes!.Value with { Asked = true };
+        else Stops();
         return call;
     }
 
-    private SolveCall Switches(string answer)
+    // Takes the way of a damaged solve: what would be lost of the open one is asked first, as for every way out, and then the rescue
+    // itself. The texts stay until the new solve stands, so leaving either loses nothing.
+    private SolveCall Rescuing(Rescue of)
     {
-        string? notice = Notice(answer);
+        SolveCall? leaving = Leaving(Resume, of.Given, of.Drops, of.Yes);
+        if (leaving is { End: SolveEnd.Asked }) Question = Question! with { Rescue = of };
+        return leaving ?? Offers(of);
+    }
+
+    // The question of the rescue, with the host's own sentence.
+    private SolveCall Offers(Rescue of)
+    {
+        questioned = of.Given;
+        Question = new SolveQuestion(SolveAsks.Row, Resume, DamagedTitle, new[] { SolveFolders.Short(SolveFolders.NameOf(of.Given)), of.Whole.Says }, new[] { RescueWord, CancelWord }) { Rescue = of };
+        return new SolveCall(SolveEnd.Asked);
+    }
+
+    // The solver's yes to just this number of whole steps. The host makes the new solve beside the frame, and refuses where the number
+    // is another one by now.
+    private SolveCall Rescued(Rescue of, UserEvent asked)
+    {
+        SolveOpening open = Open.Opening;
+        Decline();
+        Yes? yes = of.Yes == null ? null : of.Yes with { By = asked };
+        if (Leaving(Resume, of.Given, of.Drops, yes) is { } stops)
+        {
+            if (stops.End == SolveEnd.Asked) Question = Question! with { Rescue = of };
+            return stops;
+        }
+        if (Follow() == null && Open.Opening != open) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
+        if (host == null) return new SolveCall(SolveEnd.Refused, SessionRows.NoSession);
+        (ulong job, string? answer, string? why) = host.Begin(Request(of));
+        if (job != 0) { Opens((job, SolveFolders.Short(SolveFolders.NameOf(of.Given))), of.Given, of.Drops, of, yes); return new SolveCall(SolveEnd.Opens); }
+        if (why == null)
+        {
+            if (yes != null && GivesUp(of.Given, of.Drops, yes) is { } left)
+            {
+                if (left.End == SolveEnd.Asked) Question = Question! with { Rescue = of with { Yes = null } };
+                return left;
+            }
+            yes = null;
+            (bool taken, answer, why) = Ask(Request(of));
+            if (taken) return Switches(answer, of);
+        }
+        return Fails(Resume, of.Given, open, why, of.Drops, of, yes);
+    }
+
+    // The question of a damaged solve, where that is why it did not open or why the rescue was refused, or null. The list may not have
+    // known: it reads no journal beyond a size, and a damage may be newer than it. The opening or the rescue has
+    // read the journal by now, and the host tells from that reading what stays.
+    private SolveCall? Hurt(string given, Func<string?> folder, string why, IReadOnlyList<Loss> agreed, Rescue? of, Yes? yes)
+    {
+        // A copy's window opens its copy and nothing else.
+        if (CopyWindow || !(of == null ? why.Contains(Damage, StringComparison.Ordinal) : why.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal))) return null;
+        return folder() is not { } from || Look(from) is not { } whole || whole == of?.Whole ? null : Rescuing(new Rescue(given, from, whole) { Drops = agreed, Yes = yes });
+    }
+
+    // What stays of the damaged solve in this folder now, or null: for one that is whole, that a newer version wrote or that does not read.
+    private WholeSteps? Look(string folder)
+    {
+        (bool taken, string answer, _) = Ask(Json(json => { json.WriteString("inspect", folder); json.WriteBoolean("whole", true); }));
+        if (!taken) return null;
+        using JsonDocument document = JsonDocument.Parse(answer);
+        return document.RootElement.TryGetProperty("whole", out JsonElement whole) ? WholeSteps.Read(whole) : null;
+    }
+
+    private string Request(Rescue of) => Json(json =>
+    {
+        json.WriteString("row", RescueRow);
+        json.WriteStartObject("args");
+        json.WriteString("from", of.From); json.WriteNumber("steps", of.Whole.Steps);
+        if (menu != null) json.WriteString("menu", menu);
+        json.WriteBoolean("confirm", true);
+        json.WriteEndObject();
+    });
+
+    private SolveCall Switches(string answer, Rescue? of = null)
+    {
+        string? notice = of == null ? Notice(answer) : Saved(answer, of);
         Adopt(OpenSolve.Read(answer), true);
         return new SolveCall(SolveEnd.Switched, notice);
     }
@@ -550,6 +678,8 @@ internal sealed class SessionLifecycle
             return asked == null ? new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly)
                 : Beside!.Stands ? new SolveCall(SolveEnd.Beside, Beside.Forward())
                 : Copied(given == AgainArgument);
+        if (command == Resume && asked != null && given != null && Damaged?.Invoke(given) is { } whole)
+            return Rescuing(new Rescue(given, Listed?.Invoke(given) ?? given, whole));
         if (command is Resume or Exit)
             return asked == null ? new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly) : command == Exit ? new SolveCall(SolveEnd.Leaves) : given == null ? new SolveCall(SolveEnd.Listed) : Send(command, given);
         SolveCall? leaving = Leaving(command, given, Array.Empty<Loss>());
@@ -595,14 +725,34 @@ internal sealed class SessionLifecycle
     private SolveCall Carried(string command, UserEvent asked)
     {
         (string? given, IReadOnlyList<HeldDocument> texts, IReadOnlyList<Loss> drops, SolveOpening of) = (questioned, Question!.Texts, Question.Drops, Open.Opening);
+        // The yes to what would be lost leads to the question of the rescue, and only the yes to that gives anything up.
+        if (Question.Rescue is { } rescue) return Question.Loses ? Offers(rescue with { Yes = texts.Count == 0 ? null : new Yes(texts, asked), Drops = drops }) : Rescued(rescue, asked);
         Decline();
         if (texts.Count == 0) return Send(command, given, drops);
-        string? why;
-        choosing = true;
-        try { why = Texts()?.Choose(false, texts, asked); }
-        finally { choosing = false; }
+        // Whether another solve can be taken over is known at the take-over alone, so the texts are kept so long (Takes).
+        if (command == Resume && host != null) return Send(command, given, drops, yes: new Yes(texts, asked));
+        string? why = Closes(texts, asked);
         if (Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
         return why == null ? Send(command, given, drops) : Anew(command, given, why, drops);
+    }
+
+    // The texts that the solver gives up, closed in the session, or why not.
+    private string? Closes(IReadOnlyList<HeldDocument> texts, UserEvent asked)
+    {
+        choosing = true;
+        try { return Texts()?.Choose(false, texts, asked); }
+        finally { choosing = false; }
+    }
+
+    // Closes what the solver agreed to lose by opening this solve, and then looks once more at what the open one has: what stops the
+    // switch now, or null. A text that was saved or closed since is not lost any more.
+    private SolveCall? GivesUp(string given, IReadOnlyList<Loss> agreed, Yes yes)
+    {
+        SolveOpening of = Open.Opening;
+        var unsaved = Texts()?.Read().Unsaved ?? Array.Empty<HeldDocument>();
+        string? why = Closes(yes.Texts.Where(unsaved.Contains).ToArray(), yes.By);
+        if (Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
+        return why == null ? Leaving(Resume, given, agreed) : Anew(Resume, given, why, agreed);
     }
 
     // What the question of a row says that the row does.
@@ -618,7 +768,7 @@ internal sealed class SessionLifecycle
     // What stops a switch before the host is asked for it, or null. It waits while the session does not have what was typed last, and
     // then the solver is asked about the unsaved texts of the solve that is left, and about what else would be lost, unless they agreed
     // to lose just that. A reset leaves no session.
-    private SolveCall? Leaving(string command, string? given, IReadOnlyList<Loss> agreed)
+    private SolveCall? Leaving(string command, string? given, IReadOnlyList<Loss> agreed, Yes? yes = null)
     {
         if (command == Reset) return null;
         SolveOpening of = Open.Opening;
@@ -626,7 +776,12 @@ internal sealed class SessionLifecycle
         if (read != null && Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
         if ((read?.Refused ?? Texts()?.Waits) is { } held) return new SolveCall(SolveEnd.Refused, held);
         IReadOnlyList<HeldDocument> unsaved = read?.Unsaved ?? Array.Empty<HeldDocument>();
-        return unsaved.Count > 0 || !AtStake.Covers(agreed, Drops()) ? Asking(command, given, unsaved) : null;
+        bool other = unsaved.Any(text => yes?.Texts.Contains(text) != true);
+        if (!other && AtStake.Covers(agreed, Drops())) return null;
+        // A text that is another one than they agreed to lose is asked about as it is now, and they are told why.
+        bool changed = yes != null && unsaved.Any(text => !yes.Texts.Contains(text) && yes.Texts.Any(was => was.Id == text.Id));
+        SolveCall asks = Asking(command, given, unsaved);
+        return changed ? asks with { Words = Plain(SolveTexts.Stale) } : asks;
     }
 
     // The session has other texts than the solver was asked about. They are asked about what it has now, and are told why.
@@ -797,38 +952,53 @@ internal sealed class SessionLifecycle
     }
 
     // Sends one row, unless something that it would leave stops it. Named: what the solver said yes to losing with it.
-    private SolveCall Send(string command, string? given, IReadOnlyList<Loss>? named = null, bool start = false)
+    private SolveCall Send(string command, string? given, IReadOnlyList<Loss>? named = null, bool start = false, Yes? yes = null)
     {
         (SolveOpening of, IReadOnlyList<Loss> agreed) = (Open.Opening, named ?? Array.Empty<Loss>());
-        if (Leaving(command, given, agreed) is { } stops) return stops;
+        if (Leaving(command, given, agreed, yes) is { } stops) return stops;
         // The host ends the keys on their way before it takes a row, and one of them may leave the solve that the row was asked
         // for in. A solve that cannot be read now is the row's to judge.
         if (Follow() == null && Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
         // A journal can take long to read, so the host does it beside the frame. The solve that the window starts with is read at once.
         if (command == Resume && !start && host is { } window)
         {
-            if (resumes != null)
+            if (resumes is { } now)
             {
-                resumes = (given!, agreed, false);
-                return Takes(given!, agreed) ?? new SolveCall(SolveEnd.Opens);
+                resumes = (given!, agreed, false, now.Of, yes);
+                return Takes(given!, agreed, now.Of, yes) ?? new SolveCall(SolveEnd.Opens);
             }
             (ulong job, _, string? cannot) = window.Begin(Request(command, given));
-            if (job != 0) { Opens((job, SolveFolders.Short(SolveFolders.NameOf(given!))), given, agreed); return new SolveCall(SolveEnd.Opens); }
-            if (cannot != null) return Fails(command, given, of, cannot, agreed);
+            if (job != 0) { Opens((job, SolveFolders.Short(SolveFolders.NameOf(given!))), given, agreed, yes: yes); return new SolveCall(SolveEnd.Opens); }
+            if (cannot != null) return Fails(command, given, of, cannot, agreed, yes: yes);
         }
+        // This host opens it at once.
+        if (yes != null && GivesUp(given!, agreed, yes) is { } left) return left;
         (bool taken, string answer, string why) = Ask(Request(command, given));
         if (!taken) return Fails(command, given, of, why, agreed);
         if (command == Practice) practised = given;
         return Switches(answer);
     }
 
-    private SolveCall Fails(string command, string? given, SolveOpening of, string why, IReadOnlyList<Loss> agreed)
+    private SolveCall Fails(string command, string? given, SolveOpening of, string why, IReadOnlyList<Loss> agreed, Rescue? rescue = null, Yes? yes = null)
     {
         // A refusal names the recovery copy that was made before it failed.
         if (why.LastIndexOf(CopyWords, StringComparison.Ordinal) is >= 0 and int named) copy = why.Substring(named + CopyWords.Length);
         Follow();
-        // The host counts the unsaved texts for itself (lifecycle.rs, nothing_unsaved), and may have one that nobody was asked about.
-        return Open.Opening == of && why.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal) ? Anew(command, given, why, agreed) : new SolveCall(SolveEnd.Refused, Plain(why));
+        if (command == Resume && given != null && Open.Opening == of && Hurt(given, () => rescue?.From ?? Listed?.Invoke(given) ?? given, why, agreed, rescue, yes) is { } hurt) return hurt;
+        // The host counts the unsaved texts for itself (lifecycle.rs, nothing_unsaved), and may have one that nobody was asked about. While
+        // those that the solver agreed to lose are still there, it has not come to that.
+        return Open.Opening == of && yes == null && why.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal) ? Anew(command, given, why, agreed) : new SolveCall(SolveEnd.Refused, Plain(why));
+    }
+
+    // What is said once the whole steps of a damaged solve stand in a new one: its name, and what the host's sentence has more than the
+    // question had.
+    private static string Saved(string answer, Rescue of)
+    {
+        using JsonDocument document = JsonDocument.Parse(answer);
+        string made = SolveFolders.Short(SolveFolders.NameOf(OpenSolve.Text(document.RootElement, "folder") ?? "")), words = $"Saved as {made}; {StaysDamaged}.";
+        string says = document.RootElement.TryGetProperty("rescued", out JsonElement rescued) ? OpenSolve.Text(rescued, "says") ?? "" : "";
+        string more = says.StartsWith(of.Whole.Says, StringComparison.Ordinal) ? says[of.Whole.Says.Length..].Trim() : says;
+        return more.Length == 0 ? words : words + " " + more;
     }
 
     // The host gives the notice of a cut last step once, with the opening that cut it.

@@ -15,8 +15,11 @@
 //!   ([`c600_session::command_store::Locks`]).
 //! - Copies of the solve that stand in its folder stay there.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use c600_command::code::{CONFIRMATION_REQUIRED, READ_ONLY_RECOVERY};
 use c600_command::Profile;
@@ -45,6 +48,45 @@ pub(super) struct Rescue {
     menu: PathBuf,
     /// How many steps the solver agreed to go on with.
     agreed: Option<u64>,
+}
+
+/// A journal as it stood when somebody looked: its length, when it was written last, and when a file came into the folder of its
+/// objects or went out of it. A step whose object is gone is not whole.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    journal: PathBuf,
+    length: u64,
+    written: SystemTime,
+    objects: Option<SystemTime>,
+}
+
+impl Stamp {
+    pub(crate) fn of(folder: &Path) -> Option<Stamp> {
+        let folder = fs::canonicalize(folder).ok()?;
+        let journal = folder.join("journal");
+        let about = fs::metadata(&journal).ok()?;
+        let objects = fs::metadata(folder.join("objects")).and_then(|about| about.modified()).ok();
+        Some(Stamp { length: about.len(), written: about.modified().ok()?, objects, journal })
+    }
+}
+
+/// What stays of each solve whose journal this program read last, as [`super::worth`] tells it. It says what a question may
+/// promise and decides nothing: the rescue reads the journal itself and refuses another number.
+static SEEN: Mutex<BTreeMap<PathBuf, (Stamp, Value)>> = Mutex::new(BTreeMap::new());
+
+/// Keeps what a reading found of a journal, which stood as `stamp` says before it was read: an opening, a rescue, or the list
+/// of the solves. A window asks for it on the frame's thread, where it may read no journal.
+pub(crate) fn looked(stamp: Option<Stamp>, whole: Option<&Whole>) {
+    if let Some(stamp) = stamp {
+        let told = super::worth(whole);
+        SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(stamp.journal.clone(), (stamp, told));
+    }
+}
+
+/// The same for the journal that stands as `stamp` says, if it is that one.
+pub(super) fn told_before(stamp: &Stamp) -> Option<Value> {
+    let seen = SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    seen.get(&stamp.journal).filter(|(of, _)| of == stamp).map(|(_, told)| told.clone())
 }
 
 /// `whole` for a window.
@@ -79,6 +121,8 @@ impl Rescue {
         if self.place.starts_with(&from) {
             return Err(fail("choose a separate session folder"));
         }
+        // What this finds is what the window asks about next, where the number is another one by now.
+        let stamp = Stamp::of(&from);
         // The lock is held until the new solve is whole.
         let disk = research::existing(&from).map_err(store_error)?;
         let read = disk.read_once(true).map_err(store_error)?;
@@ -89,7 +133,9 @@ impl Rescue {
         if let Some(why) = read.damaged().filter(|_| read.newer()) {
             return Err(fail(&why.detail));
         }
-        let whole = read.whole().map_err(store_error)?.ok_or_else(|| fail("the solve is whole: open it as it is"))?;
+        let whole = read.whole().map_err(store_error)?;
+        looked(stamp, whole.as_ref());
+        let whole = whole.ok_or_else(|| fail("the solve is whole: open it as it is"))?;
         if !whole.worth() {
             return Err(fail("no step of the solve is whole but what made it: nothing can be rescued"));
         }

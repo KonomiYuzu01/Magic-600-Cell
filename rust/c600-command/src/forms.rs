@@ -118,6 +118,8 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
         "PositionId" => piece(value),
         "PositionIds" => crate::layer::blocks::positions(value).is_some(),
         "BlockRequirementRef" => crate::layer::blocks::requirement_ref(value),
+        "BlockRef" => crate::layer::block_reference::block_ref(value).is_some(),
+        "ExactFrameRef" => crate::layer::frame::Frame::of(value).is_some(),
         "PlanEdits" | "ClaimText" | "ClaimOrigin" => open(value),
         "WordRefs" => crate::layer::compose::operands(value).is_some(),
         "ExactTransformRef" => crate::layer::variants::is_transform(value),
@@ -184,7 +186,9 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 ///   names are is checked after the forms.
 /// - `PositionId` is a place, 0 to 177,119, and `PositionIds` a list of at least one. `BlockRequirementRef` is `{"position":
 ///   PositionId, "block"?: "current" | "home"}`, a place in one of the solver's blocks, with the block's name when both have
-///   the place ([`crate::layer::blocks`]; draft).
+///   the place ([`crate::layer::blocks`]; draft). `BlockRef` is a version of one of them, `{"record": "block/current" |
+///   "block/home", "version": Nat}`.
+/// - `ExactFrameRef` is `"home"` or `"captured"` ([`crate::layer::frame`]; draft).
 /// - `WordRefs` is a list of 1 to 64 objects, which `macro.compose` reads as `macro.add` reads its word
 ///   ([`crate::layer::compose`]; draft).
 /// - `ExactTransformRef` is `"inverse"`, `{"rotation": n}` with n from 0 to 7199, or `{"reference": {..}}`, whose word is

@@ -549,6 +549,83 @@ fn what_the_solver_does_meanwhile_is_kept_and_asked_at_the_taking_over() {
     }
 }
 
+/// Never: the solver is told to give up an unsaved text for a solve that cannot be taken over. What refuses that is told
+/// first, and the text stays as it was.
+#[test]
+fn an_unsaved_text_is_asked_about_last() {
+    // A solve whose journal changed since it was replayed.
+    let tmp = Temp::new("asked-last");
+    let run = Run::new();
+    let resume = ways(&tmp, &run, Way::Resume);
+    let draft = run.draft();
+    let journal = target(&tmp, Way::Resume).join("journal");
+    let job = run.opens(&resume);
+    run.stands();
+    let mut changed = fs::read(&journal).unwrap();
+    let last = changed.len() - 30;
+    changed[last] ^= 1;
+    // Windows lets nobody change it.
+    if fs::write(&journal, changed).is_ok() {
+        assert_eq!(run.take(job), M6H_E_SESSION);
+        assert!(run.error().contains("the journal changed while it was being opened"), "{}", run.error());
+        assert_eq!(at(&run.receipts(job)[0], "outcome"), &text("refused"));
+    } else {
+        assert!(run.stop(job));
+    }
+    run.drafted(&draft);
+    run.discard(&draft);
+    run.close();
+
+    // A rescue gets its place first, or finds that it has none.
+    for taken in [true, false] {
+        let tmp = Temp::new(&format!("asked-last-rescue-{taken}"));
+        let run = Run::new();
+        let (hurt, place) = (tmp.0.join("hurt"), tmp.0.join("rescued"));
+        run.create(&hurt);
+        run.key();
+        run.key();
+        run.close();
+        let mut journal = fs::read(hurt.join("journal")).unwrap();
+        let end = journal.len() - 45;
+        journal[end] ^= 1;
+        fs::write(hurt.join("journal"), journal).unwrap();
+        run.create(&tmp.0.join("open"));
+        let (draft, open) = (run.draft(), run.status());
+        let asked = json::object([("inspect", path(&hurt)), ("whole", Value::Bool(true))]);
+        let steps = at(&run.request(asked), "whole/steps").clone();
+        let args = json::object([
+            ("from", path(&hurt)),
+            ("session", path(&place)),
+            ("menu", menu()),
+            ("steps", steps),
+            ("confirm", Value::Bool(true)),
+        ]);
+        let job = run.opens(&request("session.rescue", args));
+        run.stands();
+        if taken {
+            fs::create_dir(&place).unwrap();
+            fs::write(place.join("other"), b"another's").unwrap();
+        }
+        assert_eq!(run.take(job), M6H_E_SESSION);
+        assert!(run.error().ends_with("the solve is getting its place"), "{}", run.error());
+        run.stands();
+        assert_eq!(run.take(job), M6H_E_SESSION);
+        let why = run.error();
+        run.drafted(&draft);
+        same(&open, &run.status());
+        if taken {
+            assert!(!why.contains("unsaved documents"), "{why}");
+            assert_eq!(at(&run.receipts(job)[0], "outcome"), &text("refused"));
+        } else {
+            assert!(why.contains(CONFIRMATION_REQUIRED) && place.join("journal").exists(), "{why}");
+            run.discard(&draft);
+            run.ok(run.take(job));
+            assert_eq!(at(&run.answer(), "folder"), &path(&place));
+        }
+        run.close();
+    }
+}
+
 /// Never 4: a folder is opened twice, or the open solve's own is replayed while it is written.
 #[test]
 fn a_folder_is_opened_once() {

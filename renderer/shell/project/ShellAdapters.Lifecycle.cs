@@ -239,6 +239,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         lifecycle.Changed = () => Switched(seat, lifecycle);
         lifecycle.ModeChanged += OnModeChanged;
         lifecycle.Listed = ShellAdapters.Solves.Folder;
+        lifecycle.Damaged = ShellAdapters.Solves.Whole;
         lifecycle.Mixer = new MixHost(seat, () => Mixes(seat, lifecycle));
         seat.Feed.Received += receipt => lifecycle.Mix?.Take(receipt);
         _sheet = new SolveQuestionSheet(() => seat.Frame.Tokens, Bodies, lifecycle.Choose);
@@ -268,6 +269,11 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             // The host's reason or its notice may name a folder of the solver's, which the shell's own line would take for a
             // development name (RowWords.Plain), so the adapter says it.
             Ended(seat, started);
+            // The solve that the start names is damaged.
+            if (started.End == SolveEnd.Asked)
+            {
+                Callable.From(() => Ask(seat, lifecycle)).CallDeferred();
+            }
         }
         _time?.Step(Now, seat.Waits(), seat.Busy());
     }
@@ -431,7 +437,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             _sheet?.Ask(question);
             return;
         }
-        ShellAdapters.Services.Asks(question, () => Answered(question, (SessionLifecycle.ConfirmWord, UserEvent.Click(SessionLifecycle.QuestionInput))),
+        ShellAdapters.Services.Asks(question, () => Answered(question, (question.Answers[0], UserEvent.Click(SessionLifecycle.QuestionInput))),
             () => Answered(question, (SessionLifecycle.CancelWord, null)));
     }
 
@@ -525,7 +531,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         _practises = null;
         switch (question.Asks)
         {
-            case SolveAsks.Row when word == SessionLifecycle.ConfirmWord:
+            case SolveAsks.Row when word == question.Answers[0]:
                 seat.Run(question.Row, SessionLifecycle.ConfirmArgument, pressed);
                 Practised(lifecycle, opened);
                 break;
@@ -558,6 +564,11 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
                 if (ReferenceEquals(lifecycle.Question, question))
                 {
                     lifecycle.Decline();
+                    // A start that stopped at a damaged solve has nothing open: the list stands where the question stood.
+                    if (question.Rescue is not null && !lifecycle.Open.IsOpen)
+                    {
+                        Callable.From(() => ShellAdapters.Solves.Show()).CallDeferred();
+                    }
                 }
                 break;
         }
