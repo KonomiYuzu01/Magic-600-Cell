@@ -220,8 +220,11 @@ public sealed class NotebookPage : IDisposable
     };
     public NotebookProblem? NameModule(string id, string module) => Made(new { @do = "module", cell = id, module = Whole(module) });
     public NotebookProblem? Caption(string id, string caption) => Made(new { @do = "caption", cell = id, caption = Whole(caption) });
-    public NotebookProblem? StepBack() => Made(new { @do = "back" });
-    public NotebookProblem? StepAgain() => Made(new { @do = "again" });
+    /// <summary>The notebook's own way back. While a cell shows text that is not in the file, a step would change the file behind it unseen: it is refused
+    /// then, and the answer names the cell.</summary>
+    public NotebookProblem? StepBack() => Hidden() ?? Made(new { @do = "back" });
+    public NotebookProblem? StepAgain() => Hidden() ?? Made(new { @do = "again" });
+    private NotebookProblem? Hidden() => cells.FindIndex(cell => held.ContainsKey(cell.Id)) is >= 0 and var at ? new NotebookProblem(at + 1, 1, CellRuns.NoRoom) : null;
     // What a run gave. It is no step of the way back, and the notebook is unsaved with it.
     internal NotebookProblem? Give(string id, PageResult result) => Make(new
     {
@@ -267,7 +270,8 @@ public sealed class NotebookPage : IDisposable
                 PageCell had = cells[at], now = Read(change.GetProperty("cell"));
                 bool same = had.Text == now.Text && had.Kind == now.Kind;
                 cells[at] = now with { Edit = same ? had.Edit : ++edits };
-                if (!same) Runs.Changed(now.Id);
+                // Another module name is an edit too: a cell that waits does not run under it unasked. What is on its way is still of this text.
+                if (!same || had.Module != now.Module) Runs.Changed(now.Id);
                 break;
             case "remove":
                 int from = cells.FindIndex(cell => cell.Id == change.GetProperty("cell").GetString());

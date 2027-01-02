@@ -74,8 +74,9 @@ public sealed class CellRuns
     // The cells that the solver ran in this sitting.
     private readonly HashSet<string> ran = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> failed = new(StringComparer.Ordinal);
-    // The solve at which a result of this sitting was made, by its run.
-    private readonly Dictionary<string, SolveNow> made = new(StringComparer.Ordinal);
+    // The solve at which a result of this sitting was made, by its run. It is the window's and not the page's: a notebook that closes and opens again
+    // still knows that a lock came after its result. The file has the step and the state only, so after a restart those two decide.
+    private static readonly Dictionary<string, SolveNow> made = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CellDoes> does = new(StringComparer.Ordinal);
     private Flight? flight;
     private SolveNow? now;
@@ -197,6 +198,7 @@ public sealed class CellRuns
         if (other)
         {
             ran.Clear();
+            failed.Clear();
             if (flight is { } left) { flight = null; host.Stop(left.Run); }
         }
         page.Tell();
@@ -222,9 +224,13 @@ public sealed class CellRuns
     /// <summary>The text that the checker is to be asked for, or null: a cell would run again by itself if it only reads.</summary>
     public PageCell? Unchecked => due.Keys.Select(page.Find).FirstOrDefault(cell => cell != null && !does.ContainsKey(cell.Digest));
 
-    /// <summary>What the checker says of the text with this digest.</summary>
-    public void Checked(string digest, CellDoes says)
+    /// <summary>It grows when an import changes. Who asks the checker keeps the number from then and gives it back with the answer.</summary>
+    public long Imports { get; private set; }
+
+    /// <summary>What the checker says of the text with this digest, asked at this number of Imports. An answer from before an import changed is none.</summary>
+    public void Checked(string digest, CellDoes says, long imports)
     {
+        if (imports != Imports) return;
         foreach (string gone in does.Keys.Where(one => !page.Cells.Any(cell => cell.Digest == one)).ToArray()) does.Remove(gone);
         does[digest] = says;
     }
@@ -232,6 +238,7 @@ public sealed class CellRuns
     /// <summary>An import has another text by now, so what the checker said holds no more.</summary>
     public void ChecksGone()
     {
+        Imports++;
         does.Clear();
         due.Clear();
     }

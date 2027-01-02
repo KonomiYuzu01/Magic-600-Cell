@@ -16,7 +16,7 @@ internal static partial class Program
         AdrP7TheStandInSpeaksAsTheReader, AdrP7ADamagedNotebookTakesNoEditAndHasNoText, AdrP7WhatALaterVersionWroteStays, AdrP7ADifferenceNeverCutsACharacter,
         AdrP7EachCellKeepsItsPlace, AdrP7WhatHasNoRoomIsKeptAndShown, AdrP7TheChosenCell, AdrP7OnlyTheSolversEditStartsACell, AdrP7WhatIsNotKnownToReadWaitsForRun,
         AdrP7ThePausePauses, AdrP7ALateResultFindsNoOtherCell, AdrP7AResultIsOldAfterATurnAndAfterAnEdit, AdrP7AFailedRunLeavesTheOldResult, AdrP7RunFromHereIsOneAfterAnother,
-        AdrP7WhatEndsTheQueue, AdrP7APressIsNeverLost, AdrP7TheSettingIsKept,
+        AdrP7WhatEndsTheQueue, AdrP7APressIsNeverLost, AdrP7TheSettingIsKept, AdrP7NoStepChangesTheFileUnseen, AdrP7AReopenedNotebookKnowsItsOldResults, AdrP7ALateWordOfTheCheckerIsNone,
     }.Select(test => (test.Method.Name, test)));
 
     // ----- what stands in -----
@@ -212,7 +212,7 @@ internal static partial class Program
         var (page, reader, host, _) = P7Open("fn a"); using var open = page; reader.Room = 6; P7Ran(page, host, "s0"); long was = page.Revision;
         NotebookProblem? why = page.Type("s0", "fn a and more", 1); Equal(why?.Cell, 2); Equal(page.Shown("s0"), "fn a and more", "what was typed is lost"); Equal((page.Find("s0")!.Text, page.Revision), ("fn a", was)); Sequence(page.Held, new[] { "s0" });
         // Neither the older text runs in its place, nor does its result look like one of what is shown.
-        Equal(page.Runs.Run("s0"), CellRuns.NoRoom); page.Runs.Checked(page.Find("s0")!.Digest, CellDoes.Reads); page.Runs.Tick(9); Equal(host.Starts.Count, 1); Equal(page.Runs.Of("s0").Old, CellOld.Text);
+        Equal(page.Runs.Run("s0"), CellRuns.NoRoom); page.Runs.Checked(page.Find("s0")!.Digest, CellDoes.Reads, page.Runs.Imports); page.Runs.Tick(9); Equal(host.Starts.Count, 1); Equal(page.Runs.Of("s0").Old, CellOld.Text);
         P7Good(page.Insert(3 - 1, PageCellKind.Script, "fn b")); Equal(page.Runs.RunFrom(page.Chosen!), null); page.Runs.Ended(P7End(host.Starts[^1]));
         Equal(page.Runs.RunFrom("t"), CellRuns.NoScript); P7Good(page.Type("s0", "fn a!", 2)); Equal((page.Held.Count, page.Find("s0")!.Text), (0, "fn a!"));
         // Back at the text that the file has, nothing is held any more.
@@ -235,14 +235,16 @@ internal static partial class Program
     // What the texts of these tests do: p prepares, and of ? nobody can say it.
     private static CellDoes P7Does(string text) => text.Contains('p') ? CellDoes.More : text.Contains('?') ? CellDoes.Unknown : CellDoes.Reads;
 
-    // Must never happen, 1: 500 runs by chance of edits, turns, commits, steps back, reopenings, other solves and pauses. Beside the page stands the plain
+    // Must never happen, 1: 500 runs by chance of edits, turns, commits, steps back, reopenings, other solves, imports and pauses. Beside the page stands the plain
     // rule: a cell starts by itself once after the solver's own edit, and by nothing else.
     private static void AdrP7OnlyTheSolversEditStartsACell()
     {
-        int itself = 0, pressed = 0;
+        int itself = 0, pressed = 0, imported = 0, late = 0;
         for (int seed = 0; seed < 500; seed++)
         {
             var chance = new Random(seed); var (page, reader, host, rerun) = P7Open("r", "p", "?", "rr"); double at = 0; int step = 1; string opening = "one", trail = "";
+            // An import that prepares now, or reads again: while it prepares, a text with two r does more. Words from the checker may come late.
+            bool prepares = false; CellDoes Does(string text) => prepares && text.Contains("rr") ? CellDoes.More : P7Does(text); var words = new List<(string Digest, CellDoes Says, long Imports)>();
             var edited = new Dictionary<string, double>(); var ran = new HashSet<string>(); var asked = new List<string>(); int seen = 0; CellRun? runs = null;
             string Cell() => page.Cells.Count == 0 ? "none" : page.Cells[chance.Next(page.Cells.Count)].Id;
             void Look(bool tick)
@@ -253,14 +255,14 @@ internal static partial class Program
                     Check(runs == null, what + ": two at once"); runs = run; Equal((run.Text, run.At), (cell.Text, P7At(step, opening)), what);
                     if (!run.ByItself) { Check(asked.Remove(run.Cell), what + ": nobody pressed for it"); ran.Add(run.Cell); pressed++; continue; }
                     Check(tick && edited.Remove(run.Cell, out double when) && at >= when + CellRuns.After, what + ": it started by itself without an edit, or too early");
-                    Check(ran.Contains(run.Cell) && P7Does(run.Text) == CellDoes.Reads && !page.Runs.Paused && rerun.On, what + ": it may not start by itself"); itself++;
+                    Check(ran.Contains(run.Cell) && Does(run.Text) == CellDoes.Reads && !page.Runs.Paused && rerun.On, what + ": it may not start by itself"); itself++;
                 }
             }
             void Quiet() { edited.Clear(); asked.Clear(); }
             void Other(string id) { edited.Remove(id); if (asked.Contains(id)) asked.Clear(); }
-            for (int n = 0; n < 60; n++)
+            for (int n = 0; n < 150; n++)
             {
-                at += chance.NextDouble() * 0.5; string id = Cell(); int act = chance.Next(50) switch { < 24 and var any => any, < 34 => 0, < 42 => 21, _ => 23 }; trail += $" {act}:{id}";
+                at += chance.NextDouble() * 0.5; string id = Cell(); int act = chance.Next(52) switch { < 24 and var any => any, >= 50 => 24, < 34 => 0, < 42 => 21, _ => 23 }; trail += $" {act}:{id}";
                 if (chance.Next(4) == 0 && (page.Runs.Paused || !rerun.On)) { page.Runs.Paused = false; rerun.On = true; edited.Clear(); }
                 switch (act)
                 {
@@ -282,9 +284,13 @@ internal static partial class Program
                     case 16 or 17: if (page.Find(id)?.Kind == PageCellKind.Script) { edited.Remove(id); asked.Add(id); Equal(page.Runs.Run(id), null); } break;
                     case 18: if (page.Find(id)?.Kind == PageCellKind.Script) { asked.Clear(); foreach (PageCell one in page.Cells.SkipWhile(one => one.Id != id).Where(one => one.Kind == PageCellKind.Script)) { asked.Add(one.Id); edited.Remove(one.Id); } page.Runs.RunFrom(id); } break;
                     case 19: page.Runs.Stop(); Quiet(); break;
-                    case 20 when chance.Next(6) == 0: string file = reader.Opened.Says!; page.Dispose(); Look(false); int starts = host.Starts.Count; page = new NotebookPage(reader = new P7Reader(file), host, rerun); page.Runs.Turned(P7At(step, opening)); Equal(host.Starts.Count, starts, "a reopening ran something"); Quiet(); ran.Clear(); runs = null; break;
+                    case 20 when chance.Next(6) == 0: string file = reader.Opened.Says!; page.Dispose(); Look(false); int starts = host.Starts.Count; page = new NotebookPage(reader = new P7Reader(file), host, rerun); page.Runs.Turned(P7At(step, opening)); Equal(host.Starts.Count, starts, "a reopening ran something"); Quiet(); ran.Clear(); runs = null; words.Clear(); break;
                     case 20 or 21: if (runs is { } run) { runs = null; page.Runs.Ended(chance.Next(3) > 0 ? P7End(run) : new CellEnd(run.Id, run.Digest, run.At.Step, run.At.State, null, "void")); } break;
-                    default: if (page.Runs.Unchecked is { } cell) page.Runs.Checked(cell.Digest, P7Does(cell.Text)); break;
+                    case 24: prepares = !prepares; page.Runs.ChecksGone(); edited.Clear(); imported++; break;
+                    default:
+                        // The words that were on their way, and then a new question, whose word comes now or later.
+                        foreach (var word in words) { if (word.Imports != page.Runs.Imports) late++; page.Runs.Checked(word.Digest, word.Says, word.Imports); } words.Clear();
+                        if (page.Runs.Unchecked is { } cell) { var word = (cell.Digest, Does(cell.Text), page.Runs.Imports); if (chance.Next(3) == 0) words.Add(word); else page.Runs.Checked(word.Item1, word.Item2, word.Item3); } break;
                 }
                 Look(false); at += chance.NextDouble(); page.Runs.Tick(at); Look(true);
                 // What was asked for twice, or is on its way, runs once.
@@ -292,37 +298,37 @@ internal static partial class Program
             }
             // And what may start does: nothing above is silent for want of starting at all.
             if (runs is { } last) { runs = null; page.Runs.Ended(P7End(last)); Look(false); }
-            for (int n = 0; n < 40; n++) { if (runs is { } run) { runs = null; page.Runs.Ended(P7End(run)); } while (page.Runs.Unchecked is { } cell) page.Runs.Checked(cell.Digest, P7Does(cell.Text)); at += 1; Look(false); page.Runs.Tick(at); Look(true); }
-            string[] left = edited.Keys.Where(id => page.Find(id) is { } cell && P7Does(cell.Text) == CellDoes.Reads && page.Runs.Of(id).Old != CellOld.None).ToArray(); Sequence(left, Array.Empty<string>(), $"seed {seed}: {string.Join(",", left)} never ran again");
+            for (int n = 0; n < 40; n++) { if (runs is { } run) { runs = null; page.Runs.Ended(P7End(run)); } while (page.Runs.Unchecked is { } cell) page.Runs.Checked(cell.Digest, Does(cell.Text), page.Runs.Imports); at += 1; Look(false); page.Runs.Tick(at); Look(true); }
+            string[] left = edited.Keys.Where(id => page.Find(id) is { } cell && Does(cell.Text) == CellDoes.Reads && page.Runs.Of(id).Old != CellOld.None).ToArray(); Sequence(left, Array.Empty<string>(), $"seed {seed}: {string.Join(",", left)} never ran again");
             page.Dispose();
         }
-        Check(itself > 200 && pressed > 1000, $"the runs by chance try little: {itself} by itself, {pressed} by a press");
+        Check(itself > 200 && pressed > 1000 && imported > 500 && late > 20, $"the runs by chance try little: {itself} by itself, {pressed} by a press, {imported} imports, {late} late words");
     }
 
     private static void AdrP7WhatIsNotKnownToReadWaitsForRun()
     {
         foreach (CellDoes says in Enum.GetValues<CellDoes>())
         {
-            var (page, _, host, _) = P7Open("a"); using var open = page; P7Good(page.Type("s0", "b", 0)); page.Runs.Checked(P7Sha("b"), CellDoes.Reads); page.Runs.Tick(5); Equal(host.Starts.Count, 0, "a cell started that the solver never ran");
-            P7Ran(page, host, "s0"); page.Runs.Checked(P7Sha("b"), CellDoes.Reads); P7Good(page.Type("s0", "c", 10)); page.Runs.Tick(10.59); page.Runs.Tick(11); Equal(host.Starts.Count, 1, "what the checker said of another text counted"); Equal(page.Runs.Unchecked?.Text, "c");
-            page.Runs.Checked(P7Sha("c"), says); page.Runs.Tick(11.1); Equal(host.Starts.Count, says == CellDoes.Reads ? 2 : 1, says.ToString()); Equal(page.Runs.Unchecked, null);
-            if (says != CellDoes.Reads) { page.Runs.Checked(P7Sha("c"), CellDoes.Reads); page.Runs.Tick(20); Equal(host.Starts.Count, 1, "it started long after it was to wait for Run"); }
+            var (page, _, host, _) = P7Open("a"); using var open = page; P7Good(page.Type("s0", "b", 0)); page.Runs.Checked(P7Sha("b"), CellDoes.Reads, page.Runs.Imports); page.Runs.Tick(5); Equal(host.Starts.Count, 0, "a cell started that the solver never ran");
+            P7Ran(page, host, "s0"); page.Runs.Checked(P7Sha("b"), CellDoes.Reads, page.Runs.Imports); P7Good(page.Type("s0", "c", 10)); page.Runs.Tick(10.59); page.Runs.Tick(11); Equal(host.Starts.Count, 1, "what the checker said of another text counted"); Equal(page.Runs.Unchecked?.Text, "c");
+            page.Runs.Checked(P7Sha("c"), says, page.Runs.Imports); page.Runs.Tick(11.1); Equal(host.Starts.Count, says == CellDoes.Reads ? 2 : 1, says.ToString()); Equal(page.Runs.Unchecked, null);
+            if (says != CellDoes.Reads) { page.Runs.Checked(P7Sha("c"), CellDoes.Reads, page.Runs.Imports); page.Runs.Tick(20); Equal(host.Starts.Count, 1, "it started long after it was to wait for Run"); }
         }
         // Not before its time, and from the last key on; an import that changed takes the checker's word away.
-        var (one, _, runs, _) = P7Open("a"); using var opened = one; P7Ran(one, runs, "s0"); foreach (string text in new[] { "b", "c" }) one.Runs.Checked(P7Sha(text), CellDoes.Reads);
+        var (one, _, runs, _) = P7Open("a"); using var opened = one; P7Ran(one, runs, "s0"); foreach (string text in new[] { "b", "c" }) one.Runs.Checked(P7Sha(text), CellDoes.Reads, one.Runs.Imports);
         P7Good(one.Type("s0", "b", 1)); one.Runs.Tick(1.5); P7Good(one.Type("s0", "c", 1.5)); one.Runs.Tick(2.0); Equal(runs.Starts.Count, 1, "it ran before the last key was 0.6 s ago"); one.Runs.Tick(2.1); Equal((runs.Starts.Count, runs.Starts[^1].ByItself, runs.Starts[^1].Text), (2, true, "c"));
         one.Runs.Ended(P7End(runs.Starts[^1])); P7Good(one.Type("s0", "b", 3)); one.Runs.ChecksGone(); one.Runs.Tick(9); Equal(runs.Starts.Count, 2, "an old word of the checker counted");
     }
 
     private static void AdrP7ThePausePauses()
     {
-        var (page, _, host, rerun) = P7Open("a"); using var open = page; P7Ran(page, host, "s0"); page.Runs.Checked(P7Sha("b"), CellDoes.Reads); page.Runs.Checked(P7Sha("a"), CellDoes.Reads);
+        var (page, _, host, rerun) = P7Open("a"); using var open = page; P7Ran(page, host, "s0"); page.Runs.Checked(P7Sha("b"), CellDoes.Reads, page.Runs.Imports); page.Runs.Checked(P7Sha("a"), CellDoes.Reads, page.Runs.Imports);
         foreach (Action<bool> pause in new Action<bool>[] { on => page.Runs.Paused = on, on => rerun.On = !on })
         {
             // An edit before the pause, and one in it: neither runs, then or after it.
-            P7Good(page.Type("s0", "b", 0)); page.Runs.Checked(P7Sha("b"), CellDoes.Reads); pause(true); page.Runs.Tick(5); pause(false); page.Runs.Tick(6); pause(true); P7Good(page.Type("s0", "a", 7)); page.Runs.Checked(P7Sha("a"), CellDoes.Reads); pause(false); page.Runs.Tick(9); Equal(host.Starts.Count, 1, "a pause did not pause");
+            P7Good(page.Type("s0", "b", 0)); page.Runs.Checked(P7Sha("b"), CellDoes.Reads, page.Runs.Imports); pause(true); page.Runs.Tick(5); pause(false); page.Runs.Tick(6); pause(true); P7Good(page.Type("s0", "a", 7)); page.Runs.Checked(P7Sha("a"), CellDoes.Reads, page.Runs.Imports); pause(false); page.Runs.Tick(9); Equal(host.Starts.Count, 1, "a pause did not pause");
         }
-        P7Good(page.Type("s0", "ab", 10)); page.Runs.Checked(P7Sha("ab"), CellDoes.Reads); page.Runs.Tick(11); Equal(host.Starts.Count, 2, "it does not go on after the pause"); page.Runs.Ended(P7End(host.Starts[^1]));
+        P7Good(page.Type("s0", "ab", 10)); page.Runs.Checked(P7Sha("ab"), CellDoes.Reads, page.Runs.Imports); page.Runs.Tick(11); Equal(host.Starts.Count, 2, "it does not go on after the pause"); page.Runs.Ended(P7End(host.Starts[^1]));
         page.Runs.Paused = true; Equal(page.Runs.Run("s0"), null); Equal(host.Starts.Count, 3, "the pause holds a press back");
     }
 
@@ -361,7 +367,7 @@ internal static partial class Program
         var (page, _, host, _) = P7Open("a"); using var open = page; P7Ran(page, host, "s0"); Equal(page.Runs.Run("s0"), null); CellNow now = page.Runs.Of("s0"); Check(now is { Runs: true, Dim: true } && page.Find("s0")!.Result!.Text == "14", "the old result is gone, or looks new, while another run goes on");
         CellRun run = host.Starts[^1]; Check(!page.Runs.Ended(new CellEnd(run.Id, run.Digest, 1, run.At.State, null, "it divides by zero")), "a failed run gave a result"); now = page.Runs.Of("s0"); Equal((now.Runs, now.Why, now.Dim, page.Find("s0")!.Result!.Text), (false, "it divides by zero", true, "14"));
         host.Says = _ => "there is no runtime"; Equal(page.Runs.Run("s0"), null); Equal(page.Runs.Of("s0").Why, "there is no runtime"); host.Says = _ => null; P7Ran(page, host, "s0", "15"); Equal(page.Runs.Of("s0"), new CellNow(false, false, null, CellOld.None));
-        Equal(page.Runs.Run("t"), CellRuns.NoScript); page.Runs.Turned(null); Equal(page.Runs.Run("s0"), SessionRows.NoSession);
+        Equal(page.Runs.Run("t"), CellRuns.NoScript); host.Says = _ => "there is no runtime"; page.Runs.Run("s0"); page.Runs.Turned(P7At(2)); Equal(page.Runs.Of("s0").Why, "there is no runtime"); page.Runs.Turned(P7At(2, "two")); Equal(page.Runs.Of("s0").Why, null, "what failed in one solve is said in another"); page.Runs.Turned(null); Equal(page.Runs.Run("s0"), SessionRows.NoSession);
     }
 
     // ----- the queue -----
@@ -381,6 +387,7 @@ internal static partial class Program
             var (page, _, host, _) = P7Open("a", "b", "c"); using var open = page; page.Runs.RunFrom("s0"); act(page); Equal(page.Runs.Waiting.Count, ends ? 0 : 2, what); page.Runs.Ended(P7End(host.Starts[0])); Equal(host.Starts.Count, ends ? 1 : 2, what + ": what waited");
         }
         Ends("a turn", page => page.Runs.Turned(P7At(2))); Ends("a commit to the same state", page => page.Runs.Turned(P7At(1, more: " later"))); Ends("another solve", page => page.Runs.Turned(P7At(1, "two"))); Ends("an edit of a waiting cell", page => P7Good(page.Type("s2", "cc", 0))); Ends("a waiting cell removed", page => P7Good(page.Remove("s1"))); Ends("a waiting cell made a text", page => P7Good(page.Become("s1", PageCellKind.Text))); Ends("Stop", page => page.Runs.Stop());
+        Ends("another module name of a waiting cell", page => P7Good(page.NameModule("s1", "other"))); Ends("another module name of the cell that runs", page => P7Good(page.NameModule("s0", "other")), false);
         Ends("the way back of a waiting cell", page => { P7Good(page.Type("s1", "bb", 0)); page.Runs.RunFrom("s0"); Equal(page.Runs.Waiting.Count, 2); P7Good(page.StepBack()); }, true);
         Ends("nothing", _ => { }, false); Ends("the same place again", page => page.Runs.Turned(P7At(1)), false); Ends("an edit of a text", page => P7Good(page.Type("t", "more", 0)), false); Ends("a name", page => P7Good(page.Name("x")), false);
     }
@@ -390,8 +397,38 @@ internal static partial class Program
         // While a run ends by Stop, a press for the same cell is a new one. One that is on its way is the run that is asked for.
         var (page, _, host, _) = P7Open("a", "b"); using var open = page; page.Runs.Run("s0"); page.Runs.Run("s0"); Equal((host.Starts.Count, page.Runs.Waiting.Count), (1, 0)); page.Runs.Stop(); page.Runs.Stop(); Equal(host.Stops.Count, 1, "it was stopped twice"); page.Runs.Run("s0"); Sequence(page.Runs.Waiting, new[] { "s0" }); CellRun run = host.Starts[0]; page.Runs.Ended(new CellEnd(run.Id, run.Digest, 1, run.At.State, null, "you stopped it")); Equal(host.Starts.Count, 2, "the press was lost"); page.Runs.Ended(P7End(host.Starts[^1]));
         // What runs by itself gives way to a press for another cell, and to an edit of its own.
-        page.Runs.Checked(P7Sha("aa"), CellDoes.Reads); P7Good(page.Type("s0", "aa", 0)); page.Runs.Checked(P7Sha("aa"), CellDoes.Reads); page.Runs.Tick(1); CellRun own = host.Starts[^1]; Check(own.ByItself, "it did not start"); page.Runs.Run("s1"); Equal(host.Stops[^1].Id, own.Id); page.Runs.Ended(new CellEnd(own.Id, own.Digest, 1, own.At.State, null, "stopped")); Equal(host.Starts[^1].Cell, "s1"); page.Runs.Ended(P7End(host.Starts[^1]));
-        P7Good(page.Type("s0", "aaa", 2)); page.Runs.Checked(P7Sha("aaa"), CellDoes.Reads); page.Runs.Tick(3); own = host.Starts[^1]; page.Runs.RunFrom("s0"); Equal((host.Stops[^1].Id == own.Id, page.Runs.Now!.ByItself), (false, false), "the run that was asked for was stopped"); Sequence(page.Runs.Waiting, new[] { "s1" }); P7Good(page.Type("s0", "aaaa", 4)); Equal(host.Stops[^1].Id, own.Id, "a run of an older text goes on");
+        page.Runs.Checked(P7Sha("aa"), CellDoes.Reads, page.Runs.Imports); P7Good(page.Type("s0", "aa", 0)); page.Runs.Checked(P7Sha("aa"), CellDoes.Reads, page.Runs.Imports); page.Runs.Tick(1); CellRun own = host.Starts[^1]; Check(own.ByItself, "it did not start"); page.Runs.Run("s1"); Equal(host.Stops[^1].Id, own.Id); page.Runs.Ended(new CellEnd(own.Id, own.Digest, 1, own.At.State, null, "stopped")); Equal(host.Starts[^1].Cell, "s1"); page.Runs.Ended(P7End(host.Starts[^1]));
+        P7Good(page.Type("s0", "aaa", 2)); page.Runs.Checked(P7Sha("aaa"), CellDoes.Reads, page.Runs.Imports); page.Runs.Tick(3); own = host.Starts[^1]; page.Runs.RunFrom("s0"); Equal((host.Stops[^1].Id == own.Id, page.Runs.Now!.ByItself), (false, false), "the run that was asked for was stopped"); Sequence(page.Runs.Waiting, new[] { "s1" }); P7Good(page.Type("s0", "aaaa", 4)); Equal(host.Stops[^1].Id, own.Id, "a run of an older text goes on");
+    }
+
+    // ----- what the first reader of this piece found -----
+
+    private static void AdrP7NoStepChangesTheFileUnseen()
+    {
+        var (page, reader, _, _) = P7Open("a", "b"); using var open = page; reader.Room = 6; P7Good(page.Type("s0", "a1", 0)); page.Choose("s0"); page.Choose("s0", true); P7Good(page.Type("s0", "a12", 1)); P7Good(page.StepBack()); P7Good(page.StepAgain()); P7Good(page.StepBack());
+        string? file = page.Text; Check(page.Type("s0", "a1 and much more", 2) != null, "it had room"); var was = (page.Back, page.Again, page.Revision);
+        Equal(page.StepBack(), new NotebookProblem(2, 1, CellRuns.NoRoom)); Equal(page.StepAgain(), new NotebookProblem(2, 1, CellRuns.NoRoom)); Equal((page.Text, page.Shown("s0"), (page.Back, page.Again, page.Revision)), (file, "a1 and much more", was), "a step changed the file behind the text that is shown");
+        P7Good(page.Type("s0", "a1", 3)); P7Good(page.StepAgain()); Equal(page.Find("s0")!.Text, "a12", "the way forth is gone"); P7Good(page.StepBack()); P7Good(page.StepBack()); Equal(page.Find("s0")!.Text, "a");
+    }
+
+    private static void AdrP7AReopenedNotebookKnowsItsOldResults()
+    {
+        var (page, _, host, rerun) = P7Open("a"); P7Ran(page, host, "s0"); PageCell cell = page.Find("s0")!; PageResult of = cell.Result!; page.Runs.Turned(P7At(1, more: " a lock")); Equal(page.Runs.Of("s0").Old, CellOld.Solve); page.Dispose();
+        NotebookPage Opened(string run)
+        {
+            var result = new JsonObject { ["text"] = of.Text, ["value"] = of.Value, ["step"] = of.Step, ["state"] = of.State, ["source"] = of.Source, ["run"] = run };
+            var cells = new JsonArray { new JsonObject { ["id"] = "s0", ["kind"] = "script", ["known"] = true, ["module"] = "m0", ["text"] = "a", ["digest"] = cell.Digest, ["result"] = result } };
+            return new NotebookPage(new P7Reader(new JsonObject { ["version"] = 1, ["title"] = "Ring", ["cells"] = cells, ["size"] = 1 }.ToJsonString()), host, rerun);
+        }
+        using (NotebookPage again = Opened(of.Run)) { Equal(again.Runs.Of("s0").Old, CellOld.Solve, "no solve is open"); again.Runs.Turned(P7At(1, more: " a lock")); Equal(again.Runs.Of("s0").Old, CellOld.Solve, "a reopening made an old result fresh"); again.Runs.Turned(P7At(1)); Equal(again.Runs.Of("s0").Old, CellOld.None); }
+        // Of a run of another sitting only the file speaks: the text, the step and the state.
+        using NotebookPage other = Opened("another sitting"); other.Runs.Turned(P7At(1)); Equal(other.Runs.Of("s0").Old, CellOld.None); other.Runs.Turned(P7At(2)); Equal(other.Runs.Of("s0").Old, CellOld.Turn);
+    }
+
+    private static void AdrP7ALateWordOfTheCheckerIsNone()
+    {
+        var (page, _, host, _) = P7Open("a"); using var open = page; P7Ran(page, host, "s0"); P7Good(page.Type("s0", "b", 0)); long asked = page.Runs.Imports; Equal(page.Runs.Unchecked?.Text, "b"); page.Runs.ChecksGone(); page.Runs.Checked(P7Sha("b"), CellDoes.Reads, asked);
+        P7Good(page.Type("s0", "bb", 1)); P7Good(page.Type("s0", "b", 1)); page.Runs.Tick(5); Equal(host.Starts.Count, 1, "a word from before the import changed started a cell"); Equal(page.Runs.Unchecked?.Text, "b", "the checker is not asked again"); page.Runs.Checked(P7Sha("b"), CellDoes.Reads, page.Runs.Imports); page.Runs.Tick(6); Equal(host.Starts.Count, 2);
     }
 
     private static void AdrP7TheSettingIsKept()
