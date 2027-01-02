@@ -14,7 +14,7 @@ public static class BenchToday
         string say = part.Name.Split(',')[0]; say = say.Length > 22 ? say[..22] : say;
         switch (part.Id)
         {
-            case "el.button" or "el.button.main" or "bar.solve" or "bar.changes" or "commit" or "repairs.stage" or "stops": return new Button { Text = "Preview", ClipText = true };
+            case "el.button" or "el.button.main" or "bar.solve" or "bar.changes" or "commit" or "repairs.stage" or "stops": return new Button { Text = "Preview", ClipText = true, ThemeTypeVariation = part.Id == "el.button.main" ? ControlSlots.MainButton : "" };
             case "el.button.sign" or "view.reset" or "icon.command": { var key = ChromeWidgets.Tool("", ""); ChromeIcons.Apply(key, "panel.tune", tokens.Px("icon.small")); return key; }
             case "tools.key" or "el.switch": { Button key = ChromeWidgets.Tool("Tune", "", true); key.ClipText = true; return key; }
             case "bar.rooms" or "notebook.tabs": { Button tab = ChromeWidgets.Tool("Solve", "", true, "TabButton"); tab.ClipText = true; return tab; }

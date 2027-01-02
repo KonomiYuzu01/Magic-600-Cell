@@ -60,7 +60,7 @@ internal sealed partial class SeatBox : Control
         Position = new Vector2(at.X, at.Y); Size = new Vector2(at.Width, at.Height); ZIndex = 0; Visible = seat.Open && !at.IsEmpty;
         if (View) return;
         // A part with an opening of the core in it, or a view in its hole, leaves that free: the frame's ground lies round it, and its form draws the rest.
-        ground.ThemeTypeVariation = open ? "FrameOpen" : seat.Drawer ? "DockRight" : "";
+        ground.ThemeTypeVariation = open ? "FrameOpen" : seat.Drawer ? "SeatDrawer" : seat.Place.Seat.Id is Seats.Bar or Seats.Keys ? "SeatLine" : "SeatGround"; ClipContents = !seat.Drawer;
         // Parts that stand together are one tab. Alone in a seat they need none: each says its own name.
         var several = seat.Parts.Where(part => !seat.Fronts.Skip(1).Contains(part)).ToArray(); string Words(string part) => part == seat.Fronts.FirstOrDefault() ? string.Join(" · ", seat.Fronts.Select(title)) : title(part);
         string now = several.Length > 1 || seat.Drawer ? seat.Front + "|" + seat.Drawer + "|" + string.Join("|", several.Select(Words)) : "";

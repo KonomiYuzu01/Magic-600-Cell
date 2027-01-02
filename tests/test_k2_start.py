@@ -22,7 +22,7 @@ CHROME = ROOT / "tools" / "looklab" / "app"
 TABLE = SHELL / "start-surfaces.json"
 # What asks which start this is: the switch and its two halves, and the variables themselves.
 ASKS = re.compile(r"\bShellJumble\.(?:On|Watched|Solving)\b|(?<![\w.])(?:On|Watched|Solving)\b|"
-                  r"\"M600_(?:D02(?:_\w+)?|MEASURED|SAMPLE|CHROME|UNIT)\"")
+                  r"\"M600_(?:D02(?:_\w+)?|MEASURED|SAMPLE|CHROME|UNIT|STYLE)\"")
 # In the solver's start: on, and it reads the solve or the window's own; on, and it reads the look file; not there; only a
 # watched start's; only with sample mode's data; the rule itself.
 VERDICTS = {"live", "look", "left out", "watched", "sample", "rule"}
@@ -116,6 +116,12 @@ class Starts(unittest.TestCase):
         names = ("M600_CHROME", "M600_D02", "M600_MEASURED", "M600_SAMPLE", "M600_UNIT")
         given = self.environment(frame=True, solve=Path("solve"), unit=True)
         self.assertEqual({name: given[name] for name in names if name in given}, {"M600_CHROME": "1", "M600_UNIT": "1"})
+
+    def test_a_start_leaves_the_style_that_the_person_asked_for(self):
+        # M600_STYLE is the person's, as a theme would be: no start sets it or takes it away, and the window refuses it in a unit.
+        self.assertNotIn("M600_STYLE", self.launch.SHELL_VARIABLES)
+        asked = "".join(code(PROJECT / "ShellChrome.cs")).split("StyleOn.Asked(")[1].split(";")[0]
+        self.assertLess(asked.index('"M600_STYLE"'), asked.index('"M600_UNIT"'))
 
     def test_every_use_of_the_switch_has_a_verdict(self):
         new, gone = unknown(uses(), self.table["uses"])
