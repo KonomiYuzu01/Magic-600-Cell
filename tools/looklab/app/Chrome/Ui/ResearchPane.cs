@@ -34,6 +34,7 @@ public sealed partial class ResearchPane : VBoxContainer
     private IReadOnlyList<DeskControl> drawn = Array.Empty<DeskControl>();
     private IReadOnlyList<FolderFile> drawnFiles = Array.Empty<FolderFile>();
     public HBoxContainer Tabs { get; } = new() { Name = "ResearchTabs" };
+    public Control SessionBar => session;
     public Label Head { get; } = ChromeWidgets.Text("", "MicroLabel");
     public Label Carried { get; } = ChromeWidgets.Text("", "MicroLabel");
     public VBoxContainer List { get; } = new() { Name = "ResearchRows" };

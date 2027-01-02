@@ -497,9 +497,9 @@ public sealed class ResearchDesk : IClaimHost
 
     // --- the rows ------------------------------------------------------------------------------------------------------
 
-    /// <summary>Whether the row is the live window's: the folder/file rows, one of the eleven, or an opening or a copy of a research object.</summary>
+    /// <summary>Whether the row is the live window's: the folder/file rows, one of the eleven, a claim row, or an opening or a copy of a research object.</summary>
     public static bool Handles(string row, string? argument) =>
-        row is OpenRow or FilesRow || Rows.Contains(row) || row is ResearchRows.Open or ResearchRows.Copy && ResearchModel.Handles(row, argument);
+        row is OpenRow or FilesRow || Rows.Contains(row) || ClaimRows.All.Contains(row) || row is ResearchRows.Open or ResearchRows.Copy && ResearchModel.Handles(row, argument);
 
     /// <summary>Why the row cannot run now, or null: no session, a job that computes already, or the host's own reason.</summary>
     public string? Unavailable(string row) => row == OpenRow ? (Phase == DeskPhase.Closed ? null : AlreadyOpen)

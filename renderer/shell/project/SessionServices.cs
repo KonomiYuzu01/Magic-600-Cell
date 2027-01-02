@@ -42,14 +42,15 @@ internal interface IServiceHost
 /// <summary>One thing that would be lost when the window closes, by its name. SaveAs: the document that can be saved before, by
 /// its id. Copies: it is the field's refused text, which can be copied. Saved: the yes to the question loses nothing of it, since the
 /// session writes it into its log then. Of: exactly what is lost, its text or how far it has come, where the name does not say it: a
-/// yes to a question is for that and for nothing that has the same name later.</summary>
-internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false, string Of = "")
+/// yes to a question is for that and for nothing that has the same name later. Written: text that the solver wrote outside the
+/// editor's documents (such as an unsaved claim), so a measured run ends as unsaved without offering the editor's Copy button.</summary>
+internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false, string Of = "", bool Written = false)
 {
     public const string Lost = "This would be lost:", Kept = "This would be saved:";
     /// <summary>Whether it is a text that the solver wrote or a file takes, so that a unit that closes over it ends as unsaved. A word
     /// that only stands typed, a record's words and a recording are asked for in the window and change no exit code: the judge takes a
     /// unit's end for whole only at 0.</summary>
-    public bool Text => SaveAs != null || Copies || Saved;
+    public bool Text => SaveAs != null || Copies || Saved || Written;
 
     /// <summary>The things of a question, each under the heading that says what the yes does with it.</summary>
     public static IEnumerable<(string Heading, IReadOnlyList<Loss> Things)> Under(IReadOnlyList<Loss> things) =>

@@ -89,7 +89,6 @@ public static class Instead
         ["panel.mount"] = Slot,
         ["panel.unmount"] = Slot,
         // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P5, P9, P12).
-        ["research.claim.make"] = Run, ["research.claim.edit"] = Run,
         ["file.log.summary"] = "open the log with \"Open document\"",
     };
 

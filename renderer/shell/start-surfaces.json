@@ -149,6 +149,9 @@
   "renderer/shell/project/ShellAdapters.Repairs.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return;", "verdict": "live", "what": "the live repair list of the open jumbled solve at the cap the solver names"}
   ],
+  "renderer/shell/project/ShellAdapters.Research.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the page of a claim in Research, in a part of its own"}
+  ],
   "renderer/shell/project/ShellAdapters.Locks.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the locks of the open solve, in a part of their own"}
   ],

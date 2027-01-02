@@ -26,7 +26,7 @@ internal static partial class Program
     {
         "file.keymap.check", "file.keymap.export", "file.log.summary", "file.session.backup", "input.destination.set", "intent.set", "jumble.scramble", "jumble.word.commit",
         "keymap.defaults", "macro.replace", "object.inspect.clear", "operation.cleanup.from_prepare", "palette.pin", "radial.edit",
-        "research.claim.edit", "research.claim.make", "session.scramble",
+        "session.scramble",
         "structure.compare", "structure.filter.compose", "target.frame.set", "twist.apply", "view.names", "view.residuals",
         "work.surface.close", "work.surface.show",
     };

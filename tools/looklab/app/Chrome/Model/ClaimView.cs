@@ -9,6 +9,9 @@ namespace Magic600.Chrome;
 
 public enum ClaimTab { Claims, Archive, Records, Runs, Obligations }
 
+/// <summary>Neutral ordering of the claims list while the room is open; Number stands first.</summary>
+public enum ClaimOrder { Number, Verdict, Sentence }
+
 /// <summary>A step of the keyboard on the page.</summary>
 public enum ClaimStep { Up, Down, First, Last, Open, New, Away, Name, Search, Save, Later, Before, Out }
 
@@ -53,6 +56,39 @@ public static class ClaimView
         if (ids.Length == 0) return null;
         int at = Array.IndexOf(ids, current);
         return ids[step switch { ClaimStep.First => 0, ClaimStep.Last => ids.Length - 1, ClaimStep.Up => at < 0 ? ids.Length - 1 : Math.Max(0, at - 1), _ => Math.Min(ids.Length - 1, at + 1) }];
+    }
+
+    /// <summary>Orders active and put-away claims neutrally while keeping unsaved claims at the top and the put-away summary line in place.</summary>
+    public static IReadOnlyList<ClaimLine> Order(IReadOnlyList<ClaimLine> lines, ClaimOrder order)
+    {
+        if (order == ClaimOrder.Number || lines.Count <= 1) return lines;
+        static long NumberOf(string id) => id.Length > 1 && id[0] == 'c' && long.TryParse(id.AsSpan(1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long n) ? n : long.MaxValue;
+        IEnumerable<ClaimLine> Sort(IEnumerable<ClaimLine> group) => order switch
+        {
+            ClaimOrder.Sentence => group.OrderBy(line => line.Words, StringComparer.OrdinalIgnoreCase).ThenBy(line => NumberOf(line.Id)).ThenBy(line => line.Id, StringComparer.Ordinal),
+            ClaimOrder.Verdict => group.OrderBy(line => line.Verdict ?? "", StringComparer.OrdinalIgnoreCase).ThenBy(line => NumberOf(line.Id)).ThenBy(line => line.Id, StringComparer.Ordinal),
+            _ => group,
+        };
+        var top = new List<ClaimLine>();
+        var active = new List<ClaimLine>();
+        var away = new List<ClaimLine>();
+        ClaimLine? divider = null;
+        var notes = new List<ClaimLine>();
+        foreach (ClaimLine line in lines)
+        {
+            if (line.Kind == ClaimLineKind.Note) { notes.Add(line); continue; }
+            if (line.Kind == ClaimLineKind.Away) { divider = line; continue; }
+            if (divider != null) away.Add(line);
+            else if (line.Id.StartsWith("new ", StringComparison.Ordinal)) top.Add(line);
+            else active.Add(line);
+        }
+        var result = new List<ClaimLine>(lines.Count);
+        result.AddRange(top);
+        result.AddRange(Sort(active));
+        if (divider != null) result.Add(divider);
+        result.AddRange(Sort(away));
+        result.AddRange(notes);
+        return result;
     }
 
     // --- the fields ----------------------------------------------------------------------------------------------------
