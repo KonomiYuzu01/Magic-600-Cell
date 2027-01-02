@@ -117,7 +117,6 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
     }
 
     /// <summary>P11.9: notifies Settings when the list of modules and consents refreshes.</summary>
-    public event Action? Changed;
 
     /// <summary>P11.9: active consents for packages of others, or why they cannot be listed.</summary>
     public (IReadOnlyList<Consent>? All, string? Why) Consents()
