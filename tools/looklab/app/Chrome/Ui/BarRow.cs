@@ -80,6 +80,9 @@ public partial class BarGroup : HFlowContainer
 // A part of the top bar whose words give way to icons. Saved: how much narrower it is without them.
 public interface IShortForm { bool Short { get; set; } float Saved { get; } }
 
+// A part of the top bar that shows signs where `plain` has room for words, if the style's bar says so. What a reader is told stays the words.
+public interface ISigns { bool Signs { get; set; } }
+
 // The room of the top bar. First the short names of the icons go (NameGroup), then the words of the parts that have a short form, then
 // the bar takes a second line.
 public static class BarFit

@@ -167,6 +167,7 @@ CHECKS: list[list[str]] = [
     ["tests/test_k2_start.py"],
     # The arrangements of the six styles are what their tool writes from the parts file.
     ["tests/test_style_plans.py"],
+    ["tests/test_style_sounds.py"],
     # The plays of the seven styles: every name known, every time within its limit.
     ["tests/test_check_plays.py"],
     # The times of the plays: what is not as smooth as the page is never told as smooth.

@@ -29,6 +29,12 @@ public interface IControlForm : IDrawnForm
     PartSize SizeOf(ControlPiece piece);
     // The margins of the words, the same in every state, or null for those that the theme has.
     BakeEdges? Margins { get; }
+    // The same of a small key.
+    BakeEdges? SmallMargins => Margins;
+    // The size of the words and whether they are heavy, the same in every state, or null for those that the theme has; and where the short name of a sign stands.
+    int? Letters => null;
+    bool Heavy => false;
+    bool NamesBeside => false;
     // The ink of the words in these states, or null for `today`, the one that the theme has.
     Rgb? Words(PartStates states, Rgb today);
     // The body looks different with the focus, beside the line over it.
@@ -52,6 +58,10 @@ public sealed class ControlForm : IControlForm
     }
     public PartPoint Point(string name, PartSize size) => new(size.Width / 2f, size.Height / 2f);
     public BakeEdges? Margins => recipe.Room;
+    public BakeEdges? SmallMargins => recipe.Small;
+    public int? Letters => recipe.Letters;
+    public bool Heavy => recipe.Heavy;
+    public bool NamesBeside => recipe.NamesBeside;
     public Rgb? Words(PartStates states, Rgb today) => recipe.Words(states, today);
     public PartSize SizeOf(ControlPiece piece) => recipe.SizeOf(piece);
     public bool FocusInBody => recipe.FocusInBody;
@@ -71,11 +81,26 @@ public sealed class ControlForm : IControlForm
         if (at.Size.X < 1 || at.Size.Y < 1) return;
         // The line of the focus goes around what is too thin to hold it.
         if (piece == ControlPiece.Ring) at = at.GrowIndividual(Thin(at.Size.X), Thin(at.Size.Y), Thin(at.Size.X), Thin(at.Size.Y));
+        if (recipe.Holes is { } row && piece is ControlPiece.Body or ControlPiece.Fill) Row(item, at, piece, states, on, cover, row);
         One(item, at, piece, states, on, cover); Ahead(piece, on);
         // The bolt of a switch: at the right where it is on, at the left where it is off, and none where nobody knows.
         if (piece != ControlPiece.Plate || (states & PartStates.Waiting) != 0) return;
         bool right = (states & (PartStates.Chosen | PartStates.Locked)) != 0; PaneRect bolt = recipe.Place(ControlPiece.Grip, new PartSize((int)at.Size.X, (int)at.Size.Y), right ? 1 : 0);
         if (bolt.Width > 0 && bolt.Height > 0) One(item, new Rect2(at.Position + new Vector2(bolt.X, bolt.Y), bolt.Width, bolt.Height), ControlPiece.Grip, states, on, cover);
+    }
+
+    // The holes of a progress, each with the light on its lower edge, and the pins in those that are done.
+    private void Row(Rid item, Rect2 at, ControlPiece piece, PartStates states, CanvasItem? on, float cover, (double Apart, double Radius) row)
+    {
+        bool pins = piece == ControlPiece.Fill; double whole = pins && on is Control all ? Math.Max(all.Size.X, at.Size.X) : at.Size.X; int count = pins ? recipe.Pins(at.Size.X, whole) : recipe.InRow(whole);
+        Color ink(Rgb c) => new((float)c.R, (float)c.G, (float)c.B, cover); Color tone = ink(pins ? recipe.Tone(piece, states) : recipe.Ink("ground.field")), light = new(1, 1, 1, .26f * cover); float y = at.Position.Y + at.Size.Y / 2, radius = (float)row.Radius;
+        // The sign of a state stands at the end of the row, where no hole is then.
+        if (!pins && recipe.Mark(piece, states).Signs != 0) count = Math.Max(0, count - (int)Math.Ceiling(14 * recipe.Scale / row.Apart));
+        for (int i = 0; i < count; i++)
+        {
+            var place = new Vector2(at.Position.X + (float)((i + .5) * row.Apart), y);
+            if (!pins) RenderingServer.CanvasItemAddCircle(item, place + new Vector2(.35f, .6f) * (float)recipe.Scale, radius, light, true); RenderingServer.CanvasItemAddCircle(item, place, radius, tone, true);
+        }
     }
 
     private float Thin(float size) => (float)Math.Ceiling(Math.Max(0, 10 * recipe.Scale - size) / 2);
@@ -251,7 +276,7 @@ public sealed partial class ControlSign : Texture2D
 // Puts the forms of the style that is on into a theme, and keeps every theme that stands in step with it.
 internal static class ControlWear
 {
-    private enum Kind { Box, Sign, Ink }
+    private enum Kind { Box, Sign, Ink, Letters }
     private sealed record Worn(WeakReference<Theme> Theme, TokenSet Tokens) { public IPartStyle? By; public HashSet<(Kind, string, string)> Added = new(); }
     private static readonly List<Worn> all = new(); private static bool waits, sweeps;
     // The boxes without a form, for one that a control has kept beyond the style that gave it.
@@ -287,10 +312,19 @@ internal static class ControlWear
             }
             var box = new ControlBox(i); if (!theme.HasStylebox(slot.Name, slot.Type)) added.Add((Kind.Box, slot.Type, slot.Name));
             // The margins are the same in every state: the words never move. What the style does not say is as the theme has it.
-            BakeEdges? room = slot.Piece == ControlPiece.Body && slot.Element is not ("el.form" or "el.slider" or "el.scroll" or "el.line") && slot.Type is not ("ItemList" or "Tree") ? form.Margins : null;
+            BakeEdges? room = slot.Piece == ControlPiece.Body && slot.Element is not ("el.form" or "el.slider" or "el.scroll" or "el.line") && slot.Type is not ("ItemList" or "Tree") ? slot.Type == ControlSlots.SmallKey ? form.SmallMargins : form.Margins : null;
             PartSize thick = slot.Piece == ControlPiece.Body && slot.Element is "el.slider" or "el.line" ? form.SizeOf(slot.Piece) : default; if (thick.Height > 0) room = new BakeEdges(thick.Width / 2, thick.Height / 2, thick.Width - thick.Width / 2, thick.Height - thick.Height / 2);
             foreach ((Side side, int own) in new[] { (Side.Left, room?.Left ?? 0), (Side.Top, room?.Top ?? 0), (Side.Right, room?.Right ?? 0), (Side.Bottom, room?.Bottom ?? 0) }) box.SetContentMargin(side, room != null ? own : Math.Max(0, was?.GetMargin(side) ?? 0));
             theme.SetStylebox(slot.Name, slot.Type, box);
+            // The words of a plate are those of the label in it, and the short name of a sign has letters of its own.
+            bool plate = slot.Name == "panel"; if (slot is { Piece: ControlPiece.Body, Name: "normal" or "panel" } && form.Letters is { } letters)
+                foreach (string type in form.NamesBeside ? new[] { slot.Type, slot.Type + IconMark.BesideType } : new[] { plate ? slot.Type + "Label" : slot.Type })
+                {
+                    // A theme with letters for all says that every type has its own: its lists say which do.
+                    if (!theme.GetFontSizeList(type).Contains("font_size") || !theme.GetFontList(type).Contains("font")) added.Add((Kind.Letters, type, "font"));
+                    theme.SetFont("font", type, ChromeTheme.Face(look!.Tokens, look.Type(plate ? TextRole.Number : TextRole.Value).Face, form.Heavy)); theme.SetFontSize("font_size", type, letters);
+                    if (type.EndsWith(IconMark.BesideType, StringComparison.Ordinal)) theme.SetConstant(IconMark.BesideConstant, type, 1);
+                }
             // The ground that a text draws under its words would lie over the box.
             if (slot.Element == "el.text" && slot.Piece == ControlPiece.Body) theme.SetColor("background_color", slot.Type, Colors.Transparent);
             if (slot.Piece == ControlPiece.Body && Inks(slot) is { } name && form.Words(slot.States, Today(theme, slot.Type, name)) is { } ink) { if (!theme.HasColor(name, slot.Type)) added.Add((Kind.Ink, slot.Type, name)); theme.SetColor(name, slot.Type, new Color((float)ink.R, (float)ink.G, (float)ink.B)); }

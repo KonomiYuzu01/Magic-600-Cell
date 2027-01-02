@@ -496,6 +496,7 @@ internal static partial class Program
         tests.AddRange(K2P4WindowTests());
         // K2's packages SM-07 and SM-12: the choice of the puzzle, and the table of sound events.
         tests.AddRange(K2SmTests());
+        tests.AddRange(K2SoundTests());
         // K2's package SM-02: the one stream of what happened in the open solve.
         tests.AddRange(K2EventsTests());
         // K2 SM-01 and SM-12: the settings of sound and of the small marks, and the file that keeps them.
@@ -641,6 +642,7 @@ internal static partial class Program
         tests.AddRange(K2StyleS7Tests());
         tests.AddRange(K2StyleG1Tests());
         tests.AddRange(K2StyleS7bTests());
+        tests.AddRange(K2StyleG1bTests());
         tests.AddRange(PlacesTests());
         tests.AddRange(WindowTests());
         // A list that is added twice runs twice: a join of two lines does that without a word.

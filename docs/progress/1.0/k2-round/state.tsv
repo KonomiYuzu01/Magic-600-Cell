@@ -28,7 +28,7 @@ S6.4	d5b0d9718	same; the five layer signs stand on a line, not in the eye field
 S6.5	d5b0d9718	same
 S6.6	d5b0d9718	same
 S6.7	d5b0d9718	same
-S6.10	d5b0d9718	same
+S6.10	3c11fcf01	fourteen signs drawn again and a size that fits the key; the sheets before and after looked at, not on the keys of the real window
 S6.11	d5b0d9718	check_signs.py and its test
 S6.12	d5b0d9718	the sheet ran headless; its picture check has not run on a card
 S7.1	0222e3579	scene files read and refused by rule; eight for each of seven styles
@@ -57,3 +57,8 @@ S7.9	5b6812240	S7 tests; seen in the lab, in the real window only room.change
 S7.11	90fb19d1f	the counter wrote the times of 8 changes of a room and a commit in the real program (graphite, 1920x1080, RTX 4080 SUPER)
 S7.12	90fb19d1f	the bench on the card: middle 3.6 ms, 99th 3.8 ms in the plays of graphite
 S5.14	edf85e281	the lane headless: 6 styles, 5 windows, 4 rooms, no fault; its planted fault is found 120 times; the pictures on the card not yet taken
+SOUND.1	bfecbc664	the 308 files are byte for byte the accepted ones; the script refuses 13 kinds of a bad set; the check is not yet a step of its own in CI, its tests run it
+SOUND.2	bfecbc664	counted by the script and by a window test
+SOUND.3	bfecbc664	tests with a clock and a chance of their own; played by nothing yet
+SOUND.4	bfecbc664	compared with the list of this package, number by number
+SOUND.5	bfecbc664	levels, pitch and tail are calculated and tested; not heard yet
