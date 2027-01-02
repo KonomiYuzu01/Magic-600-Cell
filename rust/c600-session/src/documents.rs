@@ -1818,7 +1818,12 @@ const UNREAD_LOCKS: &str = "unread_locks";
 /// The live session's log, as its own file and its checkpoints have it. What goes to a file of the solver's is
 /// [`travel::pack`]ed.
 struct Written {
-    bytes: Vec<u8>,
+    /// Its bytes with every open document, or why no reader would take them: more open texts than a log has room for. The
+    /// texts are kept beside it then ([`generation`]).
+    bytes: Result<Vec<u8>, Error>,
+    /// The same log without the open notebooks, which go to a file of the solver's in a place of their own and only as far
+    /// as there is room ([`travel::pack`]).
+    log: Log,
     /// The plans with the notes that it leaves out, for an export that the solver wants them in.
     notes: parts::Notes,
     /// What its `workspace` says: how many of the solver's texts it leaves out, and how many locks do not read, if any.
@@ -2443,18 +2448,21 @@ impl Live {
     }
 
     fn written(self) -> Result<Written, NoLog> {
-        let (log, books, notes) = self.log_and_more()?;
+        let (mut log, books, notes) = self.log_and_more()?;
+        let bytes = c600_log::write(&log).map_err(from_problem);
+        log.documents.retain(|one| DocumentKind::named(&one.kind) != Some(DocumentKind::Notebook));
         Ok(Written {
-            bytes: c600_log::write(&log).map_err(|problem| NoLog::Unsaid(from_problem(problem)))?,
+            bytes,
             says: LEAVES.iter().filter_map(|what| Some((*what, log.workspace.get(what)?.clone()))).collect(),
             closed: log.solve.layers.values().filter(|layer| layer.on).count(),
             books,
             notes,
+            log,
         })
     }
 
     fn bytes(self) -> Result<Vec<u8>, NoLog> {
-        self.written().map(|written| written.bytes)
+        self.written()?.bytes.map_err(NoLog::Unsaid)
     }
 }
 
@@ -3139,18 +3147,19 @@ fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Valu
     generation::require(held, chosen.is_none())?;
     let (live, snapshot) = held.with(|s| s.save_input())?;
     let unsaved = live.unsaved();
-    let written = match live.written() {
-        Err(NoLog::Unsaid(error)) if chosen.is_none() && journal => {
-            let Some(input) = snapshot else { return Err(error) };
-            pass(Point::Taken);
-            input.prepare(None)?.commit(held, Some(&notice))?;
-            return kept_without(held, &error, None, &notice);
-        }
-        other => other?,
-    };
+    let written = live.written();
     let (place, drafts, (bytes, says)) = match chosen {
-        Some(place) => (place, None, packed(held, &written)?),
-        None => (claim(held, true)?.unwrap(), Some(unsaved > 0), (written.bytes, written.says)),
+        Some(place) => (place, None, packed(held, &written?)?),
+        None => match written.and_then(|written| Ok((written.bytes.map_err(NoLog::Unsaid)?, written.says))) {
+            Ok(own) => (claim(held, true)?.unwrap(), Some(unsaved > 0), own),
+            Err(NoLog::Unsaid(error)) if journal => {
+                let Some(input) = snapshot else { return Err(error) };
+                pass(Point::Taken);
+                input.prepare(None)?.commit(held, Some(&notice))?;
+                return kept_without(held, &error, None, &notice);
+            }
+            Err(why) => return Err(why.into()),
+        },
     };
     pass(Point::Taken);
     save_log(held, place.clone(), &bytes, drafts, snapshot, (&mut Vec::new(), &notice))?;
@@ -3380,7 +3389,9 @@ fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
         }
         Input::Log(format, log, _) => {
             let log = log?;
-            let bytes = model.export(log.bytes.clone(), format, destination.ends_with(".gz"))?;
+            // These forms have no place for a document, so those that are too large for a log do not count here.
+            let bytes = log.bytes.clone().or_else(|_| c600_log::write(&log.log).map_err(from_problem))?;
+            let bytes = model.export(bytes, format, destination.ends_with(".gz"))?;
             let locks = (log.closed > 0).then(|| ("closed_locks", Value::Int(log.closed as i64)));
             let says = log.says.iter().cloned().chain(locks).chain(travel::no_place(&log));
             (format.name(), bytes, travel::said(says.collect(), travel::notes_told(&log, false)))
@@ -3499,10 +3510,22 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                     format!("{}; written {}", error.detail, Value::Array(written.to_vec()).canonical()),
                 )
             };
+            let log = match log {
+                Ok(log) => Ok(log),
+                Err(NoLog::Unsaid(error)) => Err(error),
+                Err(why) => return Err(report(why.into(), &written)),
+            };
             let mut unwritten = Value::Null;
-            let answer = match log {
-                Err(NoLog::Unsaid(error)) if journal => {
-                    let chosen = held.with(|s| Ok(s.saved_as.as_ref().map(|(place, _)| place.name.clone())))?;
+            // First what is open is kept, in the session's own log or without one.
+            let own = match log.as_ref().and_then(|log| log.bytes.as_ref()).map_err(Clone::clone) {
+                Ok(bytes) => {
+                    let place = claim(held, true)?.unwrap();
+                    let file = place.name.clone();
+                    save_log(held, place, bytes, Some(unsaved > 0), snapshot, (&mut written, &notice))
+                        .map_err(|e| report(e, &written))?;
+                    Ok((file, bytes))
+                }
+                Err(error) if journal => {
                     if let Some(input) = snapshot {
                         if unsaved > 0 || held.with(|s| Ok(s.drafts.saved_inventory != s.inventory))? {
                             input
@@ -3519,34 +3542,42 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                         }
                         forget(held, &mut written, Some(&notice)).map_err(|e| report(e, &written))?;
                     }
-                    kept_without(held, &error, chosen.as_deref(), &notice)?
+                    Err(error)
                 }
-                Err(why) => return Err(report(why.into(), &written)),
-                Ok(log) => {
-                    let own = claim(held, true)?.unwrap();
-                    let chosen = held.with(|s| Ok(s.saved_as.as_ref().map(|p| p.0.clone())))?;
-                    let file = own.name.clone();
-                    save_log(held, own, &log.bytes, Some(unsaved > 0), snapshot, (&mut written, &notice))
-                        .map_err(|e| report(e, &written))?;
-                    let mut there = None;
-                    if let Some(place) = chosen {
-                        let name = place.name.clone();
-                        let done = packed(held, &log).and_then(|(bytes, says)| {
-                            write_log(held, place, &bytes, None, (&mut written, &notice))?;
-                            Ok((name.clone(), bytes, says))
-                        });
-                        match done {
-                            Ok(done) => there = Some(done),
-                            Err(mut e) => {
-                                if unsaved > 0 || held.with(|s| Ok(s.inventory != generation))? {
-                                    e.detail = format!("could not save `{name}`: {}", e.detail);
-                                    return Err(report(e, &written));
-                                }
-                                unwritten = filled(error_json(&e), [("file", text(&name))]);
+                Err(error) => return Err(report(error, &written)),
+            };
+            // Then the file that the solver chose. It has the solve also where the open notebooks are too large for a log.
+            let chosen = held.with(|s| Ok(s.saved_as.as_ref().map(|p| p.0.clone())))?;
+            let name = chosen.as_ref().map(|place| place.name.clone());
+            let mut there = None;
+            if let (Some(place), Ok(log)) = (chosen, &log) {
+                let name = place.name.clone();
+                let bytes = packed(held, log);
+                // A file that no log can be written for is told as that.
+                if own.is_ok() || bytes.is_ok() {
+                    let done = bytes.and_then(|(bytes, says)| {
+                        write_log(held, place, &bytes, None, (&mut written, &notice))?;
+                        Ok((name.clone(), bytes, says))
+                    });
+                    match done {
+                        Ok(done) => there = Some(done),
+                        Err(mut e) => {
+                            let more = unsaved > 0 || held.with(|s| Ok(s.inventory != generation))?;
+                            if more && own.is_ok() {
+                                e.detail = format!("could not save `{name}`: {}", e.detail);
+                                return Err(report(e, &written));
                             }
+                            unwritten = filled(error_json(&e), [("file", text(&name))]);
                         }
                     }
-                    let (file, bytes, says) = there.unwrap_or((file, log.bytes, log.says));
+                }
+            }
+            let answer = match (there, own) {
+                (None, Err(error)) => kept_without(held, &error, name.as_deref(), &notice)?,
+                (there, own) => {
+                    let own = own.ok().zip(log.as_ref().ok());
+                    let own = own.map(|((file, bytes), log)| (file, bytes.clone(), log.says.clone()));
+                    let (file, bytes, says) = there.or(own).expect("one of the two is written");
                     // What a log leaves at home it leaves there every time, and the solve keeps it. A lock that does not
                     // read is news, and so is what came of the notebooks.
                     let news = says.into_iter().filter(|(what, _)| *what != LEFT_OUT);

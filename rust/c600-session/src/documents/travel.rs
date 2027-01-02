@@ -148,9 +148,9 @@ pub(super) fn pack(
 ) -> Result<(Vec<u8>, Vec<(&'static str, Value)>), Error> {
     let noted = with.plan_notes && written.notes.count > 0;
     if written.books.is_empty() && !noted {
-        return Ok((written.bytes.clone(), written.says.clone()));
+        return Ok((written.bytes.clone()?, written.says.clone()));
     }
-    let mut log = c600_log::read(&written.bytes).map_err(from_problem)?;
+    let mut log = written.log.clone();
     let mut says = written.says.clone();
     if noted {
         // Before the notebooks, which take the room that is left.
@@ -162,7 +162,6 @@ pub(super) fn pack(
     if written.books.is_empty() {
         return Ok((c600_log::write(&log).map_err(from_problem)?, says));
     }
-    log.documents.retain(|one| DocumentKind::named(&one.kind) != Some(DocumentKind::Notebook));
     let went = if with.notebooks {
         // While the room is measured the log counts as many as it can lack, so that the number only gets shorter.
         let workspace = log.workspace.clone();
