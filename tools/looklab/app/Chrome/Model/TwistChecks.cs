@@ -46,6 +46,8 @@ public enum SliceState { Pending, Checked, Gone, Failed, Undecided }
 public sealed record SliceAnswer(SliceState State, TwistCheck? Check = null, bool Allowed = false, IReadOnlyList<int>? Crossing = null)
 {
     public static readonly SliceAnswer Pending = new(SliceState.Pending), Gone = new(SliceState.Gone), Failed = new(SliceState.Failed), Undecided = new(SliceState.Undecided);
+    // The answer in one word, where there is no room for more. "undecided" is no yes, no no, and no failure either.
+    public string Word => State switch { SliceState.Checked => Allowed ? "possible" : "blocked", SliceState.Undecided => "undecided", SliceState.Pending => "checking", _ => "no answer" };
 
     public static SliceAnswer Read(string json, int item)
     {

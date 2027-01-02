@@ -8,6 +8,8 @@ namespace Magic600.Chrome;
 
 // What is known of one place of the dial. Unknown: its check failed, or none was made.
 public enum DialState { Rest, Unknown, Checking, Undecided, Possible, Blocked }
+public enum BlockerKind { Cap, Piece }
+public sealed record DialBlocker(BlockerKind Kind, int Id, string Label);
 
 // One of the 60 places round the named cap (ADR-D02.6): its fixed place on the dial, the menu's item that stands there, its group
 // (0 to 4, or -1 in a menu whose groups have no names), and the cycles and the angle that give its mark a shape, where the menu is
@@ -35,6 +37,7 @@ public sealed class TwistDial
     private readonly SliceAnswer?[] answers = new SliceAnswer?[Count];
     private bool capBlocked;
     private IReadOnlyList<int> capPieces = Array.Empty<int>();
+    private string? lastOpening;
 
     public JumbleHead? At { get; private set; }
     public int? Cap { get; private set; }
@@ -85,12 +88,15 @@ public sealed class TwistDial
         };
     }
 
-    // The named cap, the state on the screen and the number of the solve's locks. Any other one takes every check away. The chosen
-    // place stays, so that the same press goes on at the next state.
+    // The named cap, the state on the screen and the number of the solve's locks. Any other one takes every check away. Within the same
+    // solve the chosen place stays across commits; switching to another solve or leaving Jumble clears both the chosen place and typed digits (P8.3).
     public void Stand(int? named, JumbleHead? at, ulong? locks)
     {
         if ((Cap, At, Locks) == (named, at, locks)) return;
-        if (Cap != named) Typed = "";
+        bool switched = (At != null && at?.Opening != At.Opening) || (at != null && lastOpening != null && at.Opening != lastOpening);
+        if (Cap != named || switched) Typed = "";
+        if (switched) Chosen = null;
+        if (at != null) lastOpening = at.Opening;
         (Cap, At, Locks, capBlocked, capPieces) = (named, at, locks, false, Array.Empty<int>());
         Array.Clear(answers);
         Safe.Raise(Changed);
@@ -177,6 +183,37 @@ public sealed class TwistDial
         Chosen = at; Safe.Raise(Changed);
     }
 
+    // Whether a key is a seat's: held, it gives a second key its twist.
+    public bool IsSeat(string key) => seats?.OfKey(key) != null;
+
+    // The seat key of one of the four held-seat groups (1 to 4), or null.
+    public string? SeatKeyOf(int group) => seats != null && group is >= 1 and <= SeatKeys.Seats ? seats.Seat(group).Key : null;
+
+    // The key chord legend for a place (retained key, or seat+second key), or null where none is bound.
+    public string? KeyOf(DialPlace place)
+    {
+        if (seats == null || place.Item == RepairRow.Identity) return null;
+        if (place.Group == 0) return seats.Retained.FirstOrDefault(r => r.Item == place.Item) is { Key: { Length: > 0 } k } ? KeyLegend(k) : null;
+        if (place.Group is >= 1 and <= SeatKeys.Seats && seats.Seat(place.Group) is { } seat
+            && seat.Twists.FirstOrDefault(t => t.Item == place.Item) is { With: { Length: > 0 } second })
+            return seat.Key + "+" + KeyLegend(second);
+        return null;
+    }
+
+    private static string KeyLegend(string key) => KeyMapModel.Rows.SelectMany(row => row).FirstOrDefault(k => k.Key == key).Legend ?? key;
+
+    // The caps and pieces that block this place, each a target for "Look" in Local (P8.14); empty for non-blocked places.
+    public IReadOnlyList<DialBlocker> Blockers(DialPlace place)
+    {
+        if (place.State != DialState.Blocked || Cap is not int cap) return Array.Empty<DialBlocker>();
+        var list = new List<DialBlocker> { new(BlockerKind.Cap, cap, "Cap " + CapNaming.Cell(cap)) };
+        if (answers[place.Item]?.Check?.TwistedCap is int twisted && twisted >= 0 && twisted < CapLayout.Caps && twisted != cap)
+            list.Add(new(BlockerKind.Cap, twisted, "Cap " + CapNaming.Cell(twisted)));
+        foreach (int piece in place.Pieces.Take(ExitRefusal.Listed))
+            list.Add(new(BlockerKind.Piece, piece, PlaceNames.Listed(piece)));
+        return list;
+    }
+
     // The item of a twist key, with a seat's key held or none; null where the key is no twist.
     public int? ItemOf(string? held, string key) => seats == null ? null
         : held == null ? seats.Retained.FirstOrDefault(r => r.Key == key)?.Item : seats.OfKey(held)?.Twists.FirstOrDefault(t => t.With == key)?.Item;
@@ -215,6 +252,22 @@ public sealed class TwistDial
 
     // The place for a reader of the screen and for its tip.
     public string Words(DialPlace place) => $"{place.Item.ToString(CultureInfo.InvariantCulture)} · {Name(place)}" + (place.State == DialState.Rest ? "" : " · " + place.Word);
+
+    // The checks are of the state on the screen. A turn after kept steps begins at another one, so what the dial says names its state then.
+    public static string? Speaks(StepsRow row) => row.Steps.Count switch { 0 => null, 1 => "Before your kept step", var n => $"Before your {n.ToString(CultureInfo.InvariantCulture)} kept steps" };
+    public string Words(DialPlace place, StepsRow row) => Words(place) + (Speaks(row) is { } of && place.State is not (DialState.Rest or DialState.Unknown) ? " " + char.ToLowerInvariant(of[0]) + of[1..] : "");
+    // The state's own word with the same addition, for the middle of the dial.
+    public static string Says(DialPlace place, StepsRow row) => place.State == DialState.Rest ? Resting : place.Word + (Speaks(row) is { } of && place.State != DialState.Unknown ? " " + char.ToLowerInvariant(of[0]) + of[1..] : "");
+
+    // The place of the loose step that lies in the row, where it is a twist of the named cap.
+    public int? Loose(StepsRow row) => StepTurns.Read(row.Loose?.Word, true) is var (cap, item) && cap == Cap ? placeOf[item] : null;
+
+    // Every how many places a number has room on a ring, so that no two numbers touch: 1 where all 60 have it.
+    public static int Every(double radius, double wide)
+    {
+        foreach (int step in new[] { 1, 2, 3, 4, 6 }) if (2 * radius * Math.Sin(Math.PI * step / Count) >= wide) return step;
+        return GroupSize;
+    }
 
     // One letter of a word as the host's preview and its question `after` take it (renderer/bridge/host/tests/jumble_observe.rs,
     // letters_json): the turn of the session's own menu by its item.

@@ -180,14 +180,14 @@ public sealed class JumbleGauges
     public Gauge Blocked { get; private set; } = new("blocked caps", Numeral.Pending, null, CapLayout.Caps);
     public Gauge Across { get; private set; } = new("pieces across the named cap", Numeral.Pending, null, null, NoCap);
 
-    // From the state on the screen. A record, a line or a preview of any other state gives nothing, whatever it holds.
-    public void Read(JumbleHead? at, LiveJumble live, int? named, JumbleTrend line, RepairCompare compare)
+    // From the state on the screen; `why` says why there is none. A record, a line or a preview of any other state gives nothing, whatever it holds.
+    public void Read(JumbleHead? at, LiveJumble live, int? named, JumbleTrend line, RepairCompare compare, string why = LiveJumble.Off)
     {
         if (at?.Opening != opening) { (opening, largest) = (at?.Opening, null); across.Clear(); }
         if (at == null)
         {
-            N = new("N", Numeral.Pending, null, null, LiveJumble.Off); Blocked = new("blocked caps", Numeral.Pending, null, CapLayout.Caps, LiveJumble.Off);
-            Across = new("pieces across the named cap", Numeral.Pending, null, null, LiveJumble.Off);
+            N = new("N", Numeral.Pending, null, null, why); Blocked = new("blocked caps", Numeral.Pending, null, CapLayout.Caps, why);
+            Across = new("pieces across the named cap", Numeral.Pending, null, null, why);
             return;
         }
         LiveJumble? own = (live.Digest, live.Revision) == (at.Digest, at.Revision) ? live : null;
