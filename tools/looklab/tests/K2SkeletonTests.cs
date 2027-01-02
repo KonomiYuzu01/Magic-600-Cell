@@ -16,7 +16,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> K2SkeletonTests() => new Action[]
     {
         K0T1EveryOldArrangementOpens, K0T1EveryPanelOfTodayHasAPartOrIsNamed, K0T2TheTableOfPartsIsTheFilesTable, K0T2ThePlansGiveWayAsTheFileSays,
-        K0T2TheThirdViewOpensInThePlaceOfTheViews, K0T2EveryPlanStandsInEveryWindow, K0T2AFaultyPlanFallsBackToPlain, K0T2SharesNeverGoUnderTheLeast,
+        K0T2TheFilesOfTheStylesAreThePartsFile, K0T2TheThirdViewOpensInThePlaceOfTheViews, K0T2EveryPlanStandsInEveryWindow, K0T2EveryPlanStandsWithAndWithoutTheRest, K0T2AFaultyPlanFallsBackToPlain, K0T2SharesNeverGoUnderTheLeast,
         K0T2NothingChangesWhileAnEdgeIsDragged, K0T2APlanSaysWhereTheThirdViewStands, K0T2TheBandHasALineOfItsOwn, K0T2PartsOfASeatStandTogether, K0T2WhatStandsRoundAViewLeavesItWhole, K0T3TheKeysOfTheSecondWindow, K0T3AUnitLeavesAndComesHomeWhole, K0T4APreviewHasItsPlaceOrSaysSo, K0T4WhatHasNothingIsNoTab, K0T4SafeModeIsPlainForEveryPart, K0TheKeyboardGoesFromSeatToSeat, K0T4AWrongFileOfPlansIsSaidOnce, K0T4ADrawerFollowsTheText, K0T4AnotherStyleNeedsNoOtherPart, K0RoomsKeepTheirOldIds,
         K0NeedsGrowAndTheSwitchAddsNothing, K0WhatCameIsThereAtTheNextStart, K0T1AGonePaneIsNotDrawnAndKept, K0PlainAnswersEveryQuestion, K0OutlinesTellInsideFromOutside, K0T1WhatHasNoPlaceIsSaidAndKept, K0T1ThePairKeepsItsPlace, K0T6TheOneRowOfTheRooms, K0T6ThePictureStandsBesideTheWork, K0T6FocusLeavesTheViewsAlone, K0T6TheViewsComeBackLarge, K0T6WhatIsMadeAndNotPlacedGoes,
         K0T3EveryPartStandsOnce, K0T3ASeatKeepsItsTabAndOneDrawerIsOpen, K0T5AFormIsMadeOnce, K0T5TheGroundLiesBesideAnOutline, K0T5TheShellAsksTheFrame,
@@ -30,11 +30,11 @@ internal static partial class Program
     private static PlanSet K0PlainPlans() => PlanSet.Load(FileAt(K0Plain));
     private static PlainStyle K0PlainStyle() => new(SettingsLook().Resolve(), MotionTable.Parse(Read("data/design/motion.json"), Design));
 
-    // The six styles of the parts file, each over `plain`.
+    // The six styles of the parts file, each from its own file over `plain`, as the window reads them.
     private static IReadOnlyList<(string Style, PlanSet Plans)> K0Styles()
     {
         using JsonDocument file = JsonDocument.Parse(Repo(K0Parts)); JsonElement root = file.RootElement; PlanSet plain = K0PlainPlans();
-        return root.GetProperty("plans").EnumerateArray().Select(plan => plan.GetProperty("style").GetString()!).Distinct().Select(style => (style, PlanSet.Read(style, root, plain))).ToArray();
+        return root.GetProperty("plans").EnumerateArray().Select(plan => plan.GetProperty("style").GetString()!).Distinct().Select(style => (style, PlanSet.Load(FileAt($"data/design/styles/{style}/plans.json"), plain))).ToArray();
     }
 
     // ----- 1: old arrangements -----
@@ -186,6 +186,46 @@ internal static partial class Program
         Equal(theirs.Length, 30, "the table of the tool");
         // A style without plans of its own has those of `plain`.
         PlanSet none = PlanSet.Parse("""{"format":"magic600-style-plans","version":1,"style":"none","plans":[]}""", K0PlainPlans()); Equal(none.Of(Room.Solve, false).Style, PlainStyle.Id, "a style without a plan leaves the window empty");
+    }
+
+    // Never: a plan that was changed by hand in a style's folder, and nobody notices.
+    private static void K0T2TheFilesOfTheStylesAreThePartsFile()
+    {
+        var (code, said, error) = Run("python", new[] { "-B", "tools/design/style_plans.py", "--check" }); Equal(code, 0, said + error);
+        Equal(string.Join(" ", K0Styles().Select(one => one.Style)), "graphite graphite-expanded graphite-bold paper paper-expanded paper-bold", "the styles that have plans");
+    }
+
+    // Every plan and every small plan of the six styles, with and without a third view, with and without what stands beside the views.
+    private static void K0T2EveryPlanStandsWithAndWithoutTheRest()
+    {
+        PlainStyle style = K0PlainStyle(); int plansSeen = 0, seen = 0; var small = new HashSet<string>(StringComparer.Ordinal); string[] side = { K0Seats.Aside, K0Seats.Lookup, K0Seats.Under };
+        foreach (var (name, plans) in K0Styles())
+        {
+            foreach (var (room, jumble) in new[] { (Room.Solve, false), (Room.Solve, true), (Room.Write, false), (Room.Research, false), (Room.Review, false) })
+            {
+                FloorPlan plan = plans.Of(room, jumble); Equal(plan.Style, name, $"{name} has no plan of its own for {room}"); plansSeen++;
+                foreach (var size in K0Windows) foreach (var third in new[] { null, PlanSet.Third }) foreach (bool panels in new[] { true, false })
+                {
+                    PlanWindow window = K0Window(size); string at = $"{name}, {room}, Jumble {jumble}, {size}, third {third != null}, panels {panels}"; seen++;
+                    Func<string, bool>? stands = panels ? null : part => !side.Contains(plan.Tree.Leaves().FirstOrDefault(leaf => leaf.Parts.Contains(part))?.Seat ?? Parts.Of(part)?.Seat);
+                    PlanFit fit = plans.Fit(plan, window, third, stands); Places places = plans.Lay(fit, window, style, stands); Check(fit.Holds, at + ": no arrangement fits"); Check(places.Faults().Count == 0, at + ": " + string.Join("; ", places.Faults()));
+                    foreach (string view in new[] { Parts.Global, Parts.Local }) Equal(places.All.Count(place => place.Parts.Contains(view)), 1, at + ": " + view);
+                    foreach (Place view in places.Views.Where(view => view.Seat.Id == K0Seats.Views)) Check(view.At.Width >= (int)(200 * size.Text) && view.At.Height >= (int)(128 * size.Text), at + ": a view of " + view.At);
+                    // Where the plan gives way no less without the panels, the views are no smaller for it.
+                    if (!panels && third == null && plans.Fit(plan, window) is var whole && K0Words(whole) == K0Words(fit)) Check(places.Views.Sum(view => view.At.Width * view.At.Height) >= plans.Lay(plans.Fit(plan, window), window, style).Views.Sum(view => view.At.Width * view.At.Height), at + ": the views are smaller without the panels");
+                }
+            }
+            // Each small plan in the place of the plan that falls to it, and the views alone.
+            JsonNode doc = JsonNode.Parse(Read($"data/design/styles/{name}/plans.json"))!;
+            foreach (JsonNode? plan in doc["plans"]!.AsArray()) { string less = plan!["small"]!.GetValue<string>(); small.Add(less); (plan["tree"], plan["gives"]) = (doc["small"]![less]!["tree"]!.DeepClone(), doc["small"]![less]!["gives"]!.DeepClone()); plan.AsObject().Remove("third"); }
+            PlanSet little = PlanSet.Parse(doc.ToJsonString(), K0PlainPlans()); Equal(little.Faults.Count, 0, string.Join("\n", little.Faults)); if (doc["small"]![name + ".focus"] != null) small.Add(name + ".focus");
+            foreach (var (room, jumble) in new[] { (Room.Solve, false), (Room.Solve, true), (Room.Write, false), (Room.Research, false), (Room.Review, false) }) foreach (var size in K0Windows) foreach (bool focus in new[] { false, true })
+            {
+                FloorPlan plan = focus ? plans.Focus(plans.Of(room, jumble)) : little.Of(room, jumble); PlanWindow window = K0Window(size); PlanFit fit = little.Fit(plan, window); Places places = little.Lay(fit, window, style); string at = $"{name}, {room}, Jumble {jumble}, {(focus ? "focus mode" : "the small plan")}, {size}"; seen++;
+                Check(fit.Holds && places.Faults().Count == 0, $"{at}: {fit.Holds}; {string.Join("; ", places.Faults())}"); foreach (string view in new[] { Parts.Global, Parts.Local }) Equal(places.All.Count(place => place.Parts.Contains(view)), 1, at + ": " + view);
+            }
+        }
+        Equal((plansSeen, small.Count), (30, 9), "plans and small ones"); Check(seen >= 6 * 5 * 5 * 2, "too few cases: " + seen); Console.WriteLine($"  the plans of the styles: {plansSeen} plans, {small.Count} small ones, {seen} cases");
     }
 
     private static void K0T2TheThirdViewOpensInThePlaceOfTheViews()

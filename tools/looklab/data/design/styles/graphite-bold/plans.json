@@ -1,0 +1,1278 @@
+{
+  "format": "magic600-style-plans",
+  "plans": [
+    {
+      "gives": [
+        [
+          "tools",
+          "menu"
+        ],
+        [
+          "lookup",
+          "drawer"
+        ]
+      ],
+      "jumble": false,
+      "room": "Solve",
+      "small": "graphite-bold.solve",
+      "style": "graphite-bold",
+      "third": {
+        "from": [
+          1280,
+          720
+        ],
+        "in": "views",
+        "share": 40,
+        "side": "right"
+      },
+      "tree": {
+        "col": [
+          [
+            4,
+            {
+              "base": {
+                "parts": [
+                  "bar"
+                ],
+                "seat": "bar",
+                "shape": "wide"
+              },
+              "on": [
+                {
+                  "at": "bar.centre",
+                  "node": {
+                    "parts": [
+                      "tools"
+                    ],
+                    "seat": "tools",
+                    "shape": "row"
+                  },
+                  "z": 1
+                }
+              ]
+            }
+          ],
+          [
+            3,
+            {
+              "parts": [
+                "band"
+              ],
+              "seat": "band",
+              "shape": "row"
+            }
+          ],
+          [
+            73,
+            {
+              "row": [
+                [
+                  48,
+                  {
+                    "base": {
+                      "parts": [
+                        "rail"
+                      ],
+                      "seat": "over",
+                      "shape": "pit"
+                    },
+                    "on": [
+                      {
+                        "at": "over.centre",
+                        "node": {
+                          "parts": [
+                            "global"
+                          ],
+                          "seat": "views",
+                          "shape": "one"
+                        },
+                        "z": -1
+                      }
+                    ]
+                  }
+                ],
+                [
+                  32,
+                  {
+                    "col": [
+                      [
+                        51,
+                        {
+                          "parts": [
+                            "local"
+                          ],
+                          "seat": "views",
+                          "shape": "one"
+                        }
+                      ],
+                      [
+                        48,
+                        {
+                          "parts": [
+                            "shelf"
+                          ],
+                          "seat": "lookup",
+                          "shape": "column"
+                        }
+                      ],
+                      [
+                        1,
+                        {
+                          "parts": [
+                            "source",
+                            "console"
+                          ],
+                          "seat": "page",
+                          "shape": "drawer"
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  20,
+                  {
+                    "col": [
+                      [
+                        53,
+                        {
+                          "parts": [
+                            "steps",
+                            "commit",
+                            "piece",
+                            "locks"
+                          ],
+                          "seat": "aside",
+                          "shape": "wide"
+                        }
+                      ],
+                      [
+                        47,
+                        {
+                          "parts": [
+                            "stops"
+                          ],
+                          "seat": "hand",
+                          "shape": "dial"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          ],
+          [
+            17,
+            {
+              "parts": [
+                "timeline"
+              ],
+              "seat": "under",
+              "shape": "line"
+            }
+          ],
+          [
+            3,
+            {
+              "parts": [
+                "keys"
+              ],
+              "seat": "keys",
+              "shape": "line"
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "gives": [
+        [
+          "third",
+          "drawer"
+        ],
+        [
+          "tools",
+          "menu"
+        ]
+      ],
+      "jumble": true,
+      "room": "Solve",
+      "small": "jumble",
+      "style": "graphite-bold",
+      "tree": {
+        "col": [
+          [
+            4,
+            {
+              "base": {
+                "parts": [
+                  "bar"
+                ],
+                "seat": "bar",
+                "shape": "wide"
+              },
+              "on": [
+                {
+                  "at": "bar.centre",
+                  "node": {
+                    "parts": [
+                      "tools"
+                    ],
+                    "seat": "tools",
+                    "shape": "row"
+                  },
+                  "z": 1
+                }
+              ]
+            }
+          ],
+          [
+            3,
+            {
+              "parts": [
+                "band"
+              ],
+              "seat": "band",
+              "shape": "row"
+            }
+          ],
+          [
+            6,
+            {
+              "parts": [
+                "gauges",
+                "rail"
+              ],
+              "seat": "over",
+              "shape": "line"
+            }
+          ],
+          [
+            69,
+            {
+              "row": [
+                [
+                  22,
+                  {
+                    "col": [
+                      [
+                        46,
+                        {
+                          "parts": [
+                            "global"
+                          ],
+                          "seat": "views",
+                          "shape": "one"
+                        }
+                      ],
+                      [
+                        54,
+                        {
+                          "parts": [
+                            "capmap"
+                          ],
+                          "seat": "third",
+                          "shape": "view"
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  48,
+                  {
+                    "base": {
+                      "parts": [
+                        "dial"
+                      ],
+                      "seat": "hand",
+                      "shape": "round"
+                    },
+                    "on": [
+                      {
+                        "at": "dial.cap",
+                        "node": {
+                          "parts": [
+                            "local"
+                          ],
+                          "seat": "views",
+                          "shape": "one"
+                        },
+                        "z": -1
+                      }
+                    ]
+                  }
+                ],
+                [
+                  30,
+                  {
+                    "parts": [
+                      "repairs",
+                      "stops",
+                      "commit",
+                      "piece",
+                      "locks"
+                    ],
+                    "seat": "aside",
+                    "shape": "wide",
+                    "together": [
+                      "repairs",
+                      "stops",
+                      "commit"
+                    ]
+                  }
+                ]
+              ]
+            }
+          ],
+          [
+            15,
+            {
+              "parts": [
+                "timeline"
+              ],
+              "seat": "under",
+              "shape": "line"
+            }
+          ],
+          [
+            3,
+            {
+              "parts": [
+                "keys"
+              ],
+              "seat": "keys",
+              "shape": "line"
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "gives": [
+        [
+          "lookup",
+          "drawer"
+        ],
+        [
+          "tools",
+          "menu"
+        ],
+        [
+          "aside",
+          "drawer"
+        ]
+      ],
+      "jumble": false,
+      "room": "Write",
+      "small": "page",
+      "style": "graphite-bold",
+      "tree": {
+        "col": [
+          [
+            4,
+            {
+              "base": {
+                "parts": [
+                  "bar"
+                ],
+                "seat": "bar",
+                "shape": "wide"
+              },
+              "on": [
+                {
+                  "at": "bar.centre",
+                  "node": {
+                    "parts": [
+                      "tools"
+                    ],
+                    "seat": "tools",
+                    "shape": "row"
+                  },
+                  "z": 1
+                }
+              ]
+            }
+          ],
+          [
+            2,
+            {
+              "parts": [
+                "band"
+              ],
+              "seat": "band",
+              "shape": "row"
+            }
+          ],
+          [
+            91,
+            {
+              "row": [
+                [
+                  14,
+                  {
+                    "parts": [
+                      "box"
+                    ],
+                    "seat": "lookup",
+                    "shape": "column"
+                  }
+                ],
+                [
+                  63,
+                  {
+                    "parts": [
+                      "notebook"
+                    ],
+                    "seat": "page",
+                    "shape": "full"
+                  }
+                ],
+                [
+                  23,
+                  {
+                    "col": [
+                      [
+                        27,
+                        {
+                          "parts": [
+                            "global",
+                            "local"
+                          ],
+                          "seat": "corner",
+                          "shape": "view"
+                        }
+                      ],
+                      [
+                        73,
+                        {
+                          "parts": [
+                            "functions",
+                            "console"
+                          ],
+                          "seat": "aside",
+                          "shape": "column",
+                          "together": [
+                            "functions",
+                            "console"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          ],
+          [
+            3,
+            {
+              "parts": [
+                "keys"
+              ],
+              "seat": "keys",
+              "shape": "line"
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "gives": [
+        [
+          "lookup",
+          "drawer"
+        ],
+        [
+          "tools",
+          "menu"
+        ],
+        [
+          "aside",
+          "drawer"
+        ]
+      ],
+      "jumble": false,
+      "room": "Research",
+      "small": "page",
+      "style": "graphite-bold",
+      "tree": {
+        "col": [
+          [
+            4,
+            {
+              "base": {
+                "parts": [
+                  "bar"
+                ],
+                "seat": "bar",
+                "shape": "wide"
+              },
+              "on": [
+                {
+                  "at": "bar.centre",
+                  "node": {
+                    "parts": [
+                      "tools"
+                    ],
+                    "seat": "tools",
+                    "shape": "row"
+                  },
+                  "z": 1
+                }
+              ]
+            }
+          ],
+          [
+            2,
+            {
+              "parts": [
+                "band"
+              ],
+              "seat": "band",
+              "shape": "row"
+            }
+          ],
+          [
+            91,
+            {
+              "row": [
+                [
+                  14,
+                  {
+                    "parts": [
+                      "box"
+                    ],
+                    "seat": "lookup",
+                    "shape": "column"
+                  }
+                ],
+                [
+                  63,
+                  {
+                    "parts": [
+                      "claim"
+                    ],
+                    "seat": "page",
+                    "shape": "full"
+                  }
+                ],
+                [
+                  23,
+                  {
+                    "col": [
+                      [
+                        27,
+                        {
+                          "parts": [
+                            "global",
+                            "local"
+                          ],
+                          "seat": "corner",
+                          "shape": "view"
+                        }
+                      ],
+                      [
+                        73,
+                        {
+                          "parts": [
+                            "examples",
+                            "console"
+                          ],
+                          "seat": "aside",
+                          "shape": "column"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          ],
+          [
+            3,
+            {
+              "parts": [
+                "keys"
+              ],
+              "seat": "keys",
+              "shape": "line"
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "gives": [
+        [
+          "tools",
+          "menu"
+        ]
+      ],
+      "jumble": false,
+      "room": "Review",
+      "small": "page",
+      "style": "graphite-bold",
+      "tree": {
+        "col": [
+          [
+            4,
+            {
+              "base": {
+                "parts": [
+                  "bar"
+                ],
+                "seat": "bar",
+                "shape": "wide"
+              },
+              "on": [
+                {
+                  "at": "bar.centre",
+                  "node": {
+                    "parts": [
+                      "tools"
+                    ],
+                    "seat": "tools",
+                    "shape": "row"
+                  },
+                  "z": 1
+                }
+              ]
+            }
+          ],
+          [
+            2,
+            {
+              "parts": [
+                "band"
+              ],
+              "seat": "band",
+              "shape": "row"
+            }
+          ],
+          [
+            55,
+            {
+              "row": [
+                [
+                  21,
+                  {
+                    "parts": [
+                      "global",
+                      "local"
+                    ],
+                    "seat": "corner",
+                    "shape": "view"
+                  }
+                ],
+                [
+                  79,
+                  {
+                    "parts": [
+                      "timeline"
+                    ],
+                    "seat": "under",
+                    "shape": "line"
+                  }
+                ]
+              ]
+            }
+          ],
+          [
+            36,
+            {
+              "parts": [
+                "finish",
+                "day"
+              ],
+              "seat": "page",
+              "shape": "full"
+            }
+          ],
+          [
+            3,
+            {
+              "parts": [
+                "keys"
+              ],
+              "seat": "keys",
+              "shape": "line"
+            }
+          ]
+        ]
+      }
+    }
+  ],
+  "shapes": {
+    "aside": {
+      "column": [
+        240,
+        150
+      ],
+      "narrow": [
+        180,
+        150
+      ],
+      "wide": [
+        310,
+        220
+      ]
+    },
+    "band": {
+      "row": [
+        400,
+        22
+      ]
+    },
+    "bar": {
+      "line": [
+        560,
+        26
+      ],
+      "wide": [
+        880,
+        26
+      ]
+    },
+    "corner": {
+      "view": [
+        200,
+        100
+      ]
+    },
+    "hand": {
+      "dial": [
+        104,
+        104
+      ],
+      "round": [
+        330,
+        330
+      ]
+    },
+    "keys": {
+      "line": [
+        400,
+        20
+      ]
+    },
+    "lookup": {
+      "column": [
+        150,
+        120
+      ],
+      "drawer": [
+        0,
+        0
+      ]
+    },
+    "over": {
+      "line": [
+        350,
+        30
+      ],
+      "pit": [
+        460,
+        460
+      ],
+      "ring": [
+        340,
+        340
+      ],
+      "ring.quiet": [
+        240,
+        240
+      ]
+    },
+    "page": {
+      "drawer": [
+        0,
+        0
+      ],
+      "full": [
+        320,
+        200
+      ]
+    },
+    "third": {
+      "view": [
+        200,
+        128
+      ]
+    },
+    "tools": {
+      "menu": [
+        0,
+        0
+      ],
+      "row": [
+        316,
+        30
+      ]
+    },
+    "under": {
+      "line": [
+        320,
+        44
+      ]
+    },
+    "views": {
+      "beside": [
+        402,
+        258
+      ],
+      "one": [
+        200,
+        128
+      ],
+      "row": [
+        402,
+        128
+      ]
+    }
+  },
+  "small": {
+    "graphite-bold.focus": {
+      "gives": [
+        [
+          "over",
+          "ring.quiet"
+        ]
+      ],
+      "tree": {
+        "row": [
+          [
+            62,
+            {
+              "base": {
+                "parts": [
+                  "rail"
+                ],
+                "seat": "over",
+                "shape": "pit"
+              },
+              "on": [
+                {
+                  "at": "over.centre",
+                  "node": {
+                    "parts": [
+                      "global"
+                    ],
+                    "seat": "views",
+                    "shape": "one"
+                  },
+                  "z": -1
+                }
+              ]
+            }
+          ],
+          [
+            38,
+            {
+              "parts": [
+                "local"
+              ],
+              "seat": "views",
+              "shape": "one"
+            }
+          ]
+        ]
+      }
+    },
+    "graphite-bold.solve": {
+      "gives": [
+        [
+          "over",
+          "ring.quiet"
+        ],
+        [
+          "lookup",
+          "drawer"
+        ]
+      ],
+      "tree": {
+        "col": [
+          [
+            6,
+            {
+              "row": [
+                [
+                  90,
+                  {
+                    "parts": [
+                      "bar"
+                    ],
+                    "seat": "bar",
+                    "shape": "line"
+                  }
+                ],
+                [
+                  10,
+                  {
+                    "parts": [
+                      "tools"
+                    ],
+                    "seat": "tools",
+                    "shape": "menu"
+                  }
+                ]
+              ]
+            }
+          ],
+          [
+            4,
+            {
+              "parts": [
+                "band"
+              ],
+              "seat": "band",
+              "shape": "row"
+            }
+          ],
+          [
+            74,
+            {
+              "row": [
+                [
+                  47,
+                  {
+                    "base": {
+                      "parts": [
+                        "rail"
+                      ],
+                      "seat": "over",
+                      "shape": "ring"
+                    },
+                    "on": [
+                      {
+                        "at": "over.centre",
+                        "node": {
+                          "parts": [
+                            "global"
+                          ],
+                          "seat": "views",
+                          "shape": "one"
+                        },
+                        "z": -1
+                      }
+                    ]
+                  }
+                ],
+                [
+                  26,
+                  {
+                    "col": [
+                      [
+                        57,
+                        {
+                          "parts": [
+                            "local"
+                          ],
+                          "seat": "views",
+                          "shape": "one"
+                        }
+                      ],
+                      [
+                        42,
+                        {
+                          "parts": [
+                            "shelf"
+                          ],
+                          "seat": "lookup",
+                          "shape": "column"
+                        }
+                      ],
+                      [
+                        1,
+                        {
+                          "parts": [
+                            "source",
+                            "console"
+                          ],
+                          "seat": "page",
+                          "shape": "drawer"
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  27,
+                  {
+                    "col": [
+                      [
+                        62,
+                        {
+                          "parts": [
+                            "steps",
+                            "commit",
+                            "piece",
+                            "locks"
+                          ],
+                          "seat": "aside",
+                          "shape": "narrow"
+                        }
+                      ],
+                      [
+                        38,
+                        {
+                          "parts": [
+                            "stops"
+                          ],
+                          "seat": "hand",
+                          "shape": "dial"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          ],
+          [
+            12,
+            {
+              "parts": [
+                "timeline"
+              ],
+              "seat": "under",
+              "shape": "line"
+            }
+          ],
+          [
+            4,
+            {
+              "parts": [
+                "keys"
+              ],
+              "seat": "keys",
+              "shape": "line"
+            }
+          ]
+        ]
+      }
+    },
+    "jumble": {
+      "gives": [
+        [
+          "over",
+          "drawer"
+        ]
+      ],
+      "tree": {
+        "col": [
+          [
+            6,
+            {
+              "row": [
+                [
+                  90,
+                  {
+                    "parts": [
+                      "bar"
+                    ],
+                    "seat": "bar",
+                    "shape": "line"
+                  }
+                ],
+                [
+                  10,
+                  {
+                    "parts": [
+                      "tools"
+                    ],
+                    "seat": "tools",
+                    "shape": "menu"
+                  }
+                ]
+              ]
+            }
+          ],
+          [
+            5,
+            {
+              "parts": [
+                "band"
+              ],
+              "seat": "band",
+              "shape": "row"
+            }
+          ],
+          [
+            7,
+            {
+              "parts": [
+                "gauges",
+                "rail"
+              ],
+              "seat": "over",
+              "shape": "line"
+            }
+          ],
+          [
+            65,
+            {
+              "row": [
+                [
+                  69,
+                  {
+                    "parts": [
+                      "global",
+                      "local"
+                    ],
+                    "seat": "views",
+                    "shape": "row"
+                  }
+                ],
+                [
+                  31,
+                  {
+                    "col": [
+                      [
+                        62,
+                        {
+                          "parts": [
+                            "repairs",
+                            "stops",
+                            "commit",
+                            "piece",
+                            "locks"
+                          ],
+                          "seat": "aside",
+                          "shape": "narrow",
+                          "together": [
+                            "repairs",
+                            "stops",
+                            "commit"
+                          ]
+                        }
+                      ],
+                      [
+                        38,
+                        {
+                          "parts": [
+                            "dial"
+                          ],
+                          "seat": "hand",
+                          "shape": "dial"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          ],
+          [
+            12,
+            {
+              "parts": [
+                "timeline"
+              ],
+              "seat": "under",
+              "shape": "line"
+            }
+          ],
+          [
+            5,
+            {
+              "parts": [
+                "keys"
+              ],
+              "seat": "keys",
+              "shape": "line"
+            }
+          ]
+        ]
+      }
+    },
+    "page": {
+      "gives": [],
+      "tree": {
+        "col": [
+          [
+            6,
+            {
+              "row": [
+                [
+                  90,
+                  {
+                    "parts": [
+                      "bar"
+                    ],
+                    "seat": "bar",
+                    "shape": "line"
+                  }
+                ],
+                [
+                  10,
+                  {
+                    "parts": [
+                      "tools"
+                    ],
+                    "seat": "tools",
+                    "shape": "menu"
+                  }
+                ]
+              ]
+            }
+          ],
+          [
+            5,
+            {
+              "parts": [
+                "band"
+              ],
+              "seat": "band",
+              "shape": "row"
+            }
+          ],
+          [
+            84,
+            {
+              "row": [
+                [
+                  78,
+                  {
+                    "parts": [
+                      "notebook",
+                      "claim",
+                      "finish",
+                      "day"
+                    ],
+                    "seat": "page",
+                    "shape": "full"
+                  }
+                ],
+                [
+                  22,
+                  {
+                    "parts": [
+                      "global",
+                      "local"
+                    ],
+                    "seat": "corner",
+                    "shape": "view"
+                  }
+                ]
+              ]
+            }
+          ],
+          [
+            5,
+            {
+              "parts": [
+                "keys"
+              ],
+              "seat": "keys",
+              "shape": "line"
+            }
+          ]
+        ]
+      }
+    }
+  },
+  "style": "graphite-bold",
+  "version": 1
+}

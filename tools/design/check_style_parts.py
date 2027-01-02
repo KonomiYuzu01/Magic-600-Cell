@@ -24,7 +24,7 @@ PARTS = ROOT / "docs/progress/1.0/k2-style-parts.json"
 # The ids of K0 as the window's rebuild has them. It has four more (history, problems, tasks, script_panel) that are today's
 # panels and have no form of their own in a style.
 K0_PARTS = set("global local further rail map gauges steps commit stops piece locks shelf source stencil timeline notebook box claim examples "
-               "dial repairs capmap finish day handover help keymap console settings bar tools band keys".split())
+               "dial repairs capmap finish day handover help keymap console settings bar tools band keys functions".split())
 K0_SEATS = set("views third corner over under aside lookup page band keys hand bar tools".split())
 TBD, DRAWN = "to be designed", "drawn: "
 KINDS = {"part", "element", "layer", "icon", "scene"}
@@ -264,7 +264,7 @@ def still_faults(doc: dict, name: str, tree: dict, entry: dict) -> list[str]:
     into = next((leaf for leaf in free(tree) if side and leaf["seat"] == side["in"]), None)
     places: dict[str, tuple] = {}
     for p in lay(doc, tree, [w, h, 1], {}, (into, side) if into else None, still=True):
-        for key in p["parts"] if p["seat"] in ("views",) else [p["seat"]]:
+        for key in p["parts"] if p["seat"] in ("views",) else {p["seat"], *p["parts"]}:   # a still names a seat, or one part of it
             x, y, a, b = places.get(key, p["at"])     # the two pictures in the corner are one place
             c, d, e, f = p["at"]
             left, top = min(x, c), min(y, d)

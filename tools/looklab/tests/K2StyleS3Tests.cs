@@ -22,7 +22,7 @@ internal static partial class Program
     private static void S3EveryPartIsShownInEveryState()
     {
         using JsonDocument file = JsonDocument.Parse(Repo("docs/progress/1.0/k2-style-parts.json")); int cells = 0;
-        string[] ids = file.RootElement.GetProperty("parts").EnumerateArray().Select(part => part.GetProperty("id").GetString()!).ToArray(); Check(ids.Length == 136 && S3Parts.Value.All.Select(part => part.Id).SequenceEqual(ids), "the bench leaves parts out");
+        string[] ids = file.RootElement.GetProperty("parts").EnumerateArray().Select(part => part.GetProperty("id").GetString()!).ToArray(); Check(ids.Length == 137 && S3Parts.Value.All.Select(part => part.Id).SequenceEqual(ids), "the bench leaves parts out");
         foreach (BenchPart part in S3Parts.Value.All)
         {
             Check(part.States.Count > 0 && part.States.Concat(part.Never).OrderBy(one => one).SequenceEqual(BenchPart.Ten.OrderBy(one => one)), part.Id + " has a state that is neither shown nor named");
@@ -89,7 +89,7 @@ internal static partial class Program
     {
         BenchAsks none = BenchAsks.Read(""); Check(none is { Style: PlainStyle.Id, Theme: null, Out: null, Costs: false, Frame: false, Show: false } && none.Parts.Count == 0 && none.Text.SequenceEqual(new[] { 1, 1.5 }), "what stands without a word");
         BenchAsks all = BenchAsks.Read(@"style=paper theme=paper parts=el.*,steps text=1.25 out=C:\a folder\x accepted=C:/b drawings=C:/c d beside=graphite costs=1 frame=1 show=1"); Check(all is { Style: "paper", Theme: "paper", Out: @"C:\a folder\x", Accepted: "C:/b", Drawings: "C:/c d", Beside: "graphite", Costs: true, Frame: true, Show: true } && all.Text.Single() == 1.25, all.ToString());
-        IReadOnlyList<BenchPart> some = S3Parts.Value.Some(all.Parts); Check(some.Any(part => part.Id == "el.button") && some.Any(part => part.Id == "steps") && !some.Any(part => part.Id == "steps.setup"), "the parts by their names"); Equal(S3Parts.Value.Some(none.Parts).Count, 136);
+        IReadOnlyList<BenchPart> some = S3Parts.Value.Some(all.Parts); Check(some.Any(part => part.Id == "el.button") && some.Any(part => part.Id == "steps") && !some.Any(part => part.Id == "steps.setup"), "the parts by their names"); Equal(S3Parts.Value.Some(none.Parts).Count, 137);
         foreach (string wrong in new[] { "colour=red", "style=paper style=plain", "text=big", "text=9", "plain" }) S3Refused<FormatException>(() => BenchAsks.Read(wrong)); S3Refused<FormatException>(() => S3Parts.Value.Some(new[] { "stepz" }));
     }
 

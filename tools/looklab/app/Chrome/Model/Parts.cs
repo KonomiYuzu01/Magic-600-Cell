@@ -72,7 +72,7 @@ public static class Parts
         Piece = "piece", Locks = "locks", Shelf = "shelf", Source = "source", Stencil = "stencil", Timeline = "timeline", Notebook = "notebook", Box = "box", Claim = "claim",
         Examples = "examples", Dial = "dial", Repairs = "repairs", CapMap = "capmap", Finish = "finish", Day = "day", Handover = "handover", Help = "help", KeyMap = "keymap",
         Console = "console", Settings = "settings", Bar = "bar", Tools = "tools", Band = "band", Keys = "keys",
-        History = "history", Problems = "problems", Tasks = "tasks", ScriptPanel = "script_panel";
+        History = "history", Problems = "problems", Tasks = "tasks", ScriptPanel = "script_panel", Functions = "functions";
 
     // The sizes and points are those of docs/progress/1.0/k2-style-parts.json; the last four have none there. An id that no control has
     // been built for yet is known and stands nowhere.
@@ -115,6 +115,7 @@ public static class Parts
         new(Problems, "Problems", Seats.Under, new(180, 80), new(228, 156)),
         new(Tasks, "Tasks", Seats.Under, new(180, 80), new(228, 156)),
         new(ScriptPanel, "Script panel", Seats.Aside, new(200, 120), new(300, 316)),
+        new(Functions, "Functions", Seats.Aside, new(200, 140), new(300, 300)),
     });
     private static readonly IReadOnlyDictionary<string, PartKind> ById = All.ToDictionary(part => part.Id, StringComparer.Ordinal);
     public static PartKind? Of(string id) => ById.GetValueOrDefault(id);

@@ -147,7 +147,8 @@ public sealed class ShellChrome
         var themes = Directory.GetFiles(Path.Combine(folder, "themes"), "*.json").OrderBy(p => p, StringComparer.Ordinal)
             .Select(p => ThemeFamily.Load(p, design)).ToArray();
         var motions = MotionTable.Parse(File.ReadAllText(Path.Combine(folder, "motion.json")), design);
-        var palettes = StickerPalette.Parse(File.ReadAllText(Path.Combine(folder, "palettes.json")));
+        string paletteFile = File.ReadAllText(Path.Combine(folder, "palettes.json"));
+        var palettes = StickerPalette.Parse(paletteFile);
         string iconRows = File.ReadAllText(Path.Combine(folder, "command-icons.json"));
         var commandIcons = CommandIcons.Parse(ShellJumble.On ? StatusPatterns.AddCommandLabels(iconRows) : iconRows);
         ChromeBody.Commands = commandIcons;
@@ -500,7 +501,7 @@ public sealed class ShellChrome
         OwnSettings? own = live && !SampleOn ? RowsSettings.Follow(frame, appearance, Feed, overlay) : null;
         appearance.Changed += ApplyLook;
         if (own != null) appearance.Edit(own.Lay, true, true);
-        ShellScene.Load(frame, palettes, () => (look.Family, look.SceneLook),
+        ShellScene.Load(frame, palettes, StylePalette.Parse(paletteFile), () => (look.Family, look.SceneLook),
             name => appearance.Edit(a => a.SetSceneLook(name), true, true));
         appearance.Changed += (rebuild, scene) => ShellScene.Refresh();
         int Dense() => design.Densities.ToList().IndexOf(look.Density);

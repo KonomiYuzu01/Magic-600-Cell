@@ -161,7 +161,7 @@ public sealed record StickerPalette(string Id, string Name, string Family, IRead
 
     public static IReadOnlyList<StickerPalette> Parse(string text)
     {
-        using JsonDocument d = J.Parse(text); JsonElement root = J.Root(d, "magic600-design-palettes", "palettes");
+        using JsonDocument d = J.Parse(text); JsonElement root = J.Root(d, "magic600-design-palettes", "palettes", "styles"); // `styles` is StylePalette's.
         var found = new List<StickerPalette>();
         foreach (JsonElement p in root.GetProperty("palettes").EnumerateArray())
         {

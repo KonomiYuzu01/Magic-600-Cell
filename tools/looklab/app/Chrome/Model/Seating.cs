@@ -42,7 +42,7 @@ public sealed class Seating
         if (!Seats.All.Contains(home)) throw new ArgumentException($"{part} belongs to no seat: {home}");
         parts.Add((part, home)); Again();
     }
-    public bool Remove(string part) { bool was = parts.RemoveAll(one => one.Part == part) > 0; if (was) Again(); return was; }
+    public bool Remove(string part) { waiting.Remove(part); asked.Remove(part); bool was = parts.RemoveAll(one => one.Part == part) > 0; if (was) Again(); return was; }
 
     // Another layout: another window size, room or style.
     public IReadOnlyList<SeatNow> Take(Places next) { places = next; Again(); return Now; }
@@ -56,19 +56,42 @@ public sealed class Seating
     public bool Show(string part)
     {
         if (Of(part) is not { } seat || seat.Shows(part)) return false;
-        front[seat.Key] = part; if (seat.Drawer) Drawer = seat.Key;
+        front[seat.Key] = part; if (seat.Drawer) Drawer = seat.Key; waiting.Remove(part); asked.Remove(part); asked.Insert(0, part);
         Again(); return true;
     }
     public bool CloseDrawer() { if (Drawer == null) return false; Drawer = null; Again(); return true; }
 
     private static bool Holds(Place place, string part, double text) => Parts.Of(part)?.Least is not { } least || place.At.Width >= Math.Floor(least.Width * text) && place.At.Height >= Math.Floor(least.Height * text);
 
-    // Which part is in front where, and the drawer that is open, for a mode that puts everything back as it was (focus mode).
-    public (IReadOnlyDictionary<string, string> Front, string? Drawer) Keep() => (new Dictionary<string, string>(front, StringComparer.Ordinal), Drawer);
-    public void Back((IReadOnlyDictionary<string, string> Front, string? Drawer) kept)
+    // The parts that were open when the style changed and are not on the screen in the plan that came: each waits in its drawer or behind another
+    // one's tab, and its sign says that it is open. A style that has the room shows it again. What the solver does since then is the later word.
+    private readonly List<string> waiting = new();
+    public IReadOnlyList<string> Waiting => waiting;
+    // What was asked for, the last one first, and behind it what was open when the style changed: these go before what stands in front since nobody chose.
+    private readonly List<string> asked = new();
+    // Whether the sign of a part says that it is open.
+    public bool IsOpen(string part) => Shows(part) || waiting.Contains(part);
+
+    // Which part is in front where, and the drawer that is open, for a mode that puts everything back as it was (focus mode), and for a room.
+    public SeatsKept Keep()
+    {
+        int Rank(string part) => asked.IndexOf(part) is >= 0 and var at ? at : asked.Count;
+        string[] open = Now.Where(seat => seat.Open && !seat.Drawer).SelectMany(seat => seat.Fronts.OrderByDescending(part => part == seat.Front)).Concat(waiting).Distinct().OrderBy(Rank).ToArray();
+        return new(new Dictionary<string, string>(front, StringComparer.Ordinal), Drawer, open, Now.FirstOrDefault(seat => seat.Drawer && seat.Open)?.Front, waiting.ToArray(), asked.ToArray(), false);
+    }
+    public void Back(SeatsKept kept)
     {
         front.Clear(); foreach (var (seat, part) in kept.Front) front[seat] = part;
-        Drawer = kept.Drawer; Again();
+        Drawer = kept.Drawer; asked.Clear(); asked.AddRange(kept.Asked); waiting.Clear(); Again(); IEnumerable<string> waits = kept.Waiting;
+        if (kept.ByPart)
+        {
+            // The first of those that share a seat now is in front of it.
+            string[] open = (kept.Pulled is { } pulled ? new[] { pulled } : Array.Empty<string>()).Concat(kept.Open).Distinct().ToArray(); waits = open; asked.Clear(); asked.AddRange(open);
+            foreach (string part in open) if (Of(part) is { Drawer: false } seat) front.TryAdd(seat.Key, part);
+            if (kept.Pulled is { } last && Of(last) is { Drawer: true } drawer) { front[drawer.Key] = last; Drawer = drawer.Key; }
+            Again();
+        }
+        waiting.AddRange(waits.Where(part => Has(part) && !Shows(part)));
     }
 
     private void Again()
@@ -121,6 +144,18 @@ public sealed class Seating
         bool Fits(bool beside) => beside ? at.Width >= least.Sum(size => size.Width) * text && at.Height >= least.Max(size => size.Height) * text : at.Height >= least.Sum(size => size.Height) * text && at.Width >= least.Max(size => size.Width) * text;
         bool wide = at.Width >= at.Height; return Fits(wide) ? wide : Fits(!wide) ? !wide : null;
     }
+}
+
+/// <summary>What a room had open. `Front` and `Drawer` are of the seats of one style; `Open` (in the order in which they go before each other), the part
+/// `Pulled` out of a drawer, those that are `Waiting` and those that were `Asked` for are parts, which every style has.</summary>
+public sealed record SeatsKept(IReadOnlyDictionary<string, string> Front, string? Drawer, IReadOnlyList<string> Open, string? Pulled, IReadOnlyList<string> Waiting, IReadOnlyList<string> Asked, bool ByPart)
+{
+    private static readonly IReadOnlyList<string> Nothing = Array.Empty<string>();
+    public static readonly SeatsKept None = new(new Dictionary<string, string>(), null, Nothing, null, Nothing, Nothing, false);
+    // The same for the seats of another style.
+    public SeatsKept Turned() => this with { Front = None.Front, Drawer = null, ByPart = true };
+    // These were open before it, in a window that has no seats: they are its first.
+    public SeatsKept After(IEnumerable<string> open) => Turned() with { Open = open.Concat(Open).Distinct().ToArray() };
 }
 
 // The forms of the parts, each with what it worked out for the size that the part has: made anew when the size or the style is another one,
