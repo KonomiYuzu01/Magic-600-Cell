@@ -459,7 +459,8 @@ namespace Magic600.Shell.D02
             parts.Hand.Goal = Goal;
             parts.Step(stands());
             if (!keys) Draw();
-            if (marked.Anew(frame.Global, frame.Local)) Dress();
+            // The window takes every mark off a view at each new state, and it makes the views anew.
+            if (marked.Anew(frame.Global, frame.Local) || marks.Exists(mark => !GodotObject.IsInstanceValid(mark) || mark.IsQueuedForDeletion())) Dress();
         }
 
         // The turn that the views are to have. Nothing moves here by itself: between two stops the hand is (PreviewPair.Phase).
@@ -580,12 +581,13 @@ namespace Magic600.Shell.D02
                 if (view == null || !GodotObject.IsInstanceValid(view)) continue;
                 bool old = said == PairMark.OutOfDate; Color ink = ChromeBody.Engine(PartStyles.Now.Ink(part, old ? "state.stale" : "mark.preview"));
                 var word = SessionWidgets.Chip(old ? "Preview out of date" : "Preview", ink, old ? HostPreview.OutOfDate : "This view shows a preview and not the puzzle as it stands");
-                word.Name = "PreviewMark"; view.Tools.AddChild(word); marks.Add(word);
+                // Over the picture: a view of a floor plan is its opening and nothing else, and has no foot for words.
+                word.Name = "PreviewMark"; word.MouseFilter = Control.MouseFilterEnum.Pass; view.Marks.AddChild(word); marks.Add(word);
                 Border(view, part, ink, old);
                 if (hidden.FirstOrDefault(one => one.View == name).Line is not { } missing) continue;
                 var note = SessionWidgets.Chip(missing, ChromeBody.Engine(PartStyles.Now.Ink(part, "severity.warning")), missing);
-                note.Name = "PreviewHidden"; NumberKeeper.Wrap(note, frame.Tokens.Px("dock.width") / 2f);
-                view.Tools.AddChild(note); marks.Add(note);
+                note.Name = "PreviewHidden"; note.MouseFilter = Control.MouseFilterEnum.Pass; NumberKeeper.Wrap(note, frame.Tokens.Px("dock.width") / 2f);
+                view.Marks.AddChild(note); marks.Add(note);
             }
         }
 
