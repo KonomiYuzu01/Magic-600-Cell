@@ -1,0 +1,47 @@
+{
+  "format": "magic600-show",
+  "version": 1,
+  "id": "steps-and-bracket",
+  "title": "Several steps and a bracket",
+  "needs": [],
+  "steps": [
+    {
+      "turn": 1,
+      "at": "local",
+      "press": "drag a grip of the chosen cell",
+      "says": "The first turn goes there."
+    },
+    {
+      "row": "operation.phase.append_twist",
+      "at": "steps",
+      "press": "press \"Add\" beside the loose step",
+      "says": "It is the first step of the row."
+    },
+    {
+      "turn": 3,
+      "at": "local",
+      "press": "drag a grip of the chosen cell",
+      "says": "A second turn."
+    },
+    {
+      "row": "operation.phase.append_twist",
+      "at": "steps",
+      "press": "press \"Add\" beside the loose step",
+      "says": "The row has two steps now."
+    },
+    {
+      "row": "operation.cleanup.from_prepare",
+      "at": "steps",
+      "press": "press \"There\" on the last of the first steps",
+      "says": "The bracket brings the way back: the first steps, turned round, at the end."
+    },
+    {
+      "row": "operation.preview",
+      "at": "commit",
+      "press": "press \"Preview\"",
+      "says": "The preview shows what the whole row does.",
+      "again": true
+    }
+  ],
+  "then": "operation.execute"
+}

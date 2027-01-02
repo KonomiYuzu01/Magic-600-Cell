@@ -10,8 +10,7 @@
 //!   [`lay()`] leaves out of an overlay (an unknown key or command, a key that is given twice, a key of a row that
 //!   commits), and, whatever the row, the keys that a set never takes: Escape, Shift alone and Alt+F4 ([`ways_out`]).
 //! - The solver reads a set in by their own press, so it is held to the rules of an overlay that is written by hand, and
-//!   not to the narrower ones of a script ([`crate::plan`]). So a set that the program wrote can be read in again: only a
-//!   key of [`ways_out`] that an overlay by hand had is told as refused.
+//!   not to the narrower ones of a script ([`crate::plan`]). So a set that the program wrote can be read in again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -100,13 +99,14 @@ pub fn own_set(product: &Product, current: &Overlay, name: &str) -> KeySet {
     KeySet { name: name.to_owned(), bindings: lay(product, current).keymap }
 }
 
-/// Why no set of keys that is read in has a binding for `key`, whatever its context and its row: Escape leaves whatever
-/// is open, Shift held at the start opens safe mode, and Alt+F4 ends the program. None for every other key.
+/// Why nobody binds `key`, whatever the context and the row: Escape leaves whatever is open, Shift held at the start opens
+/// safe mode, and Alt+F4 ends the program. None for every other key. It holds for an overlay by hand ([`lay()`]), a set that
+/// is read in, a script's change ([`crate::plan`]) and a key that a program brings with it (the host's `register_row`).
 pub fn ways_out(key: &str) -> Option<&'static str> {
     match key {
-        "Escape" => Some("Escape always closes what is open, so no set of keys changes it"),
-        "Shift" => Some("Shift held at the start opens safe mode, so no set of keys has it"),
-        "Alt+F4" => Some("Alt+F4 always ends the program, so no set of keys changes it"),
+        "Escape" => Some("Escape always closes what is open, so it stays as it is"),
+        "Shift" => Some("Shift held at the start opens safe mode, so it stays as it is"),
+        "Alt+F4" => Some("Alt+F4 always ends the program, so it stays as it is"),
         _ => None,
     }
 }

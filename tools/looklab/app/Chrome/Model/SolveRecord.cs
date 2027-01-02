@@ -19,6 +19,8 @@ public sealed record SolveRecord(long Solve, bool Jumble, string? Start, bool Pr
 {
     // When its last step was made: the day in the name of its file.
     public string? Last { get; init; }
+    // P11: how many steps the solver made in it.
+    public long? Commits { get; init; }
     public const string Row = "session.completion", Note = "solve.record.note", Export = "file.solve.record.export";
 
     public static SolveRequest<SolveRecord> Request(long solve) => new($"{{\"read\":\"solve.record\",\"solve\":{RecordText.Plain(solve)}}}", root =>
@@ -28,7 +30,7 @@ public sealed record SolveRecord(long Solve, bool Jumble, string? Start, bool Pr
         return new SolveRecord(r.GetProperty("solve").GetInt64(), r.GetProperty("puzzle").GetString() == "jumble-on", r.GetProperty("start").GetString(), r.GetProperty("practice").GetBoolean(),
             r.GetProperty("complete") is { ValueKind: not JsonValueKind.Null } whole ? whole.GetBoolean() : null, Steps(r.GetProperty("finished")), Steps(r.GetProperty("elsewhere"))!, Said(r),
             r.GetProperty("file").GetString()!, number("days"), number("turns"), All(r.GetProperty("macros"), one => (one.GetProperty("name").GetString()!, one.GetProperty("times").GetInt64())))
-            { Last = r.GetProperty("last").GetString() };
+            { Last = r.GetProperty("last").GetString(), Commits = r.TryGetProperty("commits", out JsonElement made) && made.ValueKind == JsonValueKind.Number ? made.GetInt64() : null };
     });
 
     private static T[]? All<T>(JsonElement list, Func<JsonElement, T> one) => list.ValueKind == JsonValueKind.Null ? null : list.EnumerateArray().Select(one).ToArray();

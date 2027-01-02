@@ -485,3 +485,267 @@ public sealed class KeyDisclosure
 
     private void Bump() { Version++; Safe.Raise(Changed); }
 }
+
+// The round of the ADR changes, P11 (ADR-D01.74, revision 7): a command goes to another key, two key sets are compared, and a set is read in
+// from a file. Nothing here has keys of its own: each step makes a new Keymap from the one in force, which the window takes or refuses.
+
+// One of the three ways that no key set takes away: its name, its key, and why it stays.
+public sealed record KeyWay(string Name, string Key, string Says);
+
+// What stays on its key, in one place. The engine keeps the same and refuses the rest when the keys are written (rust/c600-overlay/src/lay.rs, kept
+// and bind); the window says so before the move. A test reads the engine's list, so that the two cannot drift apart.
+public sealed class KeyKeep
+{
+    public static readonly KeyWay Esc = new("Esc", "Escape", "Esc closes what is open and stops what runs, so it stays as it is");
+    public static readonly KeyWay Exit = new("The exit", "Alt+F4", "Alt+F4 closes the program, so it stays as it is");
+    // No key of a set: a modifier alone binds nothing, and while the program starts no set is read yet.
+    public static readonly KeyWay SafeMode = new("The way into safe mode", "Shift", "Shift held while the program starts is the way into safe mode, so it stays as it is");
+    public static readonly IReadOnlyList<KeyWay> Ways = Array.AsReadOnly(new[] { Esc, Exit, SafeMode });
+    public static readonly IReadOnlyList<string> Rows = Array.AsReadOnly(new[] { "command.find", "settings.show" });
+    public const string ExitRow = "app.exit";
+    private readonly CommandRegistry registry;
+    private readonly Dictionary<string, string> kept = new(StringComparer.Ordinal);
+
+    public KeyKeep(CommandRegistry registry, Keymap shipped, SeatKeys? seats)
+    {
+        this.registry = registry;
+        foreach (Binding binding in shipped.Bindings.Where(b => OfCommand(b.Command) != null)) kept.TryAdd(binding.Key, $"{binding.Key} stays with {KeyMapModel.Label(binding, registry)}");
+        foreach (string key in seats == null ? Array.Empty<string>() : seats.Retained.Select(r => r.Key).Concat(seats.Held.Select(h => h.Key))) kept.TryAdd(key, $"{key} stays with the twists of Jumble");
+    }
+
+    public static bool Modifier(string key) => key is "Shift" or "Ctrl" or "Alt" or "Meta";
+
+    /// <summary>Why nothing else goes on this key and its command does not leave it, or null. It holds in every place: the engine keeps a key, not a place.</summary>
+    public string? OfKey(string key) => Ways.FirstOrDefault(way => way.Key == key)?.Says ?? (Modifier(Keymap.KeyOf(key)) ? $"{key} alone is no key for a command" : kept.GetValueOrDefault(key));
+
+    /// <summary>Why this command stays on its keys, or null.</summary>
+    public string? OfCommand(string command) => !registry.Commands.TryGetValue(command, out ChromeCommand? row) ? null
+        : row.Kind == "commit" ? $"{row.Label} changes the solve, so it stays on its keys" : Rows.Contains(command) ? $"{row.Label} stays on its keys" : null;
+
+    /// <summary>Whether a press goes to the window also while the keys are tried: the three ways, and a key of the solver's own for the exit.</summary>
+    public static bool Passes(Keymap keys, string chord, IEnumerable<string> contexts) =>
+        Ways.Any(way => way.Key == chord) || Modifier(Keymap.KeyOf(chord)) || keys.Resolve(chord, contexts)?.Command == ExitRow;
+}
+
+// What a move would do, before anything is changed. Free: nothing stands there. Taken: Holder does, and the solver chooses. Same: it is there already.
+// Kept: it cannot be done, and Says is why. Notes name what the key does in other places.
+public enum KeyAnswer { Free, Taken, Same, Kept }
+public enum KeyChoice { Swap, Take, Leave }
+public sealed record KeyMove(KeyAnswer Answer, Binding What, string To, Binding? Holder, string Says)
+{
+    public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
+    // A command without a key has none to give in return, and what no set binds can take none.
+    public IReadOnlyList<KeyChoice> Choices => Answer != KeyAnswer.Taken ? Array.Empty<KeyChoice>() : What.Key.Length > 0 && Holder != null ? new[] { KeyChoice.Swap, KeyChoice.Take, KeyChoice.Leave } : new[] { KeyChoice.Take, KeyChoice.Leave };
+}
+
+public static class KeyMoves
+{
+    public const string Meanwhile = "the keys changed meanwhile";
+    public static string Word(KeyChoice choice) => choice switch { KeyChoice.Swap => "Swap", KeyChoice.Take => "Take it", _ => "Leave" };
+    private static string In(string context) => KeyMapModel.Where.TryGetValue(context, out string? place) ? " (" + place + ")" : "";
+
+    /// <summary>What moving this command to that key would do. A command that has no key yet comes with the empty one. Other names what this window
+    /// does with a key that no set binds: a program of the solver's own, a chord of the live session, or a turn of the grip. Such a key is taken too, and
+    /// never goes without the solver's choice.</summary>
+    public static KeyMove Ask(Keymap now, KeyKeep keep, CommandRegistry registry, Binding what, string to, Func<string, string?>? other = null)
+    {
+        KeyMove No(string why) => new(KeyAnswer.Kept, what, to, null, why);
+        if (what.Key.Length > 0 && !now.Bindings.Contains(what)) return No(Meanwhile);
+        string name = KeyMapModel.Label(what, registry);
+        if (keep.OfCommand(what.Command) is { } stays) return No(stays);
+        if (what.Key == to) return new(KeyAnswer.Same, what, to, null, $"{to} runs {name} already");
+        if ((what.Key.Length > 0 ? keep.OfKey(what.Key) : null) is { } from) return No(from);
+        if (keep.OfKey(to) is { } there) return No(there);
+        Binding? holder = now.Bindings.FirstOrDefault(b => b.Key == to && b.Context == what.Context);
+        if (holder != null && keep.OfCommand(holder.Command) is { } held) return No($"{to} is taken: {held}");
+        if (holder != null && holder.Command == what.Command && holder.Argument == what.Argument) return new(KeyAnswer.Same, what, to, holder, $"{to} runs {name} already");
+        try { _ = Over(now, registry, new[] { (to, what.Context, (Binding?)what) }); }
+        catch (FormatException) { return No($"{to} is no key for a command"); }
+        // Said before the yes: where the key goes on doing something else, and what it hides where the command goes.
+        var notes = new List<string>();
+        if (what.Context == Keymap.Global)
+            notes.AddRange(now.Bindings.Where(b => b.Key == to && b.Context != Keymap.Global).Select(b => $"{to} stays {KeyMapModel.Label(b, registry)}{In(b.Context)}"));
+        else if (now.Bindings.FirstOrDefault(b => b.Key == to && b.Context == Keymap.Global) is { } hidden) notes.Add($"It hides {KeyMapModel.Label(hidden, registry)} there");
+        if (holder == null && other?.Invoke(to) is { } own) return new(KeyAnswer.Taken, what, to, null, $"{to} is taken by {own}") { Notes = notes.Append($"\"{Word(KeyChoice.Take)}\" leaves {own} without this key").ToArray() };
+        if (holder == null) return new(KeyAnswer.Free, what, to, null, $"{to} is free{In(what.Context)}") { Notes = notes };
+        string[] left = now.Bindings.Where(b => b.Command == holder.Command && b.Argument == holder.Argument && b != holder).Select(b => b.Key).Distinct().ToArray();
+        string label = KeyMapModel.Label(holder, registry);
+        notes.Add(left.Length == 0 ? $"\"{Word(KeyChoice.Take)}\" leaves {label} without a key" : $"{label} also has {string.Join(", ", left)}");
+        return new(KeyAnswer.Taken, what, to, holder, $"{to} is taken by {label}{In(holder.Context)}") { Notes = notes };
+    }
+
+    /// <summary>The keys after the move, or null where there is none. Only the two keys that the move names change.</summary>
+    public static Keymap? Done(Keymap now, CommandRegistry registry, KeyMove move, KeyChoice choice)
+    {
+        if (choice == KeyChoice.Leave || move.Answer is KeyAnswer.Kept or KeyAnswer.Same || move.Answer == KeyAnswer.Taken && !move.Choices.Contains(choice)) return null;
+        var changes = new List<(string Key, string Context, Binding? What)> { (move.To, move.What.Context, move.What) };
+        if (move.What.Key.Length > 0) changes.Add((move.What.Key, move.What.Context, choice == KeyChoice.Swap ? move.Holder : null));
+        return Over(now, registry, changes);
+    }
+
+    /// <summary>These keys with other bindings at the named places; null takes one away. The radial menus stay.</summary>
+    public static Keymap Over(Keymap keys, CommandRegistry registry, IEnumerable<(string Key, string Context, Binding? What)> changes) =>
+        Keymap.Parse("{\"format\":\"magic600-design-keymap\",\"version\":1,\"radials\":{},\"bindings\":" + Json(changes) + "}", registry, keys);
+
+    /// <summary>Bindings in the form that the solver's customisations and a key file keep: an empty command takes the shipped one away.</summary>
+    public static string Json(IEnumerable<(string Key, string Context, Binding? What)> changes) => JsonSerializer.Serialize(changes.Select(change =>
+    {
+        var one = new Dictionary<string, string> { ["key"] = change.Key, ["context"] = change.Context, ["command"] = change.What?.Command ?? "" };
+        if (change.What?.Argument is { } argument) one["argument"] = argument;
+        if (change.What?.Label is { } label) one["label"] = label;
+        return one;
+    }));
+
+    /// <summary>What makes these keys out of the shipped ones, in one order.</summary>
+    public static IReadOnlyList<(string Key, string Context, Binding? What)> Differences(Keymap shipped, Keymap keys)
+    {
+        static Dictionary<(string, string), Binding> Of(Keymap map) => map.Bindings.GroupBy(b => (b.Key, b.Context)).ToDictionary(g => g.Key, g => g.First());
+        Dictionary<(string, string), Binding> was = Of(shipped), now = Of(keys);
+        return was.Keys.Union(now.Keys).OrderBy(k => k.Item2, StringComparer.Ordinal).ThenBy(k => k.Item1, StringComparer.Ordinal)
+            .Where(k => was.GetValueOrDefault(k) != now.GetValueOrDefault(k)).Select(k => (k.Item1, k.Item2, now.GetValueOrDefault(k))).ToArray();
+    }
+
+    // The editor and a preview lie over the chosen view, whose key comes through where they have none.
+    public const string Under = "what the chosen view has";
+
+    /// <summary>Every key that does something else with the other set, place by place, and what it does there: also where a key of everywhere comes
+    /// through or is hidden. KeyMapModel.Changes compares the lists; this compares what the solver meets.</summary>
+    public static IReadOnlyList<KeyChange> Meanings(Keymap before, Keymap after, CommandRegistry registry)
+    {
+        string? Does(Keymap keys, string key, string context)
+        {
+            if (keys.Resolve(key, new[] { context }) is { } own) return KeyMapModel.Label(own, registry);
+            return context is "editor" or "preview" ? Under : context != Keymap.Global && keys.Resolve(key, new[] { Keymap.Global }) is { } through ? KeyMapModel.Label(through, registry) : null;
+        }
+        Binding? Runs(Keymap keys, string key, string context) => keys.Resolve(key, context is "editor" or "preview" ? new[] { context } : new[] { context, Keymap.Global });
+        return Differences(before, after).Where(d => Runs(before, d.Key, d.Context) is var a && Runs(after, d.Key, d.Context) is var b && (a?.Command != b?.Command || a?.Argument != b?.Argument))
+            .Select(d => new KeyChange(d.Key, d.Context, Does(before, d.Key, d.Context), Does(after, d.Key, d.Context))).ToArray();
+    }
+}
+
+// A key set as a file (rust/c600-overlay/src/keys.rs): {"format":"600-cell-keys-1","name","bindings"}, the bindings over the shipped keys, in the form of
+// the solver's customisations. The engine writes, checks and applies it; the window reads the same bytes only to name each key that changes.
+
+// A binding of the file that is not read in: Wanted is what the file has there, in words, and null where it takes the key's command away.
+public sealed record KeyRefusal(string Key, string Why, string Context = Keymap.Global) { public string? Wanted { get; init; } }
+
+// A set that was read. Taken: its bindings over the shipped keys without those that are refused, an empty command for a key that it empties, and the keys of
+// the solver's own programs, which Keys cannot have because the window has no such rows.
+public sealed record KeySetFile(string Name, string Sha256, Keymap Keys, IReadOnlyList<KeyRefusal> Refused, IReadOnlyList<Binding> Taken)
+{
+    public const string Format = "600-cell-keys-1", ExportRow = "file.keymap.export", CheckRow = "file.keymap.check", ApplyRow = "file.keymap.apply", Programs = "tool.";
+    // A name has as many characters as the engine gives one.
+    public const int Most = 256 * 1024, LongestName = 200;
+    public const string TooLarge = "the file is larger than a key set can be", Unread = "the file does not read as a key set";
+
+    public static bool Own(string command) => command.StartsWith(Programs, StringComparison.Ordinal);
+    public static string LabelOf(Binding binding, CommandRegistry registry) => Own(binding.Command) ? "your program " + binding.Command[Programs.Length..] : KeyMapModel.Label(binding, registry);
+
+    /// <summary>The set in these bytes, or why there is none. A command that this build does not have, a key bound twice or a broken file refuses the whole
+    /// file. A key that stays where it is only refuses itself, by name.</summary>
+    public static (KeySetFile? Set, string? Why) Read(byte[] bytes, CommandRegistry registry, Keymap shipped, KeyKeep keep)
+    {
+        if (bytes.Length > Most) return (null, TooLarge);
+        try
+        {
+            using JsonDocument file = J.Parse(new System.Text.UTF8Encoding(false, true).GetString(bytes));
+            JsonElement root = file.RootElement;
+            J.Keys(root, "the key set", "format", "name", "bindings");
+            if (J.Text(root, "format") is var format && format != Format) return (null, $"the file has the format {format}, and this program reads {Format}");
+            string name = J.Text(root, "name");
+            if (name.EnumerateRunes().Count() > LongestName || name.Any(char.IsControl)) return (null, "the key set's name is too long or has a line break");
+            Binding[] all = root.GetProperty("bindings").EnumerateArray().Select(One).ToArray();
+            // All of it has to read, also what is refused after. Of the three ways nothing is asked: a modifier alone is no key that could be bound.
+            _ = Over(all.Where(one => KeyKeep.Ways.All(way => way.Key != one.Key)), registry, shipped);
+            var refused = new List<KeyRefusal>(); var taken = new List<Binding>();
+            foreach (Binding one in all)
+            {
+                Binding? stands = shipped.Resolve(one.Key, new[] { one.Context });
+                if (stands != null && stands.Command == one.Command && stands.Argument == one.Argument) continue;
+                if ((keep.OfKey(one.Key) ?? keep.OfCommand(one.Command)) is { } why) refused.Add(new KeyRefusal(one.Key, why, one.Context) { Wanted = one.Command.Length == 0 ? null : LabelOf(one, registry) }); else taken.Add(one);
+            }
+            return (new KeySetFile(name, Document.Hash(bytes), Over(taken, registry, shipped), refused, taken), null);
+        }
+        catch (Exception wrong) when (wrong is JsonException or FormatException or KeyNotFoundException or InvalidOperationException or ArgumentException)
+        { return (null, wrong is FormatException ? Unread + ": " + wrong.Message : Unread); }
+    }
+
+    private static Binding One(JsonElement one)
+    {
+        foreach (JsonProperty part in one.EnumerateObject()) if (part.Name is not ("key" or "context" or "command" or "argument" or "label")) throw J.Error(part.Name, "unknown in a binding");
+        string? Given(string name) => one.TryGetProperty(name, out JsonElement given) ? J.String(given, name) : null;
+        return new Binding(J.Text(one, "key"), J.Text(one, "context"), one.GetProperty("command").GetString() ?? throw J.Error("command", "expected a text"), Given("argument"), Given("label"));
+    }
+
+    // The window has no row of an own program: its key is empty there.
+    private static Keymap Over(IEnumerable<Binding> bindings, CommandRegistry registry, Keymap shipped) =>
+        KeyMoves.Over(shipped, registry, bindings.Select(one => (one.Key, one.Context, one.Command.Length == 0 || Own(one.Command) ? null : one)).ToArray());
+
+    /// <summary>The same set without what the engine refuses, which has the last word. Its reasons name the place where that is not everywhere.</summary>
+    public KeySetFile Without(IReadOnlyList<KeyRefusal> engine, CommandRegistry registry, Keymap shipped)
+    {
+        bool Gone(Binding one) => engine.Any(no => no.Key == one.Key && no.Context == one.Context);
+        Binding[] left = Taken.Where(one => !Gone(one)).ToArray();
+        // The engine names a row by its id, and the screen by its label.
+        string Said(string why) => System.Text.RegularExpressions.Regex.Replace(why, @"[a-z0-9_]+(?:\.[a-z0-9_]+)+", id => registry.Commands.TryGetValue(id.Value, out ChromeCommand? row) ? row.Label : Own(id.Value) ? "your program " + id.Value[Programs.Length..] : id.Value);
+        KeyRefusal[] more = engine.Where(no => !Refused.Any(own => own.Key == no.Key && own.Context == no.Context)).Select(no => Taken.FirstOrDefault(one => one.Key == no.Key && one.Context == no.Context) is { Command.Length: > 0 } wanted ? no with { Why = Said(no.Why), Wanted = LabelOf(wanted, registry) } : no with { Why = Said(no.Why) }).ToArray();
+        return this with { Keys = Over(left, registry, shipped), Taken = left, Refused = Refused.Concat(more).ToArray() };
+    }
+
+    /// <summary>Every key that does something else once the set stands over the shipped keys in place of the solver's own, in the engine's way of counting:
+    /// one for each key in each place, whose command or argument is another one. Programs: the keys of the solver's own programs now, by key and place. Other:
+    /// what the window does everywhere with a key that no set binds.</summary>
+    public IReadOnlyList<KeyChange> Lists(Keymap now, IReadOnlyDictionary<(string Key, string Context), string> programs, Keymap shipped, CommandRegistry registry, Func<string, string?> other)
+    {
+        // The command that stands for what no set binds: no row has the empty one.
+        Binding? Else(string key, string context) => context == Keymap.Global && other(key) is { } own ? new Binding(key, context, "", null, own) : null;
+        static Binding? At(Keymap keys, string key, string context) => keys.Resolve(key, new[] { context });
+        string Said(Binding one) => one.Command.Length == 0 ? one.Label! : LabelOf(one, registry);
+        var own = KeyMoves.Differences(shipped, now).ToDictionary(one => (one.Key, one.Context), one => one.What); var file = Taken.ToDictionary(one => (one.Key, one.Context));
+        var changes = new List<KeyChange>(); List<string> places = Keymap.Contexts.ToList();
+        foreach (var (key, context) in own.Keys.Union(programs.Keys).Union(file.Keys).OrderBy(at => at.Key, StringComparer.Ordinal).ThenBy(at => places.IndexOf(at.Context)))
+        {
+            // A key that the solver emptied does nothing, also where the window has something of its own there.
+            Binding? was = programs.TryGetValue((key, context), out string? program) ? new Binding(key, context, program, null, null) : own.TryGetValue((key, context), out Binding? mine) ? mine : At(now, key, context) ?? Else(key, context);
+            Binding? will = file.TryGetValue((key, context), out Binding? one) ? one.Command.Length == 0 ? null : one : At(shipped, key, context) ?? Else(key, context);
+            if (was?.Command != will?.Command || was?.Argument != will?.Argument) changes.Add(new KeyChange(key, context, was == null ? null : Said(was), will == null ? null : Said(will)));
+        }
+        return changes;
+    }
+
+    /// <summary>What the overlay's preview takes to read a checked set in (m6h_overlay_preview): the file and the digest of the bytes that the check was of.
+    /// Its commit is the row file.keymap.apply, one step of the layout's history.</summary>
+    public string Request(string file) => JsonSerializer.Serialize(new { keys = new { file, sha256 = Sha256 } });
+    public static string CheckArgs(string file) => JsonSerializer.Serialize(new { file });
+    public static string ExportArgs(string revision, string file) => $"{{\"destination\":{JsonSerializer.Serialize(file)},\"keymap\":{revision}}}";
+
+    /// <summary>The name that the engine gives a set which is saved as this file (name_of): the file's name without its folder and its last ending.</summary>
+    public static string NameOf(string file)
+    {
+        string last = file[(file.LastIndexOfAny(new[] { '/', '\\' }) + 1)..]; int dot = last.LastIndexOf('.');
+        string name = string.Concat((dot < 0 ? last : last[..dot]).EnumerateRunes().Where(one => !System.Text.Rune.IsControl(one)).Take(LongestName));
+        return string.IsNullOrWhiteSpace(name) ? "Keys" : name;
+    }
+}
+
+// The engine's word on a key file, of which bytes of which file it is, how many keys are new, changed and lost, one for each key in each place, and what it
+// refuses. It ends its reason with the place where that is not everywhere.
+public sealed record KeyFileCheck(string File, string Sha256, string Name, long New, long Changed, long Lost, IReadOnlyList<KeyRefusal> Refused)
+{
+    public static KeyFileCheck? Read(string? answer) => answer == null ? null : CommandReceipt.Tried(() =>
+    {
+        using JsonDocument told = J.Parse(answer);
+        JsonElement root = told.RootElement;
+        long Count(string name) => root.GetProperty(name).GetInt64() is >= 0 and var n ? n : throw new FormatException(name);
+        string Text(JsonElement of, string name) => of.GetProperty(name).GetString() ?? throw new FormatException(name);
+        KeyRefusal One(JsonElement one)
+        {
+            string why = Text(one, "why"); string? place = Keymap.Contexts.FirstOrDefault(context => why.EndsWith(" (" + context + ")", StringComparison.Ordinal));
+            return new KeyRefusal(Text(one, "key"), RowWords.Plain(place == null ? why : why[..^(place.Length + 3)]) ?? "it cannot be changed", place ?? Keymap.Global);
+        }
+        return new KeyFileCheck(Text(root, "file"), Text(root, "sha256"), Text(root, "name"), Count("new"), Count("changed"), Count("lost"), root.GetProperty("refused").EnumerateArray().Select(One).ToArray());
+    });
+
+    /// <summary>Whether the window can name every key that the engine counts. Where it cannot, the set is not offered.</summary>
+    public bool Names(IReadOnlyList<KeyChange> lists) => lists.Count(c => c.Before == null) == New && lists.Count(c => c.Before != null && c.After != null) == Changed && lists.Count(c => c.After == null) == Lost;
+}

@@ -1,0 +1,54 @@
+{
+  "format": "magic600-show",
+  "version": 1,
+  "id": "preview-and-slider",
+  "title": "A preview and its slider",
+  "needs": [],
+  "steps": [
+    {
+      "turn": 1,
+      "at": "local",
+      "press": "drag a grip of the chosen cell",
+      "says": "A word to look at: one turn."
+    },
+    {
+      "row": "operation.phase.append_twist",
+      "at": "steps",
+      "press": "press \"Add\" beside the loose step",
+      "says": "It goes into the row."
+    },
+    {
+      "row": "operation.preview",
+      "at": "commit",
+      "press": "press \"Preview\"",
+      "says": "The preview shows every piece that the row moves.",
+      "again": true
+    },
+    {
+      "row": "view.preview.scrub",
+      "argument": "back",
+      "in": "preview",
+      "at": "stops",
+      "press": "drag the slider to the left",
+      "says": "The slider goes back through the turns, in both views.",
+      "again": true
+    },
+    {
+      "row": "view.preview.scrub",
+      "argument": "forward",
+      "in": "preview",
+      "at": "stops",
+      "press": "drag the slider to the right",
+      "says": "And forward again.",
+      "again": true
+    },
+    {
+      "row": "operation.preview.cancel",
+      "in": "preview",
+      "at": "stops",
+      "press": "press \"Close\"",
+      "says": "The preview goes, and the solve is as it was."
+    }
+  ],
+  "then": null
+}

@@ -160,14 +160,21 @@ fn a_set_never_takes_the_ways_out() {
         let why = plan_keys(&product(), &Overlay::default(), &alone, SUM).unwrap_err();
         assert_eq!(why, "your keys are those of Alone already");
     }
-    // An overlay by hand may have moved Escape. Reading any set in gives it back, and the way back is whole.
+    // An overlay by hand may have asked for Escape. It never had it, so a set that is saved has no such entry and the same set
+    // changes nothing. Reading another set in takes the entry out of the file, and the way back is whole.
     let mut mine = full();
     mine.keymap.push(binding("editor", "Escape", "help.open"));
-    let out = own_set(&product(), &mine, "Mine");
-    let (counts, refused) = checked(&mine, &out);
-    assert_eq!((counts, refused.len()), ((0, 0, 1), 1), "{refused:?}");
+    let held = ("editor".to_owned(), "Escape".to_owned());
+    assert!(!lay(&product(), &mine).keys.contains_key(&held), "Escape is not taken");
+    let mut out = own_set(&product(), &mine, "Mine");
+    assert_eq!(out, own_set(&product(), &full(), "Mine"));
+    assert_eq!(checked(&mine, &out), ((0, 0, 0), vec![]));
+    out.bindings.push(binding("global", "F7", "help.open"));
+    assert_eq!(checked(&mine, &out), ((1, 0, 0), vec![]));
     let (next, change) = read_in(&mine, &out);
-    assert_eq!(next, full());
+    let mut whole = full();
+    whole.keymap.push(binding("global", "F7", "help.open"));
+    assert_eq!(next, whole);
     assert_eq!(step(&product(), &next, &stepped(&change, true), &[]).unwrap().0, mine);
 }
 
@@ -215,7 +222,7 @@ fn the_answer_of_the_check() {
     let mine = set("Mine", &[binding("global", "F7", "help.open"), binding("global", "Escape", "help.open")]);
     let answer = check_keys(&product(), &Overlay::default(), &mine).json();
     let expected = br#"{"name": "Mine", "new": 1, "changed": 0, "lost": 0, "refused": [
-        {"key": "Escape", "why": "Escape always closes what is open, so no set of keys changes it"}]}"#;
+        {"key": "Escape", "why": "Escape always closes what is open, so it stays as it is"}]}"#;
     assert_eq!(answer, json::parse(expected).unwrap());
 }
 
@@ -345,4 +352,113 @@ fn a_file_with_two_entries_for_a_place_is_read_as_the_program_writes_it() {
     assert_eq!(change.base, content(&one));
     let keys = |value: &Value| value.as_array().unwrap().len();
     assert_eq!((keys(&change.before["keymap"]), keys(&change.after["keymap"])), (3, 1));
+}
+
+/// What the window must count as the engine does (`KeySetFile.Lists`, tools/looklab): the shipped keys, the router's own ones
+/// beside them, and for each pair of the solver's keys and a file the answer of the check. The window's test reads the same
+/// file. `C600_RECORD=1` writes it anew.
+#[test]
+fn the_recorded_answers_stand() {
+    let see = "tool.mine.see";
+    let mut product = product();
+    product.commands.insert(see.into(), "query".into());
+    product.commands.insert("grip.select".into(), "workspace".into());
+    let with =
+        |of: Binding, argument: &str| Binding { argument: Some(argument.into()), label: Some("Theme".into()), ..of };
+    let b = binding;
+    let own = vec![b("global", "F8", "help.open"), b("global", "R", "view.reset"), b("global-view", "R", "")];
+    let cases: Vec<(Vec<Binding>, Vec<Binding>)> = vec![
+        (vec![], vec![]),
+        (own.clone(), vec![]),
+        (vec![], own.clone()),
+        (own.clone(), own.clone()),
+        (own.clone(), vec![b("global", "F8", "view.reset"), b("editor", "F4", ""), b("global", "F1", "")]),
+        // The same row with another argument, and what the product has there already.
+        (vec![], vec![with(b("global", "T", "theme.select"), "previous"), b("global", "F1", "help.open")]),
+        // Kept keys and rows, in several places and as an emptied key.
+        (
+            own,
+            vec![
+                b("editor", "Escape", "help.open"),
+                b("global", "Alt+F4", ""),
+                b("global", "Shift", "help.open"),
+                b("global", "Ctrl+Z", ""),
+                b("preview", "Space", "help.open"),
+                b("global", "F7", "session.undo"),
+                b("global", "F6", "command.find"),
+                b("local-view", "F6", "help.open"),
+            ],
+        ),
+        // What only the engine refuses: a row of the twists, a key that begins another one, and a name that is no key.
+        (
+            vec![],
+            vec![
+                b("global", "F7", "grip.select"),
+                b("global", "Ctrl+G", "help.open"),
+                b("editor", "Esc", "help.open"),
+                b("global", "F6", "help.open"),
+            ],
+        ),
+        // Keys that the router has and the window's list does not.
+        (vec![], vec![b("global", "Q", "help.open"), b("global", "Up", ""), b("editor", "Q", "help.open")]),
+        (
+            vec![b("global", "Q", ""), b("global", "W", "help.open")],
+            vec![b("global", "W", ""), b("global", "F6", "help.open")],
+        ),
+        // Keys of the solver's own programs: one that is there, one that is not, and one in a place where none works.
+        (
+            vec![b("global", "F8", see)],
+            vec![b("global", "F7", see), b("global", "F6", "tool.gone.see"), b("editor", "F5", see)],
+        ),
+        (
+            vec![b("global", "F8", see), b("global", "F7", see)],
+            vec![b("global", "F7", "help.open"), b("global", "F8", see)],
+        ),
+    ];
+    let list = |of: &[Binding]| Value::Array(of.iter().map(Binding::json).collect());
+    let text = |of: &str| Value::String(of.to_owned());
+    let answers = cases.iter().map(|(own, file)| {
+        let current = Overlay { keymap: own.clone(), ..Overlay::default() };
+        let answer = check_keys(&product, &current, &set("Mine", file)).json();
+        json::object([("own", list(own)), ("file", list(file)), ("answer", answer)])
+    });
+    let answers = Value::Array(answers.collect());
+    // A key that the router alone has is lost when a set empties it, and the product does not list it.
+    let keys = [
+        "Left",
+        "Right",
+        "Up",
+        "Down",
+        "Alt+Left",
+        "Alt+Right",
+        "Equal",
+        "Minus",
+        "Tab",
+        "Insert",
+        "Delete",
+        "Home",
+        "End",
+    ];
+    let plain = (b'A'..=b'Z').chain(b'0'..=b'9').map(|key| char::from(key).to_string());
+    let plain = plain.chain((1..=12).map(|n| format!("F{n}"))).chain(keys.map(str::to_owned));
+    let routed = plain.flat_map(|key| [key.clone(), format!("Shift+{key}")]).filter(|key| {
+        !product.keymap.iter().any(|held| held.context == "global" && held.key == *key)
+            && check_keys(&product, &Overlay::default(), &set("Off", &[b("global", key, "")])).lost == 1
+    });
+    let files =
+        ["C:\\keys\\left hand.c600keys", "a/b.c/mine.v2.json", "a/.json", "plain", "a/ .json", "a/tab\there.json"];
+    let long = format!("a/{}.json", "\u{1F9CA}".repeat(201));
+    let names =
+        files.into_iter().chain([long.as_str()]).map(|file| Value::Array(vec![text(file), text(&name_of(file))]));
+    let recorded = json::object([
+        ("shipped", list(&product.keymap)),
+        ("router", Value::Array(routed.map(Value::String).collect())),
+        ("cases", answers),
+        ("names", Value::Array(names.collect())),
+    ]);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/key-checks.json");
+    if std::env::var_os("C600_RECORD").is_some() {
+        std::fs::write(&path, recorded.canonical() + "\n").unwrap();
+    }
+    assert_eq!(json::parse(&std::fs::read(path).unwrap()).unwrap(), recorded);
 }
