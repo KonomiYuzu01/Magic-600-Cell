@@ -12,7 +12,7 @@ internal static partial class Program
 {
     private static IEnumerable<(string Name, Action Run)> K2StyleG1bTests() => new Action[]
     {
-        G1bEveryControlHasEachOfItsStates, G1bTheWordsAreReadInEveryState, G1bNoWordMovesInAState, G1bEveryKeyIsLargeEnough, G1bTheBarIsSaidOrPlains, G1bTheFieldSaysTheTipOfItsKey,
+        G1bEveryControlHasEachOfItsStates, G1bTheWordsAreReadInEveryState, G1bNoWordMovesInAState, G1bEveryKeyIsLargeEnough, G1bAProgressSaysNoMoreThanIsDone, G1bTheBarIsSaidOrPlains, G1bTheFieldSaysTheTipOfItsKey,
     }.Select(run => (run.Method.Name, run));
 
     private static readonly string[] G1bLines = { "bar.rooms", "bar.clock", "bar.finder", "bar.changes", "keys.key", "tools.key", "band", "window.mark" };
@@ -62,6 +62,18 @@ internal static partial class Program
         Equal(S4Recipe("el.button").Letters, null);
     }
 
+    // A progress is a row of holes: a pin as soon as there is anything, and no full row before it is done.
+    private static void G1bAProgressSaysNoMoreThanIsDone()
+    {
+        foreach (double text in new[] { 1, 1.5 })
+        {
+            ControlRecipe row = G1bRecipe(G1bLook(text: text), "el.progress"); double whole = 120 * text; Equal(row.InRow(whole), 20);
+            Equal(string.Join(' ', new[] { 0, .001, .5, .99, 1 }.Select(done => row.Pins(done * whole, whole))), "0 1 10 19 20");
+        }
+        foreach (string wrong in new[] { "[3, 1.6]", "[6]", "6", "[6, 0]" }) try { S4Recipe("el.progress", $"\"with\": {{\"holes\": {wrong}}}"); throw new Exception($"holes of {wrong} are taken"); } catch (Exception error) when (error.Message.Contains("holes are those of", StringComparison.Ordinal)) { }
+        try { S4Recipe("el.button", "\"with\": {\"holes\": [6, 1.6]}"); throw new Exception("a button takes holes"); } catch (Exception error) when (error.Message.Contains("holes are those of", StringComparison.Ordinal)) { }
+    }
+
     // At least 44 by 22 for a key with two letters, 24 for a sign of 16, and the cap of the last line is 18 high (GRAPHITE.4).
     private static void G1bEveryKeyIsLargeEnough()
     {
@@ -70,6 +82,7 @@ internal static partial class Program
             StyleLook look = G1bLook(text: text); BakeEdges room(string element) => G1bRecipe(look, element).Room ?? throw new Exception(element + " has no room"); double line(string element) => Math.Ceiling(1.3 * G1bRecipe(look, element).Letters!.Value); double two(string element) => 1.1 * G1bRecipe(look, element).Letters!.Value;
             void least(string element, double wide, double high, double inside, double tall) { BakeEdges at = room(element); Check(at.Left + at.Right + inside >= wide * text - .5 && at.Top + at.Bottom + tall >= high * text - .5, FormattableString.Invariant($"{element} at {text} is {at.Left + at.Right + inside} by {at.Top + at.Bottom + tall}")); }
             least("el.button", 44, 22, two("el.button"), line("el.button")); least("el.choice", 44, 22, two("el.choice"), line("el.choice")); least("el.button.sign", 24, 24, 16 * text, 16 * text); least("keys.key", 16, 18, .6 * G1bRecipe(look, "keys.key").Letters!.Value, line("keys.key"));
+            BakeEdges small = G1bRecipe(look, "el.button.sign").Small ?? throw new Exception("there is no small key"); double tall = small.Top + small.Bottom + line("el.button.sign"); Check(tall >= 22 * text - .5 && tall <= 24 * text + .5, $"a small key at {text} is {tall} high");
             Check(room("keys.key").Top + room("keys.key").Bottom + line("keys.key") <= 20 * text, "a cap of the last line is higher than the line");
         }
     }

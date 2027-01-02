@@ -74,7 +74,7 @@ public sealed partial class ChromeFrame
         {
             var part = new HBoxContainer { Name = "State" + state.Id, TooltipText = state.Tip, MouseFilter = MouseFilterEnum.Pass }; band.AddChild(part);
             Label words = ChromeWidgets.Text(state.Words, "StatusLabel"); words.AddThemeColorOverride("font_color", Tokens.C(state.Colour)); part.AddChild(words);
-            Button leave = ChromeWidgets.Tool(state.Exit, state.ExitTip); leave.Name = "Leave" + state.Id; leave.FocusMode = FocusModeEnum.All;
+            Button leave = ChromeWidgets.Tool(state.Exit, state.ExitTip); leave.ThemeTypeVariation = ControlSlots.SmallKey; leave.Name = "Leave" + state.Id; leave.FocusMode = FocusModeEnum.All;
             leave.Pressed += () => States.Leave(state.Id); part.AddChild(leave);
             if (held != null && leave.Name == held) { leave.GrabFocus(); held = null; }
         }

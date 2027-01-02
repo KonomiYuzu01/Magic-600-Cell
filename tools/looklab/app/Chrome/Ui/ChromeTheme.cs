@@ -134,7 +134,7 @@ public static class ChromeTheme
         foreach (string clear in new[] { "HelpPlate", "LearnGround", "EmptyState" }) { theme.SetTypeVariation(clear, "PanelContainer"); theme.SetStylebox("panel", clear, new StyleBoxEmpty()); }
         // A cap of a key, the clock of the bar and a sign on a view are chips, the finder, the number of changes and the way to a part are tools, and the band is a line of
         // the window, until a style gives them a form.
-        foreach ((string name, string kin) in new[] { ("KeyCap", "Chip"), ("BarClock", "Chip"), ("BarFinder", "ToolButton"), ("BarChanges", "ToolButton"), ("ToolKey", "ToolButton"), ("ViewMark", "Chip"), ("BandGround", "BarTop"), ("KeyCapLabel", "CodeLabel"), ("BarClockLabel", "CodeLabel") }) theme.SetTypeVariation(name, kin);
+        foreach ((string name, string kin) in new[] { ("KeyCap", "Chip"), ("BarClock", "Chip"), ("BarFinder", "ToolButton"), ("BarChanges", "ToolButton"), ("ToolKey", "ToolButton"), (ControlSlots.SmallKey, "ToolButton"), ("ViewMark", "Chip"), ("BandGround", "BarTop"), ("KeyCapLabel", "CodeLabel"), ("BarClockLabel", "CodeLabel") }) theme.SetTypeVariation(name, kin);
         theme.SetTypeVariation("Chip", "PanelContainer"); theme.SetStylebox("panel", "Chip", Box(t, "panel.background", "panel.border", "radius.control", s1));
         var rowBox = Box(t, t.Lines ? "panel.background" : "popup.background", null, "radius.control", s1);
         if (t.Lines) { rowBox.BorderColor = t.C("separator"); rowBox.SetBorderWidth(Side.Bottom, t.Px("border.width")); }
