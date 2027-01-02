@@ -562,7 +562,7 @@ fn take(job: u64) -> Value {
 }
 
 /// Never: a text that the solver agreed to lose goes before the other solve stands. Whatever write of the switch fails, by
-/// whichever way it goes, the open solve stays with its text, and it goes with the switch.
+/// each way that the window goes, the open solve stays with its text, and it goes with the switch.
 #[test]
 fn an_agreed_text_goes_with_the_switch_and_no_earlier() {
     for beside in [true, false] {

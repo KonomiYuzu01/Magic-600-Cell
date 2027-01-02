@@ -5,7 +5,8 @@
 //! here. A new kind needs a decision, and until it has one nothing of it passes.
 //!
 //! - **Names by which rows and scripts call something pass**: macros and their sockets, sets, saved filters, recordings, the
-//!   records that one of these names, and the modules of a script. So do numbers, digests, words of turns, and the rules of
+//!   records that one of these or a part of the draft names, and the modules of a script. The word by which a block was
+//!   carried is named only where its own record passes. So do numbers, digests, words of turns, and the rules of
 //!   a filter, which the program reads and writes in one form only.
 //! - **Sentences stay**: goals, plans, branches, stretches, locks, claims, marked places, and what the solver wrote about a
 //!   solve, a step or a macro. So do the names that are only shown, as a stored layout's, which its id says as well, and

@@ -396,6 +396,16 @@ fn a_look_at_a_damaged_solve_does_not_grow_with_it() {
     let asked = json::object([("inspect", path(&folder))]).canonical();
     run.ok(unsafe { m6h_lifecycle(run.0, asked.as_ptr(), asked.len()) });
     assert_eq!(run.answer().get("whole").unwrap().get("steps"), Some(&Value::Int(steps)));
+    // A look at a journal that changed since reads it, and the next one, before the next question, reads it no more.
+    let [short, long] = [SHORT, LONG].map(|actions| {
+        let folder = tmp.0.join(actions.to_string());
+        damage(&folder, 5_000);
+        let first = look(&folder).0;
+        let (again, spent) = look(&folder);
+        assert_eq!(again, first);
+        spent
+    });
+    alike("a second look at a journal that changed", short, long, 1);
 }
 
 // ---------- W16: a solve that is taken over ----------

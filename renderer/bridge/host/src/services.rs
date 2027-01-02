@@ -254,18 +254,19 @@ impl Services {
     /// session `opening`.
     pub(crate) fn unsaved_but(&self, opening: &str, agreed: &Value) -> usize {
         let Some((_, documents)) = self.documents.as_ref() else { return 0 };
-        let of = agreed.get("opening").and_then(Value::as_str) == Some(opening);
-        let named = agreed.get("unsaved").and_then(Value::as_array).filter(|_| of).unwrap_or_default();
         let now = documents.with(|store| store.unsaved_marks());
-        now.as_array().unwrap_or_default().iter().filter(|mark| !named.contains(mark)).count()
+        now.as_array().unwrap_or_default().iter().filter(|mark| !names(agreed, opening, mark)).count()
     }
 
-    /// Closes every document that has unsaved changes, in memory alone: the solver agreed to lose them, and the session ends.
-    pub(crate) fn give_up(&self) {
+    /// Closes in memory the documents whose unsaved changes the solver agreed to lose by this expectation of the session
+    /// `opening`, which ends now. Another one can be there since it was compared, for the keeper reads on its own thread
+    /// what did not read at the opening. Nobody was asked about that one: it stays, and the folder keeps what it has.
+    pub(crate) fn give_up(&self, opening: &str, agreed: &Value) {
         let Some((_, documents)) = self.documents.as_ref() else { return };
         documents.with(|store| {
             let marks = store.unsaved_marks();
-            for id in marks.as_array().unwrap_or_default().iter().filter_map(|mark| mark.get("document")?.as_str()) {
+            let given = marks.as_array().unwrap_or_default().iter().filter(|mark| names(agreed, opening, mark));
+            for id in given.filter_map(|mark| mark.get("document")?.as_str()) {
                 let _ = store.close(id, true);
             }
         });
@@ -977,6 +978,12 @@ fn expectation(bytes: &str, need: Needs, row: &str) -> Result<Value, Failure> {
         }
     };
     valid.then_some(v).ok_or_else(invalid)
+}
+
+/// Whether the expectation `agreed` is of the session `opening` and names the document of `mark` as it is now.
+fn names(agreed: &Value, opening: &str, mark: &Value) -> bool {
+    agreed.get("opening").and_then(Value::as_str) == Some(opening)
+        && agreed.get("unsaved").and_then(Value::as_array).is_some_and(|named| named.contains(mark))
 }
 
 /// What a window says that the solver gives up with a switch of the solve: the form of an exit's expectation.

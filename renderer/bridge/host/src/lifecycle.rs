@@ -843,8 +843,8 @@ fn drafts(shell: &mut ShellHost) -> Value {
 fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
     // Nothing can refuse the switch any more.
     let agreed = shell.lifecycle.gives_up.take();
-    if let (Some(_), Some(turns)) = (agreed, shell.turns.as_mut()) {
-        turns.services().give_up();
+    if let (Some(agreed), Some(turns)) = (agreed, shell.turns.as_mut()) {
+        turns.services().give_up(&shell.opening, &agreed);
     }
     if shell.turns.is_some() {
         if row != "session.new" {
@@ -2407,13 +2407,17 @@ fn worth(whole: Option<&Whole>) -> Value {
 }
 
 /// What stays of the solve in `folder`, without what its journal says. The list, an opening or a rescue that found the damage
-/// has read it, and this reads the journal again only where it is another one since: a window asks on the frame's thread.
+/// has read it, and so has an earlier look: a window asks on the frame's thread, right before each question. This reads the
+/// journal once where it is another one since.
 fn whole_of(folder: &Path) -> Result<Value, Failure> {
-    if let Some(told) = Stamp::of(folder).and_then(|stamp| rescue::told_before(&stamp)) {
+    let stamp = Stamp::of(folder);
+    if let Some(told) = stamp.as_ref().and_then(rescue::told_before) {
         return Ok(told);
     }
     let Value::Object(mut all) = inspect(folder)? else { unreachable!("an inspection is an object") };
-    Ok(all.remove("whole").unwrap_or(Value::Null))
+    let told = all.remove("whole").unwrap_or(Value::Null);
+    rescue::keep(stamp, told.clone());
+    Ok(told)
 }
 
 /// The row, its arguments and the files of a request `{row?, args?, files?}`.

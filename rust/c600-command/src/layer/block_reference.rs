@@ -144,8 +144,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// The word by which the block became what it is, as a page tells it: `{"letters", "turns"}` for one that the solver
     /// typed, with null for letters that are too many, and `{"record", "version", "digest"}` for a macro or a kept word,
-    /// whose turns only its own page tells. That one is named as it stands now, and where the record holds another word by
-    /// now, or none, nothing is: the version of then is nowhere to be found.
+    /// whose turns only its own page tells. That one is named as it stands now. Where the record was written anew with
+    /// anything else, or is gone, nothing is: the version of then is nowhere to be found.
     fn last_word(&self, block: &str, made: &str) -> Value {
         let word = self.record(&format!("{PREFIX}{block}")).and_then(|held| read(held)).filter(|(of, _)| *of == made);
         match word.map(|(_, word)| (word, word.get("letters").and_then(Value::as_array))) {
