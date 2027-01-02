@@ -12,6 +12,9 @@ namespace Magic600.Shell;
 /// the panel's rules are in <see cref="OwnView"/>.</summary>
 internal interface IViewsAdapter : IShellAdapter
 {
+    /// <summary>P7.41: what another author drew goes at once, since the solver took a consent back.</summary>
+    void Withdrawn();
+
     /// <summary>Esc: a script waits for a click no more. False when none did.</summary>
     bool Escape();
 
@@ -124,7 +127,17 @@ internal sealed class ViewsAdapter : IViewsAdapter
         _host = new Asked(seat.Library, seat.Host);
         _marks.Attach(seat);
         _panel = new D02.ShellOwnView(_view, () => seat.Frame.Tokens, Run, Stop, Share, Source, ToggleMarks, () => _marks.Hidden);
-        seat.Frame.SetContent(Panel, _panel);
+        // P7.45: the tool that the solver opened by its name stands over what it drew.
+        Control stands = _panel;
+        if (ShellAdapters.Editor.Panel is { } editor)
+        {
+            var column = new VBoxContainer { Name = "ScriptPanelTool", SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+            column.AddChild(editor.ToolHead());
+            _panel.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
+            column.AddChild(_panel);
+            stands = column;
+        }
+        seat.Frame.SetContent(Panel, stands);
         seat.Frame.Recoloured += _panel.Refresh;
         seat.Frame.Recoloured += Undress;
         seat.Frame.Rebuilt += Undress;
@@ -359,6 +372,13 @@ internal sealed class ViewsAdapter : IViewsAdapter
             panel.Details = code == HostLibrary.Ok ? _view.Details(library.Answer(seat.Host)) : new[] { library.LastError(seat.Host) };
         }
         _picked = at;
+    }
+
+    public void Withdrawn()
+    {
+        if (_seat is not { } seat || !_view.Withdraw()) return;
+        _panel?.Refresh();
+        Tell(seat);
     }
 
     // Runs the program that drew once more, with the marked rows or with its last inputs: the solver pressed the panel's button.

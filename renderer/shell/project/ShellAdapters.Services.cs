@@ -66,6 +66,9 @@ internal interface IServicesAdapter : IShellAdapter
     /// <summary>The open script that the field shows as the session has it, or null (<see cref="ScriptField.Shows"/>).</summary>
     Document? Shows { get; }
 
+    /// <summary>What the field shows, by its id: the same, or the cell of a notebook.</summary>
+    string? Script { get; }
+
     /// <summary>A new script with a text that the host gave (<see cref="ScriptField.Fresh"/>): null, or why there is none.</summary>
     string? Fresh(string text, Action? own = null);
 
@@ -86,6 +89,12 @@ internal interface IServicesAdapter : IShellAdapter
 
     /// <summary>Whether the window has the documents of the open session as they are now.</summary>
     bool Read { get; }
+
+    /// <summary>The services of the open window, for the parts that show its documents (P7), or null before the frame stands.</summary>
+    SessionServices? Now { get; }
+
+    /// <summary>The documents, the box or one of their texts changed.</summary>
+    event Action? Listed;
 }
 
 internal static partial class ShellAdapters
@@ -265,6 +274,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     {
         if (_services is { } services)
         {
+            services.Notebooks.Step();
             services.Settle();
             Show(services, false);
             // A line that nobody asked for takes the place of no other.
@@ -373,7 +383,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     {
         var saveAs = seat.Registry.Commands[SaveAsRow].Label;
         Sheet(seat).Ask(title, words, Loss.Under(losses).SelectMany(part => part.Things.Select(loss => new QuestionSheet.Row(loss.Words,
-            loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null)).Prepend(new(part.Heading, null))), yes, left, stay);
+            loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, () => Copies(loss.Of)) : null)).Prepend(new(part.Heading, null))), yes, left, stay);
 
         // The file dialog asks for the path; the row's own answer says what became of it.
         void SaveAs(string document) => Execute(SaveAsRow, document + ":", UserEvent.Click("save as in a question"));
@@ -398,7 +408,14 @@ internal sealed class ServicesAdapter : IServicesAdapter
 
     public Document? Shows => _services?.Field.Shows;
 
+    public string? Script => Shows?.Id ?? _services?.Field.Cell?.Id;
+
     public void Copy() => _services?.Field.Copy(DisplayServer.ClipboardSet);
+
+    private void Copies(string text)
+    {
+        if (_services?.Notebooks.Copy(text, DisplayServer.ClipboardSet) != true) Copy();
+    }
 
     public void Take() => _services?.Take();
 
@@ -409,12 +426,17 @@ internal sealed class ServicesAdapter : IServicesAdapter
 
     public bool Read => _services is { Read: true };
 
-    private static void Show(SessionServices services, bool forward)
+    public SessionServices? Now => _services;
+
+    public event Action? Listed;
+
+    private void Show(SessionServices services, bool forward)
     {
         if (services.TakeChange())
         {
             D02.ShellDocuments.Refresh(forward);
             D02.ShellSession.Recorded();
+            Safe.Raise(Listed);
         }
     }
 
@@ -431,6 +453,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
         public string? Prepare() => _seat.Prepare();
 
         public bool Waits => _seat.Waits();
+
+        public (bool Taken, string Answer, string Why) LookAtBox() => Take("m6h_look_at_box", _library.LookAtBox(_host));
 
         public ulong KeepTexts(bool now) => _library.KeepTexts(_host, now, out var news) == HostLibrary.Ok ? news : 0;
 

@@ -25,7 +25,7 @@
 //!   refuses, the text stays stopped until the program ends, and a withdrawal says so.
 //! - Where nobody can say what the solver agreed to, as in safe mode, no text of another author runs at all.
 
-use c600_check::{AuthorClass, Grant, Report, Row, Summary};
+use c600_check::{may_hold_word, AuthorClass, Grant, Report, Row, Summary};
 use c600_ir::{Capability, Effect, Expr, FnKind, Function, Program};
 use c600_module::fork::{Shelved, Used};
 use c600_module::{HostPolicy, Identity};
@@ -34,7 +34,7 @@ use c600_overlay::{Consent, Consents};
 use super::*;
 use crate::own_stage::stage_in;
 use crate::own_views::is_drawing;
-use crate::programs::{entries, may_hold_word, only_own_inputs};
+use crate::programs::{entries, only_own_inputs};
 use crate::services::file_changed;
 use c600_session::documents::DocumentWorker;
 

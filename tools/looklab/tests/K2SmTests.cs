@@ -182,7 +182,7 @@ internal static partial class Program
             ("turn.committed", "cue.twist", true), ("turn.back", "cue.twist", true), ("history.jumped", null, false), ("preview.shown", null, false), ("preview.gone", null, false), ("command.refused", null, false),
             ("job.done", "cue.task", true), ("piece.placed", "cue.milestone", true), ("block.joined", "cue.milestone", true), ("orbit.finished", "cue.orbit", true), ("colours.restored", "cue.milestone", true), ("solve.finished", "cue.whole", true),
             // The frozen six, whose orbit completion is the plan's orbit finished.
-            ("strip.changed", "cue.strip", false), ("next.activated", "cue.next", false), ("lock.set", "cue.lock", false), ("lock.released", "cue.lock", false), ("route.switched", "cue.route", false),
+            ("strip.changed", "cue.strip", false), ("next.activated", "cue.next", false), ("lock.set", "cue.lock", false), ("lock.released", "cue.lock", false),
         };
         Sequence(table.Events.Select(e => (e.Id, e.Cue, e.On)).OrderBy(e => e.Id, StringComparer.Ordinal), inventory.OrderBy(e => e.Id, StringComparer.Ordinal), "the inventory");
         foreach (SoundEvent e in table.Events) Check(e.Seen.Length > 0 && e.Meaning.Length > 0, e.Id + " has nothing that is seen");
@@ -281,7 +281,7 @@ internal static partial class Program
     // events that brings it.
     private static void SM12TheWindowFeedsWhatItKnows()
     {
-        Sequence(SmTable().Events.Select(e => e.Id).Except(ReceiptSounds.Known).OrderBy(id => id, StringComparer.Ordinal), new[] { "block.joined", "colours.restored", "command.refused", "next.activated", "orbit.finished", "piece.placed", "preview.gone", "preview.shown", "route.switched", "solve.finished", "strip.changed" }, "an event has no source and is not named");
+        Sequence(SmTable().Events.Select(e => e.Id).Except(ReceiptSounds.Known).OrderBy(id => id, StringComparer.Ordinal), new[] { "block.joined", "colours.restored", "command.refused", "next.activated", "orbit.finished", "piece.placed", "preview.gone", "preview.shown", "solve.finished", "strip.changed" }, "an event has no source and is not named");
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"); Check(adapter.Contains("new SilentSink()", StringComparison.Ordinal) && adapter.Contains("sounds.Take", StringComparison.Ordinal) && adapter.Contains("_heard?.Dispose();", StringComparison.Ordinal), "the window does not feed its sounds, or never stops");
         foreach (string file in Directory.GetFiles(Path.Combine(Root, K2P2Source), "*.cs", SearchOption.AllDirectories)) Check(!Regex.IsMatch(File.ReadAllText(file), @"\bAudioStream|\bAudioServer"), Path.GetFileName(file) + " plays a sound before there is one"); Check(!Regex.IsMatch(Repo(K2P2Source + "SoundEvents.cs"), @"\bGodot\b"), "the sounds need the engine");
     }

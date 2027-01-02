@@ -87,7 +87,7 @@ internal sealed class ShelfPages
         rows.Add(Dim(MacroFiles.NoSockets));
         return rows;
     }
-    private static string Named(SolvePhase part) => part.Phase switch { "Prepare" => "the way there", "Core" => "the act", _ => "the way back" };
+    private static string Named(SolvePhase part) => SolveMacroWords.Part(part.Phase);
 }
 
 // The recorder of today, as one control, so that the package that gives recordings a place in the record (P3.18) can take it from here.

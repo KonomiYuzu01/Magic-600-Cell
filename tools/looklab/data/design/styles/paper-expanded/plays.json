@@ -13,7 +13,6 @@
   "LockReleased": {"part": "locks", "point": "layer.0", "move": "lock.release"},
   "StripChanged": {"part": "steps", "point": "step.0", "move": "strip.change"},
   "NextActivated": {"part": "shelf", "point": "tile.0", "move": "next.activate"},
-  "RouteSwitched": {"part": "steps", "point": "out", "move": "route.switch"},
   "PreviewShown": {"part": "local", "point": "piece", "move": "twist.preview"},
   "PreviewDropped": {"part": "local", "point": "piece", "move": "twist.preview"},
   "PreviewStale": {"part": "local", "point": "piece", "move": "marker.pending"},

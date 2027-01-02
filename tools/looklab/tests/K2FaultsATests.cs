@@ -68,7 +68,7 @@ internal static partial class Program
             string text = File.ReadAllText(file); if (Path.GetFileName(file) != "FileDialogs.cs") Check(!text.Contains("Files.Ask(", StringComparison.Ordinal), Path.GetFileName(file) + " asks for a file where no dialog may show");
             asks += text.Split("FileDialogs.Ask(").Length - 1;
         }
-        Equal(asks, 4, "the callers: documents, solves, record, research"); Check(Repo("renderer/shell/project/FileDialogs.cs").Contains("?.Open(new TypedPath(row, question, chosen, SessionServices.StartFolder, resolve))", StringComparison.Ordinal), "the palette is not asked");
+        Equal(asks, 6, "the callers: documents, solves, record, research, the box and a package"); Check(Repo("renderer/shell/project/FileDialogs.cs").Contains("?.Open(new TypedPath(row, question, chosen, SessionServices.StartFolder, resolve))", StringComparison.Ordinal), "the palette is not asked");
     }
 
     // F1: Enter on the row's own line takes its path once. On another line, after Esc or after a new opening it takes none.
@@ -174,7 +174,7 @@ internal static partial class Program
         Sequence(Shown(4, 436), new[] { 0, 1, 2, 3, 4 }, "every tab fits"); Sequence(Shown(0, 320), new[] { 0, 1, 2 }); Sequence(Shown(2, 320), new[] { 0, 1, 2 });
         Sequence(Shown(4, 320), new[] { 0, 1, 4 }, "the active tab is behind More"); Sequence(Shown(3, 250), new[] { 0, 3 }); Sequence(Shown(0, 60), new[] { 0 });
         float?[] narrow = DocumentSet.Strip(tabs, 4, 150, 4, 44); Check(narrow[0] > 25 && narrow[4] > 60, "a narrow strip leaves no room for one of the two: " + string.Join(" ", narrow)); Sequence(Shown(-1, 60), new[] { 0 }, "no active tab");
-        string row = Repo("tools/looklab/app/Chrome/Ui/DocumentTabs.cs"); Check(row.Contains("DocumentSet.Strip(", StringComparison.Ordinal) && row.Contains("buttons.Where(item => !item.Tab.Visible)", StringComparison.Ordinal), "the row shows other tabs, or lists others behind More");
+        string row = Repo("tools/looklab/app/Chrome/Ui/DocumentTabs.cs"); Check(row.Contains("DocumentSet.Strip(", StringComparison.Ordinal) && row.Contains(".Where(document => every || !tabbed.Contains(document))", StringComparison.Ordinal), "the row shows other tabs, or lists others behind More");
     }
 
     // F24: the solver who closes an unsaved document is asked, and a program is refused as before.

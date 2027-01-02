@@ -10,7 +10,7 @@ using System.Text.RegularExpressions;
 
 namespace Magic600.Chrome;
 
-public enum DocumentKind { Session, Log, Script }
+public enum DocumentKind { Session, Log, Script, Notebook }
 // In order: empty ring, solid, solid with an outer ring.
 public enum CompileLamp { NotCompiled, Clean, Problems }
 
@@ -415,7 +415,7 @@ public sealed class DocumentSet
 
     public Document New(DocumentKind kind)
     {
-        if (kind is not (DocumentKind.Log or DocumentKind.Script)) throw new ArgumentOutOfRangeException(nameof(kind));
+        if (kind is not (DocumentKind.Log or DocumentKind.Script or DocumentKind.Notebook)) throw new ArgumentOutOfRangeException(nameof(kind));
         // The outside review's B-3: a file may be named as a new tab's id would be, and an opened file's id is its
         // path. A new document takes the next number whose id no open document has.
         string id;
@@ -454,7 +454,7 @@ public sealed class DocumentSet
         if (store.Read(NormalPath(path)) is not { } bytes) return Named(path) is { } named ? Active = named : null;
         path = NormalPath(path);
 
-        DocumentKind kind = path.EndsWith(".6cs", StringComparison.OrdinalIgnoreCase) ? DocumentKind.Script : DocumentKind.Log;
+        DocumentKind kind = path.EndsWith(".6cs", StringComparison.OrdinalIgnoreCase) ? DocumentKind.Script : path.EndsWith(".6nb", StringComparison.OrdinalIgnoreCase) ? DocumentKind.Notebook : DocumentKind.Log;
         // A saved document's identity is its path (ADR-D01.80, rev 6 R-3); a path reused after Save as gets a suffix.
         string id = path;
         for (int n = 2; Find(id) != null; n++) id = path + "#" + n.ToString(CultureInfo.InvariantCulture);
@@ -754,7 +754,7 @@ public sealed class DocumentSet
 
     internal string? Unavailable(Document doc, string command, string? argument) => command switch
     {
-        NewRow when argument is not ("log" or "script") => "choose log or script",
+        NewRow when argument is not ("log" or "script" or "notebook" or NoteWord) => "choose log, script or notebook",
         SaveRow or SaveAsRow when doc.Kind == DocumentKind.Session => "the session is saved at exit without a prompt",
         OpenRow or SaveAsRow when string.IsNullOrWhiteSpace(argument) => "give a path",
         SaveAsRow when NormalPath(argument!).Length == 0 => "give a path",
@@ -783,7 +783,7 @@ public sealed class DocumentSet
         switch (command)
         {
             case NewRow:
-                return "opened " + New(argument == "log" ? DocumentKind.Log : DocumentKind.Script).Name;
+                return "opened " + New(KindOf(argument)).Name;
             case OpenRow:
                 Document? file = Open(argument!);
                 if (file == null) return "file missing · " + argument;
@@ -845,7 +845,10 @@ public sealed class DocumentSet
         }
         return parts.Count <= held ? "" : root + string.Join("/", parts);
     }
-    private static string KindWord(DocumentKind kind) => kind == DocumentKind.Log ? "log" : "script";
+    // P7.2: a new note is a notebook that begins with a text.
+    public const string NoteWord = "note";
+    public static DocumentKind KindOf(string? word) => word switch { "log" => DocumentKind.Log, "notebook" or NoteWord => DocumentKind.Notebook, _ => DocumentKind.Script };
+    private static string KindWord(DocumentKind kind) => kind switch { DocumentKind.Log => "log", DocumentKind.Notebook => "notebook", _ => "script" };
     /// <summary>K2 gap package 11: the name of the script with this id while it has no file, or null for any other id.</summary>
     public static string? UntitledScript(string? id) => id?.StartsWith(UntitledPrefix, StringComparison.Ordinal) == true ? UntitledName(id, DocumentKind.Script) : null;
 

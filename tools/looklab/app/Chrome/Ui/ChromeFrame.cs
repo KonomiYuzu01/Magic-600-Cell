@@ -11,6 +11,8 @@ public interface IOwnKeys { }
 
 // A control that takes some keys while it has the focus and leaves every other one to the window. key: its name in the key map.
 public interface IKeepsKeys { bool Keeps(string key); }
+// K2 P7: a part's own list. It has the keyboard again after a rebuild of the window (PartKeep).
+public interface IPartList : IKeepsKeys { }
 
 public static class ChromeWidgets
 {

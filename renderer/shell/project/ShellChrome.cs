@@ -298,7 +298,7 @@ public sealed class ShellChrome
             appearance.Edit(a => a.Restore(overlay.Look), true, true);
             frame.ApplyTokens(look.Resolve());
         }
-        if (live) foreach (ChromeCommand row in OwnModules.Rows) registry.Add(row);
+        if (live) foreach (ChromeCommand row in OwnModules.Rows.Concat(OwnTools.Rows)) registry.Add(row);
         if (live) foreach (ChromeCommand row in LeftPieces.Rows) registry.Add(row);
         if (live && !SampleOn) foreach (ChromeCommand row in ResearchDesk.WindowRows) registry.Add(row);
         var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry, ShellJumble.Solving ? SampleRows.Has : null) : null;
@@ -399,7 +399,7 @@ public sealed class ShellChrome
         palette.DraftRows.UnionWith(d03Drafts);
         palette.DraftRows.UnionWith(ShellResearch.DraftIds);
         palette.DraftRows.Add(OverlaySession.RetryRow);
-        palette.DraftRows.UnionWith(OwnChanges.Rows.Concat(OwnModules.Rows).Concat(LeftPieces.Rows).Concat(ResearchDesk.WindowRows).Select(row => row.Id));
+        palette.DraftRows.UnionWith(OwnChanges.Rows.Concat(OwnModules.Rows).Concat(OwnTools.Rows).Concat(LeftPieces.Rows).Concat(ResearchDesk.WindowRows).Select(row => row.Id));
         // K2: what no build has answered yet is not offered to the solver. A row of the command table stays, with its reason.
         if (ShellJumble.Solving) commands.Leaves = row => palette.DraftRows.Contains(row.Command) && RowWords.Plain(Unavailable(row.Command, row.Argument)) == NotHere;
         palette.Contexts = () => frame.KeyPort?.GuiGetFocusOwner() is TextEdit ? [Editor.EditorPlace.Pane, .. frame.KeyContexts()] : frame.KeyContexts();

@@ -68,6 +68,8 @@ public sealed class CellSitting
     /// <summary>It grows when an import changes.</summary>
     public long Imports { get; private set; }
     internal event Action? Changed;
+    /// <summary>An import has another text by now, in whichever notebook it is used.</summary>
+    public void ImportsChanged() => ImportChanged();
     internal void ImportChanged()
     {
         Imports++;
@@ -161,6 +163,20 @@ public sealed class CellRuns
         Queue(new[] { id });
         Go();
         return null;
+    }
+
+    /// <summary>The solver ran the cell's command by another way that gives it its inputs: its controls, its own key, the key that runs the last script once
+    /// more. The run on its way is the cell's then, so that its result stands here. Null where the cell has another text by now, or another run.</summary>
+    public CellRun? Took(string id, string digest)
+    {
+        if (Refused(id) != null || flight != null || page.Find(id) is not { } cell || cell.Digest != digest) return null;
+        var run = new CellRun(Guid.NewGuid().ToString("N"), cell.Id, cell.Module, cell.Text, cell.Digest, now!, false);
+        due.Remove(id);
+        failed.Remove(id);
+        ran.Add(id);
+        flight = new Flight(run, cell.Edit, sitting.Imports);
+        page.Tell();
+        return run;
     }
 
     /// <summary>"Run from here": this script and every one below it, one at a time. It takes the place of the cells that wait.</summary>

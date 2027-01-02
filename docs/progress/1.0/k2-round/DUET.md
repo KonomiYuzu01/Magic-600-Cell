@@ -33,10 +33,10 @@ For Claude working on a Linux machine of its own, without this project's Windows
 
 The owner's word. It wins over the queues and over "Build" in the next section.
 
-1. **Begin no new piece.** A piece counts as begun when its branch has a commit of its own. What is not begun stays in the queue for later.
+1. **Begin no new piece on your own. What the owner gives you in your chat is the exception and goes first:** build it, finish it, join it, then stop. A piece counts as begun when its branch has a commit of its own. What is not begun stays in the queue for later.
 2. Finish what is begun, in this order: `repair-saves` first, with the row on a text that gets the path of another file of the same name; then the windows that are begun, each to the numbers that already work. A number that cannot be finished is left out cleanly: nothing half switched on, and its line under "Half".
 3. Push after each part, so that nothing is lost if the work ends early. What compiles and works is joined into `duet/joined`; what does not stays on its branch, named in the status.
-4. At the end `duet/joined` compiles, its window tests are green but for the known differences of Linux, and the status is up to date. Then write this line at the very top of the status, under its title, and stop: `**Stopped: nothing is in work.**`
+4. At the end, after the pieces that the owner gave too, `duet/joined` compiles, its window tests are green but for the known differences of Linux, and the status is up to date. Then write this line at the very top of the status, under its title, and stop: `**Stopped: nothing is in work.**`
 
 The PC waits for that line, then builds the program and tries the joined pieces in the real window.
 

@@ -11,7 +11,11 @@ namespace Magic600.Chrome;
 
 // One thing to press: its word, what goes to the host for it, the name of the change, and the module whose text changes by it, or null for all.
 // Sample: the text of an example, which the window has already; nothing goes to the host for it.
-public sealed record ModulePress(string Word, string Request, string Name, string? Module, string Help, string? Sample = null);
+public sealed record ModulePress(string Word, string Request, string Name, string? Module, string Help, string? Sample = null)
+{
+    /// <summary>The sheet of another author's text that the press shows; nothing goes to the host before the solver agrees.</summary>
+    public ConsentAsk? Consent { get; init; }
+}
 
 // A line of the list: a module and what stands in its place, or under it a copy and its state. Why: the host's reason, for the pointer.
 public sealed record ModuleLine(string Name, string Stands, string? Why, bool Under, IReadOnlyList<ModulePress> Presses);
@@ -28,6 +32,8 @@ public sealed class ModuleList
     // The modules that the solver's file names a copy for, and what the solver has to know of the files.
     public IReadOnlyList<string> Replaced { get; private init; } = Array.Empty<string>();
     public IReadOnlyList<string> Told { get; private init; } = Array.Empty<string>();
+    // P7.34: what the solver saved as modules, and what came from packages.
+    public IReadOnlyList<LibraryModule> Library { get; private init; } = Array.Empty<LibraryModule>();
 
     public static ModuleList Of(JsonElement answer)
     {
@@ -38,7 +44,7 @@ public sealed class ModuleList
         var lines = new List<ModuleLine>(); string[] modules = All("modules").Select(name => name.GetString()!).ToArray();
         var list = new ModuleList
         {
-            Lines = lines, Told = OwnModules.Told(answer), Replaced = entries.Select(entry => Text(entry, "replaces")!).ToArray(),
+            Lines = lines, Library = safe ? Array.Empty<LibraryModule>() : OwnLibrary.Of(answer), Told = OwnModules.Told(answer), Replaced = entries.Select(entry => Text(entry, "replaces")!).ToArray(),
             AllBack = entries.Length == 0 ? null : new ModulePress(OwnModules.AllBack, "{\"shipped\":null}", "all built-in", null, OwnModules.BackHelp), seen = string.Join("\n", new[] { "modules", "entries", "copies" }.Select(field => answer.GetProperty(field).GetRawText())),
         };
         ModuleLine Line(JsonElement file)
@@ -66,7 +72,7 @@ public sealed class ModuleList
             lines.Add(new ModuleLine(module, stands, why, false, presses));
             lines.AddRange(files.Where(file => Text(file, "replaces") == module).OrderBy(file => Text(file, "module"), StringComparer.Ordinal).Select(Line));
         }
-        lines.AddRange(files.Where(file => !modules.Contains(Text(file, "replaces"))).Select(Line));
+        lines.AddRange(files.Where(file => !modules.Contains(Text(file, "replaces"))).Select(Line)); lines.AddRange(OwnLibrary.Lines(list.Library));
         return list;
     }
 
@@ -87,7 +93,9 @@ public static class OwnModules
     public const string UseHelp = "Prepares the change: this copy in the place of the built-in module. Apply puts it in use.", BackHelp = "Prepares the change: the built-in text again. Apply puts it in use.";
     public const string SampleStands = "example", SampleHelp = "Opens this example as a new script of your own.";
     public const string Moved = "your modules changed meanwhile: look at the list and press again", Typed = "the text changed meanwhile, so press again", Busy = "the press before this one is still on its way", Lost = "no answer came; press again";
-    public static readonly IReadOnlyList<ChromeCommand> Rows = new[] { new ChromeCommand(OpenRow, Title, "view", new[] { "any" }, Help) };
+    // P7.35 and P7.38: the text in hand as a module's next version, and another author's package, which is read and runs nothing.
+    public const string SaveRow = "work.modules.save", PackageRow = "work.modules.package", PackageTitle = "Read a package", PackageHelp = "Opens the file of another author's module and shows what it asks for. Nothing runs before you agree.";
+    public static readonly IReadOnlyList<ChromeCommand> Rows = new[] { new ChromeCommand(OpenRow, Title, "view", new[] { "any" }, Help), new ChromeCommand(SaveRow, OwnLibrary.SaveWord, "view", new[] { "any" }, OwnLibrary.SaveHelp), new ChromeCommand(PackageRow, PackageTitle, "view", new[] { "any" }, PackageHelp) };
 
     // The examples of the editor's library (m6e_examples) that run on the puzzle with Jumble on or off, as lines of the list.
     public static IReadOnlyList<ModuleLine> Samples(string examples, bool jumble)
@@ -118,6 +126,10 @@ public interface IModulesWindow
     string? Own(string text);
     void Save(Action<string?> then);
     void Prepare(string request, string name, IReadOnlyList<string> scripts);
+    // P7.38: the sheet of another author's text. The first key is on its no, and leaving it is one.
+    void Consents(ConsentAsk ask, Action agrees);
+    // P7.41: nothing of this author's text stands in a view any more.
+    void Withdrawn(string digest);
     void Say(string words, bool warns);
 }
 
@@ -125,7 +137,7 @@ public interface IModulesWindow
 // finished answer in a frame, by its number, only while it waits for one.
 public sealed class ModuleDesk
 {
-    private sealed record Asked(int Number, string? Opening, bool List, bool Press, Action<JsonElement> Then);
+    private sealed record Asked(int Number, string? Opening, bool List, bool Press, bool Again, Action<JsonElement> Then);
     private readonly IModulesWindow window;
     private readonly List<Asked> asked = new();
     public ModuleDesk(IModulesWindow window) => this.window = window;
@@ -142,7 +154,7 @@ public sealed class ModuleDesk
         var (answer, why) = window.Ask(request);
         if (why != null) { window.Say(why, true); return; }
         using JsonDocument told = JsonDocument.Parse(answer!);
-        asked.Add(new Asked(told.RootElement.GetProperty("number").GetInt32(), window.Opening, list, press, then));
+        asked.Add(new Asked(told.RootElement.GetProperty("number").GetInt32(), window.Opening, list, press, press && (request.StartsWith("{\"do\":\"remove\"", StringComparison.Ordinal) || request.StartsWith("{\"do\":\"restore\"", StringComparison.Ordinal)), then));
     }
 
     // One press at a time: a second one while its answer is on the way would make a second copy.
@@ -152,7 +164,20 @@ public sealed class ModuleDesk
     {
         if (press.Sample is { } sample) { if (Free() && window.Own(sample) is { } not) window.Say(not, true); return; }
         if (List is not { } seen || !Free()) return;
-        if (press.Request.StartsWith("{\"do\":\"remove\"", StringComparison.Ordinal)) Ask(press.Request, false, true, answer => Shows(ModuleList.Of(answer)));
+        if (press.Consent is { } consent) { Consents(consent, null); return; }
+        // A version of the library goes at the second press: the first says who uses it, and what nobody can look into.
+        if (press.Request.StartsWith("{\"do\":\"remove\"", StringComparison.Ordinal) && press.Help == OwnLibrary.RemoveHelp && removes != press.Request)
+        {
+            removes = press.Request; using JsonDocument asks = JsonDocument.Parse(press.Request);
+            window.Say(OwnLibrary.BeforeRemoval(seen.Library, asks.RootElement.GetProperty("name").GetString()!), true); return;
+        }
+        removes = null;
+        if (press.Request.StartsWith("{\"do\":\"withdraw\"", StringComparison.Ordinal))
+        {
+            using JsonDocument of = JsonDocument.Parse(press.Request); string digest = of.RootElement.GetProperty("digest").GetString()!;
+            Ask(press.Request, false, true, answer => { window.Withdrawn(digest); window.Say(string.Join(" ", new[] { $"{press.Name} runs no more." }.Concat(OwnModules.Told(answer))), false); Look(); });
+        }
+        else if (press.Request.StartsWith("{\"do\":\"remove\"", StringComparison.Ordinal) || press.Request.StartsWith("{\"do\":\"restore\"", StringComparison.Ordinal)) Ask(press.Request, false, true, answer => Shows(ModuleList.Of(answer)));
         else if (press.Request.StartsWith("{\"do\":", StringComparison.Ordinal)) Ask(press.Request, false, true, answer =>
         {
             string told = string.Join(" ", new[] { window.Fresh(answer.GetProperty("text").GetString()!) }.OfType<string>().Concat(OwnModules.Told(answer)));
@@ -165,6 +190,49 @@ public sealed class ModuleDesk
             if (!list.Same(seen)) { window.Say(OwnModules.Moved, true); return; }
             string[] of = press.Module is { } one ? new[] { one } : list.Replaced.ToArray();
             window.Prepare(press.Request, press.Name, window.Scripts.Where(script => of.Any(module => OwnModules.Imports(script.Text, module))).Select(script => script.Name).ToArray());
+        });
+    }
+
+    private string? removes;
+
+    // ----- P7.35: a text becomes the next version of its module -----
+
+    public void Save(string text)
+    {
+        if (OwnModules.NameOf(text) == null) { window.Say("not saved: " + OwnLibrary.NoName, true); return; }
+        if (!Free()) return;
+        Ask(JsonSerializer.Serialize(new { @do = "save", text }), false, true, answer =>
+        {
+            string[] told = OwnModules.Told(answer);
+            window.Say(string.Join(" ", new[] { $"saved to the library as {OwnLibrary.Called(answer.GetProperty("module").GetString()!, answer.GetProperty("number").GetInt32())}" }.Concat(told)), told.Length > 0); Look();
+        });
+    }
+
+    // ----- P7.38 to P7.41: texts of other authors -----
+
+    /// <summary>What the file of a package has and asks for, on its sheet.</summary>
+    public void Package(string text) { if (Free()) Ask(JsonSerializer.Serialize(new { @do = "package", text }), false, true, answer => Consents(ConsentAsk.Of(answer), null)); }
+
+    /// <summary>Whether the open script of another author with this digest runs: `runs` once the solver's consent stands, at once where it does already.</summary>
+    public void Script(string digest, Action runs)
+    {
+        if (!Free()) return;
+        Ask(JsonSerializer.Serialize(new { @do = "script", digest }), false, true, answer => { ConsentAsk ask = ConsentAsk.Of(answer); if (ask.Holds) runs(); else Consents(ask, runs); });
+    }
+
+    // Agree sends what this sheet had down. Another text or another wish has another sheet, and the host refuses this one then.
+    private void Consents(ConsentAsk ask, Action? runs)
+    {
+        if (ask.Sheet is not { } sheet) { window.Say(ask.Why ?? "no consent is possible for this text", true); return; }
+        window.Consents(ask, () =>
+        {
+            if (!Free()) return;
+            Ask(JsonSerializer.Serialize(new { @do = "agree", digest = ask.Digest, sheet }), false, true, answer =>
+            {
+                bool agreed = answer.GetProperty("agreed").GetBoolean(); string? module = answer.TryGetProperty("module", out JsonElement name) && name.ValueKind == JsonValueKind.String ? OwnLibrary.Called(name.GetString()!, answer.GetProperty("number").GetInt32()) : null;
+                window.Say(string.Join(" ", new[] { agreed ? module == null ? "You agreed to this text." : $"You agreed to {module}. It stands in your library." : "Your consent was not written down." }.Concat(OwnModules.Told(answer))), !agreed);
+                Look(); if (agreed) runs?.Invoke();
+            });
         });
     }
 
@@ -211,7 +279,7 @@ public sealed class ModuleDesk
         int number = told.RootElement.GetProperty("number").GetInt32();
         if (asked.Find(one => one.Number == number) is not { } of) return;
         Asked[] ends = asked.Where(one => one == of || of.List && one.List && one.Number < number).ToArray(); asked.RemoveAll(ends.Contains);
-        if (told.RootElement.GetProperty("refused").GetString() is { } refused) { window.Say(refused, true); return; }
+        if (told.RootElement.GetProperty("refused").GetString() is { } refused) { window.Say(refused, true); if (of.Again) Look(); return; }
         foreach (Asked end in ends) if (end.Press && end.Opening != window.Opening) window.Say(SessionRows.OtherSession, true); else end.Then(told.RootElement.GetProperty("answer"));
     }
 }

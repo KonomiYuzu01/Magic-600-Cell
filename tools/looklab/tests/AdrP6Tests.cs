@@ -674,8 +674,8 @@ internal static partial class Program
     // A macro that is saved again keeps its sockets, a file carries none, and the window says both where it speaks of the macro.
     private static void P6SocketsGoWithTheName()
     {
-        SolveMacro macro = P6Socketed("one", P6Engine), none = P6Of("one", 5, 6); string Asks(SolveMacro stands) => new MacroNaming("word", "{}", "Core, 4 turns", null, "one", stands).Text;
-        Equal(Asks(macro), "This makes version 2 of one, which keeps its 6 sockets. Save Core, 4 turns?"); Equal(Asks(none), "This makes version 2 of one. Save Core, 4 turns?"); Equal(Asks(P6Socketed("one", """[{"slot":"target"}]""")), "This makes version 2 of one, which keeps its 1 socket. Save Core, 4 turns?");
+        SolveMacro macro = P6Socketed("one", P6Engine), none = P6Of("one", 5, 6); string Asks(SolveMacro stands) => new MacroNaming("word", "{}", "the act, 4 turns", null, "one", stands).Text;
+        Equal(Asks(macro), "This makes version 2 of one, which keeps its 6 sockets. Save the act, 4 turns?"); Equal(Asks(none), "This makes version 2 of one. Save the act, 4 turns?"); Equal(Asks(P6Socketed("one", """[{"slot":"target"}]""")), "This makes version 2 of one, which keeps its 1 socket. Save the act, 4 turns?");
         string Tip(SolveMacro of) { var shelf = new Shelf(); shelf.Take("o1", P6Page(of)); return shelf.Rows[0].Tiles[0].Tip; }
         Check(Tip(macro).Contains("Sockets: Target, times (Nat), Buffer B, Buffer A, Target frame, Lead_in2 (Word)", StringComparison.Ordinal) && !Tip(none).Contains("ocket", StringComparison.Ordinal), Tip(macro));
         var imported = new SolveMacroOrigin("imported", null, null, null, false, 0); Equal((Shelf.Maker(none with { Origin = imported }), Shelf.Maker(macro with { Origin = imported }), Shelf.Maker(none)), ((string?)"imported · its file carries no sockets", (string?)"imported", (string?)null));
