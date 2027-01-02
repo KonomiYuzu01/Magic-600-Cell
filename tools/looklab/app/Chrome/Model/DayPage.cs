@@ -58,6 +58,9 @@ public interface IDayHost : ISolveReader
     // The computer's clock and its zone. Both may change while the page stands.
     DateTimeOffset Now { get; }
     TimeZoneInfo Zone { get; }
+    // Carries out the keys that wait, and lets their receipts come (StepsHost). Null, or why not. An undo among them may lead to another solve, and a send says only
+    // which opening it is for: so nothing waits any more when the line is read and sent.
+    string? Prepare();
     // The name of the place where this solve is kept, as the window shows it, or null.
     string? Place { get; }
     // solve.plan.set is the solver's own: it goes with the press that left the field or the page (SessionGate.Changes).
@@ -67,12 +70,13 @@ public interface IDayHost : ISolveReader
 public sealed class DayPage(IDayHost host)
 {
     public const string PlanRow = "solve.plan.set", NotKnown = "not known", Reading = "Reading the day\u2026", Nothing = "Nothing was done today yet";
-    public const string NotKept = "not kept yet", Kept = "kept";
+    public const string NotKept = "not kept yet", Kept = "kept", Unread = "the line of this solve is not known";
     // As many characters as the engine keeps.
     public const int Most = 500;
     // The line for tomorrow. One rule holds all of it: a typed line goes over exactly the stored line that the solver saw, and over no other.
     // - Stored is a line as the plan of a solve had it, with all that tells it from another one. Only Step and a leave of the field read it, and what they read
-    //   is in the field from then on (shown). Typing reads nothing, so what was in the field at the first letter is what the solver saw.
+    //   is in the field from then on (shown). Where they cannot read it (unread), the field shows no stored line, as it may be another solve's. Typing reads
+    //   nothing, so what was in the field at the first letter is what the solver saw.
     // - A draft is what the solver typed. Base is what was in the field at its first letter, null where nothing was known, and no later letter, reading or
     //   closing changes it. Told is what a leave of the field named since, with the drafts beside it.
     // - Before every send the line is read anew. Closing the page sends only where it is Base. Leaving the field sends also where it is Told. Everything else
@@ -82,17 +86,18 @@ public sealed class DayPage(IDayHost host)
     {
         public (Stored Line, string Beside)? Told { get; init; }
         public string? Why { get; init; }
-        // Why is about the line that stands there, and stays while more is typed.
-        public bool Asks { get; init; }
-        // Nobody knows whether the engine took it, until the plan is read again.
-        public bool Unknown { get; init; }
+        // The line that Why is about: it stays while more is typed.
+        public Stored? Asks { get; init; }
+        // What was sent and may have been taken, until the plan is read again. Meanwhile no text is nothing, not even the one of before.
+        public string? Sent { get; init; }
+        public bool Unknown => Sent != null && Sent == Text.Trim();
         // The solve that it is for: none yet for what was typed while nothing was known.
         public string? Plan => Told?.Line.Plan ?? Base?.Plan;
     }
     private SolveMoment? present; private SolveDay? day; private DateTimeOffset from; private SolveRefusal? untold; private bool due;
     // In the order in which they were begun. One of a solve that is not open stays for when it is.
     private readonly List<Draft> drafts = new();
-    private Stored? shown; private bool kept;
+    private Stored? shown; private string? unread; private bool kept;
 
     public event Action? Changed;
     public bool IsOpen { get; private set; }
@@ -107,8 +112,7 @@ public sealed class DayPage(IDayHost host)
     {
         get
         {
-            string Said(Draft one) => one.Text.Trim() is { Length: > 0 } text ? $"\u201c{text}\u201d" : (one.Told?.Line.Said ?? one.Base?.Said) is { } gone ? $"that \u201c{gone}\u201d goes" : "an empty line";
-            string All(string head, bool unknown) => drafts.Where(one => one.Unknown == unknown).Select(Said).ToArray() is { Length: > 0 } some ? head + string.Join(", ", some) : "";
+            string All(string head, bool unknown) => drafts.Where(one => one.Unknown == unknown).Select(Words).ToArray() is { Length: > 0 } some ? head + string.Join(", ", some) : "";
             string said = string.Join(". ", new[] { All("Not kept for tomorrow: ", false), All("It is not known whether this was kept for tomorrow: ", true) }.Where(part => part.Length > 0));
             return said.Length > 0 ? said : null;
         }
@@ -126,7 +130,7 @@ public sealed class DayPage(IDayHost host)
     {
         // After a refusal the next receipt is a reason to ask once more: a long act may have ended.
         if (receipt.Moment == present) { due |= untold != null; return; }
-        if (receipt.Moment?.Opening != present?.Opening) (day, shown, kept) = (null, null, false);
+        if (receipt.Moment?.Opening != present?.Opening) (day, shown, unread, kept) = (null, null, null, false);
         (present, due, untold) = (receipt.Moment, true, null);
         Safe.Raise(Changed);
     }
@@ -142,7 +146,8 @@ public sealed class DayPage(IDayHost host)
         (due, from, day, untold) = (false, since, (told as SolveTold<SolveDay>)?.Value, (told as SolveUntold<SolveDay>)?.Reason);
         SolveAnswer<DayLine> line = host.Read(DayLine.Request(), at);
         if (at != present) return;
-        if (Of(line, at) is { } now) { (shown, kept) = (now, false); Settle(now); } else untold ??= (line as SolveUntold<DayLine>)?.Reason;
+        kept = false;
+        if (See(line, at) is { } now) Settle(now); else untold ??= (line as SolveUntold<DayLine>)?.Reason;
         Safe.Raise(Changed);
     }
 
@@ -165,31 +170,56 @@ public sealed class DayPage(IDayHost host)
 
     // ---- the line for tomorrow -------------------------------------------------------------------------------------------------------------------
 
-    private static Stored? Of(SolveAnswer<DayLine> told, SolveMoment at) => told is SolveTold<DayLine> { Value: var line } ? new(at.Opening, at.Session, line.Plan, line.Said) : null;
+    // What was read, which the field shows from now on; or null, and then it shows none.
+    private Stored? See(SolveAnswer<DayLine> told, SolveMoment at)
+    {
+        Stored? now = told is SolveTold<DayLine> { Value: var line } ? new(at.Opening, at.Session, line.Plan, line.Said) : null;
+        (shown, unread) = now != null ? (now, null) : (shown, (told as SolveUntold<DayLine>)?.Reason.Why ?? SessionFeed.Unreadable);
+        return now;
+    }
     // The draft in the field: the newest one of the solve that the field shows, or one that was typed while nothing was known.
     private Draft? Field => present is not { } at ? null : drafts.LastOrDefault(one => one.Session == at.Session && (one.Plan == null || one.Plan == shown?.Plan));
     private void Put(Draft was, Draft now) { int at = drafts.IndexOf(was); if (at >= 0) drafts[at] = now; }
 
-    // What the plan has by now is a draft no more, and of one whose end nobody knew it is known that the plan has it not.
+    private Draft[] Beside(Draft draft, Stored now) => drafts.Where(one => one != draft && one.Session == now.Session && one.Plan == now.Plan).ToArray();
+    private static string Words(Draft one) => one.Text.Trim() is { Length: > 0 } text ? $"\u201c{text}\u201d" : (one.Sent is { Length: > 0 } sent ? sent : one.Asks?.Said ?? one.Told?.Line.Said ?? one.Base?.Said) is { } gone ? $"that \u201c{gone}\u201d goes" : "an empty line";
+
+    // Why this draft does not go over this line before the solver was told of it, or null. Left: the field was left just now, so the next leave is the answer.
+    private string? Asking(Draft draft, Stored now, bool left)
+    {
+        Draft[] others = Beside(draft, now);
+        if (draft.Base == now && others.Length == 0) return null;
+        bool elsewhere = draft.Base is not { } seen || (seen.Opening, seen.Plan) != (now.Opening, now.Plan);
+        string[] why = new[] { elsewhere ? "it was typed before the line of this solve was read" : "", draft.Base == now ? "" : now.Said != null ? $"another line stands here: \u201c{now.Said}\u201d" : elsewhere ? "" : "the line that stood here is gone",
+            others.Length > 0 ? "what you typed for this solve before goes too: " + string.Join(", ", others.Select(Words)) : "" }.Where(part => part.Length > 0).ToArray();
+        return string.Join("; ", why) + (left ? ". Leave the field once more to keep yours" : ". It is kept when you leave the field twice");
+    }
+
+    // After a reading: what the plan has by now is a draft no more, of what was sent it is known whether the plan has it, and the note names the line that stands.
     private void Settle(Stored now)
     {
-        if (Field is not { Plan: not null } draft || !draft.Unknown && draft.Why == null) return;
-        if (draft.Text.Trim() == (now.Said ?? "")) drafts.Remove(draft); else if (draft.Unknown) Put(draft, draft with { Unknown = false, Why = "the solve does not have it" });
+        if (Field is not { } draft) return;
+        string text = draft.Text.Trim();
+        if (draft.Plan != null && text == (now.Said ?? "") && (draft.Sent != null || draft.Why != null)) { drafts.Remove(draft); return; }
+        Draft next = draft with { Sent = null, Why = draft.Unknown ? "the solve does not have it" : draft.Why };
+        if (draft.Asks != now || draft.Told?.Line != now) next = Asking(draft, now, left: false) is { } why ? next with { Why = why, Asks = now } : next with { Why = draft.Asks != null ? null : next.Why, Asks = null };
+        Put(draft, next);
     }
 
     /// <summary>The line as it stands in the field: the solver's own words until the engine has them.</summary>
-    public string Tomorrow => Field?.Text ?? shown?.Said ?? "";
-    /// <summary>How the line stands, or null where nothing was typed.</summary>
-    public string? TomorrowNote => Field is not { } draft ? kept ? Kept : null : draft.Unknown ? "it is not known whether it was kept" : draft.Why is { } why ? $"{NotKept}: {why}" : NotKept;
+    public string Tomorrow => Field?.Text ?? (unread == null ? shown?.Said : null) ?? "";
+    /// <summary>How the line stands, or null where nothing was typed and the line is known.</summary>
+    public string? TomorrowNote => Field is not { } draft ? unread != null ? $"{Unread}: {RowWords.Plain(unread)}" : kept ? Kept : null : draft.Unknown ? "it is not known whether it was kept" : draft.Why is { } why ? $"{NotKept}: {why}" : NotKept;
 
     public void Type(string text)
     {
         if (present is not { } at || text == Tomorrow) return;
         kept = false;
-        if (Field is not { } draft) drafts.Add(new Draft(text, at.Session, shown));
-        // Typed back to what was in the field at first: nothing is typed any more, unless that is an answer by now.
-        else if (draft is { Told: null, Unknown: false } && text.Trim() == (draft.Base?.Said ?? "") && (!draft.Asks || draft.Base == null)) drafts.Remove(draft);
-        else Put(draft, draft with { Text = text, Why = draft.Asks ? draft.Why : null, Unknown = false });
+        Stored? sees = unread == null ? shown : null;
+        if (Field is not { } draft) drafts.Add(new Draft(text, at.Session, sees));
+        // Typed back to what was in the field at first, and that stands there still: nothing is typed any more. Otherwise it is an answer.
+        else if (draft is { Told: null, Sent: null } && text.Trim() == (draft.Base?.Said ?? "") && (draft.Base == null || draft.Base == sees)) drafts.Remove(draft);
+        else Put(draft, draft with { Text = text, Why = draft.Asks != null ? draft.Why : null });
         Safe.Raise(Changed);
     }
 
@@ -200,23 +230,21 @@ public sealed class DayPage(IDayHost host)
     private void Keep(UserEvent asked, bool closes)
     {
         ArgumentNullException.ThrowIfNull(asked);
-        if (present is not { } at || Field == null) return;
+        if (Field == null) return;
+        string? waits = host.Prepare();
+        if (present is not { } at || Field is not { } first) { Safe.Raise(Changed); return; }
+        if (waits != null) { Put(first, first with { Why = RowWords.Plain(waits), Asks = null }); Safe.Raise(Changed); return; }
         SolveAnswer<DayLine> read = host.Read(DayLine.Request(), at);
         if (at != present || Field is not { } draft) return;
-        if (Of(read, at) is not { } now) { Put(draft, draft with { Why = (read as SolveUntold<DayLine>)?.Reason.Why ?? SessionFeed.Unreadable, Asks = false }); Safe.Raise(Changed); return; }
-        shown = now;
+        if (See(read, at) is not { } now) { Put(draft, draft with { Why = RowWords.Plain(unread), Asks = null }); Safe.Raise(Changed); return; }
         // Another solve stands here: the draft stays with its own.
         if (draft.Plan != null && draft.Plan != now.Plan) { Safe.Raise(Changed); return; }
         string text = draft.Text.Trim(); int length = text.EnumerateRunes().Count();
         if (text == (now.Said ?? "")) { drafts.Remove(draft); Safe.Raise(Changed); return; }
-        Draft[] others = drafts.Where(one => one != draft && one.Session == at.Session && one.Plan == now.Plan).ToArray();
-        string beside = string.Join(", ", others.Select(one => $"\u201c{one.Text.Trim()}\u201d"));
-        if ((draft.Base != now || others.Length > 0) && (closes || draft.Told != (now, beside)))
+        Draft[] others = Beside(draft, now); string beside = string.Join(", ", others.Select(Words));
+        if ((closes || draft.Told != (now, beside)) && Asking(draft, now, left: !closes) is { } why)
         {
-            bool elsewhere = draft.Base is not { } seen || (seen.Opening, seen.Plan) != (now.Opening, now.Plan);
-            string[] why = new[] { elsewhere ? "it was typed before the line of this solve was read" : "", draft.Base == now ? "" : now.Said != null ? $"another line stands here: \u201c{now.Said}\u201d" : elsewhere ? "" : "the line that stood here is gone",
-                others.Length > 0 ? "what you typed for this solve before goes too: " + beside : "" }.Where(part => part.Length > 0).ToArray();
-            Put(draft, draft with { Why = string.Join("; ", why) + ". Leave the field once more to keep yours", Asks = true, Unknown = false, Told = closes ? draft.Told : (now, beside) });
+            Put(draft, draft with { Why = why, Asks = now, Sent = null, Told = closes ? draft.Told : (now, beside) });
             Safe.Raise(Changed); return;
         }
         string? not = null; bool unknown = false;
@@ -230,10 +258,10 @@ public sealed class DayPage(IDayHost host)
         if (not == null)
         {
             drafts.Remove(draft); foreach (Draft one in others) drafts.Remove(one);
-            // The send itself may have brought another opening: then the field shows nothing of this one.
-            if (present?.Opening == at.Opening) (shown, kept) = (now with { Said = text.Length == 0 ? null : text }, Field == null);
+            // The send itself may have brought another solve, and the field that one's line.
+            if (shown == now && unread == null) (shown, kept) = (now with { Said = text.Length == 0 ? null : text }, Field == null);
         }
-        else Put(draft, draft with { Why = not, Asks = false, Unknown = unknown });
+        else Put(draft, draft with { Why = not, Asks = null, Sent = unknown ? text : null });
         due |= not == null || unknown;
         Safe.Raise(Changed);
     }
