@@ -403,7 +403,7 @@ public sealed partial class ChromeFrame : Control
     private readonly Dictionary<DockSide, string?> openDocks = new();
     private bool lastKey;
     private Keymap? keys;
-    public Keymap? Keys { get => keys; set { keys = value; dirty = true; } }
+    public Keymap? Keys { get => keys; set { keys = value; newcomer = dirty = true; } }
     public ChromeOverlay? OpenOverlay => Overlays.GetChildren().OfType<ChromeOverlay>().LastOrDefault(o => o.IsOpen);
     private Vector2 Inside(Vector2 window) => GetCanvasTransform().AffineInverse() * window;
     // The commands that still act while an overlay is open; every other key waits until it is closed.
@@ -619,10 +619,23 @@ public sealed partial class ChromeFrame : Control
         Tokens = tokens; if (IsInsideTree()) Dress();
         FollowNames();
         if (rebuild) { Build(); return; }
-        Theme = ChromeTheme.Build(tokens); Notice.AddThemeColorOverride("font_color", NoticeInk); SeatNotice();
+        Themed(); Notice.AddThemeColorOverride("font_color", NoticeInk); SeatNotice();
         Safe.Raise(Recoloured);
     }
     public event Action? Recoloured;
+    // A layout with other tokens, or in another style, just before Rebuilt. A part has its controls through a layout, so whoever only draws in the
+    // tokens listens by OnLook and makes nothing anew for a room, a drawer or a tab. Who comes hears the next layout.
+    public event Action? Redressed;
+    public void OnLook(Action draw) { Redressed += draw; Recoloured += draw; newcomer = true; dirty = true; }
+    private bool newcomer;
+    // A theme that is put tells every control of the window that it changed, and each measures its words again. So it is put for another look alone.
+    private (TokenSet Tokens, IPartStyle? Style)? themed;
+    private bool Themed()
+    {
+        IPartStyle? style = PartStyles.Stands ? PartStyles.Now : null;
+        if (themed is { } was && ReferenceEquals(was.Tokens, Tokens) && ReferenceEquals(was.Style, style)) return false;
+        Theme = ChromeTheme.Build(Tokens); themed = (Tokens, style); return true;
+    }
 
     // ADR-D03 C19 (ADR-D03.4, .5): what a layout keeps, for a host that gives the frame a LayoutKeeps (the shell with
     // D02 on). Each layout then keeps its working arrangement while another is shown, only "Save as" writes the user's
@@ -1236,7 +1249,7 @@ public sealed partial class ChromeFrame : Control
         if (!stays) { DetachParts(); FreeSpent(); }
         rings.Clear(); drawer = null;
         if (root != null && !stays) { RemoveChild(root); root.QueueFree(); }
-        Laps.Step("theme made"); Theme made = ChromeTheme.Build(Tokens); Laps.Step("theme put"); Theme = made; Laps.Step("notice");
+        Laps.Step("theme"); bool redressed = Themed() | newcomer; newcomer = false; Laps.Step("notice");
         // Feedback in place: the notice has the quiet slot of the top bar, or stands on a card below it, so it never moves the layout.
         Control? wasBar = topBar; ClearNotice();
         Notice = ChromeWidgets.Text(noticeLeft > 0 ? message ?? Model.Refusal ?? "" : "", "DimLabel", true); Notice.Name = "FrameNotice";
@@ -1254,6 +1267,7 @@ public sealed partial class ChromeFrame : Control
         if (plans == null) PlainStands();
         Laps.Step("TellShown"); TellShown();
         if (PanelStates.TwoAxes) ShowActivity();
+        if (redressed) { Laps.Step("Redressed"); Safe.Raise(Redressed); }
         Laps.Step("Rebuilt"); Safe.Raise(Rebuilt);
         Laps.Step("marks, notice"); ShowLayoutMarks();
         SeatNotice();

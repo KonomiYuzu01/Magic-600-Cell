@@ -59,8 +59,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         panel.Command += Press;
         seat.Feed.Received += Take;
         seat.Feed.Closed += CloseAll;
-        seat.Frame.Rebuilt += panel.Refresh;
-        seat.Frame.Recoloured += panel.Refresh;
+        seat.Frame.OnLook(panel.Refresh);
         Place(seat);
         ShellAdapters.Past.Attach(seat, _history.StepOf, () => _history.Opened, PresentEntry, _history.Compare);
         _history.Changed += ShellAdapters.Past.Redraw;
@@ -106,8 +105,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         var bar = seat.Frame.BarTools;
         bar.AddChild(_steps);
         if (bar.GetNodeOrNull("PositionReadout") is { } place) bar.MoveChild(_steps, place.GetIndex());
-        seat.Frame.Rebuilt += _steps.Dress;
-        seat.Frame.Recoloured += _steps.Dress;
+        seat.Frame.OnLook(_steps.Dress);
         _next.Changed += SayNext;
     }
 

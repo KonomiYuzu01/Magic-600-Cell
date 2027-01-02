@@ -45,12 +45,12 @@ internal sealed partial class SeatBox : Control
     public void Hold(string? part, IReadOnlyList<(string Part, Control Body)> bodies, bool beside = false)
     {
         Node home = View ? this : row; Part = part; if (!View) row.Vertical = !beside;
-        foreach (var one in held.ToArray()) if (bodies.All(now => !ReferenceEquals(now.Body, one.Body))) { if (IsInstanceValid(one.Body) && one.Body.GetParent() == home) ChromeWidgets.Detach(one.Body); }
+        foreach (var one in held.ToArray()) if (bodies.All(now => !ReferenceEquals(now.Body, one.Body))) { if (IsInstanceValid(one.Body) && one.Body.GetParent() == home) { using var lap = Laps.In("out " + one.Part); ChromeWidgets.Detach(one.Body); } }
         held.Clear(); held.AddRange(bodies);
         for (int i = 0; i < bodies.Count; i++)
         {
             Control body = bodies[i].Body;
-            if (body.GetParent() != home) { ChromeWidgets.Detach(body); home.AddChild(body); }
+            if (body.GetParent() != home) { using var lap = Laps.In("in " + bodies[i].Part); ChromeWidgets.Detach(body); home.AddChild(body); }
             if (View) { body.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); continue; }
             if (body.GetIndex() != i) row.MoveChild(body, i);
             PartSize wants = Parts.Of(bodies[i].Part)?.Wants ?? new PartSize(1, 1); body.SizeFlagsStretchRatio = bodies.Count == 1 ? 1 : Math.Max(1, beside ? wants.Width : wants.Height);

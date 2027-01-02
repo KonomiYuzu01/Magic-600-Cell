@@ -70,8 +70,7 @@ internal sealed class PagesAdapter(Func<D02.ShellPick.Picked?> drawn) : PieceHos
         base.Attach(seat);
         seat.Feed.Received += model.Take;
         seat.Feed.Closed += model.Close;
-        seat.Frame.Recoloured += view.Dress;
-        seat.Frame.Rebuilt += view.Dress;
+        seat.Frame.OnLook(view.Dress);
         D02.ShellPick.PlacesChanged += model.Placed;
         if (seat.Feed.Last is { } last) model.Take(last);
     }

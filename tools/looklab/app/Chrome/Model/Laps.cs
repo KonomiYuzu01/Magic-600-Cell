@@ -15,8 +15,8 @@ public static partial class Laps
 {
     public const string Variable = "M600_LAPS";
     private const double Long = 12;
-    private sealed class One { public string Path = ""; public int Depth, Count; public long Ticks, Made; }
-    private sealed class Open { public One Is = null!; public long From, Made; public bool Step; }
+    private sealed class One { public string Path = ""; public int Depth, Count; public long Ticks, Made, Bytes; }
+    private sealed class Open { public One Is = null!; public long From, Made, Bytes; public bool Step; }
     private static readonly List<One> now = new(); private static readonly Dictionary<string, One> by = new(StringComparer.Ordinal); private static readonly Stack<Open> open = new();
     private static string? file; private static long began, madeAt, pauseAt, bytes; private static int picture; private static readonly int[] swept = new int[3];
     public static bool On { get; private set; }
@@ -37,22 +37,22 @@ public static partial class Laps
     {
         string path = open.Count > 0 ? open.Peek().Is.Path + " / " + name : name;
         if (!by.TryGetValue(path, out One? one)) { by[path] = one = new One { Path = path, Depth = open.Count }; now.Add(one); }
-        one.Count++; open.Push(new Open { Is = one, Step = step, Made = JitInfo.GetCompilationTime(true).Ticks, From = Stopwatch.GetTimestamp() });
+        one.Count++; open.Push(new Open { Is = one, Step = step, Made = JitInfo.GetCompilationTime(true).Ticks, Bytes = GC.GetAllocatedBytesForCurrentThread(), From = Stopwatch.GetTimestamp() });
     }
     private static void Close(int depth)
     {
-        long at = Stopwatch.GetTimestamp(), made = JitInfo.GetCompilationTime(true).Ticks;
-        while (open.Count > depth) { Open one = open.Pop(); one.Is.Ticks += at - one.From; one.Is.Made += made - one.Made; }
+        long at = Stopwatch.GetTimestamp(), made = JitInfo.GetCompilationTime(true).Ticks, held = GC.GetAllocatedBytesForCurrentThread();
+        while (open.Count > depth) { Open one = open.Pop(); one.Is.Ticks += at - one.From; one.Is.Made += made - one.Made; one.Is.Bytes += held - one.Bytes; }
     }
 
     private static void Shown()
     {
         Close(0); long at = Stopwatch.GetTimestamp(); double took = (at - began) * 1000.0 / Stopwatch.Frequency;
-        if (took > Long)
+        if (took > Long || picture % 500 == 250)
         {
             long made = JitInfo.GetCompilationTime(false).Ticks, pause = GC.GetTotalPauseDuration().Ticks; var text = new StringBuilder(); string F(double ms) => ms.ToString("0.00", CultureInfo.InvariantCulture).PadLeft(8);
             text.Append(CultureInfo.InvariantCulture, $"picture {picture} {F(took)} ms, compiled {F((made - madeAt) / 1e4)} on all threads, collected {F((pause - pauseAt) / 1e4)} (0: {GC.CollectionCount(0) - swept[0]}, 1: {GC.CollectionCount(1) - swept[1]}, 2: {GC.CollectionCount(2) - swept[2]}), made {(GC.GetTotalAllocatedBytes() - bytes) / 1024} KB since the last one here\n"); bytes = GC.GetTotalAllocatedBytes(); for (int i = 0; i < 3; i++) swept[i] = GC.CollectionCount(i); (madeAt, pauseAt) = (made, pause);
-            foreach (One one in now) text.Append(F(one.Ticks * 1000.0 / Stopwatch.Frequency)).Append(F(one.Made / 1e4)).Append(one.Count.ToString(CultureInfo.InvariantCulture).PadLeft(6)).Append("  ").Append(' ', one.Depth * 2).Append(one.Path.Split(" / ").Last()).Append('\n');
+            foreach (One one in now) text.Append(F(one.Ticks * 1000.0 / Stopwatch.Frequency)).Append(F(one.Made / 1e4)).Append((one.Bytes / 1024).ToString(CultureInfo.InvariantCulture).PadLeft(7)).Append('K').Append(one.Count.ToString(CultureInfo.InvariantCulture).PadLeft(5)).Append("  ").Append(' ', one.Depth * 2).Append(one.Path.Split(" / ").Last()).Append('\n');
             File.AppendAllText(file!, text.ToString());
         }
         now.Clear(); by.Clear(); picture++; began = Stopwatch.GetTimestamp(); Step("input and wait");
