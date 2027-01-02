@@ -39,6 +39,12 @@ internal static partial class Program
         (nameof(P6DeskSaysAPressThatWentOutWentOut), P6DeskSaysAPressThatWentOutWentOut),
         (nameof(P6DeskSaysAKeepThatWasRefusedMeanwhile), P6DeskSaysAKeepThatWasRefusedMeanwhile),
         (nameof(P6DeskShownCopiesAreOfTheChosenMacro), P6DeskShownCopiesAreOfTheChosenMacro),
+        (nameof(P6DeskEnterGoesOutUnderReceipts), P6DeskEnterGoesOutUnderReceipts),
+        (nameof(P6DeskLaysWhatTheShelfDoesNotHave), P6DeskLaysWhatTheShelfDoesNotHave),
+        (nameof(P6DeskLetsGoOfNothing), P6DeskLetsGoOfNothing),
+        (nameof(P6DeskSaysTheKeepBesideThePreview), P6DeskSaysTheKeepBesideThePreview),
+        (nameof(P6DeskKeepsTheChoiceMadeMeanwhile), P6DeskKeepsTheChoiceMadeMeanwhile),
+        (nameof(P6DeskReadsAChoiceOfUnknownOutcome), P6DeskReadsAChoiceOfUnknownOutcome),
         (nameof(P6DeskNoWordWeighs), P6DeskNoWordWeighs),
     };
 
@@ -53,7 +59,7 @@ internal static partial class Program
         public readonly Dictionary<string, int> Row = new() { ["Prepare"] = 0, ["Core"] = 0, ["Cleanup"] = 0 };
         public readonly List<(string Row, string Args, UserEvent By)> Sent = new();
         // What the session answers to the next call: a refusal, or that it runs on, and then Ends sends the receipt.
-        public string? Refuses, Busy, Shut; public bool Runs;
+        public string? Refuses, Busy, Shut; public bool Runs, Loses;
         public Action? Ends, Keys, Before;
         // A list that the tests change as an undo does, and how many of the library's macros a page has.
         public int Page = 50;
@@ -114,6 +120,8 @@ internal static partial class Program
                 CommandReceipt done = Receipt() with { Row = row, Preview = preview, Job = call }; Desk.Take(done); return done;
             }
             if (Runs) { Runs = false; Ends = () => Does(); return new(SentState.Running, call); }
+            // The call was carried out, and its receipt is lost.
+            if (Loses) { Loses = false; Taken = (JsonNode.Parse(args)!["macro"]!["record"]!.GetValue<string>()["macro/".Length..], 1); return new(SentState.Ended); }
             return new(SentState.Ended) { Receipt = Does() };
         }
 
@@ -666,6 +674,54 @@ internal static partial class Program
         host = Shown(); host.Tell(); host.Desk.Key(HandKey.Enter, "", P6Enter); host.Frames(30, shelf: false); Equal((host.Previews.Count(), host.Desk.Why), (1, (string?)null));
         // A copy in hand is of the macro that was lifted, whatever is chosen by now.
         host = P6DeskOpen(); host.Desk.Lay(P6Key); host.Frames(4); host.Elsewhere("two"); host.Desk.Key(HandKey.Enter, "", P6Enter); host.Frames(30, shelf: false); Equal((host.Previews.Count(), host.Desk.Previewed?.Macro.Name), (1, (string?)"one"));
+    }
+
+    // Never: a copy that was let go waits for ever, where a receipt comes in with each frame.
+    private static void P6DeskEnterGoesOutUnderReceipts()
+    {
+        P6DeskHost host = P6DeskOpen(of => { of.Sockets["one"] = P6Three; of.Engine.Roles["target"] = 1005; }); host.Desk.Preview(P6Press); host.Frames(8); host.Desk.Key(HandKey.Enter, "", P6Enter); for (int k = 0; k < 40; k++) { host.Tell(); host.Frames(1); } Equal((host.Previews.Count(), host.Desk.Why), (1, (string?)null));
+    }
+
+    // Never: "No macro chosen" for one that is chosen and that the shelf does not have yet, or does not show.
+    private static void P6DeskLaysWhatTheShelfDoesNotHave()
+    {
+        foreach (bool stood in new[] { true, false })
+        {
+            P6DeskHost host = P6DeskOpen(); if (!stood) { host.Taken = null; host.Tell(); host.Frames(5); Equal(host.Desk.Shelf.At, null); } host.Frames(20, shelf: false); host.Engine.Library["new"] = new(1, 8, [0, 3], 4); host.Engine.Workspace++; host.Elsewhere("new");
+            Equal(host.Desk.Lay(P6Key), stood ? "The chosen macro is new now, not one. Press again." : "The chosen macro is new. Press again."); Equal(host.Desk.Lay(P6Key), SolveMacros.Again); host.Frames(40, shelf: false); Equal(host.Desk.Lay(P6Key), null); Equal(host.Desk.Stencil.Macro?.Name, "new");
+        }
+        P6DeskHost filtered = P6DeskOpen(); filtered.Desk.Shelf.Find("one"); filtered.Elsewhere("two"); filtered.Frames(5); for (int k = 0; k < 2; k++) Equal(filtered.Desk.Lay(P6Key), "two is not among the tiles that the shelf shows."); Equal(filtered.Desk.Stencil.Macro, null);
+    }
+
+    // Never: a sentence about something that was not there, or about a copy that did not go.
+    private static void P6DeskLetsGoOfNothing()
+    {
+        P6DeskHost host = P6DeskOpen(); host.Engine.Mode = "jumble_on"; host.Tell(); host.Frames(3); Equal((host.Desk.LetGo(P6Press), host.Desk.Why), (false, (string?)null));
+        host = P6DeskOpen(of => { of.Sockets["one"] = P6Three; of.Engine.Roles["target"] = 1005; }); host.Desk.Preview(P6Press); host.Frames(8); Check(host.Desk.Told?.Contains("had no part", StringComparison.Ordinal) == true, "nothing is empty"); host.Tell(); host.Engine.Afterwards = () => { host.Desk.Sockets.Plug("target", 1006); host.Turn(); }; Equal(host.Desk.LetGo(P6Press), false); Equal((host.Desk.Why, host.Desk.Told), ((string?)SocketCopies.Changed, (string?)null));
+    }
+
+    // Never: a macro that was not kept goes without a word, because the preview behind it was refused too.
+    private static void P6DeskSaysTheKeepBesideThePreview()
+    {
+        P6DeskHost host = P6DeskOpen(); MacroDesk desk = host.Desk; desk.Keep(desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press); host.Runs = true; host.Refuses = "the name is taken"; for (int k = 0; k < 20 && host.Sent.Count == 0; k++) host.Frames(1);
+        desk.Lay(P6Key); host.Frames(4); host.Engine.Pends = 3; desk.Key(HandKey.Enter, "", P6Enter); host.Ends!(); Equal(desk.Why, "the name is taken"); host.Refuses = "the word is too long"; host.Frames(20); Equal(desk.Why, "the name is taken. the word is too long");
+    }
+
+    // Never: the program's choice in place of the solver's. A kept macro is the chosen one only where the solver chose none meanwhile, here or elsewhere.
+    private static void P6DeskKeepsTheChoiceMadeMeanwhile()
+    {
+        foreach (string other in new[] { "here", "elsewhere", "refused", "none" })
+        {
+            P6DeskHost host = P6DeskOpen(); MacroDesk desk = host.Desk; desk.Keep(desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press); host.Runs = true; for (int k = 0; k < 20 && host.Sent.Count == 0; k++) host.Frames(1); if (other == "here") desk.Choose(host.Tile("two"), P6Press); else if (other == "elsewhere") host.Elsewhere("two"); else if (other == "refused") desk.Take(host.Receipt() with { Row = "macro.select", Outcome = CommandOutcome.Refused, Message = "no" });
+            host.Ends!(); host.Frames(40); Check(desk.Told?.StartsWith("Kept as one inverse", StringComparison.Ordinal) == true, other + ": it is not kept: " + desk.Told); Equal((host.Taken?.Name, desk.Sockets.Macro?.Name), other is "here" or "elsewhere" ? ("two", (string?)"two") : ("one inverse", (string?)"one inverse"), other);
+        }
+    }
+
+    // Never: the macro of before, where nobody knows whether the choice was carried out. And a choice is read also where the shelf was closed right after it.
+    private static void P6DeskReadsAChoiceOfUnknownOutcome()
+    {
+        P6DeskHost host = P6DeskOpen(); host.Loses = true; Equal(host.Desk.Choose(host.Tile("two"), P6Press), SessionFeed.OutcomeUnknown); host.Sent.Clear(); Equal(host.Desk.Alone(P6Press), "The chosen macro is two now, not one. Press again."); Equal(host.Sent.Count, 0);
+        host = P6DeskOpen(); host.Desk.Choose(host.Tile("two"), P6Press); host.Frames(10, shelf: false); Equal(host.Desk.Offer(KeepWay.Inverse).Why, null); Equal(host.Desk.Sockets.Macro?.Name, "two"); int asked = host.Asked; host.Frames(50, shelf: false); Equal(host.Asked, asked, "it reads on out of sight");
     }
 
     // No word of the desk weighs a macro, a place or a copy, and none is of the old panel.
