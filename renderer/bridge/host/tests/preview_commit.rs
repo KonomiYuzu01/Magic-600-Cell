@@ -2362,8 +2362,17 @@ impl Run {
         receipt
     }
 
+    /// Whether that check is still a live job.
+    fn asking(&self) -> bool {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_jobs(self.host) });
+        let answer = self.answer();
+        let jobs = member(&answer, &["jobs"]).as_array().expect("jobs");
+        jobs.iter().any(|job| member(job, &["row"]).as_str() == Some("endgame.check"))
+    }
+
     fn until_it_ends(&self, sent: &Value) -> [Option<String>; 3] {
-        while self.ended(sent)[0].as_deref() == Some("running") {
+        while self.asking() {
             std::thread::yield_now();
             // SAFETY: a live handle.
             self.ok(unsafe { m6h_pump(self.host) });
@@ -2384,9 +2393,10 @@ fn no_frame_waits_for_a_check_of_the_last_buffer() {
     clock::recv_before(&hand.reached, "the worker comes to the check");
     for _ in 0..3 {
         run.frame();
-        assert_eq!(run.ended(&sent)[0].as_deref(), Some("running"));
+        assert!(run.asking(), "a frame waited for the check");
     }
     let shown = run.preview(long(false, SHORT_WORD));
+    assert!(run.asking(), "a preview waited for the check, or ended it");
     hand.go();
     assert_eq!(run.until_it_ends(&sent)[0].as_deref(), Some("completed"));
     let result = run.result(&sent);

@@ -29,7 +29,10 @@
 //! - `endgame.configure {family, parameters}`: keeps the values of one family in `endgame/<family>`, one step of the desk's
 //!   history. It keeps no word and no result of a check.
 //!
-//! All three are the solver's hand alone, with Jumble off.
+//! All three are the solver's hand alone, with Jumble off. What the host reads beside them ([`CommandLayer::endgame_choices`],
+//! [`CommandLayer::endgame_word`], [`CommandLayer::endgame_values`]) speaks of the model and the kept values alone, and answers
+//! with Jumble on too. A commit or a reset ends a check that still runs, as it ends every job. The kept values stay in
+//! their solve: a practice copy begins without them.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

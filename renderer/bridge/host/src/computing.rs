@@ -15,8 +15,8 @@
 //! - Without a thread the job is computed where it stands.
 //! - A check of the draft (K2, gap package 15) has a thread of its own, so that no preview waits behind one. Without a
 //!   thread it fails: the frame thread computes none.
-//! - A check of a construction of the last buffer (K2 P6.26) has one too, and the same holds. The longest has 98,380 turns
-//!   and took 58 ms in a release build on a cloud computer (`measured` in `c600-command/tests/endgame.rs`).
+//! - A check of a construction of the last buffer (K2 P6.26) has one too, and the same holds. One of 98,380 turns, among the
+//!   longest, took 58 ms in a release build on a cloud computer (`measured` in `c600-command/tests/endgame.rs`).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
