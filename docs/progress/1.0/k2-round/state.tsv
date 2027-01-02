@@ -227,3 +227,73 @@ W4.14	445d42477	window tests on Windows, in the compiled program; not looked at 
 W12.1	445d42477	window tests on Windows, in the compiled program; not looked at in the real window
 W12.2	445d42477	window tests on Windows, in the compiled program; not looked at in the real window
 W12.3	445d42477	window tests on Windows, in the compiled program; not looked at in the real window
+P8.1	69db1f555	used in the real window on 2 January
+P8.2	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P8.3	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P8.4	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P8.5	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P8.7	69db1f555	used in the real window on 2 January
+P8.8	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P8.9	69db1f555	used in the real window on 2 January
+P8.10	69db1f555	opened in the real window on 2 January; its acts only in the window tests
+P8.11	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P8.12	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P8.13	69db1f555	opened in the real window on 2 January; its acts only in the window tests
+P8.14	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P8.15	69db1f555	used in the real window on 2 January
+W5.1	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+W5.2	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+W5.3	69db1f555	used in the real window on 2 January
+W5.4	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+W5.5	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+W5.6	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+W5.7	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+W5.8	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P9.1	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P9.2	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P9.3	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P9.4	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P9.5	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P9.6	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P9.7	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P9.8	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P9.11	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P9.12	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P9.26	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P10.1	69db1f555	used in the real window on 2 January
+P10.2	69db1f555	used in the real window on 2 January
+P10.3	69db1f555	opened in the real window on 2 January; its acts only in the window tests
+P10.4	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P10.6	69db1f555	used in the real window on 2 January
+P10.14	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P10.21	69db1f555	used in the real window on 2 January; the rings through w stand still, and say why, where the picture has no turn through w
+P10.22	69db1f555	used in the real window on 2 January: each of the six dragged once in the projection chain, x-y in Local too
+P10.23	69db1f555	used in the real window on 2 January
+P10.25	69db1f555	used in the real window on 2 January
+P11.1	69db1f555	used in the real window on 2 January
+P11.2	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P11.3	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P11.4	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P11.5	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P11.6	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P11.7	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P11.8	69db1f555	opened in the real window on 2 January; its acts only in the window tests
+P11.9	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+P11.49	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+LL.1	69db1f555	the lab and its tests on Windows
+LL.2	69db1f555	the lab and its tests on Windows
+LL.3	69db1f555	the lab and its tests on Windows
+LL.4	69db1f555	the lab and its tests on Windows
+LL.5	69db1f555	the lab and its tests on Windows
+LL.6	69db1f555	the lab and its tests on Windows
+LL.9	69db1f555	the lab and its tests on Windows
+LL.10	69db1f555	the lab and its tests on Windows
+LL.11	69db1f555	the lab and its tests on Windows
+SOUND.6	69db1f555	used in the real window on 2 January, in Graphite, and heard by the meter of the output
+SOUND.7	69db1f555	used in the real window on 2 January, the switch in the bar; the other causes only in the window tests
+SOUND.8	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+SOUND.9	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+SOUND.10	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+SOUND.11	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+SOUND.12	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window
+SOUND.13	69db1f555	window tests on Windows, in the compiled program; not looked at in the real window

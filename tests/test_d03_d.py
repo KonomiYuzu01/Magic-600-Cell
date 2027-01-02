@@ -631,7 +631,7 @@ class D9DocumentRowsAndKeys(unittest.TestCase):
         self.assertIn('private const string Waiting = "the document services are not in this build yet";', documents)
         services = text(PROJECT / "ShellAdapters.Services.cs")
         self.assertIn("public string? Missing => null;", services)
-        self.assertIn("public bool Handles(string command, string? argument) => SessionServices.Handles(command);", services)
+        self.assertIn("public bool Handles(string command, string? argument) => SessionServices.Handles(command) && !ShellAdapters.Third.Handles(command, argument);", services)
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertLess(chrome.index("_ when ShellAdapters.Owner(command, argument) is { } package"), chrome.index("_ when ShellDocuments.Handles(command)"))
         self.assertIn("_ when ShellDocuments.Handles(command) => ShellDocuments.Unavailable(command, argument),", chrome)
