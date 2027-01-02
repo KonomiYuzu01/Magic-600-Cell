@@ -365,7 +365,7 @@ public sealed partial class ChromeFrame
     // The part in which a text is being written, where it is on the screen.
     private string? Written() => IsInsideTree() && GetViewport().GuiGetFocusOwner() is { } owner && owner is TextEdit or LineEdit or IOwnKeys
         ? Seating.Now.Where(seat => seat.Open).SelectMany(seat => seat.Fronts.Where(part => boxes.GetValueOrDefault(seat.Key)?.Of(part)?.IsAncestorOf(owner) == true)).FirstOrDefault() : null;
-    private Room laidRoom;
+    private Room laidRoom; private PlanSet? laidSet; private bool laidFocus;
 
     // ----- the plan -----
 
@@ -380,7 +380,9 @@ public sealed partial class ChromeFrame
         }
         // The ground of a window that shows no picture of the core has a margin for what is arranged in it; a plan has the whole window.
         if (!OpenGround) { var whole = (StyleBox)Theme.GetStylebox("panel", "FrameGround").Duplicate(); whole.ContentMarginLeft = whole.ContentMarginRight = whole.ContentMarginTop = whole.ContentMarginBottom = 0; window.AddThemeStyleboxOverride("panel", whole); }
-        bool otherRoom = Room != laidRoom, anew = turned || Model.FocusMode != focusing;
+        // A window move is for what a person opens and closes, not for another arrangement of the whole window.
+        bool otherRoom = Room != laidRoom, anew = !ReferenceEquals(set, laidSet) || Model.FocusMode != laidFocus; (laidSet, laidFocus) = (set, Model.FocusMode);
+        Vector2 size = Window is { X: > 0, Y: > 0 } real ? real : new Vector2(1280, 720);
         ViewFrame wasGlobal = Global, wasLocal = Local; string? writing = Room == laidRoom ? Written() : null; writing ??= wrote; wrote = null; laidRoom = Room; paneScrolls.Clear(); localLayout = null; pairWant = () => 0;
         // What lies in Local's slot under a picture of the core is a part of its own here (FrameOwn.Local); else the content is the picture itself.
         TopBar(); Global = View("Global", globalContent); Local = View("Local", LocalApart ? new Control { MouseFilter = MouseFilterEnum.Pass } : localContent); Global.Bare = Local.Bare = true; WireViews(OpenGround, LocalApart);
@@ -518,7 +520,7 @@ public sealed partial class ChromeFrame
         foreach (SeatBox box in boxes.Values) box.Hold(null, Array.Empty<(string, Control)>());
         foreach (string part in mounts.Keys.ToArray()) Unmount(part);
         foreach (Control? made in new[] { Global, Local, topBar }) Spend(made); shut.Clear(); openings = Array.Empty<PaneRect>(); third = null; comes = null;
-        ChromeWidgets.Detach(below); ChromeWidgets.Detach(above); boxes.Clear(); seats = null; Places = null; BesideViews = Array.Empty<PaneRect>(); opened.Clear(); settles = 0; enters = false; opens = null;
+        ChromeWidgets.Detach(below); ChromeWidgets.Detach(above); boxes.Clear(); seats = null; Places = null; laidSet = null; BesideViews = Array.Empty<PaneRect>(); opened.Clear(); settles = 0; enters = false; opens = null;
         foreach (string one in Seating.Now.SelectMany(seat => seat.Parts).ToArray()) Seating.Remove(one);
         // The text that is being written is on the screen in the arrangement too. The window opens it there, so the arrangement stays the solver's own.
         if (text == null) return;

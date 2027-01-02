@@ -36,7 +36,7 @@ internal static class K2StylePlansUi
             foreach (string room in rooms)
             {
                 string name = $"{style}-{room}-{width}x{height}{(text == 1 ? "" : "-large")}"; frame.SelectWorkspace(room); await Frames(12);
-                if (fault == Wide && frame.FindChildren("Seat_*", nameof(Control), true, false).OfType<SeatBox>().FirstOrDefault(box => box.Visible && !box.View) is { } first) { first.GetChild<Control>(0).CustomMinimumSize = new Vector2(width, 0); await Frames(2); }
+                if (fault == Wide && frame.FindChildren("Seat_*", nameof(Control), true, false).OfType<SeatBox>().FirstOrDefault(box => box.Visible && !box.View) is { } first) { first.GetChild<Control>(0).CustomMinimumSize = new Vector2(2 * width, 0); await Frames(2); }
                 if (frame.Places is not { } places) { wrong.Add(name + " has no places"); continue; }
                 foreach (string one in places.Faults()) wrong.Add(name + ": " + one);
                 if (places.Views.Count() < 2) wrong.Add($"{name}: {places.Views.Count()} views");
