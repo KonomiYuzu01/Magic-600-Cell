@@ -31,7 +31,7 @@ public sealed record KeySettings(string KeySet, bool Disclosure, bool Disclosure
 // Every setting of appearance, motion, keys and tuning as one list, in the panels' order. The palette's "Settings"
 // group lists it (PaletteModel.Settings), each row running settings.show with the setting's id, which opens the panel
 // at the setting's live control; each panel draws the mark beside a control whose value differs from its default.
-public static class SettingsList
+public static partial class SettingsList
 {
     public const string Group = "Settings", Row = "settings.show", Mark = "*", None = "none";
     public const string AppearanceArea = "Appearance", MotionArea = "Motion", KeysArea = "Keys", TuningArea = "Tuning";
@@ -101,32 +101,6 @@ public static class SettingsList
     public const string ReviewArea = "Review", SettingsPanel = "settings", SummarySetting = "review.summary";
     public static Setting Switch(string id, string area, string label, bool on, bool usual = true) => new(id, area, label, SettingsPanel, "Switch_" + id.Replace('.', '_'), OnOff(on), OnOff(usual));
     public static Setting Summary(bool on) => Switch(SummarySetting, ReviewArea, "Summary first", on);
-
-    /// <summary>Sets one setting of the look back to its default, and nothing else. False: it is not the look's, so its own part does it.</summary>
-    public static bool SetBack(Appearance look, string id, string? startTheme = null)
-    {
-        const string marks = "appearance.rewards.", knob = "tuning.knob.", role = "tuning.role.";
-        switch (id)
-        {
-            case "appearance.theme": look.SetTheme((look.Themes.FirstOrDefault(t => t.Id == startTheme) ?? look.Themes[0]).Id); return true;
-            case "appearance.density": look.SetDensity(look.System.ShippedDensity); return true;
-            case "appearance.scale": look.SetDisplayScale(1); return true;
-            case "appearance.contrast": look.HighContrast = false; return true;
-            case "appearance.character": look.OtherCharacter = false; return true;
-            case "appearance.scene": look.SetSceneLook(ThemeFamily.SceneLooks[0]); return true;
-            case "appearance.rewards": look.Rewards = true; return true;
-            case "appearance.buttons": look.PieceButtons = true; return true;
-            case "appearance.signs": look.EdgeSigns = true; return true;
-            case "appearance.checklist": look.CheckList = CheckListOpens.Long; return true;
-            case "motion.reduced": look.ReducedMotion = false; return true;
-            // The two are one state: "none" is reduced motion, so the usual amount of movement ends it.
-            case "motion.movements": look.Movements = Movements.Quiet; return true;
-        }
-        if (id.StartsWith(marks, StringComparison.Ordinal) && Occasions.Each.Any(one => one.Id == id[marks.Length..])) { look.SetMark(id[marks.Length..], true); return true; }
-        if (id.StartsWith(knob, StringComparison.Ordinal) && look.Family.Knobs.TryGetValue(id[knob.Length..], out Knob? set)) { look.SetKnob(id[knob.Length..], set.Default); return true; }
-        if (id.StartsWith(role, StringComparison.Ordinal) && look.Family.Roles.ContainsKey(id[role.Length..])) { look.ResetOverride(id[role.Length..]); return true; }
-        return false;
-    }
 
     public static Setting? Named(IReadOnlyList<Setting>? all, string? id) => id == null ? null : all?.FirstOrDefault(s => s.Id == id);
 
