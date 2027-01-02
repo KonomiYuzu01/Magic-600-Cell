@@ -1,8 +1,17 @@
 # State of the cloud queue
 
-What the builder in the cloud has done of [DUET.md](DUET.md). Kept on `duet/joined` by one thread alone. To go on from here: read DUET.md again from `claude/k2-round`, then this page.
+What the builder in the cloud has done of [DUET.md](DUET.md). It stands on `duet/joined` alone.
 
-Runs until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
+## Go on from here
+
+State of 1 January 2027, evening, Pacific time. The owner decided that the rest of the queue is built in another place (Claude Duet). **Nobody else writes to the `duet/` branches any more**; the cloud project that built the first five pieces has stopped and starts nothing new.
+
+1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`.
+2. The five pieces below are joined in `duet/joined`; nothing waits to be joined. The integrator has not taken them into `claude/k2-round` yet: look there before you start, and merge `claude/k2-round` into `duet/joined` at the start of each day.
+3. **The next piece is `p6-desk`** (P6.1, P6.2, the model halves of P6.11 to P6.13 and P6.19 to P6.21), then `p6-compare`, `p11-kept` and on, in the order of DUET.md. None of them was begun.
+4. Left from the joined pieces, each with its place below: what the window still needs, and what is marked open.
+
+Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
 
 ## Machine
 
@@ -10,6 +19,9 @@ Runs until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done
 - Ubuntu 24.04, 4 cores, 15 GB. Rust 1.100.1, Python 3.13.18, NumPy 2.5.3 (the pinned engine environment has CPython 3.14.7 and NumPy 2.3.5).
 - .NET SDK 10.0.116 with the 8.0.34 runtime, from Ubuntu's archive. SDK 8.0.134 installs, but its compiler crashes on `LookLab.Tests` (NullReferenceException in Roslyn), before any change of ours. SDK 10 accepts calls that .NET 8 lacks: the list in README.md is checked by eye.
 - Rust runs with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`; with the defaults the workspace's tests fill the disk.
+- Long in the debug build, over 25 minutes when much runs beside them: `jumble_scramble` and `replay_film` of `c600-command`, `lifecycle` of the host, `unit` of `c600-k2-judge`. `CARGO_PROFILE_TEST_OPT_LEVEL=2` helps with the first two. `lifecycle` took 11 GB with two test threads and was killed for it: give it `RUST_TEST_THREADS=1`.
+- As root, tests that make a file nobody may read or write fail. Without root's file rights: `setpriv --bounding-set -dac_override,-dac_read_search --inh-caps -dac_override,-dac_read_search <program>`.
+- To set up: `apt-get update && apt-get install -y dotnet-sdk-8.0 dotnet-sdk-10.0`. Microsoft's and Godot's own hosts are refused here; GitHub's release files and nuget.org answer.
 - Godot 4.7.2 (.NET, the release file from GitHub) starts with `--headless --version`; the project and a virtual screen were not tried. No Windows, DirectX or real window.
 
 ## Base on Linux
@@ -26,12 +38,7 @@ Of `claude/k2-round` at `ce742cff`, 2 January 2027 (UTC).
 
 **`docs/progress/1.0/k2-round/check.py`** and **`tools/wiki/lint.py`:** green.
 
-**Rust:** the workspace in `rust/` and the one in `renderer/bridge/` compile, tests included. Their tests are running, two crates at a time. Green so far: `c600-render-ffi`, `c600-shell-editor`, `c600-shell-lx4`. `c600-shell-host` is not through yet; red so far, each because the test needs Windows or a user who is not root:
-
-- `programs::tests::program_initial_start_requires_checked_runtime` and `program_restart_requires_checked_runtime`: panic at `Windows`, `host/src/programs/tests.rs:47`.
-- `independent_audit`: `audit_a_failed_opening_changes_nothing` (root writes into a read-only file, so the opening does not fail) and `audit_p8_02_bridge_paths_post_grant_session_and_nested_open` (a path that begins with `\\?\` is an ordinary name on Linux). The second leaves a folder of that name in `renderer/bridge/host/`: do not commit it.
-
-For the integrator: `tools/looklab/tests/Program.cs` adds the tests of S2, S3, GB1 and S4 three times (and S5 twice), so they run three times over. It looks like what a join left; not changed here.
+**Rust:** all 242 test programs of `rust/` ran: 3,185 tests passed, 2 failed. All 58 of `c600-shell-host` ran: 1,125 passed, 12 failed. Each red test with its cause stands under "The failures" below. `c600-render-ffi`, `c600-shell-editor` and `c600-shell-lx4` are green. `independent_audit` leaves a folder whose name begins with `\\?\` in `renderer/bridge/host/`: do not commit it.
 
 ## Pieces
 
@@ -87,6 +94,87 @@ On Linux, each join after the one before, on `claude/k2-round` up to `001744d3`:
 - `c600-shell-editor` whole, with `p7-notebook` and `p3-tree` joined: 1 red, `mixed_answers`, whose kept answer holds how far a computation had come when it was asked (`done` 0 against 379). Run alone it passed three times: it depends on how busy the machine is.
 - The other Rust tests of the changed crates in the joined tree: still to run, after `p6-last-buffer`.
 
-## Findings in the day's change on `claude/k2-round`
+## The reading of the day's change
 
-Being read; none reported yet.
+**Result: no finding.** Nothing was found of the five kinds (lost work, wrong result, crash, a solving macro chosen or
+proposed by the program, a test made weaker). That is a statement about what was read and run below, not about the rest.
+
+Scope: `claude/k2-round` at `ce742cffd` against its merge base with main, `77643bb6b`: 573 commits, 1,126 files,
++253,319 / -11,775 lines. Only read: no code was changed and nothing was pushed.
+
+### Tried (Linux, headless; no window, no Direct3D)
+
+- **Mixed random rows, then a strict reopening.** About 40 kinds of rows (commits, undo and redo of the three histories,
+  partial undo, lock layers, orbit locks, policy, macros, blocks, plan, branches, checkpoints, draft, Jumble, recordings,
+  goals): 40 seeds of 160 acts, 40 of 250, and 19 more with recordings and goals. The reopened solve was always the same.
+- **The same with backup, restore and log:** 6 seeds of 120 acts; 74 backups were restored and 48 logs compiled, all to the
+  same state.
+- **Solves and backups written by main's build, opened by this branch:** 11 seeds of 90 to 100 acts; the same state,
+  records, locks and undo steps (17 to 45 steps back each), and the old backups restored to the same.
+- **Window model tests** (`LookLab.Tests`, all 2,504 entries): 2,492 passed, 12 failed.
+- **Rust workspace**, 242 test programs: all ran through. 3,185 tests passed, 2 failed, 36 are ignored. Two
+  programs (`jumble_scramble`, `replay_film`) were over 25 minutes in the debug build and ran in an optimized one; `unit` of
+  the judge was cut at 25 minutes, and its last 25 tests ran after that.
+- **Host** (`c600-shell-host`), 58 test programs: all ran through. 1,125 tests passed, 12 failed, 39 are ignored. `lifecycle` was cut
+  at 25 minutes, and its last 67 tests ran after that.
+
+### The failures: each has a cause in this machine (Linux, root), none was traced to the change
+
+- Window tests (12), by their messages: Windows paths, Windows file sharing, and the order of `Directory.GetFiles` (the last
+  one). Not run on Windows:
+  - `K2EditorTheMissingFileIsNamed`
+  - `K2P2ACloseTellsOfTheSolveThatWasOpen`
+  - `K2P2ACloseThatWasNotWholeIsTold`
+  - `K2P2ARecoveryCopyBelongsToItsSolve`
+  - `K2P2ARowSaysTheHostsReason`
+  - `K2P2OneFunctionFollowsTheHost`
+  - `K2P2TheNoticeOfACutStepIsSaidOnce`
+  - `K2ResumeOpensBesideTheFrame`
+  - `K2ResumeThatFailsChangesNothing`
+  - `K2UnitPreviewWriteNeverOpensOrFlushesToPlatter`
+  - `Places: never half a list, and a reader costs nothing but a moment` (`PlacesTests.cs:115`)
+  - `K2FinishAChoiceMovesOnlyTheFrame`
+- Root's rights (5). These tests make a file that may not be read or written, and this machine runs as root. Tried again
+  without root's file rights, each passes:
+  - `k2_store`: `r2_1_recover_refuses_io_or_newer_version_and_renames_damaged_selected_texts`,
+    `r2_3_recover_refuses_unreadable_log_instead_of_ignoring_it`
+  - `independent_audit`: `audit_a_failed_opening_changes_nothing`
+  - `lifecycle`: `a_session_in_recovery_keeps_its_unsaved_documents`, `session_in_recovery_can_close_and_releases_lock`
+- They ask for Windows or its paths (5), by their messages:
+  - the host's unit tests: `program_initial_start_requires_checked_runtime`, `program_restart_requires_checked_runtime`
+  - `pose_tree_live`: `a_script_that_draws_nothing_leaves_the_panel_to_a_tree`,
+    `repair6_script_holds_panel_and_takes_over_from_tree`
+  - `independent_audit`: `audit_p8_02_bridge_paths_post_grant_session_and_nested_open`
+- `solves` (3): `a_solve_that_is_open_somewhere_is_marked`, since `solves.rs:175` looks for an open solve only on Windows
+  (`cfg!(windows)`); `last::a_solve_that_does_not_open_is_told_and_nothing_takes_its_place` and
+  `only_the_folder_of_the_solves_is_read`, which take a link away with `remove_dir`, what Linux refuses.
+- `services` `the_saves_are_a_folder_of_the_session_and_no_other` (`host/tests/services.rs:1367`): on its Linux-only branch
+  the save is refused with `KN7:busy.lane_full` (`documents/backup.rs:24`) where the test expects
+  `KN4:resource_limit.disk_full`. The save is refused either way and nothing is lost. Whether main does the same was not
+  tried.
+
+### Only read
+
+- Tests made weaker: the names of all tests were compared. 26 Rust, 1 window and 3 Python names are gone; those looked into
+  are renames or have a replacement. New `#[ignore]`s are measurements and long runs. The judge's line 2 (`paused`,
+  `finished`) goes from unprovable to passed only for long units with an exit code that the driver knows; its other changes
+  are stricter.
+- The human-solve boundary: a word search over all added lines and every sort, minimum and maximum in the command, session
+  and host crates. None ranks or picks a macro. Scripts of other authors run only after the solver's consent, and show
+  nothing of a state that they read.
+
+### Not read
+
+- `c600-command`: `tree.rs` but for a few functions, `layer/kept.rs` and `layer/piece.rs`; `c600-session`: a part of
+  `documents.rs` and `documents/jumble.rs`, the end of `documents/summary.rs`.
+- `c600-k2-judge/src` but for `es.rs` and a part of `unit.rs`; `c600-migrate`; `c600-editor/notebook.rs`;
+  `c600-research/claims.rs` and its panel; `c600-log` `mpult.rs`, `notebooks.rs` and the second half of `jumble.rs`.
+- Host: most of `lessons/*`, `readings/*` (but the first part of `piece.rs`), `pictures.rs`, `solve_pictures*`,
+  `research.rs`, the later parts of `films.rs`, `own_stage.rs` and `lifecycle.rs`.
+- Nearly all new C# models and controls of the window (among them LockLayers, FloorPlan, PiecePage, ClaimPage, PreviewPair,
+  Stencil, Player, `Style/*`); their tests ran.
+- `tools/ci/renew.py`, `renderer/shell/walk.py`, `tools/design/*`, `tools/stage3/*` and the design data.
+
+### Did not run
+
+Anything on Windows or Direct3D, the program's real window, the Python tests, the ignored long tests and measurements.
