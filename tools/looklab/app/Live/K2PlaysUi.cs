@@ -25,7 +25,7 @@ internal static partial class K2PlaysUi
     {
         ("commit", new[] { SolveKind.Committed, SolveKind.PiecePlaced, SolveKind.BlockJoined }), ("back", new[] { SolveKind.TurnedBack }), ("refused", new[] { SolveKind.Refused }), ("reward-piece", new[] { SolveKind.PiecePlaced }), ("reward-block", new[] { SolveKind.BlockJoined }),
         ("reward-orbit", new[] { SolveKind.OrbitFinished }), ("reward-solve", new[] { SolveKind.Solved }),
-    }.Concat(new[] { SolveKind.PreviewShown, SolveKind.LockSet, SolveKind.LockReleased, SolveKind.StripChanged, SolveKind.NextActivated, SolveKind.RouteSwitched, SolveKind.JobDone, SolveKind.ShadowShown, SolveKind.ShadowKept, SolveKind.GoalNamed, SolveKind.BranchOpened, SolveKind.BranchTaken, SolveKind.BranchDropped, SolveKind.LayerTouched }.Select(kind => (kind.ToString(), new[] { kind }))).Append((WindowMoves.Room, Array.Empty<SolveKind>())).ToArray();
+    }.Concat(new[] { SolveKind.PreviewShown, SolveKind.LockSet, SolveKind.LockReleased, SolveKind.StripChanged, SolveKind.NextActivated, SolveKind.JobDone, SolveKind.ShadowShown, SolveKind.ShadowKept, SolveKind.GoalNamed, SolveKind.BranchOpened, SolveKind.BranchTaken, SolveKind.BranchDropped, SolveKind.LayerTouched }.Select(kind => (kind.ToString(), new[] { kind }))).Append((WindowMoves.Room, Array.Empty<SolveKind>())).ToArray();
 
     // A style that has no style.json yet is one of its moves and its plays alone, as its file will take them in.
     public static Func<string, string?> Open(string design) => path =>

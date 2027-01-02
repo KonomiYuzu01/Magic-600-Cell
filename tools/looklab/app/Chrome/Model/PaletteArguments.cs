@@ -137,7 +137,11 @@ public static class BufferSteps
 public enum ArgumentFieldKind { Number, Choice, Piece, Cap, Orbit, File, Text }
 
 public sealed record FormFieldSpec(string Name, string Kind, ArgumentFieldKind FieldKind, bool Optional,
-    IReadOnlyList<string> Choices, string Placeholder);
+    IReadOnlyList<string> Choices, string Placeholder)
+{
+    /// <summary>A choice as it is shown.</summary>
+    public string Shown(string choice) => Kind.TrimEnd('?').Trim() == "PhaseId" ? SolveMacroWords.Part(choice) : choice;
+}
 
 // Q3.3: in-place argument form for a palette row that lacks inputs. Holds typed values and per-field errors across refusals.
 public sealed class PaletteForm
@@ -177,7 +181,7 @@ public sealed class PaletteForm
         return clean switch
         {
             "Bool" => new(name, kind, ArgumentFieldKind.Choice, optional, new[] { "on", "off" }, "on / off"),
-            "PhaseId" => new(name, kind, ArgumentFieldKind.Choice, optional, new[] { "Prepare", "Core", "Cleanup" }, "Prepare / Core / Cleanup"),
+            "PhaseId" => new(name, kind, ArgumentFieldKind.Choice, optional, new[] { "Prepare", "Core", "Cleanup" }, "the way there / the act / the way back"),
             "LogFormat" => new(name, kind, ArgumentFieldKind.Choice, optional, new[] { "1.0", "0.4", "mpult" }, "1.0 / 0.4 / mpult"),
             "DensityPresetId" => new(name, kind, ArgumentFieldKind.Choice, optional, new[] { "compact", "default", "comfortable" }, "compact / default / comfortable"),
             "ThemeFamilyId" => new(name, kind, ArgumentFieldKind.Choice, optional, new[] { "graphite", "paper" }, "graphite / paper"),
@@ -320,7 +324,7 @@ public sealed class PaletteForm
                     break;
                 case ArgumentFieldKind.Choice:
                     string? chosen = field.Choices.FirstOrDefault(c => string.Equals(c, raw, StringComparison.OrdinalIgnoreCase));
-                    if (chosen == null) errors[i] = "Choose one of: " + string.Join(", ", field.Choices);
+                    if (chosen == null) errors[i] = "Choose one of: " + string.Join(", ", field.Choices.Select(field.Shown));
                     else parts.Add(chosen);
                     break;
                 case ArgumentFieldKind.Cap:

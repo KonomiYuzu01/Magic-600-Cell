@@ -8,6 +8,8 @@ namespace Magic600.Chrome;
 /// its activation, a cell's run or the start of the program (ScriptsBack), and goes with the solve.</summary>
 public sealed class OwnTools
 {
+    /// <summary>P7.46: a stage of the solver's own in the third view, and P7.30: the pause of the notebook in hand.</summary>
+    public const string StageRow = "work.stage.show", PauseRow = "work.notebook.pause", StageWord = "Show in the third view", StageHelp = "Shows the stage that the script in hand describes in a view of its own.";
     /// <summary>Draft rows: a script by the word that names its tab, and a tool by its module's name.</summary>
     public const string RunRow = "work.script.run", ShowRow = "work.tool.show", OpenRow = "file.document.open";
     public const string RunHelp = "Enter checks it and runs it where it has one command, and else opens it at the reason. Shift+Enter opens it.";
@@ -15,6 +17,8 @@ public sealed class OwnTools
     {
         new ChromeCommand(RunRow, "Run a script", "view", new[] { "any" }, "Runs an open script by its name. " + RunHelp),
         new ChromeCommand(ShowRow, "Show a tool", "view", new[] { "any" }, "Shows your tool by its module's name: its inputs, its last result and its key."),
+        new ChromeCommand(StageRow, StageWord, "view", new[] { "any" }, StageHelp),
+        new ChromeCommand(PauseRow, "Pause cells that run by themselves", "view", new[] { "any" }, "Cells of this notebook that only read wait for you, or run again after an edit once more."),
     };
 
     private readonly SortedDictionary<string, string[]> tools = new(StringComparer.Ordinal);

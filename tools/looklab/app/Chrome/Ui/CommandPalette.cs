@@ -614,7 +614,7 @@ public sealed partial class CommandPalette : ChromeOverlay
                 var choices = new List<(Button Button, string Pick)>();
                 foreach (string pick in spec.Choices)
                 {
-                    Button btn = ChromeWidgets.Tool(pick, "Choose " + pick, true);
+                    Button btn = ChromeWidgets.Tool(spec.Shown(pick), "Choose " + spec.Shown(pick), true);
                     btn.Name = "FormChoice_" + idx + "_" + pick;
                     btn.SetPressedNoSignal(Chosen(pick));
                     btn.Pressed += () =>

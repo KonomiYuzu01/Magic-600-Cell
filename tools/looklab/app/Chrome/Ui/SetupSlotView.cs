@@ -200,7 +200,7 @@ public sealed partial class SetupWaysView : VBoxContainer
             }
         }
         drawn = list;
-        foreach (Button use in uses) { use.Disabled = why != null; use.TooltipText = why ?? "Around your Core: this way into Cleanup, the way undone into Prepare"; }
+        foreach (Button use in uses) { use.Disabled = why != null; use.TooltipText = why ?? "Around the act: this way after it, the way undone before it"; }
     }
 
     // The turns of one way. The whole line takes the press, and wraps in the column's width.

@@ -135,7 +135,7 @@ internal static partial class Program
 
     private static void K2RoomUseSaysWhatItNeeds()
     {
-        K2StripHost host = K2StripListed(); Equal(host.Strip.NoUse, null); host.Change(() => host.Core = Array.Empty<int>()); host.Frames(); Equal(host.Strip.NoUse, "put your macro into Core first");
+        K2StripHost host = K2StripListed(); Equal(host.Strip.NoUse, null); host.Change(() => host.Core = Array.Empty<int>()); host.Frames(); Equal(host.Strip.NoUse, "put your macro into the act first");
         string view = Read("app/Chrome/Ui/SetupSlotView.cs"); K2P4InOrder(view, "the line takes the list's own room", "UseNeeds = \"Use: \";", "needs.Visible = source.Opened && list is { Ways.Count: > 0 } && why != null;", "scroll.CustomMinimumSize = new Vector2(0,", "if (needs.Visible) scroll.CustomMinimumSize -= new Vector2(0, needs.GetCombinedMinimumSize().Y + 1);");
     }
 

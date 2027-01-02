@@ -78,6 +78,18 @@ internal sealed partial class NotebookAdapter
         return null;
     }
 
+    public bool? Paused
+    {
+        get => _field?.Now?.Page.Runs.Paused;
+        set
+        {
+            if (value is not { } now || _field?.Now?.Page is not { } page) return;
+            page.Runs.Paused = now;
+            _view?.Again();
+            Say(now ? "Cells wait for you now." : "Cells that only read run again after your edit.", false);
+        }
+    }
+
     private void Opens(Document script, string why)
     {
         ShellAdapters.Services.Select(script.Id);

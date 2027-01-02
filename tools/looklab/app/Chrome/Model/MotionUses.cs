@@ -45,6 +45,5 @@ public static class MotionUses
         new("Sample relationship strip edge", StripChange, "state", MotionKind.Animated),
         new("Sample Next and Target marks", "next.activate", "state", MotionKind.Static),
         new("Sample rollback cursor", "cursor.rollback", "state", MotionKind.Static),
-        new("Sample Draft and Direct marks", "route.switch", "state", MotionKind.Static),
     });
 }

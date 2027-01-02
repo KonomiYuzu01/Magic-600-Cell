@@ -229,7 +229,8 @@ public sealed class EditorPanel : IShellModule
         popup.AddCheckItem("Wrap long lines", 3);
         popup.AddSeparator();
         popup.AddItem("Save to Library", 4);
-        popup.IdPressed += id => { if (id == 0) OpenLookup(); else if (id == 1) OpenFind(false); else if (id == 2) OpenFind(true); else if (id == 3) ToggleWrap(); else if (id == 4) SaveSelectionToLibrary(); };
+        popup.AddItem(OwnTools.StageWord, 5);
+        popup.IdPressed += id => { if (id == 0) OpenLookup(); else if (id == 1) OpenFind(false); else if (id == 2) OpenFind(true); else if (id == 3) ToggleWrap(); else if (id == 4) SaveSelectionToLibrary(); else if (id == 5) ShellAdapters.Modules.Stage(); };
         _find = new EditorFindBar();
         upper.AddChild(_header = new EditorHeader(_menu, _find));
         upper.AddChild(_offers);

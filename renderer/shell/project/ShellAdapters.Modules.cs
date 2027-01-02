@@ -22,15 +22,17 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
     private ModuleDesk? _desk;
 
     public string? Missing => null;
-    public bool Handles(string command, string? argument) => command is OwnModules.OpenRow or OwnModules.SaveRow or OwnModules.PackageRow or OwnTools.RunRow or OwnTools.ShowRow;
+    public bool Handles(string command, string? argument) => command is OwnModules.OpenRow or OwnModules.SaveRow or OwnModules.PackageRow or OwnTools.RunRow or OwnTools.ShowRow or OwnTools.StageRow or OwnTools.PauseRow;
     // In safe mode the window lays nothing, so there is no list either.
     public string? Unavailable(string command, string? argument) => ShellAdapters.Overlay.Session.Off
-        ?? (command == OwnModules.SaveRow && ShellAdapters.Editor.Panel?.InHand == null ? "no script is open in the editor" : command is OwnTools.RunRow or OwnTools.ShowRow && string.IsNullOrWhiteSpace(argument) ? "type a name in the finder" : null);
+        ?? (command == OwnTools.PauseRow && ShellAdapters.Notebook.Paused == null ? "no notebook is in hand" : command is OwnModules.SaveRow or OwnTools.StageRow && ShellAdapters.Editor.Panel?.InHand == null ? "no script is open in the editor" : command is OwnTools.RunRow or OwnTools.ShowRow && string.IsNullOrWhiteSpace(argument) ? "type a name in the finder" : null);
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (asked == null) { Say(SessionGate.SolverOnly, true); return; }
         if (command == OwnModules.SaveRow) { ShellAdapters.Editor.Panel?.SaveToLibrary(); return; }
+        if (command == OwnTools.PauseRow) { ShellAdapters.Notebook.Paused = ShellAdapters.Notebook.Paused != true; return; }
+        if (command == OwnTools.StageRow) { Stage(); return; }
         if (command == OwnTools.RunRow) { if (ShellAdapters.Notebook.RunScript(argument ?? "") is { } not) Say(not, true); return; }
         if (command == OwnTools.ShowRow)
         {
@@ -68,6 +70,16 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
         if (_desk is not { } desk || OwnModules.NameOf(text) == null) return "";
         if (desk.List == null && !_looked) { _looked = true; desk.Look(); }
         return desk.List is { } list ? OwnLibrary.Line(list.Library, text, digest) : "";
+    }
+
+    /// <summary>Shows a stage in the third view: by its name and its text, and why not, or null. The pane of P10 takes its place once it is there.</summary>
+    public Func<string, string, string?> ThirdView { get; set; } = (name, text) => ShellAdapters.Own.Show(name, text);
+
+    /// <summary>P7.46: the stage that the text in hand describes.</summary>
+    public void Stage()
+    {
+        if (ShellAdapters.Editor.Panel?.InHand is not { } text) return;
+        if (ThirdView(OwnModules.NameOf(text) ?? "stage", text) is { } why) Say(RowWords.Plain(why) ?? why, true);
     }
 
     public void Save(string text) => _desk?.Save(text);

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using LookLab.App.Live;
 using Magic600.Chrome;
 using Magic600.Shell;
@@ -17,7 +18,7 @@ internal static partial class Program
         AdrP7WAnUnknownKindLeavesTheOthers, AdrP7WTheRowsKnowANotebook, AdrP7WTheBoxLooksOnce, AdrP7WTheBoxSaysOneWord, AdrP7WTheBoxesPresses,
         AdrP7WAnOpenNotebookIsTheSessions, AdrP7WANoteBeginsWithAText, AdrP7WNoTypedTextOfANotebookIsLost, AdrP7WAnotherTextOfTheSessionKeepsThePlace,
         AdrP7WTheKeysOfTheCells, AdrP7WAScriptHasOneCell, AdrP7WTheNames, AdrP7WTheWordsUnderACell,
-        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads, AdrP7WWhatAnAnswerSaysOfANotebook, AdrP7WTheLibrarySaysItsVersions, AdrP7WTheLibrarysPresses, AdrP7WAForeignTextAsksFirst, AdrP7WAToolIsFoundByItsName, AdrP7WPicturesComeIn, AdrP7WAPictureIsLookedFor,
+        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads, AdrP7WWhatAnAnswerSaysOfANotebook, AdrP7WTheLibrarySaysItsVersions, AdrP7WTheLibrarysPresses, AdrP7WAForeignTextAsksFirst, AdrP7WAToolIsFoundByItsName, AdrP7WTheOldWordsAreGone, AdrP7WAStageAndAPauseFromTheFinder, AdrP7WPicturesComeIn, AdrP7WAPictureIsLookedFor,
     }.Select(test => (test.Method.Name, test)));
 
     // ----- documents (P7.1, P7.2) -----
@@ -420,5 +421,26 @@ internal static partial class Program
         Check(Repo("tools/looklab/app/Chrome/Ui/CommandPalette.cs").Contains("if (!key.ShiftPressed) Accept(); else OpensScript();", StringComparison.Ordinal), "Shift+Enter opens nothing");
         // A run from the finder goes as a cell's run does, and what does not run is opened at its reason.
         string adapter = Repo("renderer/shell/project/ShellAdapters.Notebook.Runs.cs"); K2P4InOrder(adapter.Split("public string? RunScript(string word)")[1], "a script of the finder", "runner.Start(run) is { } why", "Opens(open[0], ", "_found = (run, open[0]);"); Check(adapter.Contains("else Opens(found.Of, end.Why ?? CellRunner.Kept);", StringComparison.Ordinal), "a fault is not opened");
+    }
+
+    // P7.47: one row of steps stays. The names of its parts belong to the record, and stand in no text.
+    private static void AdrP7WTheOldWordsAreGone()
+    {
+        Equal(string.Join(" | ", new[] { "Prepare", "Core", "Cleanup", null }.Select(SolveMacroWords.Part)), "the way there | the act | the way back | the steps"); Equal(SolveMacroWords.Goes("Core"), "Macros are added to the act");
+        // A text has a blank; a name of the record, a row's argument and JSON have none of these words as words of a sentence.
+        var old = new Regex(@"(?<![\w/{:""])(?:[Dd]raft|Prepare|Core|Cleanup)(?![\w:""])"); string[] shelf = ["Model/SolveMacros", "Model/MacroBlocks", "Model/MacroDesk", "Model/MacroChecks", "Model/Shelf", "Model/Sockets", "Model/SocketCopies", "Ui/ShelfPages", "Ui/ShelfView", "Ui/SayPages", "Ui/SetupSlotView"];
+        foreach (string source in shelf.Select(one => Read("app/Chrome/" + one + ".cs")).Append(Repo("renderer/shell/project/ShellAdapters.Macros.cs")))
+            foreach (Match text in Regex.Matches(Regex.Replace(source, @"(?m)^\s*//.*$| // .*$", ""), @"""(?:[^""\\\n]|\\.)*"""))
+                Check(!text.Value.Contains(' ') || text.Value.Contains("{\\\"", StringComparison.Ordinal) || !old.IsMatch(Regex.Replace(Regex.Replace(text.Value, @"\{[^{}]*\}", ""), @"\{.*$", "")), "an old word: " + text.Value);
+        FormFieldSpec part = new("phase", "PhaseId?", ArgumentFieldKind.Choice, true, ["Prepare", "Core"], ""); Equal((part.Shown("Core"), (part with { Kind = "Bool" }).Shown("on")), ("the act", "on"));
+        foreach (string gone in new[] { "route.switch", "cue.route", "RouteSwitched" }) foreach (string at in new[] { "motion.json", "sound-events.json", "styles/plain/style.json", "styles/graphite/style.json" }) Check(!Read("data/design/" + at).Contains(gone, StringComparison.Ordinal), $"{gone} is in {at}");
+    }
+
+    private static void AdrP7WAStageAndAPauseFromTheFinder()
+    {
+        string modules = Repo("renderer/shell/project/ShellAdapters.Modules.cs"), runs = Repo("renderer/shell/project/ShellAdapters.Notebook.Runs.cs"), panel = Repo("renderer/shell/project/Editor/EditorPanel.cs");
+        // P7.46: one delegate, at a stage's text and in the finder. P7.30: the finder's pause is the page's own switch.
+        Check(modules.Contains("ThirdView { get; set; } = (name, text) => ShellAdapters.Own.Show(name, text);", StringComparison.Ordinal) && Regex.Matches(modules, @"ThirdView\(").Count == 1, "a stage has two ways"); Check(panel.Contains("popup.AddItem(OwnTools.StageWord, 5)", StringComparison.Ordinal) && panel.Contains("ShellAdapters.Modules.Stage()", StringComparison.Ordinal), "not at the text");
+        K2P4InOrder(runs.Split("public bool? Paused")[1], "the pause", "_field?.Now?.Page.Runs.Paused", "page.Runs.Paused = now;", "_view?.Again();"); Equal(string.Join(" ", OwnTools.Rows.Select(row => row.Id)), "work.script.run work.tool.show work.stage.show work.notebook.pause");
     }
 }

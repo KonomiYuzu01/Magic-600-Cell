@@ -548,7 +548,7 @@ internal static partial class Program
         Again(); host.Line.Press(SolveDraft.RouteRow, "draft"); host.NamingWhy = null; host.Settle(); Sequence(host.Library, new[] { "open" }, "after another press");
         Again(); host.Settle(SolveDraft.Patience + 2); Equal(host.Said[^1], SolveDraft.SaveRow + ": no"); host.NamingWhy = null; host.Settle(); Sequence(host.Library, new[] { "open" }, "after its time");
         Again(); host.Opening = "o2"; host.Line.Take(host.Receipt()); host.NamingWhy = null; host.Settle(); Check(!host.Library.Any(what => what.StartsWith("name", StringComparison.Ordinal)), "another solve's phase");
-        host.Library.Clear(); host.Line.Press(SolveDraft.SaveRow, "draft:Prepare"); Equal((host.Library.Count, host.Phase("Prepare").Refusal), (0, "Prepare is empty"));
+        host.Library.Clear(); host.Line.Press(SolveDraft.SaveRow, "draft:Prepare"); Equal((host.Library.Count, host.Phase("Prepare").Refusal), (0, "the way there is empty"));
     }
 
     private static void K2DraftItReadsOnceForAState()
@@ -612,7 +612,7 @@ internal static partial class Program
         host.Writes("Prepare", K2DraftHost.Turns(3)); Previews("a draft that was not read yet"); Equal(host.Previewed[0], "3 | 7 | "); host.OnPrepare = () => host.Writes("Cleanup", K2DraftHost.Turns(4)); Previews("a key on its way"); Equal(host.Previewed[0], "3 | 7 | 4");
         host.Writes("Core", K2DraftHost.Turns(5)); host.Meanwhile = () => host.Writes("Core", K2DraftHost.Turns(6)); Stops("a draft that changes under its reading", SolveDraft.NotRead); host.Settle(); Previews("the next press"); Equal(host.Previewed[0], "3 | 6 | 4");
         host.Fails = "the session does not answer"; host.Writes("Core", K2DraftHost.Turns(1)); Stops("a draft that does not read", "the session does not answer"); host.Fails = null; host.Writes("Core", K2DraftHost.Turns(1)); host.Settle();
-        host.Broken = "Core"; host.Writes("Core", K2DraftHost.Turns(1)); host.Settle(); Equal(host.View.NoPreview, "Core: its macro is gone"); Stops("a phase without a word", "Core: its macro is gone"); host.Broken = null; host.Writes("Core", K2DraftHost.Turns(1)); host.Settle();
+        host.Broken = "Core"; host.Writes("Core", K2DraftHost.Turns(1)); host.Settle(); Equal(host.View.NoPreview, "The act: its macro is gone"); Stops("a phase without a word", "The act: its macro is gone"); host.Broken = null; host.Writes("Core", K2DraftHost.Turns(1)); host.Settle();
         // One preview at a time, by the host's word for it; out of sight as well, where the line reads nothing by itself.
         host.Works = true; Stops("while one is worked out", SolveDraft.Building); host.Settle(1); Equal(host.View.NoPreview, SolveDraft.Building); host.Works = false; host.Settle(1); Equal(host.View.NoPreview, null);
         host.Writes("Core", K2DraftHost.Turns(2)); Equal(host.Line.Why(SolveDraft.PreviewRow, null), null, "what was not read yet is no reason"); Previews("out of sight");
@@ -657,7 +657,7 @@ internal static partial class Program
         Equal((Key("view.reset", "local-view", "global"), Key("view.reset", "global-view", "global"), Key("view.global", "global"), Key("view.global", "local-view", "global")), ("R", "R", "", "G"));
         Equal(Key("operation.preview"), "Ctrl+Enter, Shift+Enter", "a host that does not say where");
         // The place is taken before the list has the keys, and the editor's text is one.
-        Check(Read("app/Chrome/Ui/CommandPalette.cs").Contains("{ if (!key.ShiftPressed) Accept(); }", StringComparison.Ordinal), "the preview's key runs the highlighted row");
+        Check(Read("app/Chrome/Ui/CommandPalette.cs").Contains("if (!key.ShiftPressed) Accept(); else OpensScript();", StringComparison.Ordinal), "the preview's key runs the highlighted row");
         K2P4InOrder(Read("app/Chrome/Ui/CommandPalette.cs"), "the place of the search", "if (!IsOpen) Model.From = Contexts?.Invoke();", "base.Open();");
         Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("palette.Contexts = () => frame.KeyPort?.GuiGetFocusOwner() is TextEdit ? [Editor.EditorPlace.Pane, .. frame.KeyContexts()] : frame.KeyContexts();", StringComparison.Ordinal), "the shell does not say where the keys went");
     }

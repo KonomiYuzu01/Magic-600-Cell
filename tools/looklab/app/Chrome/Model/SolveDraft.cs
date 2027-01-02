@@ -335,7 +335,7 @@ public sealed class SolveDraft : IDraftSource
         if (of != null) return null;
         if (phases.Shown is not { } draft || press && phases.Wants) return phases.Untold?.Why ?? NotRead;
         SolvePhase[] all = { draft.Prepare, draft.Core, draft.Cleanup };
-        return all.FirstOrDefault(one => one.Refusal != null) is { } bad ? $"{bad.Phase}: {bad.Refusal!.Why}" : all.All(one => one.Turns == 0) ? SolveMacros.NoDraft : null;
+        return all.FirstOrDefault(one => one.Refusal != null) is { } bad ? $"{SolveMacroWords.Parted(bad.Phase)}: {bad.Refusal!.Why}" : all.All(one => one.Turns == 0) ? SolveMacros.NoDraft : null;
     }
 
     // ----- what is shown -----
@@ -538,7 +538,7 @@ public sealed class SolveDraft : IDraftSource
     private void Save(string phase)
     {
         if (Of(phase) is { Refusal: { } why }) refused[phase] = why.Why;
-        else if (Of(phase) is { Turns: 0 }) refused[phase] = $"{phase} is empty";
+        else if (Of(phase) is { Turns: 0 }) refused[phase] = $"{SolveMacroWords.Part(phase)} is empty";
         else { naming = (phase, Patience); host.OpenLibrary(); }
     }
 

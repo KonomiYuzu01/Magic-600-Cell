@@ -14,7 +14,7 @@ public sealed record CopyQuestion(SolvePhase Phase, SolveMacro Macro, int Muted,
 {
     internal bool Empty => Phase is { Refusal: null, Turns: 0, Parts.Count: 0 };
     public string Text => (Muted == 0 ? "" : $"{SolveHistory.Counted(Muted, "muted block")} of the open copy {(Muted == 1 ? "goes" : "go")}. ")
-        + (Empty ? $"Open a copy of {Macro.Name} in {Phase.Phase}?" : $"{Phase.Phase} {(Phase.Turns is > 0 and var turns ? "has " + SolveHistory.Counted(turns, "turn") : "is not empty")}. Put a copy of {Macro.Name} there instead?");
+        + (Empty ? $"Open a copy of {Macro.Name} in {SolveMacroWords.Part(Phase.Phase)}?" : $"{SolveMacroWords.Parted(Phase.Phase)} {(Phase.Turns is > 0 and var turns ? "has " + SolveHistory.Counted(turns, "turn") : "is not empty")}. Put a copy of {Macro.Name} there instead?");
     public string Argument => MacroBlocks.Over + Phase.Phase + ":" + SolveMacros.Of(Macro);
 }
 
@@ -45,7 +45,7 @@ public sealed class MacroBlocks
     public bool Shown => now != null; internal bool Wants => copied != null;
     internal int Muted => Blocks.Count(block => block.Muted);
 
-    public string Words => Name == null ? "" : now == null ? $"Reading the turns of {Name}" : $"Copy of {Name} in {Phase}: {SolveHistory.Counted(now.Length - Muted, "turn")}"
+    public string Words => Name == null ? "" : now == null ? $"Reading the turns of {Name}" : $"Copy of {Name} in {SolveMacroWords.Part(Phase)}: {SolveHistory.Counted(now.Length - Muted, "turn")}"
         + (Muted == 0 ? "" : $". {SolveHistory.Counted(Muted, "muted block")} {(Muted == 1 ? "does not count, and goes" : "do not count, and go")} when this copy, the solve or the program closes");
     public static string Tip(MacroBlock block, int at) => $"Turn {SolveMacroWords.Number(at + 1)}{(block.Muted ? ", muted" : "")}: cell {CapNaming.Cell(block.Turn.Cell)}, {block.Turn.Turn}";
     public static string? WhyNot(SolveMacro macro) => macro.Refusal?.Why ?? (macro.Word!.Alphabet != "full" ? NotHere : macro.Word.Length > Most ? TooLong : null);

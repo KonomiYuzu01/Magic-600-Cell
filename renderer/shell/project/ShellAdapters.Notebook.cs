@@ -19,6 +19,9 @@ internal interface INotebookAdapter : IShellAdapter
     /// <summary>P7.44: runs an open script by the word of its tab, where its text is checked, is the solver's own and has one command; else it is opened at the
     /// reason. Why it did neither, or null.</summary>
     string? RunScript(string word);
+
+    /// <summary>P7.30: whether the cells of the notebook in hand that only read wait for the solver, or null where none is.</summary>
+    bool? Paused { get; set; }
 }
 
 internal static partial class ShellAdapters
