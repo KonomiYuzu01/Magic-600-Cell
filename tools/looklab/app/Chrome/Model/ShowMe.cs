@@ -76,7 +76,7 @@ public interface IShowCopy
     string? View { get; }
     // The solver's key for a turn of the chosen cell by its item, as the live session has it now, or null.
     string? TurnKey(int item);
-    // Does a step as the solver's own key for it would, on the copy. Null: it is done. Else why not.
+    // Does a step as the solver's own key for it would, on the copy. The press confirms nothing: where the row asks, the copy's own question waits for the solver. Null: it is done. Else why not.
     string? Do(ShowStep step, UserEvent asked);
 }
 
@@ -160,7 +160,7 @@ public sealed class ShowMe(IShowCopy copy, CommandRegistry registry)
         ShowStep step = steps[At]; int at = At; Show? show = Playing;
         // Asked again at each step, whatever the file said and whatever the window became.
         string? why = !copy.Practice ? OnlyInCopy : step.Row != null ? Show.Refuses(step.Row, registry) : null;
-        if (why == null && (step.Row != null || step.Turn != null)) why = copy.Do(step, asked);
+        if (why == null && (step.Row != null || step.Turn != null)) why = copy.Do(step, asked with { Confirms = false });
         // The step itself may have ended the show, or begun another one.
         if (State != ShowState.Plays || At != at || Playing != show) return;
         NotDone = why == null ? null : "This is not shown here: " + (RowWords.Plain(why) ?? SolveAction.NotNow);
@@ -170,10 +170,12 @@ public sealed class ShowMe(IShowCopy copy, CommandRegistry registry)
     /// <summary>The solver's key for a step now, or null where they have none for it.</summary>
     public string? KeyOf(ShowStep step)
     {
-        if (step.Turn is { } item) return copy.TurnKey(item);
+        if (step.Turn is { } item) return copy.TurnKey(item) is { } turn and not (GoKey or AgainKey or StopKey) ? turn : null;
         if (step.Row == null) return null;
         // Of the keys that run exactly this row at the step's place, and never one that does something else there.
         string keys = copy.Keys.KeysFor(step.Row, step.Argument, Keymap.Chain(step.In is "editor" or "preview" ? new[] { step.In } : null, step.In is "global-view" or "local-view" ? step.In : copy.View));
+        // The show has three keys while it stands, and none of them does the step then.
+        keys = string.Join(", ", keys.Split(", ").Where(key => key is not (GoKey or AgainKey or StopKey)));
         return keys.Length > 0 ? keys : null;
     }
 

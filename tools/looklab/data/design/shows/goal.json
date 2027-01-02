@@ -9,10 +9,10 @@
       "row": "solve.goal.begin",
       "at": "timeline",
       "press": "press \"Goal\"",
-      "says": "A goal begins here, on the time line."
+      "says": "A goal begins here, on the time line. This one is called \"A first goal\".",
+      "argument": "A first goal"
     },
     {
-      "row": "solve.goal.name",
       "at": "timeline",
       "press": "press the name and write",
       "says": "Give it a name that tells you later what you wanted."

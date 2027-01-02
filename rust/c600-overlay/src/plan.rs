@@ -329,6 +329,11 @@ impl Draft<'_> {
                 self.bind(context, key, ask.row(), Some(ask));
             }
             Operation::Unbind { context, chord: key } => {
+                // An entry by hand on a way out is not in force, and a script may clear it away.
+                if ways_out(key).is_some() && self.overlay.keymap.iter().any(|held| at(held, context, key)) {
+                    self.overlay.keymap.retain(|held| !at(held, context, key));
+                    return Ok(());
+                }
                 self.key(context, key)?;
                 if self.ships(context, key) {
                     self.bind(context, key, "", None);

@@ -3,7 +3,18 @@
   "version": 1,
   "id": "way-of-setup",
   "title": "A way of setup",
-  "needs": [],
+  "needs": [
+    {
+      "id": "buffers",
+      "says": "A setup needs the buffers A and B. Choose them in this copy, and ask for this again.",
+      "must": true
+    },
+    {
+      "id": "macro",
+      "says": "This copy has no macro yet.",
+      "must": true
+    }
+  ],
   "steps": [
     {
       "row": "target.current.set",
@@ -13,25 +24,29 @@
       "says": "A setup begins with a Target."
     },
     {
+      "row": "macro.add",
+      "at": "shelf",
+      "press": "drag a tile to the steps",
+      "says": "Your macro is the middle of the row.",
+      "needs": "macro"
+    },
+    {
       "row": "setup.search",
       "at": "steps",
       "press": "press \"Setup\"",
       "says": "The search lists ways that bring the Target to where your macro works. The order says nothing about them.",
-      "again": true
+      "again": true,
+      "needs": "buffers"
     },
     {
-      "row": "setup.row.use",
-      "argument": "1",
       "at": "steps",
       "press": "press a row of the list",
-      "says": "You pick a row. Here it is the first one, only to show what happens."
+      "says": "You pick a row: the program picks none. Its turns then stand before your macro, and the way back after it."
     },
     {
-      "row": "operation.preview",
       "at": "commit",
       "press": "press \"Preview\"",
-      "says": "The steps and the way back stand round your macro.",
-      "again": true
+      "says": "A preview shows what the whole row does before anything is kept."
     }
   ],
   "then": "operation.execute"

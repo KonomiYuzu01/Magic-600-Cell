@@ -85,6 +85,7 @@ public sealed class KeyBoardMap(IKeysHost host, CommandRegistry registry, KeyKee
     private readonly HashSet<string> down = new(StringComparer.Ordinal);
     private string query = "";
     // The jobs on their way, and the opening of the solve that they are for. Shipped goes with the check, for the keys that the set stands over.
+    private readonly EarlyEnds<(CommandReceipt Receipt, string? Result)> early = new();
     private (ulong Job, string File)? saves; private ulong? checks; private string? opening;
     private (string Name, Keymap Keys, (string Name, Keymap Keys)? Beside)? compared;
 
@@ -300,10 +301,17 @@ public sealed class KeyBoardMap(IKeysHost host, CommandRegistry registry, KeyKee
         (byte[]? bytes, string? unread) = host.Bytes(file);
         (KeySetFile? set, string? why) = bytes == null ? (null, unread ?? KeySetFile.Unread) : KeySetFile.Read(bytes, registry, host.Shipped, keep);
         if (set == null) { No(why!); return; }
-        SentCall call = host.Send(KeySetFile.CheckRow, KeySetFile.CheckArgs(file), null, Expect.Opening(kept.Opening));
-        if (call is { State: SentState.Running, Job: { } job }) { (checks, opening) = (job, kept.Opening); Reading = Of(set, Checking); Say(Checking); return; }
+        SentCall call = early.Around(() => host.Send(KeySetFile.CheckRow, KeySetFile.CheckArgs(file), null, Expect.Opening(kept.Opening)), out var ends);
+        if (EarlyEnds<int>.Job(call) is { } job) { (checks, opening) = (job, kept.Opening); Reading = Of(set, Checking); Say(Checking); Early(call, ends, false); return; }
         if (SolveHistory.NotRun(call) is { } not) { No(RowWords.Plain(not)!); return; }
         Reading = Of(set, Checking); Told(call.Answer, null);
+    }
+
+    // What came of a job before its call returned. The call's own receipt says it too, but for the result of a check that passed.
+    private void Early(SentCall call, IReadOnlyList<(CommandReceipt Receipt, string? Result)> ends, bool whole)
+    {
+        foreach (var end in ends) Take(end.Receipt, end.Result);
+        if (call is { State: SentState.Ended, Receipt: { } over } && (whole || over.Outcome is not (CommandOutcome.Committed or CommandOutcome.NoEffect))) Take(over);
     }
 
     // The engine is the judge. What it refuses is said, and a set is not offered where the window cannot name key by key what the engine counts.
@@ -343,20 +351,21 @@ public sealed class KeyBoardMap(IKeysHost host, CommandRegistry registry, KeyKee
         bool yes = replace && Overwrite == file; Overwrite = null;
         if (saves != null) { Say(Saving); return; }
         if (host.Kept is not { } kept) { Say(NoKeys); return; }
-        SentCall call = host.Send(KeySetFile.ExportRow, KeySetFile.ExportArgs(kept.Revision, file), asked, Expect.Opening(kept.Opening, yes));
+        SentCall call = early.Around(() => host.Send(KeySetFile.ExportRow, KeySetFile.ExportArgs(kept.Revision, file), asked, Expect.Opening(kept.Opening, yes)), out var ends);
         if (host.IsThere(call)) { There(file); return; }
-        if (call is { State: SentState.Running, Job: { } job }) { (saves, opening) = ((job, file), kept.Opening); Say(Saving); return; }
+        if (EarlyEnds<int>.Job(call) is { } job) { (saves, opening) = ((job, file), kept.Opening); Say(Saving); Early(call, ends, true); return; }
         Saved(file, SolveHistory.NotRun(call));
     }
 
     private void There(string file) { Overwrite = file; Say($"{file} is there already. Write over it?"); }
-    private void Saved(string file, string? why) => Say(why != null ? $"{file} was not saved: {RowWords.Plain(why)}"
+    private void Saved(string file, string? why) => Say(why == SessionFeed.OutcomeUnknown ? $"It is not known whether {file} was saved: look at the file before you rely on it" : why != null ? $"{file} was not saved: {RowWords.Plain(why)}"
         : $"Saved {file}: the key set {KeySetFile.NameOf(file)}" + (host.Preset is { } preset ? $", your own keys without those of {preset}" : ""));
 
     /// <summary>A receipt of the session, with the result of its job as JSON text where it has one. The end of a check brings the list, and that of an export
     /// says what became of the file. Of a solve that went meanwhile no end comes any more.</summary>
     public void Take(CommandReceipt receipt, string? result = null)
     {
+        if (receipt.Job != null && early.Keep((receipt, result))) return;
         bool done = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect; string why = receipt.Outcome == CommandOutcome.Unknown ? SessionFeed.OutcomeUnknown : RowWords.Plain(receipt.Message) ?? SolveAction.NotNow;
         if (receipt.Job is { } job && saves is { } save && save.Job == job)
         {

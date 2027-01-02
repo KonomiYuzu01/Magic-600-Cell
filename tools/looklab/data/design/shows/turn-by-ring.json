@@ -23,7 +23,7 @@
     {
       "turn": 3,
       "at": "local",
-      "press": "drag a grip of the chosen cell",
+      "press": "let go over a turn of the ring",
       "says": "Let go at a turn. It stands loose in both views."
     }
   ],

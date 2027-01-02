@@ -12,12 +12,10 @@
   ],
   "steps": [
     {
-      "row": "jumble.cap.name",
       "at": "dial",
       "press": "press a cap in Global",
-      "says": "The dial has the 60 places round the named cap.",
-      "needs": "jumble",
-      "again": true
+      "says": "Name a cap, and the dial has the 60 places round it.",
+      "needs": "jumble"
     },
     {
       "turn": 12,

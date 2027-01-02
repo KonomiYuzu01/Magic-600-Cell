@@ -453,6 +453,9 @@ fn no_script_takes_a_way_out() {
         let after = lay(&product(), &plan.overlay);
         assert_eq!((after.dropped.len(), after.dropped[0].code), (1, "kept-key"));
         assert!(!after.keys.contains_key(&("editor".to_owned(), key.to_owned())));
+        // The dead entry can be cleared away, once, and nothing is bound by that.
+        assert_eq!(planned(&mine, &[unbind("editor", key)]).unwrap().overlay, Overlay::default());
+        assert!(planned(&mine, &[unbind("global", key)]).is_err());
     }
 }
 

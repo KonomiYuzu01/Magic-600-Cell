@@ -21,18 +21,19 @@
       "says": "A new notebook is empty. It is a file of its own, and not the solve."
     },
     {
-      "row": "file.document.compile",
       "at": "notebook",
-      "press": "press \"Check\"",
-      "says": "The check says what the cell would do before it runs.",
-      "again": true
+      "press": "press into the notebook and write",
+      "says": "You write a cell. It can ask for what you would otherwise count by eye."
     },
     {
-      "row": "program.again",
+      "at": "notebook",
+      "press": "press \"Check\"",
+      "says": "The check says what the cell would do before it runs."
+    },
+    {
       "at": "notebook",
       "press": "press \"Run\"",
-      "says": "The result stands under the cell, with the step that it was worked out at.",
-      "again": true
+      "says": "The result stands under the cell, with the step that it was worked out at."
     }
   ],
   "then": null
