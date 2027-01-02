@@ -367,6 +367,7 @@
   "LastBuffer": "Family Open Why choices group homes homesDue places turns word"
  },
  "window": {
+  "ISoundSink": "MasterGain",
   "CameAlong": "Main Order",
   "ChromeFrame.MoveGround": "now",
   "EarlyEnds": "held",
@@ -461,7 +462,7 @@
   "ViewRingsView.AxisButton": "_hover _pressed",
   "ViewRingsView.RingStrip": "_dragging _hover",
   "+ P11": "",
-  "SettingsPageView": "line",
+  "SettingsPageView": "line narrow",
   "DayPage": "IsOpen ids",
   "FinishPage": "first",
   "KeyBoardMap": "Asked ByKey Chosen Held Line Overwrite Page Pressed Preview Reading Trying View compared down query",
@@ -787,7 +788,7 @@
   "Sounds": "SolveStillSeconds _autoTag _last _set _setData _wasMuted _wasWindow",
   "SoundAdapter": "_designFolder _filterPrimed _findWasSeeking _gripWasHeld _lastLesson _openParts _paletteWasOpen _seat _sliderWasHeld _sounds _table",
   "SoundDeviceTracker": "HasDevice Retries _everPolled _lastDevices _lastDriver",
-  "SoundPlayer": "_activeLoaded _activeSetId _busesReady _loaded _loading _loggedMissing _nextDevicePoll _players _warnings _windowFocused _writingMedia",
+  "SoundPlayer": "PanBuses _activeLoaded _activeSetId _busesReady _loaded _loading _loggedMissing _nextDevicePoll _players _warnings _windowFocused _writingMedia",
   "SoundVoices": "MasterGain Set WindowMode _nextOrder _pending _voices",
   "VoiceState": "Active BaseLevel Bus CurrentGain EndsAt File HushedAt Name Order Pitch StartedAt StepTag TailCutAt Variant",
   "StartupLog": "_body",
