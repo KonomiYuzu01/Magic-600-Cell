@@ -1706,6 +1706,164 @@ fn a_typed_turn_is_never_called_the_programs_whose_word_was_cut() {
     assert_eq!(f.called(), own, "the solver's typed word");
 }
 
+/// Never: the last row, taken back after its commit, is the solver's own where turns of a program's word were in it. The
+/// window names Prepare for every row, also where that phase was committed before and its record holds what it was then.
+#[test]
+fn the_last_row_comes_back_as_the_programs_whichever_phase_names_it() {
+    let tool = program(Author::BuiltIn);
+    let edits: [(&str, fn(&mut Fixture)); 3] = [
+        ("a turn added", |f| f.write(ADD, add("Core", typed("word[5]")))),
+        ("a turn between them", |f| f.row(&[], &[at(0), step(5), at(1), at(2)])),
+        ("a bracket", |f| f.row(&[at(0)], &[at(1), step(5)])),
+    ];
+    for (name, edited) in edits {
+        for named in ["Prepare", "Core", "Cleanup"] {
+            let mut f = with_word(&[7, 8, 9], &tool);
+            f.write(EDIT, edit("Prepare", typed("word[8]")));
+            f.write(EDIT, edit("Cleanup", typed("word[-8]")));
+            f.begin(2);
+            assert_eq!(f.drafted(), [vec![], vec![8, 9, -8], vec![]]);
+            edited(&mut f);
+            let (row, called) = (f.drafted(), f.called());
+            assert_eq!(called.block, manual(&[&tool]), "{name}");
+            for again in 0..2 {
+                f.play(preview());
+                assert_eq!(f.drafted(), [vec![], vec![], vec![]], "{name}");
+                f.write(EDIT, edit(named, stored("solving/draft")));
+                assert_eq!(f.drafted(), row, "{name}, by {named}, {again}");
+                f.look(preview());
+                let origin = f.layer.preview().unwrap().origin.clone();
+                assert_eq!(
+                    (f.label(), origin),
+                    (called.label.clone(), called.origin.clone()),
+                    "{name}, by {named}, {again}"
+                );
+                let mut next = f.next();
+                next.look(preview());
+                assert_eq!(next.label(), called.label, "{name}, by {named}, {again}, in the next opening");
+            }
+            f.write(MACRO_SAVE_ROW, save("row", stored(CORE)));
+            assert_eq!(f.block("macro/row"), called.block, "{name}, by {named}");
+            if !row[0].is_empty() {
+                f.write(MACRO_SAVE_ROW, save("bracket", stored(PREPARE)));
+                assert_eq!(f.block("macro/bracket"), tool, "{name}, by {named}");
+            }
+            f.row(&[at(0)], &[at(1)]);
+            assert_eq!(f.called_by(PREPARE).block, tool, "{name}, by {named}, in a bracket then");
+        }
+    }
+}
+
+/// Never: the same in a solve in which an older build took the last row back with the turns of its beginning, which were on
+/// the puzzle already.
+#[test]
+fn a_row_that_an_older_build_took_back_has_the_programs_turns_in_it() {
+    let tool = program(Author::BuiltIn);
+    let mut f = with_word(&[7, 8, 9], &tool);
+    f.begin(1);
+    f.write(ADD, add("Core", typed("word[5]")));
+    let whole = f.layer.record(CORE).unwrap().payload.clone();
+    f.begin(1);
+    assert_eq!(f.drafted(), [vec![], vec![9, 5], vec![]]);
+    f.play(preview());
+    f.write(EDIT, edit("Prepare", stored("solving/draft")));
+    let none = json::object([("parts", Value::Array(vec![]))]);
+    for (record, payload) in [(CORE, whole), (PREPARE, none)] {
+        let mut store = f.layer.store().clone();
+        let write = store.log.last_mut().unwrap().record.as_mut().unwrap();
+        let provenance = format!("{EDIT}/solving/draft/{}", c600_command::digest(&payload));
+        (write.name, write.value) = (record.to_owned(), Some(RecordValue { payload, provenance }));
+        let mut old = Fixture { layer: open(store), shell: Shell::new(Secret::fixed(SECRET), "old") }.next();
+        assert_eq!(old.drafted(), [vec![], vec![8, 9, 5], vec![]], "{record}");
+        assert_eq!(old.called().block, manual(&[&tool]), "{record}");
+        old.row(&[], &[at(1), at(2)]);
+        old.row(&[], &[at(0)]);
+        assert_eq!((old.drafted()[1].as_slice(), old.called().block), (&[9][..], tool.clone()), "{record}");
+    }
+}
+
+/// Never: a turn of a program's word is called typed, because the solver had typed the same turn into the bracket around it
+/// or beside it and one of the two was taken out. The journal does not say which one, so the program's stays.
+#[test]
+fn of_equal_turns_the_programs_stays_when_a_bracket_is_about_it() {
+    let tool = program(Author::BuiltIn);
+    let around = |there: &[Value], act: &[Value]| {
+        let mut f = with_word(&[7, 8, 9], &tool);
+        f.begin(1);
+        f.row(there, act);
+        f
+    };
+    // The whole bracket taken out, alone, with a turn inside it, and with a turn put there.
+    let bracket = || around(&[step(8), step(1)], &[at(0), at(1)]);
+    let mut f = bracket();
+    assert_eq!(f.drafted(), [vec![8, 1], vec![8, 9], vec![-1, -8]]);
+    f.row(&[], &[at(2), at(3)]);
+    assert_eq!((f.drafted()[1].as_slice(), f.called().block), (&[8, 9][..], tool.clone()), "the bracket out");
+    let mut f = bracket();
+    f.row(&[], &[at(2)]);
+    assert_eq!((f.drafted()[1].as_slice(), f.called().block), (&[8][..], tool.clone()), "and a turn inside it");
+    let mut f = bracket();
+    f.row(&[], &[at(2), step(5)]);
+    assert_eq!((f.drafted()[1].as_slice(), f.called().block), (&[8, 5][..], manual(&[&tool])), "and one put there");
+    // One of two equal turns beside each other, the typed one first: typed alone, or what a beginning left of a typed word.
+    for prepare in [&["word[1]", "word[8]"][..], &["word[1, 8]"]] {
+        let beside = |there: &[Value], act: &[Value]| {
+            let mut f = with_word(&[7, 8, 9], &tool);
+            f.begin(1);
+            prepare.iter().for_each(|word| f.write(ADD, add("Prepare", typed(word))));
+            f.begin(1);
+            assert_eq!(f.drafted(), [vec![], vec![8, 8, 9], vec![]]);
+            f.row(there, act);
+            f
+        };
+        let mut f = beside(&[], &[at(0), at(1)]);
+        f.row(&[], &[at(1)]);
+        assert_eq!((f.drafted()[1].as_slice(), f.called().block), (&[8][..], tool.clone()), "{prepare:?}, alone");
+        let mut f = beside(&[step(1)], &[at(0), at(1)]);
+        assert_eq!(f.drafted(), [vec![1], vec![8, 8], vec![-1]]);
+        f.row(&[at(0)], &[at(2)]);
+        assert_eq!(
+            (f.drafted()[1].as_slice(), f.called().block),
+            (&[8][..], tool.clone()),
+            "{prepare:?}, in a bracket"
+        );
+        let mut f = beside(&[at(0), at(1)], &[at(2)]);
+        assert_eq!(f.drafted(), [vec![8, 8], vec![9], vec![-8, -8]]);
+        f.row(&[at(1)], &[at(2)]);
+        let prepared = f.called_by(PREPARE).block;
+        assert_eq!((f.drafted()[0].as_slice(), prepared), (&[8][..], tool.clone()), "{prepare:?}, as a bracket");
+        let mut f = beside(&[at(0)], &[at(1), at(2)]);
+        assert_eq!(f.drafted(), [vec![8], vec![8, 9], vec![-8]]);
+        f.row(&[], &[at(1)]);
+        assert_eq!((f.drafted()[1].as_slice(), f.called().block), (&[8][..], tool.clone()), "{prepare:?}, out of it");
+    }
+    // The same beside letters that were read from the program's macro and typed.
+    let mut f = admitting();
+    f.keep("tool", &[7, 8, 9], &tool);
+    f.write(MACRO_SAVE_ROW, save("tooled", stored("tool")));
+    let page = [("macro", revision("tooled", 1)), ("after", Value::Int(0)), ("limit", Value::Int(8))];
+    f.layer.macro_word(&json::object(page)).unwrap();
+    f.write(EDIT, edit("Core", typed("word[7, 8, 9]")));
+    f.begin(1);
+    assert_eq!(f.called().block, tool, "letters handed out");
+    ["word[1]", "word[8]"].iter().for_each(|word| f.write(ADD, add("Prepare", typed(word))));
+    f.begin(1);
+    f.row(&[step(1)], &[at(0), at(1)]);
+    f.row(&[at(0)], &[at(2)]);
+    assert_eq!((f.drafted()[1].as_slice(), f.called().block), (&[8][..], tool.clone()), "letters handed out");
+    // And the program's first, before what a beginning left of a typed word.
+    let mut f = with_word(&[7, 8, 9], &tool);
+    f.write(EDIT, edit("Core", typed("word[7, 8, 9]")));
+    f.begin(1);
+    f.write(ADD, add("Prepare", revision("tooled", 1)));
+    f.begin(1);
+    assert_eq!(f.drafted(), [vec![], vec![8, 9, 8, 9], vec![]]);
+    f.row(&[], &[at(0), at(2), at(3)]);
+    f.row(&[], &[at(0), at(2)]);
+    f.row(&[], &[at(0)]);
+    assert_eq!((f.drafted()[1].as_slice(), f.called().block), (&[8][..], tool.clone()), "the program's first");
+}
+
 /// The same for every other word that is not the solver's: a kept word, a macro with a part of a program in it, letters that
 /// were read from a program's macro and typed, and a word that is played backwards. A part of a word from a file is called
 /// that, and never the file's whole word.

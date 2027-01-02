@@ -363,7 +363,8 @@ fn mark(take: usize, at: u64) -> RecordValue {
 /// The marks that `next`, all steps of the row after an edit of the whole of it, have from `stood`, the steps before it. The
 /// journal says what stands then, not which step the solver named by its place, so a step that stood is that step: what is
 /// the same at both ends, and then each that has an equal one between them, in their order. All the others are typed. Where
-/// one of several equal turns beside each other was taken out nobody can say which, and the one that was cut stays.
+/// one of several equal turns beside each other was taken out nobody can say which, and the one that is the least likely to be
+/// the solver's stays ([`others_sign`]).
 fn still_cut(stood: &[Stood], next: &[&Value]) -> Vec<Option<Cut>> {
     let (head, tail) = ends(stood, next);
     let (from, to) = (stood.len() - tail, next.len() - tail);
@@ -374,11 +375,18 @@ fn still_cut(stood: &[Stood], next: &[&Value]) -> Vec<Option<Cut>> {
         free.remove(at).1.clone()
     }));
     if let ([(out, cut @ Some(_))], true) = (&stood[head..from], head == to) {
-        let beside = (0..head).rev().take_while(|&at| stood[at].0 == *out).find(|&at| marks[at].is_none());
-        beside.into_iter().for_each(|at| marks[at] = cut.clone());
+        let beside = (0..head).rev().take_while(|&at| stood[at].0 == *out);
+        let least = beside.min_by_key(|&at| others_sign(&marks[at])).map(|at| &mut marks[at]);
+        least.filter(|mark| others_sign(mark) < others_sign(cut)).into_iter().for_each(|mark| *mark = cut.clone());
     }
     marks.extend(stood[from..].iter().map(|(_, cut)| cut.clone()));
     marks
+}
+
+/// How much the journal says that a turn with the mark `cut` is not the solver's: a kept word has somebody else's block, and
+/// letters that were entered may have been handed out, which a replay does not know.
+fn others_sign(cut: &Option<Cut>) -> usize {
+    cut.as_ref().map_or(0, |cut| if matches!(cut.of, Whole::Kept(_)) { 2 } else { 1 })
 }
 
 /// How many steps are the same in `stood` and `next` from the first one on, and of the others from the last one back.
@@ -519,10 +527,16 @@ impl<S: Store> CommandLayer<S> {
             let value = writes.iter().find(|write| write.name == name)?.value.as_ref();
             Some(value.and_then(parts).unwrap_or_default())
         };
-        if let Some(write) = writes.iter().find(|write| write.value.as_ref().is_some_and(taken_back)) {
-            let found = self.drafted.taken.get(&self.drafted.last?)?.found.cut.clone()?;
-            let at = PHASES.iter().position(|(_, name)| *name == write.name)?;
-            return found[at].iter().map(|(item, _)| item).eq(wrote(&write.name)?).then_some(found);
+        if writes.iter().any(|write| write.value.as_ref().is_some_and(taken_back)) {
+            // Every phase that held steps comes back with it, as its record stands now. The one that is written need be none of
+            // them, and then its record holds what was committed before; an older build brought the turns of a beginning back.
+            let taken = self.drafted.taken.get(&self.drafted.last?)?;
+            let found = taken.found.cut.as_deref()?;
+            return Some(Arc::new(std::array::from_fn(|at| {
+                let items = self.record(PHASES[at].1).filter(|_| taken.held[at]).and_then(parts).unwrap_or_default();
+                let marks = still_cut(&found[at], &items.iter().collect::<Vec<_>>());
+                items.iter().cloned().zip(marks).collect()
+            })));
         }
         let stood = self.drafted.left.cut.as_deref()?;
         let bare = |items: &[Value]| -> Vec<Stood> { items.iter().map(|item| (item.clone(), None)).collect() };
@@ -530,7 +544,8 @@ impl<S: Store> CommandLayer<S> {
         let (next, core, undone) = (wrote(PREPARE), wrote(CORE), wrote(CLEANUP));
         if t.row == EDIT_ROW && t.kind == TransactionKind::Workspace {
             // Only an edit of the whole row takes steps from one phase to another: with the turns that undid its bracket, or
-            // without them, or without the whole bracket. A phase that it does not write keeps its steps.
+            // without them, or without the whole bracket. Where several of these say it as well, the one that leaves the
+            // most turns of somebody else's. A phase that it does not write keeps its steps.
             let steps: Vec<&Value> = [next, core].into_iter().flatten().flatten().collect();
             let (from, to) = (next.map_or(&[][..], |_| &there), core.map_or(&[][..], |_| &act));
             let before = [[from, to, &back].concat(), [from, to].concat(), to.to_vec()];
@@ -539,7 +554,11 @@ impl<S: Store> CommandLayer<S> {
                 head + tail
             };
             let most = before.iter().map(same).max()?;
-            let marks = still_cut(before.iter().find(|stood| same(stood) == most)?, &steps);
+            let marks = before.iter().rev().filter(|stood| same(stood) == most).map(|stood| still_cut(stood, &steps));
+            let others = |marks: &Vec<Option<Cut>>| {
+                [2, 1].map(|least| marks.iter().filter(|cut| others_sign(cut) >= least).count())
+            };
+            let marks = marks.max_by_key(others)?;
             let mut steps = steps.into_iter().cloned().zip(marks);
             if let Some(items) = next {
                 there = steps.by_ref().take(items.len()).collect();
