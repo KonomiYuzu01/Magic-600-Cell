@@ -1663,6 +1663,7 @@ public partial class Shell : Control
                 {
                     _deviceEpoch = _presented[i].DeviceEpoch;
                     _firstShown = (_presented[i].Sequence, _presented[i].DisplayQpc);
+                    Magic600.Chrome.ReadyCode.Begin(GetType().Assembly, (number, took) => Magic600.Chrome.Laps.Say($"{number} methods were compiled in {took.TotalMilliseconds:0} ms"));
                     if (_exitAtFirstFrame)
                     {
                         GetTree().Quit();

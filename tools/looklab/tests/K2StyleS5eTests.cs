@@ -9,7 +9,7 @@ using Magic600.Shell;
 // once is only shown again. K2StyleS5Tests registers the list.
 internal static partial class Program
 {
-    private static IEnumerable<(string Name, Action Run)> K2StyleS5eTests() => new Action[] { S5eARoomThatWasSeenIsOnlyShownAgain, S5eAnEmptiedSeatHasNothingBehind, S5eWhatStaysWasMadeForTheSame, S5eTheFrameAsksWhatStays, S5eAnArrangementIsKeptAfterItsPicture, S5eWhatNobodySeesFollowsLater, S5eACommitAndItsPictureAreTwo, S5eTheBarStandsWhileItSaysTheSame }.Select(run => (run.Method.Name, run));
+    private static IEnumerable<(string Name, Action Run)> K2StyleS5eTests() => new Action[] { S5eARoomThatWasSeenIsOnlyShownAgain, S5eAnEmptiedSeatHasNothingBehind, S5eWhatStaysWasMadeForTheSame, S5eTheFrameAsksWhatStays, S5eAnArrangementIsKeptAfterItsPicture, S5eWhatNobodySeesFollowsLater, S5eACommitAndItsPictureAreTwo, S5eTheBarStandsWhileItSaysTheSame, S5eCodeIsMadeReadyAndNotRun }.Select(run => (run.Method.Name, run));
 
     private sealed class S5ePart { public string Id = "", At = ""; public bool Shows = true; }
 
@@ -126,5 +126,18 @@ internal static partial class Program
         K2P4InOrder(stands, "what is another in each room", "noticeSlot.AddChild(Notice);", "tab.SetPressedNoSignal(tab.GetMeta(\"workspace\").AsString() == Workspace);", "menu.Visible = SeatWays.Menu(Seating);");
         K2P4InOrder(K2P4Body(frame, "private void Build()"), "the tools of the host stand with it", "changes?.See(LayoutFacts());", "if (!stays) barFor.Goes(); barStays = barFor.Stays(BarFacts())", "if (!barStays) { ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health); }");
         K2P4InOrder(K2P4Body(seats, "private void Planned(PlanSet set, Control? wasBar)"), "the bar in its seat", "if (barStays) BarStands(wasBar!); else TopBar();", "if (ReferenceEquals(wasBar, topBar)) wasBar = null;", "Spend(old)", "BarSeated();"); Check(K2P4Body(seats, "private void LeaveSeats()").Contains("barFor.Goes();", StringComparison.Ordinal), "the plans go and the bar is thought to stand");
+    }
+
+    // The code of a first press is compiled before it. Nothing of it runs: a type's own start stays where its first use is.
+    private static bool s5eRan;
+    private static class S5eWaits { static S5eWaits() => s5eRan = true; public static readonly int Number = 7; public static int Gives() => Number; }
+    private abstract class S5eOpen { public abstract void None(); public T Any<T>(T one) => one; public int Own() { Func<int> inner = () => 3; return inner(); } }
+    private static void S5eCodeIsMadeReadyAndNotRun()
+    {
+        string Names(params Type[] types) => string.Join(" ", ReadyCode.Of(types).Select(one => one.Name));
+        Equal(Names(typeof(S5eOpen)), "Own .ctor", "one without a body, or one that only its call completes, is asked for"); Equal(Names(typeof(List<>), typeof(IDisposable)), "", "a type that is open");
+        Equal((ReadyCode.Prepare(ReadyCode.Of(new[] { typeof(S5eWaits) })), s5eRan), (1, false), "the code ran"); Equal((S5eWaits.Gives(), s5eRan), (7, true), "it does not run by its call");
+        var ends = new System.Threading.CancellationTokenSource(); ends.Cancel(); Equal(ReadyCode.Prepare(ReadyCode.Of(new[] { typeof(S5eWaits) }), ends.Token), 0, "it does not end");
+        Type[] all = typeof(ReadyCode).Assembly.GetTypes(); int asked = ReadyCode.Of(all).Count(), done = ReadyCode.Prepare(ReadyCode.Of(all)); Check(asked > 1000 && done >= asked - 5, $"{asked - done} of {asked} methods could not be compiled");
     }
 }

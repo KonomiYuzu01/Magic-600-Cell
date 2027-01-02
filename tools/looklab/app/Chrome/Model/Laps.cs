@@ -62,8 +62,13 @@ public static partial class Laps
     }
     private static readonly Dictionary<string, long> since = new(StringComparer.Ordinal);
 
+    /// <summary>A line of somebody else, between the pictures.</summary>
+    public static void Say(string line) { if (On) said.Enqueue(line); }
+    private static readonly System.Collections.Concurrent.ConcurrentQueue<string> said = new();
+
     private static void Shown()
     {
+        while (said.TryDequeue(out string? line)) File.AppendAllText(file!, "said: " + line + "\n");
         Close(0); long at = Stopwatch.GetTimestamp(); double took = (at - began) * 1000.0 / Stopwatch.Frequency;
         if (took > Long || picture % 500 == 250)
         {
