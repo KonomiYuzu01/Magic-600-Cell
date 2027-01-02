@@ -396,8 +396,8 @@ internal static partial class Program
             .SequenceEqual(new[] { LibraryKind.QuerySet, LibraryKind.PieceSet, LibraryKind.PositionSet }), "the sample Library has one set of each kind");
 
         // A mark's words: the value's word, then the letter the placeholder draws.
-        Equal(InstrumentRoles.Words(sets[0], LibraryModel.Word(LibraryKind.QuerySet)), "Query set (placeholder glyph Q)", "a set row's mark");
-        Equal(InstrumentRoles.Words(sets[2], PieceFilterModel.Word(FilterKind.WatchedPositions)), "watched positions (placeholder glyph O)", "a kind's mark");
+        Equal(InstrumentRoles.Words(sets[0], LibraryModel.Word(LibraryKind.QuerySet)), "Query set (sign)", "a set row's mark");
+        Equal(InstrumentRoles.Words(sets[2], PieceFilterModel.Word(FilterKind.WatchedPositions)), "watched positions (sign)", "a kind's mark");
         Equal(InstrumentRoles.Words("set.kind.none", "a word"), "a word", "a role with no placeholder says the word alone");
 
         // The rail's dump: no instrument unless the rail draws them, and then each cell's own.

@@ -4,14 +4,20 @@ namespace Magic600.Chrome;
 
 // ADR-D01.77's arrows, orientation glyphs, set-kind glyphs and block marks, drawn as their neutral placeholders
 // (InstrumentPlaceholders) the way a Grip frame mark draws its label: the value's letter in a plain square with its
-// ticks under it, all in the value's own role colour. The art line replaces these drawings. Nothing in ADR-D02 calls
-// them; ADR-D03's canvas places them. Each call returns false and draws nothing for a role of another form or none.
+// ticks under it, all in the value's own role colour. A value that has a sign of its own (InstrumentRoles.Sign) is drawn
+// with it, in the same place. Nothing in ADR-D02 calls them; ADR-D03's canvas places them. Each call returns false and draws nothing for a role of another form or none.
 public static class InstrumentGlyphs
 {
     // An orientation glyph, a set-kind glyph or a block mark, centred at a point. `radius` is the square's half side
     // where the place is smaller than a grip mark (a rail cell, D15); without it the square is a grip mark's.
     public static bool Draw(CanvasItem on, Vector2 at, string role, TokenSet tokens, int? radius = null) =>
-        InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Glyph } glyph && Square(on, at, glyph, tokens, radius);
+        InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Glyph } glyph && (Sign(on, at, role, tokens, radius) || Square(on, at, glyph, tokens, radius));
+
+    // As wide as the square.
+    private static bool Sign(CanvasItem on, Vector2 at, string role, TokenSet tokens, int? radius)
+    {
+        int size = 2 * (radius ?? GripMarks.Radius(tokens)); return InstrumentRoles.Sign(role) is { } meaning && Signs.Draw(on, at - new Vector2(size, size) / 2, meaning, size, tokens.C(role));
+    }
 
     // An arrow: its tail is the source and its head the destination; the square sits at the head.
     public static bool Arrow(CanvasItem on, Vector2 source, Vector2 destination, string role, TokenSet tokens)

@@ -122,6 +122,7 @@ CHECKS: list[list[str]] = [
     # launch (ADR-D03 build framework, finding F13).
     ["tests/test_shared_chrome.py"],
     ["tests/test_colour_meanings.py"],
+    ["tests/test_check_signs.py"],
     ["tests/test_d02_close.py"],
     ["tests/test_d02_drawing.py"],
     ["tests/test_d02_harness_only.py"],

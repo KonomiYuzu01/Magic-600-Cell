@@ -1247,8 +1247,8 @@ def expect_view_lines(dumps: list[dict], source: dict, state: str | None) -> lis
                                 f"{line.get('row')!r}), not {shown!r}")
             if line.get("all") != LINES_JOIN.join(every):
                 problems.append(f"step {step}: {view}'s row names {line.get('all')!r} on its tooltip, not every gesture")
-            # With the icon font each gesture has its glyph; without it the words stand alone.
-            if line.get("glyphs") not in (0, len(shown)):
+            # Each gesture has its sign.
+            if line.get("glyphs") != len(shown):
                 problems.append(f"step {step}: {view}'s row draws {line.get('glyphs')!r} glyphs for {len(shown)} gestures")
             on_screen = _RUN.texts(dump, "view:" + view) if _RUN is not None else []
             missing = [words for _, words in shown if words not in on_screen]

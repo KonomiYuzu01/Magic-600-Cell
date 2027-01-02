@@ -28,7 +28,7 @@ public sealed partial class PartLines : Control, IKeepsKeys
 {
     private static readonly string[] Moves = { "Up", "Down", "Left", "Right", "Home", "End", "PageUp", "PageDown", "Enter", "Kp Enter" };
     private const int Jump = 8, DragFrom = 6;
-    private readonly string part; private readonly Func<TokenSet> tokens; private readonly Func<string, bool> own; private readonly Label sign = new() { Visible = false };
+    private readonly string part; private readonly Func<TokenSet> tokens; private readonly Func<string, bool> own;
     private IReadOnlyList<PartLine> wanted = [], shown = [];
     // Where each row stands, and the width that they were laid out for.
     private (float Top, float High)[] at = []; private float laid = -1, labels;
@@ -38,7 +38,7 @@ public sealed partial class PartLines : Control, IKeepsKeys
     // own: the keys that the part keeps beyond the list's, as they stand now.
     public PartLines(string part, string name, Func<TokenSet> tokens, Func<string, bool> own)
     {
-        this.part = part; this.tokens = tokens; this.own = own; Name = name + "Rows"; FocusMode = FocusModeEnum.All; SizeFlagsHorizontal = SizeFlags.ExpandFill; AddChild(sign);
+        this.part = part; this.tokens = tokens; this.own = own; Name = name + "Rows"; FocusMode = FocusModeEnum.All; SizeFlagsHorizontal = SizeFlags.ExpandFill;
         Scroll = new ScrollContainer { Name = name + "Scroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill }; Scroll.AddChild(this);
         MouseExited += () => { (under, cell) = (null, null); if (waits) Take(); QueueRedraw(); }; FocusEntered += () => { Chosen ??= shown.FirstOrDefault(row => row.Stop)?.Key; QueueRedraw(); }; FocusExited += QueueRedraw;
         Scroll.GetVScrollBar().ValueChanged += _ => { QueueRedraw(); Ends(); }; Scroll.Resized += () => { QueueRedraw(); Ends(); }; Resized += () => { if (Mathf.Abs(Size.X - laid) > .5f) Lay(); };
@@ -173,9 +173,9 @@ public sealed partial class PartLines : Control, IKeepsKeys
         if (one.Switch != SwitchSign.None) { DrawSwitch(one.Switch, new Rect2(box.Position.X, box.Position.Y + 1, box.Size.X, Math.Min(box.Size.Y, font.GetHeight(size)) - 2), ink, hovered); return; }
         if (one.Icon != null)
         {
-            // The font of the icons is the widgets' own: a label that nobody sees carries it.
-            ChromeIcons.Apply(sign, one.Icon, size); Font icons = sign.GetThemeFont("font");
-            DrawString(icons, new Vector2(box.Position.X, box.Position.Y + (font.GetHeight(size) - icons.GetHeight(size)) / 2 + icons.GetAscent(size)), sign.Text, HorizontalAlignment.Left, -1, size, hovered ? Ink(PartCell.Press) : ink);
+            if (hovered) ink = Ink(PartCell.Press);
+            if (!Signs.Draw(this, new Vector2(box.Position.X, box.Position.Y + (font.GetHeight(size) - size) / 2), one.Icon, size, ink, hovered ? PartStates.Hover : PartStates.Rest, true))
+                DrawString(font, new Vector2(box.Position.X, box.Position.Y + font.GetAscent(size)), ChromeIcons.Fallback(one.Icon), HorizontalAlignment.Left, -1, size, ink);
             return;
         }
         if (one.Text.Length == 0) return;

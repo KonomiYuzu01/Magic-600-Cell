@@ -2282,11 +2282,11 @@ internal static partial class Program
         Equal(ViewGestures.Of(" wheel : zoom ").Words, "wheel : zoom");
         Equal(ViewGestures.Of("drag").Icon, ViewGestures.Drag);
         Equal(ViewGestures.Of(new[] { "drag: turn", " ", "wheel: zoom" }).Count, 2);
-        // Each icon is in the icon set with a glyph of its own, and a key has the key binding's icon.
+        // Each icon is in the icon set with its own label, and a key has the key binding's icon.
         IconSet icons = IconSet.Parse(Read("data/design/icons.json"));
-        Equal(icons.Icons[ViewGestures.Drag], new IconEntry("hand-grab", "d"));
-        Equal(icons.Icons[ViewGestures.Wheel], new IconEntry("mouse", "w"));
-        Equal(icons.Icons[ViewGestures.Click], new IconEntry("pointer", "c"));
+        Equal(icons.Icons[ViewGestures.Drag], new IconEntry("Drag"));
+        Equal(icons.Icons[ViewGestures.Wheel], new IconEntry("Wheel"));
+        Equal(icons.Icons[ViewGestures.Click], new IconEntry("Click"));
         Equal(ViewGestures.Keys, "bind.key"); Check(icons.Icons.ContainsKey(ViewGestures.Keys), "the key binding's icon is not in the icon set");
         // The row keeps gestures from the first while their words stay under the line's cap; the tooltip's line has all.
         ViewGesture[] shell = ViewGestures.Of(new[] { "drag: turn view", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select", "right click: menu", "J K L: twist", "Shift: inverse" }).ToArray();
@@ -2314,9 +2314,9 @@ internal static partial class Program
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
         Check(frame.Contains("IReadOnlyList<string> named = pickLayer == null ? Array.Empty<string>() : new[] { pickLayer };", StringComparison.Ordinal) &&
             frame.Contains("Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values));", StringComparison.Ordinal), "the status line still composes the gestures");
-        // The row: the kept gestures, an icon only where the font has its glyph, every gesture on the tooltip, and no row with no gesture.
+        // The row: the kept gestures, an icon only where there is a drawing, every gesture on the tooltip, and no row with no gesture.
         Check(frame.Contains("int kept = ViewGestures.Kept(status.Gestures);", StringComparison.Ordinal) && frame.Contains("foreach (ViewGesture gesture in status.Gestures.Take(kept))", StringComparison.Ordinal) &&
-            frame.Contains("if (ChromeIcons.Glyph(gesture.Icon) != null) { Label icon = ChromeWidgets.Text(\"\", \"DimLabel\"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px(\"icon.small\")); chip.AddChild(icon); }", StringComparison.Ordinal) &&
+            frame.Contains("if (ChromeIcons.Drawn(gesture.Icon)) { Label icon = ChromeWidgets.Text(\"\", \"DimLabel\"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px(\"icon.small\")); chip.AddChild(icon); }", StringComparison.Ordinal) &&
             frame.Contains("Gestures.TooltipText = ViewGestures.Line(status.Gestures);", StringComparison.Ordinal) &&
             frame.Contains("if (Gestures.GetParent() is Control row) row.Visible = kept > 0;", StringComparison.Ordinal), "the gesture row is not built from the kept gestures");
     }

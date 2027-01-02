@@ -51,13 +51,12 @@ public sealed partial class StepButtons : HBoxContainer
     {
         string row = back ? SessionRows.Undo : SessionRows.Redo; TokenSet t = tokens();
         Say(button, words(back), why(row), back ? "Ctrl+Z" : "Ctrl+Y");
-        // In a wide window the words take the icon's place, and with it the font of the icon and the short name below it (Q3.1). In a
+        // In a wide window the words take the icon's place, and with it the short name below it (Q3.1). In a
         // narrow one the short name makes its own room, so the least size goes back first.
         button.CustomMinimumSize = Vector2.Zero;
         if (room)
         {
-            IconMark.Drop(button); button.RemoveThemeFontOverride("font"); button.RemoveThemeFontSizeOverride("font_size"); button.RemoveMeta("icon");
-            button.Text = words(back); button.CustomMinimumSize = new Vector2(t.Px("control.height") * 6, 0);
+            ChromeIcons.Bare(button); button.Text = words(back); button.CustomMinimumSize = new Vector2(t.Px("control.height") * 6, 0);
         }
         else ChromeIcons.Apply(button, row, t, t.Px("icon.small"));
         (button.ClipText, button.TextOverrunBehavior, button.Alignment) = (room, room ? TextServer.OverrunBehavior.TrimEllipsis : TextServer.OverrunBehavior.NoTrimming, room ? HorizontalAlignment.Left : HorizontalAlignment.Center);

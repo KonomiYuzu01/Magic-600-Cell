@@ -74,8 +74,8 @@ internal static class LabFrame
     {
         // A checkout without the packaged faces, as GitHub's, draws in the system's; the lane looks at both (lane_d03.py).
         ChromeFonts.SetRoots(System.Environment.GetEnvironmentVariable("LOOKLAB_PACKAGED_FACES") == "0" ? Array.Empty<string>() : PackageFolders(root));
-        IconSet iconSet = IconSet.Load(Path.Combine(root, "tools/looklab/data/design/icons.json")); ChromeIcons.Use(iconSet);
         string folder = Path.Combine(root, "tools/looklab/data/design");
+        IconSet iconSet = IconSet.Load(Path.Combine(folder, "icons.json")); ChromeIcons.Use(iconSet, folder);
         DesignSystem design = DesignSystem.Load(Path.Combine(folder, "system.json"));
         MotionTable motions = MotionTable.Parse(File.ReadAllText(Path.Combine(folder, "motion.json")), design);
         var palettes = StickerPalette.Parse(File.ReadAllText(Path.Combine(folder, "palettes.json")));

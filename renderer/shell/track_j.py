@@ -902,12 +902,10 @@ def j0_covers(dumps: list[dict], ops: list[dict], entry: dict, state: str) -> li
 
 
 def state_glyph(text: str) -> bool:
-    """ADR-D01.25's check-state glyph (ScriptList.StateGlyph) that ends the Repair list's column row: the icon font's
-    private-use character, or the state icon's fallback word when the font is missing."""
-    if len(text) == 1 and 0xE000 <= ord(text) <= 0xF8FF:
-        return True
+    """ADR-D01.25's check-state glyph (ScriptList.StateGlyph) that ends the Repair list's column row: a sign, which has
+    no words on the screen, or the state icon's label where nobody has drawn it."""
     icons = d02_run.load(ROOT / "tools" / "looklab" / "data" / "design" / "icons.json")["icons"]
-    return text in {icons[name]["fallback"] for name in STATE_ICONS}
+    return text in {icons[name] for name in STATE_ICONS}
 
 
 def repair_shown(dump: dict) -> tuple[int | None, list[tuple]]:

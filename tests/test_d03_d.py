@@ -1511,7 +1511,8 @@ class D15Instruments(unittest.TestCase):
         self.assertIn('public static string? Orientation(string? group) => string.IsNullOrEmpty(group) ? null : Glyph(OrientationGroup + "." + group.ToLowerInvariant());', roles)
         self.assertIn('private static string? Glyph(string role) => InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Glyph } ? role : null;', roles)
         placed = roles.split("public static class InstrumentRoles")[1]
-        self.assertEqual(placed.count("_ => null,"), 2)
+        # The two kinds of set, and the signs: a value that is not named has none.
+        self.assertEqual(placed.count("_ => null,"), 3)
         for kind, value in (("LibraryKind.QuerySet", "query"), ("LibraryKind.PieceSet", "piece"), ("LibraryKind.PositionSet", "position"),
                             ("FilterKind.LiveQuery", "query"), ("FilterKind.FixedPieces", "piece"), ("FilterKind.WatchedPositions", "position")):
             self.assertIn(f'{kind} => Glyph(SetKindGroup + ".{value}")', placed)
@@ -1547,12 +1548,12 @@ class D15Instruments(unittest.TestCase):
         # Every other row keeps the kind's icon.
         self.assertIn('Label kind = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(kind, LibraryModel.Glyph(record.Kind), t.Px("icon.small"));', library)
         # The mark draws through the one call, takes no input and says its words in its tooltip.
-        self.assertIn("public override void _Draw() => InstrumentGlyphs.Draw(this, new Vector2(Size.X / 2, GripMarks.Radius(tokens()) + 1), Role, tokens());", mark)
+        self.assertIn("public override void _Draw() => InstrumentGlyphs.Draw(this, new Vector2(Size.X / 2, InstrumentRoles.Sign(Role) != null ? Size.Y / 2 : GripMarks.Radius(tokens()) + 1), Role, tokens());", mark)
         self.assertIn("MouseFilter = MouseFilterEnum.Pass;", mark)
-        self.assertIn("TooltipText = InstrumentRoles.Words(role, word);", mark)
+        self.assertIn("Said = InstrumentRoles.Words(role, word); TooltipText = InstrumentRoles.Sign(role) != null ? word : Said;", mark)
         for word in ("GuiInput", "Pressed", "DrawRect", "DrawString", "DrawLine"):
             self.assertNotIn(word, mark, word)
-        self.assertIn("InstrumentMark mark => mark.TooltipText,", text(LAB / "app" / "Chrome" / "Ui" / "ScreenText.cs"))
+        self.assertIn("InstrumentMark mark => mark.Said,", text(LAB / "app" / "Chrome" / "Ui" / "ScreenText.cs"))
 
     def test_the_focus_layer_editors_kinds_are_led_by_their_glyphs(self):
         editor = text(self.EDITOR)
@@ -1619,20 +1620,20 @@ class D15Instruments(unittest.TestCase):
         self.assertIn(d.INSTRUMENTS, d.IN_SAMPLE_MODE)
         self.assertNotIn(d.INSTRUMENTS, d.ON_FIXTURE)
         self.assertIs(d.EXPECT[d.INSTRUMENTS], d.expect_instruments)
-        # The expectation's sets, words and letters are the sample Library's and the placeholders'.
+        # The expectation's sets and words are the sample Library's, and its signs the placeholders'.
         library, roles = text(LAB / "app" / "Chrome" / "Model" / "Library.cs"), text(self.ROLES)
         kinds = {"Query set": "QuerySet", "Piece set": "PieceSet", "Position set": "PositionSet"}
-        for name, word, letter in d.INSTRUMENTS_SETS:
+        for name, word in d.INSTRUMENTS_SETS:
             self.assertIn(f'R("{name}", LibraryKind.{kinds[word]}, ', library)
             self.assertIn(f'LibraryKind.{kinds[word]} => "{word}"', library)
         self.assertIn('("set.kind", "set-kind-glyphs", PlaceholderForm.Glyph, new[] { ("query", "Q"), ("piece", "P"), ("position", "O") }),', roles)
-        self.assertIn('InstrumentPlaceholders.Resolve(role) is { } glyph ? word + " (placeholder glyph " + glyph.Letter + ")" : word;', roles)
+        self.assertIn('Sign(role) != null ? word + " (sign)" : InstrumentPlaceholders.Resolve(role) is { } glyph ? word + " (placeholder glyph " + glyph.Letter + ")" : word;', roles)
         self.assertIn(f'"{d.INSTRUMENTS_BRANCH}", new[] {{ LibraryKind.QuerySet, LibraryKind.PieceSet, LibraryKind.PositionSet }}', library)
         self.assertIn('{ "Templates", "Sets", "Blocks", "Saved states", "Built-in" };', library)
         groups = ["trivial", "C2", "C5", "D5", "A5"]
         rail = [self.cell(i, groups[i % 5]) for i in range(35)]
-        rows = [line for name, word, letter in d.INSTRUMENTS_SETS
-                for line in (["panel:library", d.set_mark(word, letter)], ["panel:library", name], ["panel:library", word])]
+        rows = [line for name, word in d.INSTRUMENTS_SETS
+                for line in (["panel:library", d.set_mark(word)], ["panel:library", name], ["panel:library", word])]
 
         # C22: the block marks. Global outlines the selected block and Local shows no member of it.
         selected = dict(d.INSTRUMENTS_SELECTED_MARK)
@@ -1660,7 +1661,7 @@ class D15Instruments(unittest.TestCase):
             return out
 
         self.assertEqual(d.expect_instruments(dumps(), {}, None), [])
-        mark = d.set_mark("Piece set", "P")
+        mark = d.set_mark("Piece set")
 
         def marks_of(out, step):
             return out[step]["d03"]["c_views"]["block_marks"]

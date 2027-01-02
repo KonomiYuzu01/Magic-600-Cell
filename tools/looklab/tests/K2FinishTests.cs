@@ -171,11 +171,11 @@ internal static partial class Program
     private static void K2FinishTheBarHasFive()
     {
         var (shipped, keys, registry, _) = K2C1Product(); string id = K2FinishId(shipped); string[] bar = shipped.Order.Where(shipped.InBar).ToArray(); Sequence(bar, K2FinishFour.Append(id).Except(new[] { "reference" }), "the bar: " + string.Join(", ", bar));
-        JsonNode icons = JsonNode.Parse(Repo("tools/looklab/data/design/icons.json"))!["icons"]!, rows = JsonNode.Parse(Repo("tools/looklab/data/design/command-icons.json"))!; string used = rows.ToJsonString();
+        JsonNode icons = JsonNode.Parse(Repo("tools/looklab/data/design/icons.json"))!["icons"]!, rows = JsonNode.Parse(Repo("tools/looklab/data/design/command-icons.json"))!; string used = rows.ToJsonString(); JsonObject signs = JsonNode.Parse(Repo("tools/looklab/data/design/styles/plain/icons.json"))!["signs"]!.AsObject();
         for (int i = 0; i < bar.Length; i++)
         {
             string layout = "layout:" + bar[i]; Equal(keys.Resolve((shipped.Order.ToList().IndexOf(bar[i]) + 1).ToString(CultureInfo.InvariantCulture), new[] { "global" })?.Argument, layout, "the key"); Check(icons["workspace." + bar[i]] != null && used.Contains($"\"workspace.set {layout}\":\"workspace.{bar[i]}\"", StringComparison.Ordinal), bar[i] + " has no picture");
-            Check(icons.AsObject().Count(icon => icon.Value!["glyph"]?.ToString() == icons["workspace." + bar[i]]!["glyph"]!.ToString()) == 1, bar[i] + " has the picture of something else");
+            foreach (string step in new[] { "full", "simple" }) Check(signs.Count(sign => sign.Value![step]!.ToJsonString() == signs["workspace." + bar[i]]![step]!.ToJsonString()) == 1, bar[i] + " has the picture of something else");
         }
         foreach (string file in new[] { "keymap.json", "keymap-d03.json" })
         {

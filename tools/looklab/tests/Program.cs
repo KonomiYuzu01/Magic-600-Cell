@@ -116,7 +116,7 @@ internal static partial class Program
             ("D01ExploreArgumentsSetOrToggle", D01ExploreArgumentsSetOrToggle),
             ("A5TokensFileRefusals", A5TokensFileRefusals),
             ("A5AppearanceResolvesStoresAndRefuses", A5AppearanceResolvesStoresAndRefuses),
-            ("A5IconSetNamesGlyphsAndFallbacks", A5IconSetNamesGlyphsAndFallbacks),
+            ("A5IconSetNamesSignsAndLabels", A5IconSetNamesSignsAndLabels),
             ("A5CommandsRegistryKeymapAndPalette", A5CommandsRegistryKeymapAndPalette),
             ("A5SessionPreviewAndTwoHistories", A5SessionPreviewAndTwoHistories),
             ("A5InspectorFieldsAndFeedbackIndex", A5InspectorFieldsAndFeedbackIndex),
@@ -624,7 +624,7 @@ internal static partial class Program
         tests.AddRange(K2SkeletonTests()); tests.AddRange(K2ViewSeatsTests()); tests.AddRange(AdrTests());
         // S1 of the styles: the reader of a style file, its resolver, and plain as data.
         tests.AddRange(K2StyleS1Tests());
-        tests.AddRange(K2StyleS2Tests()); tests.AddRange(K2StyleS3Tests()); tests.AddRange(K2StyleGB1Tests()); tests.AddRange(K2StyleS4Tests());
+        tests.AddRange(K2StyleS2Tests()); tests.AddRange(K2StyleS3Tests()); tests.AddRange(K2StyleGB1Tests()); tests.AddRange(K2StyleS4Tests()); tests.AddRange(K2StyleS6Tests());
         tests.AddRange(PlacesTests());
         tests.AddRange(WindowTests());
         int passed = 0, failed = 0, skipped = 0, all = tests.Count;
