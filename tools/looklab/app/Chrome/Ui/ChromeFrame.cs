@@ -1214,7 +1214,7 @@ public sealed partial class ChromeFrame : Control
         // K0: while an edge of the window is dragged a floor plan keeps its arrangement, and takes the one that fits when it rests.
         if (sized && Places != null) settles = .25;
         else if (settles > 0 && (settles -= delta) <= 0) dirty = true;
-        if (plans != null && WantsThird() != (third != null)) dirty = true;
+        if (plans != null && (WantsThird() != (third != null) | LinesGrow())) dirty = true;
         // K0: a text in the middle of an input method is not taken out of the window for a layout; that one waits for its end.
         if (dirty && !PartKeep.Composing(GetViewport())) Flush();
         ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());

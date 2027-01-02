@@ -11,6 +11,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> K2StyleS5dTests() => new Action[]
     {
         S5dEveryPartIsReachedInEveryLook, S5dTheToolsOfASmallWindowHaveAButton, S5dAWrittenTextIsNeverBehindATab, S5dWhatTheSolverAsksForIsNotCovered, S5dNoPlaceIsLessThanNothing, S5dANegativePlaceIsAFault,
+        S5dWhatNobodyOpenedIsNotInFront, S5dEachToolHasItsSign, S5dTheLinesHaveWhatTheyNeed,
     }.Select(run => (run.Method.Name, run));
 
     private static IEnumerable<(string Style, PlanSet Plans)> S5dLooks() => K0Styles().Prepend((PlainStyle.Id, K0PlainPlans()));
@@ -93,6 +94,51 @@ internal static partial class Program
     {
         Seating seating = S5dSeating(); seating.Take(S5dPlaces(K0PlainPlans(), Room.Solve, false, (1920, 1080, 1))); seating.Show(Parts.Console); string beside = seating.Of(Parts.Console)!.Parts.First(part => part != Parts.Console);
         seating.Show(beside); seating.Written(Parts.Console, false); Check(seating.Shows(beside), "what was asked for is behind the text"); seating.Show(Parts.Help); seating.CloseDrawer(); seating.Written(Parts.Help, false); Check(seating.Shows(Parts.Help), "the drawer of a text stays shut");
+    }
+
+    // ----- what the program shows when a solve opens -----
+
+    // The lines that the frame is handed stand in `plain` always. Nobody opened them, so they go before no part that a plan names, whenever that one comes.
+    private static void S5dWhatNobodyOpenedIsNotInFront()
+    {
+        foreach (var (style, set) in K0Styles()) foreach (var (room, jumble) in S5Rooms) foreach (var size in S5dWindows.Where(size => size.Text == 1))
+        {
+            // The program starts with the style on and without a solve; the orbits come when one opens.
+            string where = $"{style}, {room}, {size}"; var seating = new Seating(); foreach (var (id, home) in S5dStands.Where(one => one.Id != Parts.Rail)) seating.Put(id, home);
+            Places places = S5dPlaces(set, room, jumble, size); seating.Take(places); seating.Back(SeatsKept.None.After(FrameOwn.All.Select(own => own.Id).Append(Parts.Locks))); Check(seating.IsOpen(Parts.Locks), where + ": the panel that was open is closed");
+            seating.Put(Parts.Rail, K0Seats.Over); SeatNow over = seating.Of(Parts.Rail)!; if (!over.Drawer) Check(over.Front == over.Place.Parts.DefaultIfEmpty(over.Front!).First(), $"{where}: {over.Front} is in front of {string.Join(", ", over.Place.Parts)}");
+            foreach (var (own, _, _) in FrameOwn.All) Check(!seating.Waiting.Contains(own), where + ": " + own + " says that it is open, and nobody opened it");
+            // One that was asked for stays.
+            if (over.Drawer) continue; seating.Show(FrameOwn.Documents); SeatsKept kept = seating.Keep().Turned(); seating.Take(places); seating.Back(kept); Check(seating.IsOpen(FrameOwn.Documents), where + ": what was asked for went");
+        }
+    }
+
+    private static void S5dEachToolHasItsSign()
+    {
+        IconSet icons = IconSet.Parse(Read("data/design/icons.json")); var used = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string part in Parts.All.Select(one => one.Id).Concat(FrameOwn.All.Select(own => own.Id)).Where(SeatWays.Listed))
+        {
+            string sign = SeatWays.Sign(part); Check(icons.Icons.ContainsKey(sign), $"{part} has the sign {sign}, which nobody draws"); Check(used.TryAdd(sign, part), $"{part} and {used.GetValueOrDefault(sign)} have one sign");
+        }
+        foreach (string stored in new[] { "editor", "reference", "research", "record", "gallery", "document.3", "anything" }) Check(icons.Icons.ContainsKey(SeatWays.Sign(stored)), stored + " has no sign");
+        // The bar that is a line has no room for more than one: a line of the frame stands at the top of a seat that is higher.
+        Check(FrameOwn.All.Count(own => FrameOwn.Line(own.Id)) == 2 && !FrameOwn.Line(FrameOwn.Seam), "the lines of the frame");
+    }
+
+    // The bar's keys and the line of keys are as high as their text makes them. The plan's share of the window is less where the text is large: then the
+    // line has what it needs, and the other seats give it.
+    private static void S5dTheLinesHaveWhatTheyNeed()
+    {
+        int more = 0;
+        foreach (var (style, set) in S5dLooks()) foreach (Room room in Rooms.All) foreach (bool jumble in new[] { false, true }) foreach (var size in new[] { (1920, 1080, 1.5), (1920, 1080, 1.0), (1280, 720, 1.0), (1280, 720, 1.5) })
+        {
+            PlanWindow plain = K0Window(size), window = plain with { BarHigh = (int)(52 * plain.Text), KeysHigh = (int)(32 * plain.Text) }; FloorPlan plan = set.Of(room, jumble); string where = $"{style}, {room}, Jumble {jumble}, {size}";
+            PlanFit fit = set.Fit(plan, window); Places places = set.Lay(fit, window, K0PlainStyle()); Equal(places.Faults().Count, 0, where);
+            Check(places.Of(Parts.Bar) is not { } bar || bar.At.Height >= window.BarHigh, $"{where}: the bar has {places.Of(Parts.Bar)?.At}"); Check(places.Of(Parts.Keys) is not { } keys || keys.At.Height >= window.KeysHigh, $"{where}: the keys have {places.Of(Parts.Keys)?.At}");
+            if (set.Lay(set.Fit(plan, plain), plain, K0PlainStyle()).Of(Parts.Bar)!.At.Height < window.BarHigh) more++;
+            if (room == Room.Solve && plain.Text == 1) foreach (Place view in places.Views) Check(view.At.Width >= (jumble ? 200 : 210) && view.At.Height >= (jumble ? 183 : 249), $"{where}: {view.Parts[0]} has {view.At}");
+        }
+        Check(more > 20, $"only {more} bars were too low");
     }
 
     // ----- never: a place that is less than nothing -----
