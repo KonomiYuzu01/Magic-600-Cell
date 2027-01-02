@@ -18,7 +18,7 @@ public sealed partial class ChromeFrame
     public bool SafeLook { get => safeLook; set { if (safeLook == value) return; safeLook = value; PartStyles.Guard(value ? PartStyles.Plain(Tokens, Motions) : null); StyleChanged(); } }
     // Whether the Jumble puzzle is open, which has plans of its own.
     private bool jumbling;
-    public bool Jumbling { get => jumbling; set { if (jumbling == value) return; jumbling = value; if (plans != null) dirty = true; } }
+    public bool Jumbling { get => jumbling; set { if (jumbling == value) return; jumbling = value; CutPlays(); if (plans != null) dirty = true; } }
     // Which parts have come (the pace of ADR-D01.87). Null: every part is there from the start.
     private Needs? needs;
     public Needs? Needs
@@ -87,7 +87,7 @@ public sealed partial class ChromeFrame
     // Something happened in the solve: the style says what plays, and its layers play it.
     public void Happened(in SolveEvent of)
     {
-        needs?.Happened(of);
+        needs?.Happened(of); player?.Happened(of);
         if (plans == null) return;
         Play play = PartStyles.Now.Play(of); SolveEvent told = of;
         foreach (LayerPlace place in new[] { below, above }) if (place.Layer is { } layer) Safe.Raise(() => layer.Happened(told, play));
@@ -214,7 +214,7 @@ public sealed partial class ChromeFrame
     private void SettleParts() { foreach (IPartControl part in brought.Values.ToArray()) if (!leaving.ContainsKey(part.Id)) Surfaces.Told(part); }
     private bool Away(string part) => leaving.TryGetValue(part, out LeavingSeat? seat) && !seat.IsHome && surfaces?.Second == Parts.UnitOf(part)!.Id;
 
-    private void Keep(string name, IPartControl part) { brought[name] = part; needs?.Put(part); part.Changed += () => dirty = true; dirty = true; }
+    private void Keep(string name, IPartControl part) { brought[name] = part; if (part is IPlayed played) Plays.Attach(part.Id, played); needs?.Put(part); part.Changed += () => dirty = true; dirty = true; }
 
     // A layout opens the tab of a part that stands in a drawer, so the tab says that it is not open. That is the program's own fault, and the log
     // tells of it, once.

@@ -33,7 +33,7 @@ public sealed class StyleResolver
     private readonly Dictionary<string, (StyleFile? File, string? Why)> files = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Chain> chains = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?> scenes = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Play> plays = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PlayFile?> plays = new(StringComparer.Ordinal);
     private readonly HashSet<string> said = new(StringComparer.Ordinal), told = new(StringComparer.Ordinal);
     private (string Id, TokenSet Tokens, bool Showing, string Swaps, StyleLook Look)? last;
 
@@ -49,8 +49,8 @@ public sealed class StyleResolver
     // The text of a file by its path under styles/, or null where there is none. Each is asked for once in the life of the resolver.
     public Func<string, string?>? Open { get; init; }
     public IDictionary<string, FormMaker> Makers { get; } = new Dictionary<string, FormMaker>(StringComparer.Ordinal);
-    // Reads the text of a play (S7). Without it nothing plays.
-    public Func<string, Play>? Plays { get; set; }
+    // Reads the text of a play, by its path under styles/ and with the names that plain has.
+    public Func<string, string, StyleFile, PlayFile> Plays { get; set; } = PlayFile.Read;
 
     // The styles that there are, `plain` first, whether or not they can be used.
     public IReadOnlyList<string> Ids
@@ -150,7 +150,7 @@ public sealed class StyleResolver
             if (!system.Type[face].Files.ContainsKey(weight.ToString(System.Globalization.CultureInfo.InvariantCulture))) throw StyleFile.No($"{role.ToString().ToLowerInvariant()} has the weight {weight}, and the face {face} has only {string.Join(" and ", system.Type[face].Files.Keys)}");
         }
         foreach (var (part, form) in own.Forms) if (form.Material is { } material && !steps.Any(step => step.Materials.ContainsKey(material))) throw StyleFile.No($"there is no material {material} for the form of {part}");
-        foreach (string path in own.Plays.Values.Distinct()) if ((scenes[own.Id + "/" + path] = Text(own.Id + "/" + path)) == null) throw StyleFile.No($"its play {path} is not there");
+        foreach (string path in own.Plays.Values.Select(one => one.Scene).OfType<string>().Distinct()) if ((scenes[own.Id + "/" + path] = Text(own.Id + "/" + path)) == null) throw StyleFile.No($"its play {path} is not there");
     }
 
     internal static (string Face, double Px, double Factor, int Weight) Font(IReadOnlyList<StyleFile> steps, StyleFile plain, TextRole role)
@@ -186,10 +186,13 @@ public sealed class StyleResolver
     // A pane of the program that is no part has no look of its own, and that is no fault; a part whose name is written wrongly is found by the tests.
     internal void Stranger(string part) { string line = $"No style has the part {part}"; if (Strict) throw new KeyNotFoundException(line); Tell(line); }
 
-    internal Play PlayOf(string id, string path)
+    // Null for one that cannot be used, which is said once; the play of the style that is fallen back to runs in its place. A missing one of `plain` is such a fault
+    // too: that file stands without its plays.
+    internal PlayFile? PlayOf(string id, string path)
     {
-        string key = id + "/" + path; if (plays.TryGetValue(key, out Play? had)) return had; if (Plays == null) return Play.None;
-        try { return plays[key] = Plays(scenes[key]!); } catch (Exception error) { Failed($"The play {key} cannot be used", error); return plays[key] = Play.None; }
+        string key = id + "/" + path; if (plays.TryGetValue(key, out PlayFile? had)) return had;
+        try { return plays[key] = Plays(key, (scenes.TryGetValue(key, out string? text) ? text : Text(key)) ?? throw StyleFile.No("it is not there"), FileOf(PlainStyle.Id).File!); }
+        catch (Exception error) { Failed($"The play {key} cannot be used", error); return plays[key] = null; }
     }
 }
 
@@ -201,7 +204,7 @@ public sealed class StyleLook : IPartStyle
     private readonly bool showing, owned; private readonly int density; private readonly PlainStyle built;
     // What was asked once. A part asks at each drawing, and the second time costs a look into a table and no memory.
     private readonly Dictionary<string, Rgb> inks = new(StringComparer.Ordinal); private readonly Dictionary<string, double> sizes = new(StringComparer.Ordinal); private readonly Dictionary<string, TextLook> fonts = new(StringComparer.Ordinal); private readonly Dictionary<TextRole, TextLook> roles = new();
-    private readonly Dictionary<string, Move> moves = new(StringComparer.Ordinal); private readonly Dictionary<string, IPartForm> forms = new(StringComparer.Ordinal); private readonly Dictionary<string, Metrics> metrics = new(StringComparer.Ordinal); private readonly Dictionary<string, StyleLook> answers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Move> moves = new(StringComparer.Ordinal); private readonly Dictionary<string, IPartForm> forms = new(StringComparer.Ordinal); private readonly Dictionary<string, Metrics> metrics = new(StringComparer.Ordinal); private readonly Dictionary<string, StyleLook> answers = new(StringComparer.Ordinal); private readonly Dictionary<SolveKind, Play> plays = new();
 
     // plain and source: null where the file of plain cannot be used; then everything is `built`, the look from before the styles.
     internal StyleLook(StyleResolver resolver, StyleFile? plain, StyleInks? source, IReadOnlyList<StyleFile> steps, IReadOnlyDictionary<string, StyleLook> swapped, TokenSet tokens, bool showing, PlainStyle built)
@@ -295,7 +298,18 @@ public sealed class StyleLook : IPartStyle
         return new Move(name, Tokens.ReducedMotion ? 0 : ms, says.First(one => one.Ease != null).Ease!, says.First(one => one.Still != null).Still!);
     }
 
-    public Play Play(in SolveEvent of) { foreach (StyleFile step in steps) if (step.Plays.TryGetValue(of.Kind, out string? path)) return resolver.PlayOf(step.Id, path); return Chrome.Play.None; }
+    // What the event starts: the play or the one move of the first step that has one for it, and at last plain's.
+    public Play Play(in SolveEvent of) => plays.TryGetValue(of.Kind, out Play? had) ? had : plays[of.Kind] = Starts(of.Kind);
+    private Play Starts(SolveKind kind)
+    {
+        if (plain == null) return Chrome.Play.None;
+        foreach (StyleFile step in steps.Append(plain))
+        {
+            if (!step.Plays.TryGetValue(kind, out StylePlay? says)) continue; if (says.One is { } one) return new Play(one.Move, new[] { one with { Ms = Move(one.Move).Ms } });
+            if (resolver.PlayOf(step.Id, says.Scene!) is { } play) return play.Of(showing, Tokens.ReducedMotion);
+        }
+        return Chrome.Play.None;
+    }
 
     // ----- forms -----
 

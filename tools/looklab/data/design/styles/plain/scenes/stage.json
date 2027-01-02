@@ -1,0 +1,10 @@
+{
+  "format": "magic600-style-play",
+  "version": 1,
+  "calm": [
+    {"at": 0, "part": "stage", "point": "centre", "move": "room.change", "ms": 0, "for": []}
+  ],
+  "full": [
+    {"at": 0, "part": "stage", "point": "centre", "move": "room.change", "ms": 0, "for": []}
+  ]
+}

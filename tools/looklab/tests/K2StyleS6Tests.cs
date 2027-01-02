@@ -201,6 +201,8 @@ internal static partial class Program
             SignDrawing sign = S6Sign(meaning, size, family); HashSet<int> whole = S6Mask(SignPress.Press(sign, size)), off = S6Mask(SignPress.Press(sign, size, new SignCut(true, 0)));
             Check(off.IsSubsetOf(whole) && off.Count >= .5 * whole.Count, $"{meaning} of {family} at {size} pixels keeps {off.Count} of {whole.Count} pixels when it is off");
         }
+        double second(bool small) => SignWear.Of(SignKind.None, PartStates.Rest, S6White, small: small).Tones.Single(tone => tone.Ink == SignInk.Second).Cover;
+        Equal(second(false), SignWear.Second); Equal(second(true), 1.0);
         SignWear wear = SignWear.Of(SignKind.Look, PartStates.Disabled, S6White); Check(wear.Cut.Outline && wear.Tones.Count == 1 && Math.Abs(wear.Tones[0].Cover - .45) < 1e-9 && wear.Lamp == null, $"off is {wear}");
     }
 
