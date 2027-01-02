@@ -1,0 +1,78 @@
+text	where	longest form	what stands in the program for the same thing today
+Claims	claim part tab bar (P9.3)	Claims	ResearchRows.Tabs has "Claims" for shipped archive groups (M/Research.cs:225; U/ResearchPane.cs:156); ClaimView.Tabs makes Claims tab 0 for own claims (M/ClaimView.cs:19)
+Archive	claim part tab bar (P9.3)	Archive	Not drawn in U/ResearchPane.cs:156 (only 4 tabs); defined in ClaimView.Tabs as research.claims with "archive" (M/ClaimView.cs:19)
+Records	claim part tab bar (P9.3)	Records	ResearchRows.Tabs "Records" (M/Research.cs:225; U/ResearchPane.cs:156)
+Runs	claim part tab bar (P9.3)	Runs	ResearchRows.Tabs "Runs" (M/Research.cs:225; U/ResearchPane.cs:156)
+Obligations	claim part tab bar (P9.3)	Obligations	ResearchRows.Tabs "Obligations" (M/Research.cs:225; U/ResearchPane.cs:156)
+no claims yet	claim list empty state (P9.2)	no claims yet	ClaimWords.NoClaims (M/ClaimPage.cs:254,422), not wired to any UI control
+no claim has "<query>"	claim list empty search state (P9.2)	no claim has "the piece O33.C120 stays on the lattice across every repair"	ClaimPages.Lines() search note (M/ClaimPage.cs:422), not wired to any UI control
+not known yet	claim list / page / example tile before first read (P9.2, P9.4, P9.16)	not known yet	ClaimWords.NotYet (M/ClaimPage.cs:254) and Examples.NotYet (M/Examples.cs:102)
+made for an earlier state	claim list / page while session moved on (P9.1, P9.4)	made for an earlier state	ResearchWords.Earlier (M/Research.cs:166; M/ClaimPage.cs:402,461)
+not read: <why>	claim list / page when reading fails (P9.2, P9.4)	not read: another research job runs	ClaimPages.Note and Sheet() (M/ClaimPage.cs:402,459), not drawn yet
+New claim	claim list row, page title, and action button (P9.9)	New claim	ClaimPages.Lines() / Sheet() (M/ClaimPage.cs:408,471); command-table.json:9446 labels research.claim.make "Make a claim"
+From file	claim list / page action button (P9.9)	From file	None in UI; ClaimView.FileWord = "file" and ClaimOrigin.File exist in model (M/ClaimView.cs:16; M/ClaimPage.cs:76)
+not saved	claim list row mark on unsaved claim (P9.5)	not saved	ClaimPages.Lines() mark (M/ClaimPage.cs:408,414), not drawn yet
+<id> is damaged: <reason>	claim list row for damaged claim (P9.2)	c12 is damaged: this window cannot read it	ClaimPages.Lines() (M/ClaimPage.cs:417), not drawn yet
+<id> is damaged	claim page note for damaged claim (P9.2)	c12 is damaged	ClaimPages.Sheet() (M/ClaimPage.cs:462), not drawn yet
+a damaged claim stays as it is	claim refusal on edit or put away of damaged claim (P9.2, P9.8)	a damaged claim stays as it is	ClaimWords.NoText (M/ClaimPage.cs:255,565,670), not drawn yet
+Put away: <n>	claim list end summary line in P9.8 brief	Put away: 99	M/ClaimPage.cs:419 currently outputs "put away · <n>" (tested in T/AdrP9Tests.cs:562,1045)
+put away	claim list mark / page note / link state (P9.4, P9.8)	c12: put away	ClaimPages.Lines() / Sheet() / ClaimWords.State (M/ClaimPage.cs:265,415,463)
+Put away	claim page action and context menu item (P9.8)	Put away	ClaimPages.Acts() label "Put away" (M/ClaimPage.cs:500), no UI button or menu item yet
+Bring back	put-away claim action button (P9.8)	Bring back	ClaimPages.Acts() label "Bring back" (M/ClaimPage.cs:500), no UI button yet
+Assumes	claim page field heading (P9.4)	Assumes	None in UI; ClaimText.Assumes in model (M/ClaimPage.cs:52)
+Tried	claim page field heading (P9.4)	Tried	None in UI; ClaimText.Tried in model (M/ClaimPage.cs:52)
+Pictures	claim page section heading (P9.4, P9.10)	Pictures	None in UI; ClaimText.Pictures in model (M/ClaimPage.cs:52)
+Links	claim page field heading (P9.4)	Links	None in UI; ClaimText.Links in model (M/ClaimPage.cs:52)
+Origin	claim page read-only section heading (P9.4)	Origin	None in UI; ClaimSheet.Origin in model (M/ClaimPage.cs:307,474)
+from the file <name>	claim page origin line for file claim (P9.4, P9.9)	from the file certificate-stage2-orbit33-verification-notes.json	ClaimOrigin.File.Words (M/ClaimPage.cs:89), not drawn yet
+from the solve: <value> · step <step> · <turns> turns · Jumble <on|off> · <yyyy-MM-dd HH:mm> UTC	claim page origin line for number claim (P9.4, P9.13)	from the solve: O33: 116 of 120 left at step 12,408 · step 12,408 · 184,320 turns · Jumble on · 2027-01-01 19:15 UTC	ClaimOrigin.Solve.Words (M/ClaimPage.cs:90), not drawn yet
+no picture was taken	claim page origin picture note when W8 refused or off (P9.15)	no picture was taken	ClaimWords.NoPicture (M/ClaimPage.cs:256,474), not drawn yet
+missing / the picture is missing	claim page missing picture or link state (P9.4, P9.10)	screenshot-step-1204.png: the picture is missing	P9.10 writes "missing"; M/ClaimPage.cs:256,265,472-474 outputs "the picture is missing" for pictures and "<link>: missing" for links (T/AdrP9Tests.cs:599,605)
+<id> is at revision <now> by now; what you typed is on revision <typed>	claim page stale-revision note on concurrent edit (P9.5)	c12 is at revision 104 by now; what you typed is on revision 103	ClaimWords.Newer (M/ClaimPage.cs:266,464), not drawn yet
+Save	claim page action button (P9.5)	Save	ClaimPages.Acts() "Save" (M/ClaimPage.cs:492); command-table.json:9474 labels research.claim.edit "Edit a claim"
+Save over	claim page action button when newer revision stands (P9.5)	Save over	ClaimPages.Acts() "Save over" (M/ClaimPage.cs:494), not drawn yet
+Drop / Drop text	claim page action button to discard unsaved typing (P9.5, P9.9)	Drop text	ClaimPages.Acts() "Drop" for new claims and "Drop text" for saved claims (M/ClaimPage.cs:491,493,495)
+Add picture	claim page action button (P9.10)	Add picture	ClaimPages.Acts() "Add picture" (M/ClaimPage.cs:493,496), not drawn yet
+Check	claim page action button (P9.6)	Check	ClaimPages.Acts() "Check" (M/ClaimPage.cs:497); U/ResearchPane.cs uses "Run independent check" from command-table.json:8589
+Stop	claim page action button while check runs (P9.6)	Stop	ClaimPages.Acts() "Stop" (M/ClaimPage.cs:498); ResearchDesk stop control uses "Stop" (M/ResearchReadings.cs:156)
+Reproduce	claim page action button for earlier-launch run (P9.6, P9.7)	Reproduce	ClaimPages.Acts() "Reproduce" (M/ClaimPage.cs:499); ResearchModel uses "Reproduce" on Runs tab (M/Research.cs:882)
+a check is running	claim page and list mark beside verdict while check runs (P9.6)	a check is running	ClaimWords.Running (M/ClaimPage.cs:254,450), not drawn yet
+a check of the earlier text is running	claim page running mark after text changed mid-check (P9.6)	a check of the earlier text is running	ClaimWords.RunningEarlier (M/ClaimPage.cs:254,450), not drawn yet
+of the saved text, not of what is typed	claim page note beside verdict when unsaved sentence/assumes differ (P9.5, P9.7)	of the saved text, not of what is typed	ClaimWords.OfSaved (M/ClaimPage.cs:255,471), not drawn yet
+not checked	claim list and page verdict when no check applies (P9.7)	not checked	ResearchWords.NotChecked (M/Research.cs:157; M/ClaimPage.cs:166)
+holds within <scope>	claim list and page pass verdict (P9.7)	holds within declared seed pool and depth budget	ResearchWords.Holds (M/Research.cs:167; M/ClaimPage.cs:166)
+fails within <scope>	claim list and page fail verdict (P9.7)	fails within declared seed pool and depth budget	ResearchWords.Fails (M/Research.cs:168; M/ClaimPage.cs:166)
+not applicable (scope only)	claim list and page non-applicable verdict (P9.7)	not applicable (scope only)	ResearchWords.NotApplicable (M/Research.cs:156; M/ClaimPage.cs:166)
+not found within budget	claim list and page cut-off line (P9.7)	not found within budget	ResearchWords.CutOff (M/Research.cs:158; M/ClaimPage.cs:166)
+The sentence was changed after the check.	claim page verdict detail after text edit (P9.7)	The sentence was changed after the check.	Engine verdict line passed word for word through ClaimEntry.Why (M/ClaimPage.cs:168; T/AdrP9Tests.cs:67)
+The run is only a record of an earlier launch; it has to be reproduced first.	claim page verdict detail after restart (P9.7)	The run is only a record of an earlier launch; it has to be reproduced first.	ClaimPage.OnlyRecorded (M/ClaimPage.cs:182)
+start state: read / start state: not read	claim list and page beside decided verdict (P9.7)	start state: not read	ClaimWords.Start (M/ClaimPage.cs:264), not drawn on U/ResearchPane.cs
+checked by you / checked by the script <NAME> / checked by a script	claim list and page attribution beside decided verdict (P9.7)	checked by the script orbit33_invariant.6cs	ClaimWords.By (M/ClaimPage.cs:261-263), not drawn on U/ResearchPane.cs
+started by you / started by the script <NAME> / started by a script	claim list and page attribution beside undecided run (P9.7)	started by the script orbit33_invariant.6cs	ClaimWords.By (M/ClaimPage.cs:261-263), not drawn on U/ResearchPane.cs
+it is no PNG picture	picture refusal for non-PNG file or drop (P9.10)	it is no PNG picture	ClaimLimits.OfPicture (M/ClaimPage.cs:126), not drawn yet
+the picture has <n> bytes, <over> too many	picture size refusal > 16 MiB (P9.10)	the picture has 16,777,217 bytes, 1 too many	ClaimLimits.OfPicture (M/ClaimPage.cs:127), not drawn yet
+17 pictures, 1 too many	picture count refusal > 16 (P9.10)	17 pictures, 1 too many	ClaimPages.AddPicture (M/ClaimPage.cs:581), not drawn yet
+501 characters; a sentence has at most 500.	length refusal in P9.11 brief (also 32 lines, 64 links)	What was tried, line 32 has 501 characters, 1 too many	M/ClaimPage.cs:109-111 outputs "The sentence has 501 characters, 1 too many", "33 lines of what was tried, 1 too many", "65 links, 1 too many" (T/AdrP9Tests.cs:542-551)
+1 claim not saved in <folder> / <n> claims not saved in <folder>	close-window question sheet loss row (P9.12)	12 claims not saved in study-session	ResearchDesk.Losing (M/ResearchReadings.cs:119) via ShellAdapters.Research.Unsaved (S/ShellAdapters.Research.cs:26)
+Make claim	context menu on any IClaimNumber control (P9.13)	Make claim	Absent from D/context-menus.json:1-22; command-table.json:9446 has "Make a claim", D/command-labels.json:198 has its tip
+<Name> is <value> at step <step>.	prefilled sentence from a number (P9.13, P9.14)	O33: 116 of 120 left at step 12,408.	Examples.Claim produces without trailing period (M/Examples.cs:316); no control implements IClaimNumber yet
+Pieces left by orbit	examples tile 1 title (P9.16)	Pieces left by orbit	Examples constructor (M/Examples.cs:126), not drawn yet
+N at each step	examples tile 2 title (P9.16)	N at each step	Examples constructor (M/Examples.cs:127), not drawn yet
+Caps that meet a cap	examples tile 3 title (P9.16)	Caps that meet a cap	Examples constructor (M/Examples.cs:128), not drawn yet
+Shells round a cell	examples tile 4 title (P9.16)	Shells round a cell	Examples constructor (M/Examples.cs:129), not drawn yet
+A ring of cells	examples tile 5 title (P9.16)	A ring of cells	Examples constructor (M/Examples.cs:130), not drawn yet
+The turns of a cap	examples tile 6 title (P9.16)	The turns of a cap	Examples constructor (M/Examples.cs:131), not drawn yet
+Orbit / Step / Cap / Cell / Steps / Ring / Turn	example slider/field number names and range refusals (P9.17)	Steps: 0 steps to 15 steps	ExampleNumber names and Examples.Type refusal (M/Examples.cs:126-131,218)
+the picture is of <number>	example tile note during 0.15 s settle or failed read (P9.17)	the picture is of C599, 15 steps	ExampleTile.Note (M/Examples.cs:93), not drawn yet
+earlier state / of step <step>	example tile note for earlier solve state (P9.19)	of step 12,408	P9.19 brief says "of step 1,204"; M/Examples.cs:92 uses SolveRail.EarlierState = "earlier state", while Orbits own-view writes "step <n>" (M/Examples.cs:329)
+steps <from> to <to>: a drawing takes 4,096 of the <total>	example cut-line note when N trend > 4,096 steps (P9.19)	steps 1,818 to 10,008: a drawing takes 4,096 of the 5,000	Examples.LeftOut (M/Examples.cs:349), not drawn yet
+no step has an N: Jumble was not on	example trend note when solve has no N steps (P9.16, P9.18)	no step has an N: Jumble was not on	Examples.NoSteps (M/Examples.cs:103), not drawn yet
+go to that step first: only the number of the state on the screen has its state with it	example Make claim refusal on non-current N step (P9.13, P9.19)	go to that step first: only the number of the state on the screen has its state with it	Examples.OtherStep (M/Examples.cs:102,315), not drawn yet
+Own view	example tile button to open script in editor (P9.20)	Own view	Examples.OwnView method exists (M/Examples.cs:320); no UI button yet
+schematic: the 600 cells by ring and place / table / chart	example picture tooltip kind (P9.16, P9.23)	schematic: the 600 cells by ring and place	ExampleShapes.Kind (M/ExampleShapes.cs:66), not drawn yet
+projection / schematic / table	own-view drawing tooltip basis (P9.23)	projection	S/D02/ShellOwnView.cs:41,91 shows PanKeys and ScriptFrames.Tip(by, name) (U/ScriptPanels.cs:678); basis word is not shown today
+outline channel 1 taken notice	own-view / Global notice when channel 1 has another owner (P9.22)	outline channel 1 is in use; set pieces are not drawn	None today; S/D02/ShellStyle.cs:276,373 writes HostLibrary.StyleOutline (channel 1) unconditionally
+<module>: <count> marks[, <out> not in view][, <hidden> hidden by filter]	Global view puzzle-marks readout line (P9.24)	orbit_tool: 64 marks, 12 not in view, 8 hidden by filter	M/PuzzleMarks.cs:174 writes "<module>: <count> marks[, <out> not in view]" without filtered-piece count
+<piece orientation label>	puzzle mark inline/hover label on piece/place/stop/end (P9.25)	in place, turned: C1->C2	H/panels/record.rs:39 caps label at 24 chars; M/PuzzleMarks.cs:156,192 and S/ShellAdapters.Marks.cs:148 draw label verbatim from .6cs
+Research is in the second window	main-window LeavingSeat placeholder when claim leaves (P9.26)	Research is in the second window	Surfaces.IsAway(label) in U/LeavingSeat.cs:19 ("<label> is in the second window"), not wired on claim part yet
+research.check.trace / research.run.view fallback sentences	Instead.Samples guidance for research.check.trace and research.run.view (P9.28)	not in this build yet; "Read check report" shows what each check reported	M/Instead.cs:135 currently points RunView to "Read research record" and Trace to "Run independent check"

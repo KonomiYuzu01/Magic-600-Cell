@@ -515,6 +515,7 @@ FOCUS_ALLOWLIST = {
     "ChromeFrame.cs": 1,
     "DraftLine.cs": 4,
     "FrameParts.cs": 1,  # the band's buttons while the pointer presses, so that they take no keys from the view; the next key makes Tab reach them
+    "FrameSeats.cs": 1,  # the tools of a column while the pointer presses, as the band's buttons; the next key makes Tab reach them
     "LocksPanel.cs": 1,  # no site: it asks whether the control to go back to takes the keys
     "NuBand.cs": 1,
     "PanelStateBox.cs": 1,

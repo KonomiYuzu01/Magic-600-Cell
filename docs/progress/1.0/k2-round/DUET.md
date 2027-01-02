@@ -7,7 +7,7 @@ For Claude working on a Linux machine of its own, without this project's Windows
 - Clone the repository, branch `claude/k2-round`. Rust 1.100.1, .NET SDK 8 or newer (the projects are `net8.0`), Python 3.12 or newer with NumPy. What cannot be installed: say so in the status and take the pieces that do not need it.
 - Window tests without a window, about three minutes: `dotnet build tools/looklab/tests/LookLab.Tests.csproj`, then the built `LookLab.Tests.dll` with the checkout's path and, for a part of them, beginnings of names (`AdrP3,K2Names`). Run all once before you change anything and write down what is red on Linux: that is your base.
 - Rust: `cargo test --locked -p <crate>` in `rust/`, or `--manifest-path renderer/bridge/Cargo.toml -p c600-shell-host --test <file>` for the host. Tests behind `OS == windows` do not run here: name them.
-- Drafts for five pieces: branch `claude/k2-drafts`, for example `git show origin/claude/k2-drafts:P3.patch > P3.patch`. They were written against older states and never joined, and may be wrong: take them in by `git apply --3way` or by hand, read them, and test them as your own code. A package that says `private:` beside one of these five means this file. Never merge that branch.
+- Drafts for six pieces: branch `claude/k2-drafts`, for example `git show origin/claude/k2-drafts:P3.patch > P3.patch`. They were written against older states and never joined, and may be wrong: take them in by `git apply --3way` or by hand, read them, and test them as your own code. A package that says `private:` beside one of these six means this file. Never merge that branch.
 
 ## How to work
 
@@ -56,7 +56,7 @@ In this order. "Model" means the classes without Godot and their tests; the cont
 
 ## The second queue: the controls of the windows
 
-Since 1 January 2027, 19:30 Pacific. The first five pieces came much faster than planned, so the windows themselves come to you too; the PC keeps P2 and everything of the looks. Begin with it as soon as a window's model half is in `duet/joined`: nobody waits for the end of the first queue. Cut as the package says ("Cut into pieces"), without the numbers that the first queue has done.
+Since 1 January 2027, 19:30 Pacific. The first five pieces came much faster than planned, so the windows themselves come to you too; the PC keeps P2 and everything of the looks. Begin with it as soon as a window's model half is in `duet/joined`: nobody waits for the end of the first queue. Cut as the package says ("Cut into pieces"), without the numbers that the first queue has done. Before you begin a window, look into [prep/](prep/): for some windows a page stands there that says what exists already, what the integrator decided, and where the traps are (P3, P4, P6, P8, P9, P10 and P12 so far; more come).
 
 | In this order | What | To know |
 | --- | --- | --- |
@@ -64,7 +64,7 @@ Since 1 January 2027, 19:30 Pacific. The first five pieces came much faster than
 | P4 | the page of the orbits, the day, the adapter of `IPlanHost` | no field to write in while `Stored` is null |
 | P3 | the time line, the list, goals, recordings | `ShellPreview.Goal` comes with P2 from the PC: until then the row says that it is not there yet |
 | P7 | the notebook, the box, the small editor, the sheet of consents | the version number of the editor's library goes up once, with the first of them |
-| P8 | the gauges and the lanes of Jumble, from piece a | its models are joined; `P8` is yours from now on |
+| P8 | the gauges and the lanes of Jumble, from piece a | its models are joined; `P8` is yours from now on. `P8.patch` on `claude/k2-drafts` holds the frame half (the table and five controls) and applies to `claude/k2-round` of this evening |
 | P9, P10, P13, P12 | claims, the third pane with the rings and the cap map, the fourth direction, the second window | P12 last of the four: what leaves must stand first |
 | P11 | settings, day page, keys, export | its sounds: `Model/Style/SoundSet.cs` and `styles/*/sounds.json` are joined |
 | W3, W4, W5, W12, then W6, W7, W8, W9 | the windows of their host halves | W4 and W12 before the others: run 2 needs them |
