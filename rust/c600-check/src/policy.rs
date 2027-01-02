@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use c600_digest::sha256_hex;
-use c600_ir::{Callee, Effect, EndTest, Expr, FnKind, Function, Goal, KernelOp, Level, Program, Puzzle, QTy, Ty};
+use c600_ir::{Callee, Effect, EndTest, Expr, FnKind, Function, Goal, KernelOp, Level, Program, Puzzle, QTy, ReceiptField, Ty};
 
 use super::{
     check, entry_fn, stage_entry, Admission, Diagnostic, Grant, IrError, Policy, Row, Separation, StateRead,
@@ -637,6 +637,7 @@ pub fn admit_on(
                 .state_reads
                 .iter()
                 .any(|read| matches!(read, StateRead::Outcome | StateRead::Callable | StateRead::Declassifier(_)))
+            || !reached.beyond_the_tier.is_empty()
             || !reached.workspace_reads.is_empty()
             || !unattributed.is_empty()
             || reached.rows.iter().any(|row| !independent.contains(row))
@@ -664,7 +665,7 @@ pub fn admit_on(
         let reads_state_alone = !unknown
             && unattributed.is_empty()
             && !reads_restricted_row
-            && !summary.state_reads.iter().any(|r| matches!(r, StateRead::Outcome | StateRead::Declassifier(_)));
+            && reached.beyond_the_tier.is_empty();
         if capability.preview == PreviewRule::Refused {
             refuse(
                 NOT_GRANTED,
@@ -695,11 +696,10 @@ pub fn admit_on(
     // The base tier is the whole list of a solver's reads, and it names no declassifier, which is the built-in tools'
     // alone (BND.54), and no outcome of a preview. Beside a preview the separation above has refused both already.
     if !separation.prepares_previews {
-        for row in &summary.rows {
+        for row in &reached.beyond_the_tier {
             let what = match row {
                 Row::Declassified(id) => format!("the declassifier `{id}`"),
-                Row::Outcome => "the outcome of a preview".into(),
-                _ => continue,
+                _ => "the outcome of a preview".into(),
             };
             refuse(NOT_GRANTED, format!("{what} is outside the admitted base tier (OV-5, BND.42, BND.54, BND.67)"));
         }
@@ -784,8 +784,11 @@ struct Reachable<'a> {
     /// answers a list otherwise, a portion.
     record_reads: BTreeSet<&'a str>,
     writes_word: bool,
-    /// A callable with an effect that has a row may come from outside the program: a parameter of the entry, or a read of
-    /// any function reached, is declared to hold one. Its body is none that the walk sees.
+    /// The declassified reads and the outcomes of previews ([`Row::Declassified`], [`Row::Outcome`]). They are taken from
+    /// the bodies and not from the summary: a helper that takes its callable by a fixed bound says only that it may read.
+    beyond_the_tier: BTreeSet<Row>,
+    /// A callable with an effect that has a row may come from outside the program: a parameter that the entry names in its
+    /// body, or a read of any function reached, is declared to hold one. Its body is none that the walk sees.
     given_callable: bool,
 }
 
@@ -804,7 +807,10 @@ impl<'a> Reachable<'a> {
             }
             let f = entry_fn(program, module, name).ok_or_else(|| IrError(format!("no function `{module}.{name}`")))?;
             if reached.functions.is_empty() {
-                reached.given_callable = f.params.iter().any(|p| holds_rowed_callable(&p.ty.ty));
+                let mut named = BTreeSet::new();
+                super::free_names(&f.body, &mut Vec::new(), &mut named);
+                reached.given_callable =
+                    f.params.iter().any(|p| holds_rowed_callable(&p.ty.ty) && named.contains(p.name.as_str()));
             }
             reached.functions.insert((module, name), f);
             let mut expressions = vec![&f.body];
@@ -854,6 +860,12 @@ impl<'a> Reachable<'a> {
                             reached.writes_word = true;
                         }
                     }
+                    Expr::Declassified { id, .. } => {
+                        reached.beyond_the_tier.insert(Row::Declassified(id.clone()));
+                    }
+                    Expr::ReadReceipt { field, .. } if !matches!(field, ReceiptField::Id | ReceiptField::Base) => {
+                        reached.beyond_the_tier.insert(Row::Outcome);
+                    }
                     _ => {}
                 }
                 expressions.extend(expr.children());
@@ -863,6 +875,10 @@ impl<'a> Reachable<'a> {
     }
 }
 
+/// The effects whose operations have rows in chapter 07's grant table ([`Row`]): what a callable known only by its type may
+/// do without a row that anybody can name ([`Row::Unknown`]).
+const ROWED: [Effect; 4] = [Effect::ReadSnapshot, Effect::ChangeView, Effect::ChangeWorkspace, Effect::PreparePreview];
+
 /// Whether a value of type `ty` may hold, at any depth, a callable whose bound has an effect that a row of chapter 07's
 /// grant table names. A callable's own parameters and result count too. A declared sum type's payload never holds one.
 fn holds_rowed_callable(ty: &Ty) -> bool {
@@ -870,7 +886,7 @@ fn holds_rowed_callable(ty: &Ty) -> bool {
     while let Some(ty) = pending.pop() {
         match ty {
             Ty::Fn(f) => {
-                if f.effects.effects.iter().any(|effect| super::ROWED.contains(effect)) {
+                if f.effects.effects.iter().any(|effect| ROWED.contains(effect)) {
                     return true;
                 }
                 pending.extend(f.params.iter().chain([&f.result]).map(|part| &part.ty));

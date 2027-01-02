@@ -1548,6 +1548,72 @@ fn a_callable_of_the_programs_own_is_judged_by_the_rows_in_it() {
     }
 }
 
+/// A helper that takes its callable by a fixed bound says of it only that it may read. What the program's own callable reads
+/// is known from its body all the same: a declassified read and an outcome in it are refused as anywhere else, and keep the
+/// solver's own tool on Full from a preview beside them.
+#[test]
+fn never_a_hidden_read_in_a_callable_that_a_helper_takes_by_its_bound() {
+    let run = || helper("run", vec![param("f", reader())], exact(Ty::Nat), call_value(var("f"), vec![]));
+    let hidden = |body: Expr| call("run", vec![closure(vec![], exact(Ty::Nat), body)]);
+    let declassified = || Expr::Declassified { id: "repair_pair".into(), ty: Ty::Nat };
+    let outcome = || read_receipt(var("receipt"), ReceiptField::N);
+    let with_run = |mut program: Program| {
+        program.modules[0].functions.push(run());
+        program
+    };
+    let mut named = with_run(command_tool(call("run", vec![fn_ref("pick")])));
+    named.modules[0].functions.push(helper("pick", vec![], exact(Ty::Nat), declassified()));
+    let receipt = || vec![param("receipt", exact(Ty::Receipt))];
+    let given_receipt = with_run(tool(vec![command("go", receipt(), exact(Ty::Unit), let_("n", hidden(outcome()), unit()))]));
+    let alone =
+        [("a declassified read", with_run(command_tool(hidden(declassified())))), ("by name", named), ("an outcome", given_receipt)];
+    let beside = [
+        ("a declassified read", with_run(command_tool(preview_after(hidden(declassified()))))),
+        ("an outcome", with_run(command_tool(let_("receipt", preview(), hidden(outcome()))))),
+    ];
+    for table in [PolicyTable::v2().unwrap(), PolicyTable::v3().unwrap()] {
+        for (what, program) in alone.iter().chain(&beside) {
+            let report = check(program).unwrap();
+            assert!(report.diagnostics.is_empty(), "{what}: {report:#?}");
+            for author in TOOL_CLASSES {
+                for puzzle in [None, Some(Puzzle::Full), Some(Puzzle::Jumbling)] {
+                    let run = admit_there(puzzle, &table, program, author, &[]);
+                    assert_eq!(run.codes(), [NOT_GRANTED], "{what}, {author:?} on {puzzle:?}: {run:#?}");
+                    assert!(run.separation.reads_state, "{what}");
+                }
+            }
+        }
+    }
+    // The number of a receipt is no outcome in a callable either.
+    let id = command_tool(let_(
+        "receipt",
+        preview(),
+        call("run", vec![closure(vec![], exact(Ty::Nat), let_("id", read_receipt(var("receipt"), ReceiptField::Id), nat(1)))]),
+    ));
+    assert!(admit_there(Some(Puzzle::Full), &PolicyTable::v3().unwrap(), &with_run(id), AuthorClass::Own, &[]).is_admitted());
+}
+
+/// A given callable that the program never names changes nothing for what it does with its own.
+#[test]
+fn a_given_callable_that_is_not_used_refuses_nothing() {
+    let table = PolicyTable::v3().unwrap();
+    let run = || helper("run", vec![param("f", reader())], exact(Ty::Nat), call_value(var("f"), vec![]));
+    let own = || closure(vec![], exact(Ty::Nat), row("positions"));
+    let with_run = |body: Expr| {
+        let mut program = given(reader(), body);
+        program.modules[0].functions.push(run());
+        program
+    };
+    for author in TOOL_CLASSES {
+        for unused in [call("run", vec![own()]), let_("f", own(), call("run", vec![var("f")]))] {
+            let admission = admit_tool(&table, &with_run(unused), author, &[]);
+            assert!(admission.is_admitted(), "{author:?}: {admission:#?}");
+        }
+        let used = with_run(let_("mine", call("run", vec![own()]), call("run", vec![var("f")])));
+        assert_eq!(admit_tool(&table, &used, author, &[]).codes(), [NOT_GRANTED], "{author:?}");
+    }
+}
+
 /// A given callable that is never called reads nothing, and neither does one that may read nothing.
 #[test]
 fn a_given_callable_that_reads_nothing_refuses_nothing() {
