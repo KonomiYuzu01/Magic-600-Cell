@@ -81,8 +81,8 @@ public sealed class CellRuns
     public const double After = 0.6;
     public const string NoScript = "only a script runs", NoRoom = "the notebook has no room for this text", OfOther = "the run was of another text or state, so its result is not shown";
 
-    // Stopped: it was told to end, and its end has not come. Nothing of it is taken any more.
-    private sealed record Flight(CellRun Run, long Edit, bool Stopped = false);
+    // Imports: their number when it began. Stopped: it was told to end, and its end has not come. Nothing of it is taken any more.
+    private sealed record Flight(CellRun Run, long Edit, long Imports, bool Stopped = false);
     private sealed record Due(string Digest, long Edit, double At);
 
     private readonly NotebookPage page;
@@ -305,7 +305,7 @@ public sealed class CellRuns
             else if (page.Give(cell.Id, new PageResult(end.Text, end.Value ?? Digest(end.Text), end.Step, end.State, end.Source, end.Id)) is { } why) failed[cell.Id] = why.Why;
             else
             {
-                sitting.Made[end.Id] = (f.Run.At, sitting.Imports);
+                sitting.Made[end.Id] = (f.Run.At, f.Imports);
                 stands = true;
             }
         }
@@ -330,7 +330,7 @@ public sealed class CellRuns
         if (page.Holds(cell.Id)) { failed[cell.Id] = NoRoom; return false; }
         var run = new CellRun(Guid.NewGuid().ToString("N"), cell.Id, cell.Module, cell.Text, cell.Digest, now!, byItself);
         failed.Remove(cell.Id);
-        flight = new Flight(run, cell.Edit);
+        flight = new Flight(run, cell.Edit, sitting.Imports);
         if (host.Start(run) is not { } why) return true;
         if (flight?.Run.Id == run.Id) flight = null;
         failed[cell.Id] = why;

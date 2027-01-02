@@ -17,7 +17,7 @@ internal static partial class Program
         AdrP7EachCellKeepsItsPlace, AdrP7WhatHasNoRoomIsKeptAndShown, AdrP7TheChosenCell, AdrP7OnlyTheSolversEditStartsACell, AdrP7WhatIsNotKnownToReadWaitsForRun,
         AdrP7ThePausePauses, AdrP7ALateResultFindsNoOtherCell, AdrP7AResultIsOldAfterATurnAndAfterAnEdit, AdrP7AFailedRunLeavesTheOldResult, AdrP7RunFromHereIsOneAfterAnother,
         AdrP7WhatEndsTheQueue, AdrP7APressIsNeverLost, AdrP7TheSettingIsKept, AdrP7NoStepChangesTheFileUnseen, AdrP7AReopenedNotebookKnowsItsOldResults, AdrP7ALateWordOfTheCheckerIsNone,
-        AdrP7AChangedImportMakesItsResultsOld, AdrP7ARunBelongsToItsStep, AdrP7AfterStopNothingLands, AdrP7ARefusedEditEndsTheRun, AdrP7AClosedPageTakesNoText, AdrP7ATextThatWasTakenBackJoinsNoOlderStay,
+        AdrP7AChangedImportMakesItsResultsOld, AdrP7ARunBelongsToItsStep, AdrP7AfterStopNothingLands, AdrP7ARefusedEditEndsTheRun, AdrP7AClosedPageTakesNoText, AdrP7ARunKeepsTheImportsItBeganWith, AdrP7ATextThatWasTakenBackJoinsNoOlderStay,
     }.Select(test => (test.Method.Name, test)));
 
     // ----- what stands in -----
@@ -506,6 +506,15 @@ internal static partial class Program
     private static void AdrP7AClosedPageTakesNoText()
     {
         var (page, reader, host, _) = P7Open("a"); page.Dispose(); int edits = reader.Edits; foreach (string text in new[] { "ab", "a" }) Equal(page.Type("s0", text, 0)?.Why, NotebookPage.Closed, "a closed page took a text"); Equal((page.Shown("s0"), page.Held.Count, reader.Edits, host.Starts.Count), ("a", 0, edits, 0), "it keeps a text that nobody saves");
+    }
+
+    private static void AdrP7ARunKeepsTheImportsItBeganWith()
+    {
+        // The end of a run is passed on while only the first of two notebooks has heard of the change.
+        var sitting = new CellSitting(); var (page, _, host, rerun) = P7Open("import m"); using var open = page; P7Ran(page, host, "s0");
+        using NotebookPage one = P7Again(page, "s0", host, rerun, sitting), other = P7Again(page, "s0", host, rerun, sitting); Equal(other.Runs.Run("s0"), null); CellRun run = host.Starts[^1]; bool passed = false;
+        one.Changed += () => { if (passed) return; passed = true; other.Runs.Ended(P7End(run, "late")); };
+        one.Runs.ChecksGone(); Check(passed, "the test passes nothing on"); Check(other.Runs.Of("s0").Dim, "a result of the older import looks fresh");
     }
 
     private static void AdrP7ATextThatWasTakenBackJoinsNoOlderStay()
