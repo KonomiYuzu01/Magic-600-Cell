@@ -97,31 +97,29 @@
     {"do": "press", "key": "Enter", "with": ["Shift"]},
     {"do": "wait", "ms": 2500}
    ],
-   "see": "A Preview panel shows the five turns of the draft and what they move on every orbit; nothing is committed.",
+   "see": "Both views show the puzzle after the five turns of the draft, with the preview's mark on their borders; nothing is committed.",
    "host": [{"row": "operation.preview", "outcome": "done"}],
    "changes": false
   },
   {
-   "say": "Click the arrow back in the preview.",
+   "say": "Go one turn back in the preview with the left arrow.",
    "actions": [
-    {"do": "click", "x": 656, "y": 184, "button": "left"},
+    {"do": "press", "key": "Left", "with": []},
     {"do": "wait", "ms": 1500}
    ],
-   "see": "The preview stands at move 4 of 5.",
+   "see": "The slider stands after turn 4 of 5, and both views show that.",
    "host": [],
    "changes": false
   },
   {
-   "say": "Click the arrow forward, choose the Global view with F2, and commit with Ctrl+Enter.",
+   "say": "Go forward again with the right arrow, and commit with Ctrl+Enter.",
    "actions": [
-    {"do": "click", "x": 693, "y": 184, "button": "left"},
+    {"do": "press", "key": "Right", "with": []},
     {"do": "wait", "ms": 1000},
-    {"do": "press", "key": "F2", "with": []},
-    {"do": "wait", "ms": 300},
     {"do": "press", "key": "Enter", "with": ["Ctrl"]},
     {"do": "wait", "ms": 2000}
    ],
-   "see": "The Preview panel is gone, the count at P in the top bar says 8/8, and Steps says that the puzzle changed.",
+   "see": "The preview's mark is gone, the count at P in the top bar says 8/8, and Steps says that the puzzle changed.",
    "host": [{"row": "operation.execute", "outcome": "done"}],
    "changes": true
   },

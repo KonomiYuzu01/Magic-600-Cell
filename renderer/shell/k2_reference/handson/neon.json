@@ -131,7 +131,7 @@
     {"do": "press", "key": "Enter", "with": []},
     {"do": "wait", "ms": 1500}
    ],
-   "see": "A Preview panel shows the turns of the row and how many pieces they move; nothing is committed.",
+   "see": "Both views show the puzzle after the turns of the row, with the preview's mark on their borders; nothing is committed.",
    "host": [{"row": "operation.preview", "outcome": "done"}, {"row": "work.layout.set", "outcome": "done"}],
    "changes": false
   },
@@ -141,7 +141,7 @@
     {"do": "press", "key": "Escape", "with": []},
     {"do": "wait", "ms": 900}
    ],
-   "see": "The Preview panel is gone, and the puzzle is as it was before the preview.",
+   "see": "The mark is gone, and both views show the puzzle as it was before the preview.",
    "host": [{"row": "operation.preview.cancel", "outcome": "done"}],
    "changes": false
   },
