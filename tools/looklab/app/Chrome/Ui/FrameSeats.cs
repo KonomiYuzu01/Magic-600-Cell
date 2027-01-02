@@ -65,10 +65,10 @@ public sealed partial class ChromeFrame
         if (next == null && plans == null) return;
         StyleLayers layers = StyleLayers.None; if (next != null) Safe.Raise(() => layers = LayersOf(now!) ?? Named(now!));
         // What is open now is open in the next style too, by its part: the seats are others.
-        if (plans != null) turned |= !ReferenceEquals(plans, next); else if (next != null) arranged = OnScreen();
+        if (plans == null && next != null) (arranged, wrote) = OnScreen();
         plans = next; below.Take(layers.Below); above.Take(layers.Above); dirty = true;
     }
-    private bool turned; private IReadOnlyList<string> arranged = Array.Empty<string>(); private string? wrote;
+    private IReadOnlyList<string> arranged = Array.Empty<string>(); private string? wrote;
     // The layers that the style's file names. Each is made once, and has its pictures still when the style comes back.
     private readonly Dictionary<string, IDrawnLayer?> named = new(StringComparer.Ordinal);
     private StyleLayers Named(IPartStyle style)
@@ -77,12 +77,12 @@ public sealed partial class ChromeFrame
         return style is StyleLook look ? new StyleLayers(of(look.Below), of(look.Above)) : StyleLayers.None;
     }
     // The parts that the solver sees in a window without seats, and the one in which they write.
-    private IReadOnlyList<string> OnScreen()
+    private (IReadOnlyList<string> Seen, string? Writes) OnScreen()
     {
-        if (!IsInsideTree() || root == null) return Array.Empty<string>();
+        if (!IsInsideTree() || root == null) return (Array.Empty<string>(), null);
         Control? owner = GetViewport().GuiGetFocusOwner(); var seen = Standing().Select(one => (one.Id, Body: one.Body())).Where(one => one.Body is { } body && IsInstanceValid(body) && body.IsInsideTree() && body.IsVisibleInTree()).ToArray();
-        wrote = owner is TextEdit or LineEdit or IOwnKeys ? seen.Where(one => one.Body == owner || one.Body!.IsAncestorOf(owner)).Select(one => one.Id).FirstOrDefault() : null;
-        return seen.Select(one => one.Id).OrderByDescending(id => id == wrote).ToArray();
+        string? writes = owner is TextEdit or LineEdit or IOwnKeys ? seen.Where(one => one.Body == owner || one.Body!.IsAncestorOf(owner)).Select(one => one.Id).FirstOrDefault() : null;
+        return (seen.Select(one => one.Id).OrderByDescending(id => id == writes).ToArray(), writes);
     }
 
     // A style whose plans could not be laid out. It is said once, and the window stands as the solver arranged it until another style is chosen.
@@ -371,7 +371,6 @@ public sealed partial class ChromeFrame
 
     private void Planned(PlanSet set, Control? wasBar)
     {
-        Vector2 size = Window is { X: > 0, Y: > 0 } real ? real : new Vector2(1280, 720);
         var window = root as Container;
         if (seats == null || window == null)
         {
@@ -389,13 +388,13 @@ public sealed partial class ChromeFrame
         var standing = Standing().Where(one => needs?.Waits(one.Id) != true).ToList(); var ids = standing.ToDictionary(one => one.Id, StringComparer.Ordinal);
         seatedAs.Clear(); foreach (var one in standing) if (one.Stored != null) seatedAs[one.Stored] = one.Id;
         foreach (string gone in Seating.Now.SelectMany(seat => seat.Parts).Where(part => !ids.ContainsKey(part)).ToArray()) { Seating.Remove(gone); Unmount(gone); }
-        Seating.Filled = Filled; bool stands(string part) => Seating.Has(part) && Filled(part);
+        Seating.Filled = Filled;
         foreach (var one in standing) if (!Seating.Has(one.Id)) Seating.Put(one.Id, one.Home);
         // Focus mode, then the pair at full size in a room that is made for something else, or by the key that maximises it.
         bool focused = Model.FocusMode, large = Model.PairMaximised || Room != Room.Solve && Model is { PairPlaced: true, PairPlace: "main" };
-        bool look = turned || followed == null; var own = Enters(focused);
-        Places = planChoice.Lay(set, Room, jumbling, (of, plan) => focused ? of.Focus(plan) : large ? of.Large(plan) : plan, new PlanWindow((int)size.X, (int)size.Y, Tokens.DisplayScale) { BarHigh = lines.Bar, KeysHigh = lines.Keys }, settles > 0, PartStyles.Now, Safe.Report, third = WantsThird() ? PlanSet.Third : null, stands); Seating.Take(Places);
-        if (own is { } kept) Seating.Back(kept); Seating.Written(writing, true); FollowModel(standing); if (!focused) Lessons();
+        bool look = Store.At?.Style != set.Style; SeatsTurn? turn = Enters(set, focused);
+        Places = planChoice.Lay(set, Room, jumbling, (of, plan) => focused ? of.Focus(plan) : large ? of.Large(plan) : plan, WindowNow(), settles > 0, PartStyles.Now, Safe.Report, third = WantsThird() ? PlanSet.Third : null, Stands, Store.Share); Seating.Take(Places);
+        turn?.Give(Seating); Seating.Written(writing, true); FollowModel(standing); if (!focused) Lessons();
         bool small = Places.Views.Any(view => view.Seat.Id == Seats.Corner); PlaceButton(small, !focused && !Model.PairMaximised);
         if (comes != null && Seating.Has(comes)) Seating.Show(comes); comes = null;
         // The notice has its slot in the bar that the frame made, while that one is on the screen; else it stands on its card.
@@ -421,7 +420,7 @@ public sealed partial class ChromeFrame
             seats.MoveChild(box, order++); if (Seats.IsView(seat.Place.Seat.Id) && !seat.Drawer && seat.Place.Seat.Id != Seats.Third) overViews = order;
         }
         // What is drawn over the pictures lies above the main views and below all that stands higher.
-        seats.MoveChild(pictures, overViews);
+        seats.MoveChild(pictures, overViews); PutGrips();
         foreach (Control? old in new Control?[] { wasGlobal, wasLocal, wasBar }) Spend(old); FreeSpent();
         AddBand(window, Global, Tokens.Px("status.height")); window.MoveChild(above, -1); KeyCaps?.Dress();
         BesideViews = Places.Views.SelectMany(view => Beside(view)).ToArray();
@@ -455,28 +454,47 @@ public sealed partial class ChromeFrame
     private void Spend(Control? made) { if (made != null && IsInstanceValid(made)) spent.Add(made); }
     private void FreeSpent() { foreach (Control made in spent) if (IsInstanceValid(made) && !made.IsQueuedForDeletion() && !made.IsInsideTree()) made.QueueFree(); spent.Clear(); }
 
-    // Each room has its own parts in front and its own drawer, and has them again when the solver comes back. Focus mode shows the views alone: it
-    // changes nothing of this, and the room that it is left in, which may be another one than it was entered in, stands as that room stood.
-    // Another style has other seats: what a room had open is open there by its part (SeatsKept).
-    private readonly Dictionary<string, SeatsKept> had = new(StringComparer.Ordinal);
-    private string? followed; private bool focusing, enters;
-    private SeatsKept? Enters(bool focused)
+    // Each room has its own parts in front, its own drawer and its own borders in each style, with Jumble and without, and has them again when the
+    // solver comes back (SeatStore).
+    private SeatStore? store;
+    private SeatStore Store => store ??= new SeatStore(Sizes);
+    private bool enters;
+    private SeatsTurn? Enters(PlanSet set, bool focused)
     {
-        bool other = turned; turned = false; IReadOnlyList<string> open = arranged; arranged = Array.Empty<string>();
-        if (followed == Workspace && focusing == focused && !other) return null;
-        if (followed != null && !focusing) had[followed] = Seating.Keep();
-        if (other) TurnKept();
-        if (followed == Workspace && focusing == focused) return focused ? Seating.Keep().Turned() : had[Workspace];
-        // Out of a window without seats: what was on the screen there comes first, then what the room had when a style was on last.
-        if (followed == null && (open.Count > 0 || had.ContainsKey(Workspace))) { (followed, focusing) = (Workspace, focused); had[Workspace] = had.GetValueOrDefault(Workspace, SeatsKept.None).After(open); return focused ? SeatsKept.None : had[Workspace]; }
-        bool same = followed == Workspace, began = followed == null; (followed, focusing) = (Workspace, focused);
-        if (began || focused && same) return null;
+        var to = new SeatsAt(set.Style, Workspace, jumbling); SeatsAt? was = Store.At; Store.FromPlain(to, arranged); arranged = Array.Empty<string>();
+        SeatsTurn? turn = Store.Turn(Seating, to, focused); if (was == null || turn == null) return turn;
         // What the arrangement of a room has open comes to the front when the room is seen for the first time; later the room's own word counts.
-        bool known = had.TryGetValue(Workspace, out var own); enters = !focused && !known;
-        if (!same || !known) foreach (string of in Model.Docks.Keys.Select(side => side.ToString()).Append("pane")) opened[of] = enters ? null : Arrives(of);
-        return !known ? SeatsKept.None : focused ? own! with { Drawer = null, Pulled = null } : own;
+        enters = turn.First;
+        if (turn.First || was.Value.Room != to.Room) foreach (string of in Model.Docks.Keys.Select(side => side.ToString()).Append("pane")) opened[of] = enters ? null : Arrives(of);
+        return turn;
     }
-    private void TurnKept() { foreach (string room in had.Keys.ToArray()) had[room] = had[room].Turned(); }
+    // A window without seats: what is on the screen when a room comes there was opened by nobody.
+    private void PlainStands() { if (IsInsideTree()) Store.PlainShows(Workspace, OnScreen().Seen); }
+
+    // ----- the borders between the seats -----
+
+    private readonly Dictionary<(string Box, int First), SeatGrip> grips = new();
+    // One that is dragged stays, and so does its press. Under an open drawer there is none.
+    private void PutGrips()
+    {
+        if (Places is not { } places || seats == null) return;
+        PaneRect[] over = Seating.Now.Where(seat => seat.Drawer && seat.Open).Select(seat => seat.Place.At).ToArray(); var stand = places.Edges.Where(edge => !over.Any(drawer => drawer.Overlaps(edge.At))).ToDictionary(edge => (edge.Box, edge.First));
+        foreach (var (key, old) in grips.ToArray()) if (!stand.ContainsKey(key) && !old.Held) { grips.Remove(key); ChromeWidgets.Detach(old); old.QueueFree(); }
+        foreach (var (key, edge) in stand)
+        {
+            if (!grips.TryGetValue(key, out SeatGrip? grip)) seats.AddChild(grips[key] = grip = new SeatGrip(edge.Row, () => EdgeAt(key)?.Size ?? 0, to => PullBorder(key, to), () => { Store.Drop(); dirty = true; }));
+            grip.Lay(edge.At); seats.MoveChild(grip, -1);
+        }
+    }
+    private PlanEdge? EdgeAt((string Box, int First) key) => Places?.Edges.FirstOrDefault(edge => (edge.Box, edge.First) == key);
+    private void PullBorder((string Box, int First) key, int to)
+    {
+        if (plans == null || EdgeAt(key) is not { } edge || edge.Size == to) return;
+        Store.Pull(planChoice.Drag(WindowNow(), PartStyles.Now, Stands, Store.Share, edge, to)); dirty = true;
+    }
+    private bool Stands(string part) => Seating.Has(part) && Filled(part);
+    private PlanWindow WindowNow() { Vector2 size = Window is { X: > 0, Y: > 0 } real ? real : new Vector2(1280, 720); return new PlanWindow((int)size.X, (int)size.Y, Tokens.DisplayScale) { BarHigh = lines.Bar, KeysHigh = lines.Keys }; }
+
     // What the arrangement had open as it was chosen: what an act opens after that, in the same step, is another word.
     private (string Room, IReadOnlyDictionary<string, string?> Open)? arrived;
     private void Arrived() => arrived = (Workspace, Model.Docks.ToDictionary(dock => dock.Key.ToString(), dock => dock.Value.Open).Append(new("pane", Model.LastFree)).ToDictionary(one => one.Key, one => one.Value));
@@ -486,7 +504,7 @@ public sealed partial class ChromeFrame
     private void Lessons()
     {
         string? now = Rooms.Opens(Workspace); if (now == opens) return;
-        opens = now; if (now != null) Seating.Show(now);
+        opens = now; if (now != null) Seating.Show(now, false);
     }
 
     // The plans go: every part leaves its seat, and the arrangement takes them.
@@ -495,11 +513,11 @@ public sealed partial class ChromeFrame
         if (seats == null) return;
         string? text = Model.FocusMode || Written() is not { } writes ? null : Standing().FirstOrDefault(one => one.Id == writes).Stored;
         // What each room had open is known for the next style.
-        if (followed != null && !focusing) had[followed] = Seating.Keep(); TurnKept(); turned = false;
+        Store.Leaves(Seating); grips.Clear();
         foreach (SeatBox box in boxes.Values) box.Hold(null, Array.Empty<(string, Control)>());
         foreach (string part in mounts.Keys.ToArray()) Unmount(part);
         foreach (Control? made in new[] { Global, Local, topBar }) Spend(made); shut.Clear(); openings = Array.Empty<PaneRect>(); third = null; comes = null;
-        ChromeWidgets.Detach(below); ChromeWidgets.Detach(above); boxes.Clear(); seats = null; Places = null; BesideViews = Array.Empty<PaneRect>(); opened.Clear(); settles = 0; followed = null; focusing = enters = false; opens = null;
+        ChromeWidgets.Detach(below); ChromeWidgets.Detach(above); boxes.Clear(); seats = null; Places = null; BesideViews = Array.Empty<PaneRect>(); opened.Clear(); settles = 0; enters = false; opens = null;
         foreach (string one in Seating.Now.SelectMany(seat => seat.Parts).ToArray()) Seating.Remove(one);
         // The text that is being written is on the screen in the arrangement too. The window opens it there, so the arrangement stays the solver's own.
         if (text == null) return;
@@ -530,7 +548,7 @@ public sealed partial class ChromeFrame
         void See(string of, string? now)
         {
             bool first = !opened.TryGetValue(of, out string? was); opened[of] = now;
-            if (!first && now != null && now != was && standing.FirstOrDefault(one => one.Stored == now).Id is { } part && !(entered && Seating.Of(part) is { Drawer: true })) Seating.Show(part);
+            if (!first && now != null && now != was && standing.FirstOrDefault(one => one.Stored == now).Id is { } part && !(entered && Seating.Of(part) is { Drawer: true })) Seating.Show(part, !entered);
         }
         foreach (var (side, dock) in Model.Docks) See(side.ToString(), dock.Open);
         // One that is brought again is wanted again, though it was the last one before.

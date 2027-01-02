@@ -58,7 +58,7 @@ internal sealed class OwnSettings
     public string? Why { get; private set; }
     /// <summary>The look without a choice in this window: the product's with the customisations on it. Null in a window that keeps none.</summary>
     public Func<string>? Given { get; init; }
-    /// <summary>The side panels' widths and pins, for each workspace and panel; null where no window has any.</summary>
+    /// <summary>The side panels' widths and pins, for each workspace and panel, and the borders of the styles; null where no window has any.</summary>
     public SideSizes? Sides { get; init; }
     /// <summary>The parts that came into the window so far, which are there from the next start on; null where no window has any.</summary>
     public Needs? Parts { get; init; }
@@ -192,7 +192,7 @@ internal sealed class OwnSettings
         catch (FormatException) { return false; }
     }
 
-    private static bool IsSide(string path) => path.StartsWith(SideSizes.WidthPath, StringComparison.Ordinal) || path.StartsWith(SideSizes.PinPath, StringComparison.Ordinal);
+    private static bool IsSide(string path) => SideSizes.Paths.Any(part => path.StartsWith(part, StringComparison.Ordinal));
 
     private static void Set(Appearance look, string path, JsonNode? value)
     {
@@ -212,7 +212,7 @@ internal sealed class OwnSettings
 
     // ----- the file -----
 
-    private static bool Fits(string path, JsonNode? value) => path.StartsWith(SideSizes.WidthPath, StringComparison.Ordinal) ? value is JsonValue wide && wide.GetValueKind() == JsonValueKind.Number && wide.TryGetValue(out int width) && width is >= 1 and <= SideSizes.Widest
+    private static bool Fits(string path, JsonNode? value) => path.StartsWith(SideSizes.WidthPath, StringComparison.Ordinal) || path.StartsWith(SideSizes.SeatPath, StringComparison.Ordinal) ? value is JsonValue wide && wide.GetValueKind() == JsonValueKind.Number && wide.TryGetValue(out int width) && width is >= 1 and <= SideSizes.Widest
         : path.StartsWith(Worn, StringComparison.Ordinal) ? value?.GetValueKind() is null or JsonValueKind.String
         : path == Came ? value?.GetValueKind() == JsonValueKind.String
         : path == Rest ? value is JsonValue word && word.TryGetValue(out string? way) && FilterRest.Words.Contains(way)
@@ -228,7 +228,7 @@ internal sealed class OwnSettings
         IEnumerable<string> cues = root["sound"] is JsonObject sound && sound["cues"] is JsonObject set ? set.Select(cue => cue.Key).Where(SoundChoice.IsCue) : Array.Empty<string>();
         IEnumerable<string> uses = root["button_uses"] is JsonObject used ? used.Select(u => u.Key).Where(ButtonNames.IsKey).Take(ButtonNames.MaxEntries) : Array.Empty<string>();
         IEnumerable<string> worn = root["look"] is JsonObject look ? look.Select(line => Worn + line.Key) : Array.Empty<string>();
-        IEnumerable<string> sides = new[] { SideSizes.WidthPath, SideSizes.PinPath }.SelectMany(part => root[part[..^1]] is JsonObject set ? set.Select(one => part + one.Key) : Array.Empty<string>());
+        IEnumerable<string> sides = SideSizes.Paths.SelectMany(part => root[part[..^1]] is JsonObject set ? set.Select(one => part + one.Key) : Array.Empty<string>());
         foreach (string path in Fields.Concat(cues.Select(cue => Cues + cue)).Concat(uses.Select(use => Uses + use)).Concat(worn).Concat(sides))
         {
             JsonNode? at = root; bool there = true, fits = true;
@@ -242,7 +242,7 @@ internal sealed class OwnSettings
         if (root["sound"] is JsonObject parts && parts.TryGetPropertyValue("cues", out JsonNode? all) && all is not JsonObject) yield return (Cues, all, false);
         if (root.TryGetPropertyValue("button_uses", out JsonNode? counts) && counts is not JsonObject) yield return (Uses, counts, false);
         if (root.TryGetPropertyValue("look", out JsonNode? lines) && lines is not JsonObject) yield return (Worn, lines, false);
-        foreach (string part in new[] { SideSizes.WidthPath, SideSizes.PinPath }) if (root.TryGetPropertyValue(part[..^1], out JsonNode? sizes) && sizes is not JsonObject) yield return (part, sizes, false);
+        foreach (string part in SideSizes.Paths) if (root.TryGetPropertyValue(part[..^1], out JsonNode? sizes) && sizes is not JsonObject) yield return (part, sizes, false);
     }
 
     // The file as it is now. This version's own file with a value that is in another form is damaged; a later version's is not.
