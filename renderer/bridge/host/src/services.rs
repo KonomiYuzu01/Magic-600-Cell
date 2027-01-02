@@ -173,6 +173,7 @@ pub struct Services {
     pub(crate) fourth: crate::readings::fourth::Fourth,
     pub(crate) names: crate::find::Names,
     pub(crate) pieces: crate::readings::piece::Pieces,
+    pub(crate) moved: crate::readings::moved::Moved,
     /// Why a service is absent, by its name in [`NAMES`].
     absent: BTreeMap<&'static str, Error>,
 }
