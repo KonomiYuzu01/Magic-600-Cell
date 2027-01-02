@@ -60,7 +60,7 @@ fn line(value: &Value) -> String {
     }
 }
 
-fn document(fields: &[(&str, Value)]) -> String {
+pub(super) fn document(fields: &[(&str, Value)]) -> String {
     let fields: Vec<String> = fields
         .iter()
         .map(|(name, value)| match value.as_array() {

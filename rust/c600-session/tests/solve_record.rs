@@ -430,6 +430,10 @@ fn sample(kind: &str) -> (&'static str, Value) {
             let parameters = object([("q", list(zero())), ("x", zero())]);
             ("endgame.configure", object([("parameters", parameters)]))
         }
+        "reference/" => {
+            let turns = object([("letters", list(Value::Int(1)))]);
+            ("reference.set", object([("word", list(turns))]))
+        }
         "solve-note/" => ("solve.record.note", object([("text", text(OWN))])),
         "macro-note/" => ("macro.metadata.set", object([("note", text(OWN)), ("tile", Value::Null)])),
         "checkpoint/" => ("session.checkpoint.save", object([("name", text(OWN)), ("order", Value::Int(1))])),

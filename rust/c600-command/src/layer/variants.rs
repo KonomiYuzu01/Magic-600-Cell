@@ -45,14 +45,16 @@ fn rotation(value: &Value) -> Option<u16> {
     only(value, ROTATION)?.as_i64().and_then(|n| u16::try_from(n).ok()).filter(|&n| usize::from(n) < ORDER)
 }
 
-/// Whether `value` has the form of H-08's `ExactTransformRef`.
+/// Whether `value` has the form of H-08's `ExactTransformRef`, or that of a source, where a word R is a list of its one part or
+/// of none. The row that saves a variant takes no list ([`CommandLayer::transformed`]), and the one that checks one takes that
+/// of its own source ([`super::compare`]).
 pub(crate) fn is_transform(value: &Value) -> bool {
-    value.as_str() == Some(INVERSE)
-        || rotation(value).is_some()
-        || only(value, REFERENCE).is_some_and(|word| word.as_object().is_some())
+    let one = |word: &Value| word.as_object().is_some() || word.as_array().is_some_and(|parts| parts.len() <= 1);
+    value.as_str() == Some(INVERSE) || rotation(value).is_some() || only(value, REFERENCE).is_some_and(one)
 }
 
 /// What the source of a variant says.
+#[derive(Clone)]
 pub(super) struct Variant {
     /// The macro that it was made from, as the source pins it.
     of: RecordRead,
@@ -87,6 +89,22 @@ impl Variant {
         let record = text("record").filter(|name| name.starts_with(MACRO_PREFIX))?;
         let of = RecordRead { record, version, digest: text("digest")? };
         Variant::new(of, source.get(TRANSFORM)?.clone())
+    }
+
+    pub(super) fn of(&self) -> &RecordRead {
+        &self.of
+    }
+
+    pub(super) fn transform(&self) -> &Value {
+        &self.transform
+    }
+
+    pub(super) fn items(&self) -> &[Value] {
+        &self.items
+    }
+
+    pub(super) fn rotation(&self) -> u16 {
+        self.rotation
     }
 
     /// The macro and the transform, for the library's list.
@@ -146,21 +164,27 @@ impl<S: Store> CommandLayer<S> {
         self.variant_gate()?;
         let missing = Value::Null;
         let of = self.macro_pin(args.get("macro").unwrap_or(&missing))?;
+        let variant = self.transformed(of, args.get(TRANSFORM).unwrap_or(&missing))?;
+        let word = self.variant_word(&variant, true)?;
+        self.no_scramble(&word.0)?;
+        self.word_recipe(&word.0)?;
+        Ok((variant, word))
+    }
+
+    /// The variant of the macro `of` under `asked`, an `ExactTransformRef`, whose word R is looked up as it stands now.
+    pub(super) fn transformed(&self, of: RecordRead, asked: &Value) -> Result<Variant, Error> {
         let form = || {
             let detail = "a macro is changed by `\"inverse\"`, `{\"rotation\": n}` with n from 0 to 7199, or \
                           `{\"reference\": word}`";
             Error::new(code::ARGUMENT_FORM, detail)
         };
-        let asked = args.get(TRANSFORM).filter(|asked| is_transform(asked)).ok_or_else(form)?;
+        let asked = Some(asked).filter(|asked| is_transform(asked)).ok_or_else(form)?;
         let transform = match only(asked, REFERENCE) {
+            Some(Value::Array(_)) => return Err(form()),
             Some(word) => json::object([(REFERENCE, Value::Array(self.word_part(word)?.into_iter().collect()))]),
             None => asked.clone(),
         };
-        let variant = Variant::new(of, transform).ok_or_else(form)?;
-        let word = self.variant_word(&variant, true)?;
-        self.no_scramble(&word.0)?;
-        self.word_recipe(&word.0)?;
-        Ok((variant, word))
+        Variant::new(of, transform).ok_or_else(form)
     }
 
     /// Whether what `letters` do is the image, under the rotation of `variant`, of what its macro does.

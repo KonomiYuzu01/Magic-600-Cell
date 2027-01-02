@@ -721,6 +721,11 @@ impl Played {
     pub fn recipe(&self) -> &Recipe {
         &self.recipe
     }
+
+    /// What the letters do together.
+    pub fn into_effect(self) -> Effect {
+        self.effect
+    }
 }
 
 /// Home positions 0 to 177,119, refused with 0.4's `PuzzleState.piece` text.
