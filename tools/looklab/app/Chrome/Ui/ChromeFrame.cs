@@ -1260,7 +1260,8 @@ public sealed partial class ChromeFrame : Control
                 PutPlansAway(error); LeaveSeats(); DetachParts(); FreeSpent();
                 if (root != null) { RemoveChild(root); root.QueueFree(); root = null; }
             }
-        if (plans == null) { Arranged(); PlainStands(); }
+        if (plans == null) Arranged();
+        if (plans == null) PlainStands();
         TellShown();
         if (PanelStates.TwoAxes) ShowActivity();
         Safe.Raise(Rebuilt);
