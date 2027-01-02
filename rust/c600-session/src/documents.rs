@@ -1916,6 +1916,8 @@ pub struct DocumentStore {
     /// What `saves/places.json` says, as the last one that read or wrote it found it. `None` before that, and while nobody
     /// knows ([`links`]).
     placed: Option<links::Kept>,
+    /// Held while that file is changed ([`links`]).
+    placing: Arc<Mutex<()>>,
     /// Whose the ids of the saved texts are ([`links::Owners`]).
     owners: std::cell::RefCell<links::Owners>,
     /// What the last look at the files in the box found ([`shelves`]).
@@ -1961,6 +1963,7 @@ impl DocumentStore {
             macro_checks: VecDeque::new(),
             pictures: BTreeSet::new(),
             placed: None,
+            placing: Arc::default(),
             owners: Default::default(),
             looks: Arc::default(),
             inventory: 0,

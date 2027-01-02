@@ -73,6 +73,21 @@ impl Snapshot {
         unknown.map_or(Ok(snapshot), Err)
     }
 
+    /// The names that the documents' files have among the files of the session whose log it is, by the ids that
+    /// [`Snapshot::known`] gives the documents.
+    pub(crate) fn names(log: &c600_log::Log) -> BTreeMap<String, String> {
+        use c600_log::DocumentIdentity::*;
+        let mut ids = BTreeSet::new();
+        let named = log.documents.iter().filter_map(|doc| match &doc.identity {
+            Path(s) => Some((inventory::key(s, &mut ids), s.clone())),
+            Untitled(s) => {
+                inventory::key(s, &mut ids);
+                None
+            }
+        });
+        named.collect()
+    }
+
     /// The documents of a log without those of an unknown kind, and the error that names the last of these.
     pub(crate) fn known(log: c600_log::Log) -> (Self, Option<Error>) {
         use c600_log::DocumentIdentity::*;

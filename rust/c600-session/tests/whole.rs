@@ -279,8 +279,9 @@ fn a_recording_that_the_damage_hides_may_be_lost() {
     }
 }
 
+/// A hole over the records of an undo or a redo, whatever history it steps.
 #[test]
-fn r2_session_undo() {
+fn a_return_with_a_hole_over_what_it_put_back_says_nothing_of_the_locks() {
     for row in ["session.undo", "session.redo", "layout.undo", "desk.redo"] {
         let solve = Solve::new(4);
         let mut records = solve.records.clone();
@@ -293,6 +294,6 @@ fn r2_session_undo() {
         let whole = solve.told(&records, b"", |journal, frames| {
             journal[frames[4] + HEAD + hole.start..frames[4] + HEAD + hole.end].fill(0);
         });
-        println!("{row}: {:?}", whole.locks);
+        assert_eq!(whole.locks, Locks::Perhaps, "{row}: {}", whole.says());
     }
 }

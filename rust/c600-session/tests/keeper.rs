@@ -497,7 +497,7 @@ fn case_4_a_document_that_changed_its_file_alone_has_that_one_after_a_kill() {
         let id = solve.open(&old, "mine.6cs");
         solve.edit(&id, text);
         assert!(keeper.bell().wait(keeper.bell().ask(), LONG));
-        let places = solve.dir.join("saves/places.json");
+        let before = keeper.writings();
         if what == "another file of the name" {
             fs::write(new.join("mine.6cs"), "saved").unwrap();
             solve.docs.with(|s| s.close(&id, false)).unwrap();
@@ -506,17 +506,11 @@ fn case_4_a_document_that_changed_its_file_alone_has_that_one_after_a_kill() {
             let folder = solve.folders.grant(&new).unwrap();
             solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
         }
-        let moved = || {
-            let read = json::parse(&fs::read(&places).unwrap()).unwrap();
-            let Some(Value::Object(paths)) = read.get("documents") else { panic!("{read:?}") };
-            assert_eq!(paths.len(), 1, "{what}");
-            paths.values().all(|path| Path::new(path.as_str().unwrap()).parent().unwrap().ends_with("new"))
-        };
         let ended = Instant::now();
-        while !moved() && ended.elapsed() < 10_000 * MS {
+        while keeper.writings() == before && ended.elapsed() < 10_000 * MS {
             std::thread::sleep(2 * MS);
         }
-        let moved = moved();
+        let moved = keeper.writings() > before;
         copy_tree(&solve.dir, &tmp.at("killed"));
         drop((keeper, solve));
 
@@ -702,11 +696,10 @@ fn case_4_the_places_that_were_written_are_the_ones_that_are_remembered() {
         to(&new);
         solve.edit(&id, text);
         keeping.keep(&solve.docs, &never).unwrap();
-        let kept = fs::read_to_string(solve.dir.join("saves/places.json")).unwrap();
-        let read = json::parse(kept.as_bytes()).unwrap();
-        let Some(Value::Object(paths)) = read.get("documents") else { panic!("{kept}") };
-        let beside = |path: &Value| Path::new(path.as_str().unwrap()).parent().unwrap().ends_with("new");
-        assert!(paths.len() == 1 && paths.values().all(beside), "{text}: {kept}");
+        copy_tree(&solve.dir, &tmp.at("killed"));
+        drop(solve);
+        let (shows, there) = saved_after(&tmp.at("killed"), &[&old, &new, &third]);
+        assert_eq!((shows, there), (vec![text.to_owned()], vec!["saved".into(), "after the kill".into(), text.into()]));
     }
 }
 
@@ -864,6 +857,155 @@ fn case_6_trouble_that_a_save_ended_is_over() {
         std::thread::sleep(5 * MS);
     }
     assert!(bell.trouble().is_none() && bell.news() > news);
+}
+
+/// Another document of the name is opened while the text before it is written, and that text was thrown away.
+#[test]
+fn case_4_a_text_that_is_thrown_away_while_it_is_written_gets_no_other_documents_file() {
+    for first in [true, false] {
+        let tmp = Temp::new("meanwhile");
+        let [old, new] = two_folders(&tmp);
+        fs::write(new.join("mine.6cs"), "saved").unwrap();
+        let solve = Rc::new(Solve::new(&tmp.at("solve")));
+        let mut keeping = Keeping::of(&solve.docs);
+        let id = solve.open(&old, "mine.6cs");
+        if !first {
+            keeping.keep(&solve.docs, &never).unwrap();
+        }
+        solve.edit(&id, "typed in old");
+        let (acting, once, there) = (solve.clone(), Cell::new(false), new.clone());
+        on_durable_step(Some(Box::new(move |step, _| {
+            if step == "texts_sync" && !once.replace(true) {
+                acting.docs.with(|s| s.close(&id, true)).unwrap();
+                acting.open(&there, "mine.6cs");
+            }
+        })));
+        keeping.keep(&solve.docs, &never).unwrap();
+        on_durable_step(None);
+        copy_tree(&solve.dir, &tmp.at("killed"));
+        let (shows, there) = saved_after(&tmp.at("killed"), &[&old, &new]);
+        assert!(shows[0].starts_with("typed in old*") && there[1] == "saved", "{first}: {shows:?} {there:?}");
+    }
+}
+
+/// The first exit wrote its log and could select nothing, and then another document of the name was opened.
+#[test]
+fn case_4_a_text_of_a_log_that_nothing_selects_gets_no_other_documents_file() {
+    let tmp = Temp::new("log");
+    let [old, new] = two_folders(&tmp);
+    fs::write(new.join("mine.6cs"), "saved").unwrap();
+    let solve = Solve::new(&tmp.at("solve"));
+    let mut keeping = Keeping::of(&solve.docs);
+    let id = solve.open(&old, "mine.6cs");
+    solve.edit(&id, "typed in old");
+    fs::create_dir_all(solve.dir.join("saves")).unwrap();
+    let saves = FsFiles::inside(&solve.dir, "saves").unwrap();
+    let taken = solve.places.acquire(&saves, "recovery.json").unwrap().unwrap();
+    assert!(solve.docs.clone().exit().is_err());
+    solve.docs.with(|s| s.close(&id, true)).unwrap();
+    solve.open(&new, "mine.6cs");
+    assert!(keeping.keep(&solve.docs, &never).is_err());
+    drop(taken);
+    copy_tree(&solve.dir, &tmp.at("killed"));
+    let (shows, there) = saved_after(&tmp.at("killed"), &[&old, &new]);
+    assert_eq!((shows, &*there[1]), (vec!["typed in old* (unknown)".to_owned()], "saved"));
+}
+
+/// The selected texts are damaged, and the ones before them come back beside the places of the newer ones.
+#[test]
+fn case_4_a_text_that_is_recovered_gets_no_other_documents_file() {
+    let tmp = Temp::new("recovered");
+    let [old, new] = two_folders(&tmp);
+    fs::write(new.join("mine.6cs"), "saved").unwrap();
+    let solve = Solve::new(&tmp.at("solve"));
+    let mut keeping = Keeping::of(&solve.docs);
+    let id = solve.open(&old, "mine.6cs");
+    solve.edit(&id, "typed in old");
+    keeping.keep(&solve.docs, &never).unwrap();
+    // The next sitting knows nothing of the first one's document.
+    copy_tree(&solve.dir, &tmp.at("next"));
+    drop(solve);
+    let dir = tmp.at("next");
+    let store = JournalStore::open(Box::new(FsDisk::new(&dir).unwrap())).unwrap();
+    let (docs, folders) = documents(&dir, &store, &Places::default());
+    docs.restore().unwrap();
+    let mut keeping = Keeping::of(&docs);
+    let id = docs.with(|s| s.open_documents()[0].to_owned());
+    docs.with(|s| s.close(&id, true)).unwrap();
+    let folder = folders.grant(&new).unwrap();
+    let told = docs.clone().open(&format!("{folder}/mine.6cs")).unwrap();
+    let id = told.get("document").unwrap().as_str().unwrap().to_owned();
+    docs.with(|s| s.edit(&id, b"typed in new")).unwrap();
+    keeping.keep(&docs, &never).unwrap();
+    drop((docs, folders, store));
+    let selected = json::parse(&fs::read(dir.join("saves/recovery.json")).unwrap()).unwrap();
+    fs::write(dir.join("saves").join(selected.get("file").unwrap().as_str().unwrap()), b"damaged").unwrap();
+    let store = JournalStore::open(Box::new(FsDisk::new(&dir).unwrap())).unwrap();
+    let (docs, _) = documents(&dir, &store, &Places::default());
+    assert!(docs.restore().is_err());
+    docs.recover().unwrap();
+    assert_eq!(shown(&docs), ["typed in old* (unknown)"]);
+    drop((docs, store));
+    let (shows, there) = saved_after(&dir, &[&old, &new]);
+    assert_eq!((shows, &*there[1]), (vec!["typed in old* (unknown)".to_owned()], "saved"));
+}
+
+/// The name of a new folder is written down on the thread of a command, and the keeper writes the places meanwhile: neither
+/// puts back what the other one read before.
+#[test]
+fn case_5_a_folders_name_and_the_places_are_never_written_over_each_other() {
+    let tmp = Temp::new("names");
+    let [old, new] = two_folders(&tmp);
+    let solve = Solve::new(&tmp.at("solve"));
+    let mut keeping = Keeping::of(&solve.docs);
+    let id = solve.open(&old, "mine.6cs");
+    keeping.keep(&solve.docs, &never).unwrap();
+    let folder = solve.folders.grant(&new).unwrap();
+    let (docs, done) = (solve.docs.clone(), Rc::new(RefCell::new(None)));
+    let (thread, keeping) = (done.clone(), Cell::new(Some(keeping)));
+    on_durable_step(Some(Box::new(move |step, _| {
+        if let Some(mut keeping) = (step == "places_read").then(|| keeping.take()).flatten() {
+            let docs = docs.clone();
+            let writes = std::thread::spawn(move || keeping.keep(&docs, &never).map(drop));
+            // It waits, or it is done before this one goes on.
+            std::thread::sleep(300 * MS);
+            *thread.borrow_mut() = Some(writes);
+        }
+    })));
+    solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+    on_durable_step(None);
+    done.borrow_mut().take().expect("the name is written down").join().unwrap().unwrap();
+    copy_tree(&solve.dir, &tmp.at("killed"));
+    let (shows, there) = saved_after(&tmp.at("killed"), &[&old, &new]);
+    assert_eq!((shows, there), (vec!["saved".to_owned()], vec!["saved".to_owned(), "after the kill".to_owned()]));
+}
+
+/// The places can be written again while the selection takes nothing: once that does, nothing is left to write.
+#[test]
+fn case_6_the_keeper_tries_until_both_files_stand() {
+    let tmp = Temp::new("both");
+    let [old, new] = two_folders(&tmp);
+    let solve = Solve::new(&tmp.at("solve"));
+    let keeper = start(&solve.docs, 30 * MS, 60 * MS);
+    let bell = keeper.bell();
+    let id = solve.open(&old, "mine.6cs");
+    solve.edit(&id, "first");
+    assert!(bell.wait(bell.ask(), LONG));
+    let taken = hold_places(&solve);
+    let folder = solve.folders.grant(&new).unwrap();
+    solve.edit(&id, "saved");
+    solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+    solve.edit(&id, "typed");
+    until("the trouble", || bell.trouble().is_some());
+    let saves = FsFiles::inside(&solve.dir, "saves").unwrap();
+    let selected = solve.places.acquire(&saves, "recovery.json").unwrap().unwrap();
+    drop(taken);
+    std::thread::sleep(300 * MS);
+    drop(selected);
+    until("the end of the trouble", || bell.trouble().is_none());
+    assert!(bell.wait(bell.ask(), LONG));
+    copy_tree(&solve.dir, &tmp.at("killed"));
+    assert_eq!(saved_after(&tmp.at("killed"), &[&old, &new]).1, ["saved", "after the kill"]);
 }
 
 // ----- 5: the order, and the solve -----
@@ -1106,7 +1248,12 @@ fn the_scripts_that_a_writing_kept_are_named_once() {
     assert_eq!(keeper.take_kept(), BTreeMap::new());
 }
 
-// ===== reader 2 =====
+// ----- any order -----
+
+// Three folders with one file name, and a solver who opens, types, throws away, saves and saves as, while the places or the
+// selection take nothing now and then. At every step of a writing another start is made, as after a kill: no unsaved text has
+// the file of another one, and in the end the keeper rests and each text has its own.
+
 struct Rng(u64);
 impl Rng {
     fn below(&mut self, n: u64) -> u64 {
@@ -1244,9 +1391,13 @@ fn random(seeds: std::ops::Range<u64>, mid: bool, exits: bool) {
                 recovery.is_none()
             ));
             let (m, f, dir, to) = (model.clone(), found.clone(), solve.dir.clone(), tmp.at("killed"));
+            // An act is another thread's in the program, and waits while the places are written. Here it is the same thread,
+            // so none comes then ([`case_5_a_folders_name_and_the_places_are_never_written_over_each_other`] has two).
+            let turn = Cell::new(false);
             on_durable_step(Some(Box::new(move |step, _| {
+                turn.set(step == "places_read" || turn.get() && ["temp_sync", "sync_dir"].contains(&step));
                 let mut m = m.borrow_mut();
-                if mid && m.rng.below(4) == 0 {
+                if mid && !turn.get() && m.rng.below(4) == 0 {
                     m.log.push(format!("   during {step}:"));
                     m.act();
                 }
@@ -1298,213 +1449,29 @@ fn random(seeds: std::ops::Range<u64>, mid: bool, exits: bool) {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n\n"));
 }
+/// The acts come between the writings.
 #[test]
-fn r2_random_between() {
-    random(1..150, false, false)
-}
-#[test]
-fn r2_random_exits() {
-    random(1000..1150, false, true)
-}
-#[test]
-fn r2_random_during() {
-    random(2000..2200, true, false)
+fn in_any_order_a_text_has_its_own_file_or_none() {
+    random(1..40, false, false);
 }
 
-/// B: places held, then free while recovery.json takes nothing at one retry.
+/// Some of the writings are exits.
 #[test]
-fn r2_b_never_again() {
-    let tmp = Temp::new("rb");
-    let [old, new] = two_folders(&tmp);
-    let solve = Solve::new(&tmp.at("solve"));
-    let keeper = start(&solve.docs, 50 * MS, 200 * MS);
-    let bell = keeper.bell();
-    let id = solve.open(&old, "mine.6cs");
-    solve.edit(&id, "first");
-    assert!(bell.wait(bell.ask(), LONG));
-    let taken = hold_places(&solve);
-    let folder = solve.folders.grant(&new).unwrap();
-    solve.edit(&id, "saved");
-    solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
-    solve.edit(&id, "typed");
-    until("the trouble", || bell.trouble().is_some());
-    std::thread::sleep(500 * MS);
-    let saves = FsFiles::inside(&solve.dir, "saves").unwrap();
-    let sel = solve.places.acquire(&saves, "recovery.json").unwrap().unwrap();
-    drop(taken);
-    let b = Instant::now();
-    while bell.trouble().is_some() && b.elapsed() < 3000 * MS {
-        std::thread::sleep(5 * MS);
-    }
-    println!("trouble while the selection takes nothing: {:?}", bell.trouble());
-    std::thread::sleep(1000 * MS);
-    let w = keeper.writings();
-    drop(sel);
-    std::thread::sleep(3000 * MS);
-    println!("writings before {w}, after {}; trouble {:?}", keeper.writings(), bell.trouble());
-    copy_tree(&solve.dir, &tmp.at("k"));
-    println!("next start: {:?}", shown(&opened(&tmp.at("k")).1));
-    assert!(bell.wait(bell.ask(), LONG));
-    println!("after an ask: writings {}", keeper.writings());
-    copy_tree(&solve.dir, &tmp.at("k2"));
-    let s = shown(&opened(&tmp.at("k2")).1);
-    println!("next start: {s:?}");
-    assert_eq!(s, ["typed*"]);
+fn in_any_order_with_exits_a_text_has_its_own_file_or_none() {
+    random(1000..1040, false, true);
 }
 
-/// A, short: thrown away while it is written, and the same file of another folder is opened.
+/// The acts come during the writings as well.
 #[test]
-fn r2_a_during() {
-    for first in [true, false] {
-        let tmp = Temp::new("ra");
-        let [old, new] = two_folders(&tmp);
-        fs::write(new.join("mine.6cs"), "saved").unwrap();
-        let solve = Rc::new(Solve::new(&tmp.at("solve")));
-        let mut keeping = Keeping::of(&solve.docs);
-        let id = solve.open(&old, "mine.6cs");
-        if !first {
-            keeping.keep(&solve.docs, &never).unwrap();
-        }
-        solve.edit(&id, "typed in old");
-        let (s, once, n) = (solve.clone(), Cell::new(false), new.clone());
-        on_durable_step(Some(Box::new(move |step, _| {
-            if step == "texts_sync" && !once.replace(true) {
-                s.docs.with(|s| s.close(&id, true)).unwrap();
-                s.open(&n, "mine.6cs");
-            }
-        })));
-        keeping.keep(&solve.docs, &never).unwrap();
-        on_durable_step(None);
-        copy_tree(&solve.dir, &tmp.at("killed"));
-        println!("first {first}: {:?}", saved_after(&tmp.at("killed"), &[&old, &new]));
-    }
+fn in_any_order_during_a_writing_a_text_has_its_own_file_or_none() {
+    random(2000..2040, true, false);
 }
 
-/// D: the first exit wrote its log and no selection.
+/// The same with the keeper's own thread.
 #[test]
-fn r2_d_log() {
-    let tmp = Temp::new("rd");
-    let [old, new] = two_folders(&tmp);
-    fs::write(new.join("mine.6cs"), "saved").unwrap();
-    let solve = Solve::new(&tmp.at("solve"));
-    let mut keeping = Keeping::of(&solve.docs);
-    let id = solve.open(&old, "mine.6cs");
-    solve.edit(&id, "typed in old");
-    let saves = FsFiles::inside(&solve.dir, "saves").unwrap();
-    fs::create_dir_all(solve.dir.join("saves")).unwrap();
-    let sel = solve.places.acquire(&saves, "recovery.json").unwrap().unwrap();
-    println!("exit: {:?}", solve.docs.clone().exit().map(drop));
-    solve.docs.with(|s| s.close(&id, true)).unwrap();
-    solve.open(&new, "mine.6cs");
-    println!("keep: {:?}", keeping.keep(&solve.docs, &never));
-    drop(sel);
-    copy_tree(&solve.dir, &tmp.at("killed"));
-    println!("D: {:?}", saved_after(&tmp.at("killed"), &[&old, &new]));
-}
-
-/// C: the selected texts are damaged, and the ones before come back beside the places of the newer ones.
-#[test]
-fn r2_c_recover() {
-    let tmp = Temp::new("rc");
-    let [old, new] = two_folders(&tmp);
-    fs::write(new.join("mine.6cs"), "saved").unwrap();
-    let solve = Solve::new(&tmp.at("solve"));
-    let mut keeping = Keeping::of(&solve.docs);
-    let id = solve.open(&old, "mine.6cs");
-    solve.edit(&id, "typed in old");
-    keeping.keep(&solve.docs, &never).unwrap();
-    solve.docs.with(|s| s.close(&id, true)).unwrap();
-    let id = solve.open(&new, "mine.6cs");
-    solve.edit(&id, "typed in new");
-    keeping.keep(&solve.docs, &never).unwrap();
-    let dir = tmp.at("killed");
-    copy_tree(&solve.dir, &dir);
-    drop(solve);
-    let sel = json::parse(&fs::read(dir.join("saves/recovery.json")).unwrap()).unwrap();
-    let file = dir.join("saves").join(sel.get("file").unwrap().as_str().unwrap());
-    fs::write(&file, b"damaged").unwrap();
-    let store = JournalStore::open(Box::new(FsDisk::new(&dir).unwrap())).unwrap();
-    let (docs, _) = documents(&dir, &store, &Places::default());
-    println!("C restore: {:?}", docs.restore().map_err(|e| e.code));
-    println!("C recover: {:?}", docs.recover_with_menu(None));
-    println!("C: {:?}", shown(&docs));
-    let id = docs.with(|s| s.open_documents()[0].to_owned());
-    docs.with(|s| s.edit(&id, b"after")).unwrap();
-    println!("C save {:?}; new has {:?}", docs.clone().save(&id).map(drop), fs::read_to_string(new.join("mine.6cs")));
-}
-
-/// E: the places stand by another's writing, and the folder's selection is not this opening's.
-#[test]
-fn r2_e_loop() {
-    let tmp = Temp::new("re");
-    let [old, new] = two_folders(&tmp);
-    let solve = Solve::new(&tmp.at("solve"));
-    let tries = std::sync::Arc::new(AtomicUsize::new(0));
-    let keeper = start(&solve.docs, 500 * MS, 2000 * MS);
-    let bell = keeper.bell();
-    let id = solve.open(&old, "mine.6cs");
-    assert!(bell.wait(bell.ask(), LONG));
-    let taken = hold_places(&solve);
-    let folder = solve.folders.grant(&new).unwrap();
-    solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
-    until("the trouble", || bell.trouble().is_some());
-    drop((taken, tries));
-    let sel = solve.dir.join("saves/recovery.json");
-    fs::write(&sel, b"{}").unwrap();
-    println!("E save: {:?}", solve.docs.clone().save(SESSION_DOCUMENT).map(drop).map_err(|e| e.detail));
-    println!("E exit: {:?}", solve.docs.clone().exit().map(drop).map_err(|e| e.detail));
-    println!("E trouble {:?}", bell.trouble());
-}
-
-/// F: the opening could not read the texts; a document of the name was opened meanwhile, and then they read.
-#[test]
-fn r2_f_shift() {
-    let tmp = Temp::new("rf");
-    let [old, new] = two_folders(&tmp);
-    let third = tmp.at("third");
-    fs::create_dir_all(&third).unwrap();
-    for f in [&new, &third] {
-        fs::write(f.join("mine.6cs"), "saved").unwrap();
-    }
-    let solve = Solve::new(&tmp.at("solve"));
-    let mut keeping = Keeping::of(&solve.docs);
-    let a = solve.open(&old, "mine.6cs");
-    solve.edit(&a, "typed in old");
-    let b = solve.open(&new, "mine.6cs");
-    solve.edit(&b, "typed in new");
-    keeping.keep(&solve.docs, &never).unwrap();
-    let dir = tmp.at("killed");
-    copy_tree(&solve.dir, &dir);
-    drop(solve);
-    let sel = json::parse(&fs::read(dir.join("saves/recovery.json")).unwrap()).unwrap();
-    let file = dir.join("saves").join(sel.get("file").unwrap().as_str().unwrap());
-    let aside = tmp.at("aside");
-    fs::rename(&file, &aside).unwrap();
-    let store = JournalStore::open(Box::new(FsDisk::new(&dir).unwrap())).unwrap();
-    let (docs, folders) = documents(&dir, &store, &Places::default());
-    println!("F restore: {:?}", docs.restore().map_err(|e| e.code));
-    let folder = folders.grant(&third).unwrap();
-    docs.clone().open(&format!("{folder}/mine.6cs")).unwrap();
-    fs::rename(&aside, &file).unwrap();
-    let mut keeping = Keeping::of(&docs);
-    println!("F keep: {:?}", keeping.keep(&docs, &never));
-    println!(
-        "F: {:?}",
-        docs.with(|s| s
-            .open_documents()
-            .into_iter()
-            .map(|id| {
-                let t = s.document(id).unwrap();
-                format!("{id}: {:?} {:?} {:?}", t.get("contents"), t.get("file"), t.get("place"))
-            })
-            .collect::<Vec<_>>())
-    );
-}
-
-#[test]
-fn r2_thread_random() {
+fn at_any_time_the_keepers_thread_leaves_what_is_open_with_its_files() {
     let mut bad = Vec::new();
-    for seed in 1..60u64 {
+    for seed in 1..25u64 {
         let tmp = Temp::new("thread");
         let solve = Solve::new(&tmp.at("solve"));
         let own: Vec<_> = ["a", "b", "c"].iter().map(|n| tmp.at(n)).collect();

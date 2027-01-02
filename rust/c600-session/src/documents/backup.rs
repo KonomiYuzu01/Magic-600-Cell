@@ -57,8 +57,9 @@ impl DocumentStore {
         ordered.sort_by_key(|(_, doc)| doc.number);
         let (mut ids, mut owners) = (BTreeSet::new(), self.owners.borrow_mut());
         let named = ordered.into_iter().map(|(key, doc)| {
-            let base = doc.tab.as_deref().or_else(|| inventory::leaf(key)).unwrap_or("document");
-            let id = owners.id(base, doc.file.is_some() || doc.detached.is_some(), self.path(doc), &ids);
+            let named = doc.file.is_some() || doc.detached.is_some();
+            let base = doc.tab.as_deref().filter(|_| named).or_else(|| inventory::leaf(key)).unwrap_or("document");
+            let id = owners.id(base, named, self.path(doc), &ids);
             ids.insert(id.clone());
             (id, key, doc)
         });

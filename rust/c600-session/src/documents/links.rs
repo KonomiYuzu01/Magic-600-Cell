@@ -101,14 +101,17 @@ impl Kept {
     }
 }
 
-/// Has the file of places in `root` say what `now` makes of what it says, and the store know it. Nobody else writes the file
-/// between the look at it, the one at the store and the writing.
+/// Has the file of places in `root` say what `now` makes of what it says, and the store know it. This is the one way to change
+/// that file: the thread of a command and the keeper's wait for each other here, so nothing comes between the look at the file,
+/// the one at the store and the writing.
 fn write(
     held: &mut impl Held,
     root: &Root,
     now: impl Fn(&DocumentStore, Option<Kept>) -> Result<Kept, Error>,
 ) -> Result<(), Error> {
-    let places = held.with(|s| Ok(s.places.clone()))?;
+    let (places, turn) = held.with(|s| Ok((s.places.clone(), s.placing.clone())))?;
+    let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+    // Another program can have it all the same.
     let place = match places.acquire(&FsFiles::of(root.clone()), PLACES).and_then(|place| place.ok_or_else(stale)) {
         Ok(place) => place,
         // Nothing is to be written where it says all of it already.
@@ -118,6 +121,7 @@ fn write(
         }
     };
     let old = Kept::read(root);
+    place::durable_step("places_read", &root.path);
     let kept = held.with(|s| now(s, old.clone()))?;
     // Where nobody knew what stands there, a writing before this one may not have been synced.
     let known = held.with(|s| Ok(s.placed.is_some()))?;
@@ -217,23 +221,42 @@ impl DocumentStore {
     }
 }
 
+/// How the texts that come back find their places in the folder.
+pub(super) enum Beside<'a> {
+    /// They are the selected ones: by their ids.
+    Selected,
+    /// They are those of the session's own log, which no selection has: by the names that their files have there among the
+    /// session's files, since a name means the same file at each sitting.
+    Log(&'a BTreeMap<String, String>),
+    /// They are older ones, whose ids can be of others by now.
+    Nobody,
+}
+
 /// Where the text with the id `id` and a file of this `name` has its file, as the folder says: the whole path, the name among
-/// the session's files, and why the document has none yet. Nothing where the places there are not for these texts
-/// (`beside`): its id is then of a file that nobody knows, and never of another one.
+/// the session's files, and why the document has none yet. Where nothing there is for it, its id is of a file that nobody
+/// knows, and never of another one.
 #[allow(clippy::type_complexity)]
 pub(super) fn beside(
     s: &DocumentStore,
     id: &str,
     name: Option<&str>,
-    beside: bool,
+    beside: &Beside<'_>,
 ) -> (Option<String>, Option<String>, Option<&'static str>) {
-    let placed = s.placed.as_ref().filter(|_| beside && name.is_some());
-    let path = placed.and_then(|placed| placed.documents.get(id));
+    let placed = s.placed.as_ref().filter(|_| name.is_some());
+    let at = placed.and_then(|placed| match beside {
+        Beside::Selected => Some(id),
+        Beside::Log(names) => {
+            let of = names.get(id)?;
+            placed.names.iter().find(|(_, name)| *name == of).map(|(at, _)| at.as_str())
+        }
+        Beside::Nobody => None,
+    });
+    let path = at.and_then(|at| placed?.documents.get(at));
     let path = path.filter(|path| Path::new(path).file_name().and_then(|leaf| leaf.to_str()) == name).cloned();
     if path.is_none() && name.is_some() {
         s.owners.borrow_mut().files.entry(id.to_owned()).or_default();
     }
-    let was = path.as_ref().and_then(|_| placed?.names.get(id).cloned());
+    let was = path.as_ref().and_then(|_| placed?.names.get(at?).cloned());
     let note = path.is_some().then_some(FOLDER);
     (path, was, note)
 }
