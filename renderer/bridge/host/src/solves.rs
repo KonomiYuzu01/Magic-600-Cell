@@ -43,7 +43,7 @@ use c600_session::journal::{self, Tail};
 use c600_session::{fresh, sessions_root};
 
 use crate::computing::Worker;
-use crate::lifecycle::{resolved, told};
+use crate::lifecycle::{looked, resolved, told, Stamp};
 use crate::turns::Puzzle;
 use crate::{utf8, with_host, Failure, ShellHost, WorkerWatch, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
@@ -196,10 +196,15 @@ fn entry(found: &Found, room: &mut u64) -> Value {
 fn damage(folder: &Path) -> (bool, Option<&'static str>, Option<Whole>) {
     // Where it stands is the opening's to refuse.
     let Ok(disk) = SessionDisk::read_only(folder) else { return (false, None, None) };
+    let stamp = Stamp::of(folder);
     match disk.read_once(true).and_then(|read| Ok((read.newer(), read.whole()?))) {
         Ok((true, _)) => (true, Some("version"), None),
         Ok((_, None)) => (true, None, None),
-        Ok((_, whole)) => (true, Some("damaged"), whole),
+        Ok((_, whole)) => {
+            // The question about it is asked from here.
+            looked(stamp, whole.as_ref());
+            (true, Some("damaged"), whole)
+        }
         Err(e) if e.code == DISK_FULL => (false, Some("unread"), None),
         Err(_) => (true, Some("damaged"), None),
     }

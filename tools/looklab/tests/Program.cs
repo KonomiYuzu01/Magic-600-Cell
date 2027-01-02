@@ -565,6 +565,7 @@ internal static partial class Program
         tests.AddRange(K2PracticeTests());
         // K2 gap package 18: the list of the user's solves.
         tests.AddRange(K2SolvesTests());
+        tests.AddRange(K2RescueTests());
         // K2 gap package 9a: one of four surfaces in a second window.
         tests.AddRange(K2SurfacesTests());
         tests.AddRange(K2LastTests());
@@ -610,6 +611,7 @@ internal static partial class Program
         tests.AddRange(K2PoseTreeTests());
         // K2 (run 1, A-12 and A-13): no key that Local takes does nothing and says nothing.
         tests.AddRange(K2SilentKeysTests());
+        tests.AddRange(BarWayBackTests());
         // The keys that wait: each does its one thing once, or the window says why not.
         tests.AddRange(K2WaitingKeysTests());
         // k2-truewords: six small untrue words (A-40 to A-45).
@@ -620,6 +622,7 @@ internal static partial class Program
         tests.AddRange(K2LookupTests());
         // k2-small: six small things in the window.
         tests.AddRange(K2SmallTests());
+        tests.AddRange(BarBackTests());
         // k2-b-finder: Q3.3 (in-place forms, prerequisites, CallLine round-trip) and Q3.2 (unified finder, Ctrl+K).
         tests.AddRange(K2FinderTests());
         // k2-b-names (Q3.1): short names under icon buttons until used five times, setting, deferral, fallback, and orbit rail words.
@@ -643,6 +646,7 @@ internal static partial class Program
         tests.AddRange(K2StyleS7bTests());
         tests.AddRange(K2StyleG1bTests());
         tests.AddRange(K2StyleG1cTests());
+        tests.AddRange(GraphiteBarFailTests());
         // K2 W3: the marks on the pieces that are left when only the colours are restored.
         tests.AddRange(K2LeftTests());
         tests.AddRange(PlacesTests());

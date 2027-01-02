@@ -19,6 +19,7 @@ internal static partial class Program
         ("K2ResumeOpensBesideTheFrame", K2ResumeOpensBesideTheFrame),
         ("K2ResumeLetsNothingElseSwitch", K2ResumeLetsNothingElseSwitch),
         ("K2ResumeAsksAboutWhatCameMeanwhile", K2ResumeAsksAboutWhatCameMeanwhile),
+        (nameof(K2ResumeATextGoesOnceTheSolveStands), K2ResumeATextGoesOnceTheSolveStands),
         ("K2ResumeThatFailsChangesNothing", K2ResumeThatFailsChangesNothing),
         ("K2ResumeReadsTheHostsJobs", K2ResumeReadsTheHostsJobs),
     };
@@ -29,7 +30,7 @@ internal static partial class Program
     private sealed class K2ResumeHost(K2P2Host real) : ISolveHost
     {
         public readonly List<string> Begun = new(); public readonly List<ulong> Dropped = new();
-        public ulong Live; public bool Stands; public string? Refuses, Ends; public (ulong, ulong) Course = (1, 4); public int Takes;
+        public ulong Live; public bool Stands; public string? Refuses, Ends, Changes; public (ulong, ulong) Course = (1, 4); public int Takes;
         public bool Is(object? library, IntPtr handle) => real.Is(library, handle);
         public (bool Taken, string Answer, string Why) Lifecycle(string request) => real.Lifecycle(request);
         public (ulong Job, string? Answer, string? Why) Begin(string request)
@@ -40,12 +41,13 @@ internal static partial class Program
             return (Live, "", null);
         }
         public (bool Stands, ulong Done, ulong Total)? At(ulong job) => job == Live && Ends == null ? (Stands, Course.Item1, Course.Item2) : null;
-        public (string? Answer, string? Why) Take(ulong job)
+        public (string? Answer, string? Why) Take(ulong job, string? givesUp)
         {
             Equal(job, Live, "a job that ended is taken"); Takes++;
             if (Ends is { } why) { Live = 0; return (null, why); }
             if (!Stands) return (null, null);
-            var (taken, answer, no) = real.Lifecycle(Begun[^1]);
+            if (Changes is { } changed) { Live = 0; return (null, changed); }
+            var (taken, answer, no) = real.Lifecycle(K2P2Host.With(Begun[^1], givesUp));
             // Unsaved documents leave the opening waiting (openings.rs, take_opening).
             if (taken || !no.StartsWith("KN5:input.confirmation_required", StringComparison.Ordinal)) Live = 0;
             return taken ? (answer, null) : (null, no);
@@ -115,6 +117,42 @@ internal static partial class Program
             if (more != "") { Check(life.Question!.Lines.Any(line => line.EndsWith(more, StringComparison.Ordinal)), "the new word is not named"); Equal(life.Run(SessionLifecycle.Resume, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Switched)); }
             Equal((life.Open.Folder, host.Begun.Count), (K2ResumeTwo, 1));
         }
+    }
+
+    // The window's texts while a long act keeps one of them back.
+    private sealed class K2ResumeKept(ISolveTexts of) : ISolveTexts
+    {
+        public string? Waits { get; set; } = "the file is still at work";
+        public SolveReading Read() => of.Read() with { Refused = Waits };
+    }
+
+    // Never: a text that the solver agreed to lose goes before the other solve stands, for a solve that does not open or is stopped.
+    private static void K2ResumeATextGoesOnceTheSolveStands()
+    {
+        static (K2P2Window Window, K2ResumeHost Host, SessionLifecycle Life, string Id) agreed()
+        {
+            (K2P2Window window, K2ResumeHost host, SessionLifecycle life) = K2ResumeOpen(); string id = window.Text("let a = 1;");
+            Equal(K2ResumeRun(life), new SolveCall(SolveEnd.Asked)); Equal(host.Begun.Count, 0); Equal(life.Run(SessionLifecycle.Resume, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Opens));
+            Equal((K2LastSteps(life), window.Closes, host.Begun.Count), (null, 0, 1), "the text goes while the solve is read"); return (window, host, life, id);
+        }
+        var (window, host, life, id) = agreed(); host.Stands = true; Equal(K2LastSteps(life), new SolveCall(SolveEnd.Switched)); Equal((window.Closes, life.Open.Folder), (1, K2ResumeTwo));
+        (window, host, life, id) = agreed(); host.Ends = "KN7:cancelled.by_user: the opening was stopped"; Equal(K2LastSteps(life)?.End, SolveEnd.Refused); Equal((window.Closes, window.Docs.Texts, life.Open.Folder), (0, "let a = 1;", @"C:\solves\one"), "a stop or a refusal takes the text");
+        // It stands, and the host refuses to switch to it: its journal changed since.
+        (window, host, life, id) = agreed(); host.Changes = "KN5:stale.session: the journal changed while it was being opened"; host.Stands = true; Equal(K2LastSteps(life), new SolveCall(SolveEnd.Refused, "the journal changed while it was being opened")); Equal((window.Closes, window.Docs.Texts, life.Open.Folder), (0, "let a = 1;", @"C:\solves\one"), "a take-over that is refused takes the text");
+        // The text went on meanwhile: it is another one than the solver agreed to lose, and they are told why they are asked again.
+        (window, host, life, id) = agreed(); window.Docs.Put(id, "let a = 2;"); host.Stands = true; Equal(K2LastSteps(life), new SolveCall(SolveEnd.Asked, SolveTexts.Stale)); Equal((window.Closes, life.Question!.Texts[0].Text), (0, "let a = 2;"));
+        Equal(life.Run(SessionLifecycle.Resume, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Switched)); Equal((window.Closes, life.Open.Folder, host.Begun.Count), (1, K2ResumeTwo, 1));
+        // The yes at the take-over, to a text that came or went on meanwhile, gives no more up than the one before the opening.
+        foreach (bool came in new[] { true, false })
+        {
+            if (came) { (window, host, life) = K2ResumeOpen(); K2ResumeRun(life); id = window.Text("let a = 2;"); } else { (window, host, life, id) = agreed(); window.Docs.Put(id, "let a = 2;"); }
+            host.Stands = true; Equal(K2LastSteps(life)?.End, SolveEnd.Asked); host.Changes = "KN5:stale.session: the journal changed while it was being opened";
+            Equal(life.Run(SessionLifecycle.Resume, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Refused); Equal((window.Closes, window.Docs.Texts, life.Open.Folder), (0, "let a = 2;", @"C:\solves\one"), "the yes at the take-over takes the text before the host was asked");
+        }
+        // A long act keeps a text back: the other solve waits for its end, and nothing is closed or dropped before.
+        (window, host, life, id) = agreed(); var kept = new K2ResumeKept(window.Docs.Solve); life.Texts = () => kept; host.Stands = true; Equal((K2LastSteps(life), window.Closes, host.Dropped.Count, life.Opening?.Job), (null, 0, 0, host.Live)); kept.Waits = null; Equal(K2LastSteps(life), new SolveCall(SolveEnd.Switched)); Equal(window.Closes, 1);
+        // It was closed meanwhile: nothing is asked about it.
+        (window, host, life, id) = agreed(); Equal(window.Docs.Run("file.document.close", id + ":discard"), null); int closed = window.Closes; host.Stands = true; Equal(K2LastSteps(life), new SolveCall(SolveEnd.Switched)); Equal(window.Closes, closed);
     }
 
     private static void K2ResumeThatFailsChangesNothing()

@@ -183,6 +183,7 @@ use marks::{MARK_PREFIX, RESTORE_ROW, SAVE_ROW};
 use solve_record::{COMPLETION_ROW, SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 
 mod ahead;
+pub mod block_reference;
 pub(crate) mod blocks;
 pub mod branches;
 pub mod certificate;
@@ -200,6 +201,7 @@ pub(crate) mod filter_eval;
 mod filter_preview;
 mod filter_writes;
 mod filters;
+pub mod frame;
 pub mod goals;
 pub mod history;
 pub mod kept;
@@ -1149,6 +1151,8 @@ fn seated(id: &str) -> bool {
         || locks::row(id)
         || plan::row(id)
         || next::row(id)
+        || frame::row(id)
+        || block_reference::row(id)
         || sockets::row(id)
         || compose::row(id)
         || variants::row(id)
@@ -1857,6 +1861,8 @@ impl<S: Store> CommandLayer<S> {
         self.replay_stretch(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_plan(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_next(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_frame(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_block_reference(stored).map_err(|detail| unadmitted(&detail))?;
         if !self.timer_valid(stored) {
             return Err(unadmitted("invalid solve timer entry"));
         }
@@ -3312,6 +3318,8 @@ impl<S: Store> CommandLayer<S> {
         self.check_stretch(&row.id, args)?;
         self.check_plan(&row.id, args)?;
         self.check_next(&row.id, args)?;
+        self.check_frame(&row.id, args)?;
+        self.check_block_reference(&row.id, args)?;
         if row.id == MACRO_SELECT_ROW {
             self.macro_pin(&named["macro"])?;
         }
@@ -3585,6 +3593,8 @@ impl<S: Store> CommandLayer<S> {
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
             id if next::row(id) => self.next_gate(),
+            id if frame::row(id) => self.frame_gate(),
+            id if block_reference::row(id) => self.block_reference_gate(),
             id if setups::row(id) => self.setups_gate(id),
             JOB_STOP_ROW => self.job_stop_gate(),
             RECORDING_START_ROW | RECORDING_STOP_ROW | STRETCH_ROW => Ok(()),
@@ -3961,6 +3971,8 @@ impl<S: Store> CommandLayer<S> {
             id if solving::row(id) => self.write_solving(caller, invocation, request),
             id if roles::row(id) => self.write_role(caller, invocation, request),
             id if next::row(id) => self.write_next(caller, invocation, request),
+            id if frame::row(id) => self.write_frame(caller, invocation, request),
+            id if block_reference::row(id) => self.write_block_reference(caller, invocation, request),
             id if setups::row(id) => self.write_setup(caller, invocation, request),
             GRIP_REBIND_ROW => self.rebind_grip(caller, invocation, request),
             MACRO_SAVE_ROW => self.save_macro(caller, invocation, request),
@@ -7838,7 +7850,7 @@ struct Owned {
 }
 
 /// The kinds of records that have rows of their own. No other row writes a record under their prefixes.
-const OWNERS: [Owned; 20] = [
+const OWNERS: [Owned; 22] = [
     Owned { prefix: START, rows: &[START], words: &[] },
     Owned { prefix: STOP, rows: &[STOP], words: &[] },
     Owned { prefix: SAVED_SET_PREFIX, rows: &[SET_SAVE_ROW], words: &[] },
@@ -7853,6 +7865,8 @@ const OWNERS: [Owned; 20] = [
     Owned { prefix: locks::BLOCK_PREFIX, rows: &locks::BLOCK_WRITERS, words: &[] },
     Owned { prefix: plan::PREFIX, rows: &plan::WRITERS, words: &["tomorrow", "orbits.*.note"] },
     Owned { prefix: next::RECORD, rows: &next::ROWS, words: &[] },
+    Owned { prefix: frame::RECORD, rows: &frame::ROWS, words: &[] },
+    Owned { prefix: block_reference::PREFIX, rows: &block_reference::ROWS, words: &[] },
     Owned { prefix: sockets::PREFIX, rows: &sockets::ROWS, words: &[] },
     Owned { prefix: endgame::PREFIX, rows: &endgame::WRITERS, words: &[] },
     Owned { prefix: reference::PREFIX, rows: &reference::ROWS, words: &[] },

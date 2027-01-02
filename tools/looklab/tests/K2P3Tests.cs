@@ -22,7 +22,7 @@ internal static partial class Program
         K2P3AChangeIsOfTheTextThatWasShown, K2P3AnEditNeedsItsOwnAnswer, K2P3ARefusedTextStopsWhatWouldLeaveIt, K2P3UnreadableIsNotThePreviousScript,
         K2P3ARowIsForWhatTheSolverSaw, K2P3OneFileIsOneDocument, K2P3AnUnknownDocumentIsRefusedByName, K2P3AFoldersNameStaysWithItsFolder,
         K2P3AClosedDocumentTakesItsPaneWithIt, K2P3ACheckSpeaksOfTheFileAsItWasRead, K2P3ARecordingsNameIsData, K2P3AResultNamesItsDocument,
-        K2P3AResultIsWhollyItsJobs, K2P3AnAnswerThatIsNoneIsNotActedOn, K2P3AListThatIsNoneChangesNothing, K2P3AChoiceIsForTheListedTexts,
+        K2P3AResultIsWhollyItsJobs, K2P3AnAnswerThatIsNoneIsNotActedOn, K2P3AListThatIsNoneChangesNothing, K2P3ASwitchAsksAboutTheSessionsTexts,
         K2P3TheWindowLeavesOnTheSolversWord, K2P3ASaveWithoutALogSaysWhereTheTextsAre, K2P3TheWayBackEndsWithItsScript, K2P3ACopiedTextStopsTheRowsOfItsScript, K2P3AFileIsReplacedOnTheSolversYes,
         K2P3ARefusedExitAsksAnew, K2P3TheQuestionsAnswersStayInView, K2P3TheWindowsOwnPartKeepsTheOrder, K2P3TheRowsScriptSaysWhatTheSessionSays, K2P3TheHostIsCalledInOnePlace,
         K2P3NoSampleOutsideSampleMode, K2P3ASaveThatNothingConfirmsSaysSo, K2P3TextsThatWereNotReadAreTold, K2P3UnconfirmedExitWarnsBeforeClosing,
@@ -621,19 +621,19 @@ internal static partial class Program
         }
     }
 
-    // P3-23, P3-33: what a switch of the solve asks about (P2's part) is the host's own list. The solver's choice is for exactly the
-    // listed texts, and it is checked for all of them before the first goes.
-    private static void K2P3AChoiceIsForTheListedTexts()
+    // P3-23, P3-33: what a switch of the solve asks about (P2's part) is the host's own list, as it is now. What the solver gives up
+    // of it is K2P2TheTextsGoWithTheSwitch.
+    private static void K2P3ASwitchAsksAboutTheSessionsTexts()
     {
-        const string both = "typed|two, typed"; var (host, box) = K2P3Script(); box.Type("typed"); host.Opened("b.6cs", "two"); box.Type("two, typed"); IReadOnlyList<HeldDocument> listed = host.Solve.Read().Unsaved; int sent = host.Sent.Count;
-        Equal((string.Join("|", listed.Select(one => one.Text)), host.Solve.Read().Refused, host.Solve.Choose(false, listed, null), host.Sent.Count), (both, null, SessionGate.SolverOnly, sent), "the list, and a choice without the solver");
-        box.Type("two, typed on"); foreach (bool save in new[] { true, false }) Equal((host.Solve.Choose(save, listed, K2P3Press), host.Sent.Count, host.Texts, host.Unsaved), (SolveTexts.Stale, sent, "typed|two, typed on", "a.6cs, b.6cs"), "a choice about an earlier text, " + save);
+        const string both = "typed|two, typed"; var (host, box) = K2P3Script(); box.Type("typed"); host.Opened("b.6cs", "two"); box.Type("two, typed"); SolveReading read = host.Solve.Read();
+        string Texts() => string.Join("|", host.Solve.Read().Unsaved.Select(one => one.Text)); Equal((Texts(), read.Refused), (both, null), "the list");
+        box.Type("two, typed on"); Equal(Texts(), "typed|two, typed on", "what was typed last is not in it");
         // The session has another text of the first by now, and the window does not know it yet.
-        listed = host.Solve.Read().Unsaved; host.Writes("solves/a.6cs", "another's"); Equal((host.Solve.Choose(false, listed, K2P3Press), host.Texts, host.Solve.Read().Unsaved[0].Text), (SessionGate.Changed, "another's|two, typed on", "another's"), "a drop of a text that nobody listed");
-        Equal((host.Solve.Choose(true, host.Solve.Read().Unsaved, K2P3Press), host.Disk[K2P3Path("a.6cs")], host.Disk[K2P3Path("b.6cs")], host.Unsaved), (null, "another's", "two, typed on", ""), "a save of both");
-        host.Run("file.document.new", "script"); Equal(host.Solve.Choose(true, host.Solve.Read().Unsaved, K2P3Press), "never saved · use Save as"); Equal((host.Solve.Choose(false, host.Solve.Read().Unsaved, K2P3Press), host.Docs.Count), (null, 2), "a drop");
+        host.Writes("solves/a.6cs", "another's"); Equal(Texts(), "another's|two, typed on", "a text that came from elsewhere");
+        foreach (HeldDocument one in host.Solve.Read().Unsaved) Equal(host.Run("file.document.save", one.Id), null);
+        Equal(Texts(), "", "a saved text");
         // A refused text comes first. What the last exit kept comes back with its solve.
-        host.Show("solves/a.6cs"); box.Type("kept"); listed = host.Solve.Read().Unsaved; host.NoEdit = "the store is busy"; box.Type("typed last"); SolveReading read = host.Solve.Read(); Check(read.Refused?.Contains("a.6cs: the store is busy", StringComparison.Ordinal) == true && host.Solve.Choose(false, listed, K2P3Press) == read.Refused, "a refused text: " + read.Refused);
+        host.Show("solves/a.6cs"); box.Type("kept"); host.NoEdit = "the store is busy"; box.Type("typed last"); read = host.Solve.Read(); Check(read.Refused?.Contains("a.6cs: the store is busy", StringComparison.Ordinal) == true, "a refused text: " + read.Refused);
         host.Services.Take(); host.Switch("s2"); Equal(host.Solve.Read().Unsaved.Count + host.Solve.Read().Back.Count, 0, "another solve"); host.Switch("s1"); Equal((string.Join("|", host.Solve.Read().Back), host.Texts), ("solves/a.6cs", "kept"), "the texts that came back");
     }
 
@@ -727,7 +727,7 @@ internal static partial class Program
         {
             var (host, box) = K2P3Script(); box.Type("the session's"); host.NoEdit = "the store is busy"; box.Type("typed"); host.NoEdit = null; host.Services.Field.Copy(_ => { }); int sent = host.Sent.Count;
             Equal((host.Run("file.document." + row, argument), host.Sent.Count, box.Text), ("the session does not have what was typed in a.6cs: the store is busy · copied · take the session's text", sent, "typed"), $"{row} {argument}, after a copy");
-            host.Services.Settle(); Equal(host.Solve.Choose(true, host.Services.Unsaved, K2P3Press), box.View!.Unavailable, "a choice for a switch of the solve");
+            host.Services.Settle(); Equal(host.Solve.Read().Refused, null, "a text that the solver has elsewhere too keeps the solve open, as it does not at the exit");
             host.Services.Take(); host.Run("file.document." + row, argument); Equal((box.Text == "typed", host.Sent.Count), (false, row == "close" && argument == null ? sent : sent + 1), $"{row} {argument}, with the session's text");
         }
         var (last, field) = K2P3Script(); last.File("b.6cs", "b"); last.NoEdit = "the store is busy"; field.Type("typed"); last.NoEdit = null; last.Services.Field.Copy(_ => { });
