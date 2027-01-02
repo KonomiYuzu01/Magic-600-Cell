@@ -1,6 +1,8 @@
 # K2 proof A
 
-Run from a checkout with its verified Full assets and the I_a menu fixture.
+The judge needs files of its own: `assets/` with the Full model, and the menu `research/jumbling/fixtures/wj-I_a.json`. It looks for both in the folder of its program if `assets/manifest.json` lies there, as on the machine of a run, and otherwise in the checkout that it was built in. No variable, no option and no working folder names another place (`src/model.rs`).
+
+Before it writes anything it checks that they are the files of its build: the manifest and the menu byte for byte, and every other file of the model by its digest in the manifest. If one is missing or is another one, `replay` and `unit` end with 65, write no file and say which file it is. That is no verdict, and no fault of the solver's. `evidence` needs none of these files.
 
 ```text
 c600-k2-judge replay FOLDER --expect EXPECT.json --out OUT.json
@@ -32,7 +34,7 @@ Always supply `jumble`. A single turn (`twist.apply`) keeps its exact rotation w
 
 Always supply `journal` too. Recordings and the states of playbacks stand in the journal outside the order of the actions, so neither `length` nor `last` binds them. A solve that holds one ends with 4 without the digest, and a digest that is given is always checked.
 
-The binary and library return 0 for a complete matching chronology, 2 for malformed or contradictory evidence and 4 for insufficient evidence. A torn frame is malformed. A whole missing suffix is insufficient. Exits 1 and 3 remain reserved. A failed report may contain the verified prefix and a mismatching action. Only exit 0 authorizes using the whole chronology.
+The binary and library return 0 for a complete matching chronology, 2 for malformed or contradictory evidence and 4 for insufficient evidence. A torn frame is malformed. A whole missing suffix is insufficient. Exits 1 and 3 remain reserved, and 65 says that the judge's own files are not whole. A failed report may contain the verified prefix and a mismatching action. Only exit 0 authorizes using the whole chronology.
 
 ## Reading the chronology
 
@@ -390,6 +392,7 @@ None of these lets a unit pass wrongly.
 - `src/m1.rs`, `LATE`: a key that the window heard more than a second after the driver put it in is nobody's. Repair: measure it again in the rehearsal of run 2.
 - `src/unit.rs`, `general_commits`: what a playback stores by itself has no `dispatch` row, so an arrangement that one brings back leaves M5, M9, M11 and EJ unprovable. Repair: the host writes that row with the press of the playback.
 - `src/lines.rs`: one way between two lines has no limit of its own. Repair: the program's limit of 3,000,000 turns.
+- `src/model.rs`, `root`: the judge's own files are checked at the start and read again later. One that goes away in between leaves a unit unprovable (4) in place of 65, never failed. Repair: keep the fault, and let `unit` and `replay` take their file back and end with 65.
 
 ## Reproducing the workloads
 

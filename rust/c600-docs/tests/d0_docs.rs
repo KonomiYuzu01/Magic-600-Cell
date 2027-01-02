@@ -230,6 +230,11 @@ fn read_generated_folders() -> BTreeMap<String, String> {
 
 #[test]
 fn d0_generated_pages_are_current() {
+    // A page that is out of date is compared word by word, which takes more stack in debug than a test's thread has.
+    std::thread::Builder::new().stack_size(8 << 20).spawn(pages_are_current).unwrap().join().unwrap();
+}
+
+fn pages_are_current() {
     let expected = generate();
     if std::env::var_os("C600_DOCS_BLESS").is_some() {
         let root = common::repository();

@@ -15,8 +15,8 @@ use c600_command::layer::CERTIFICATE;
 use c600_command::macros::{literal_digest, MACRO_PREFIX};
 use c600_command::solving::DRAFT;
 use c600_command::{
-    code, Alphabet, CommandLayer, Error, ExpectedKind, Macro, MacroRevisionRef, Object, Origin, RecordValue, SavedSet,
-    TransactionKind, Worksheet, SAVED_SET_PREFIX, WORKSHEET_LOAD_ROW, WORKSHEET_SAVE_ROW,
+    code, Actions, Alphabet, CommandLayer, Error, ExpectedKind, Macro, MacroRevisionRef, Object, Origin, RecordValue,
+    SavedSet, TransactionKind, Worksheet, SAVED_SET_PREFIX, WORKSHEET_LOAD_ROW, WORKSHEET_SAVE_ROW,
 };
 use c600_kernel::json::Value;
 use c600_kernel::{Derivation, Effect, Kernel, ProtectedSet, Snapshot, ORBITS};
@@ -27,13 +27,13 @@ use super::table::{Cover, Deed};
 
 type Layer = CommandLayer<JournalStore>;
 
-const TARGET: &str = "solving/target";
+pub(super) const TARGET: &str = "solving/target";
 const HOME_BLOCK: &str = "block/home";
-const LOCK_PREFIX: &str = "lock/";
+pub(super) const LOCK_PREFIX: &str = "lock/";
 /// The names of the draft's phases behind [`DRAFT`].
 const PHASES: [&str; 3] = ["/prepare", "/core", "/cleanup"];
 /// The rows that commit what the solver drafted.
-const COMMITS: [&str; 2] = ["operation.execute", "operation.preview.commit"];
+pub(super) const COMMITS: [&str; 2] = ["operation.execute", "operation.preview.commit"];
 
 /// Why a turn that was let go was not checked, as an option of the ask says it.
 const NEXT_CAME: &str = "the next turn was let go before the check ended";
@@ -210,7 +210,7 @@ impl Copy<'_> {
         let mut fresh = 0;
         for act in acts {
             if act.kind == TransactionKind::Commit && COMMITS.contains(&act.row.as_str()) {
-                found.extend(drafted(&records, fresh, act));
+                found.extend(drafted(&records, fresh, act.order, &act.literal));
                 fresh = 0;
             }
             for (name, value) in &act.writes {
@@ -225,11 +225,16 @@ impl Copy<'_> {
         found
     }
 
+    fn has_own_macro(&self, commit: &Drafted) -> bool {
+        let own = |held: &RecordValue| self.layer.macro_origin(held).is_some_and(|origin| own(&origin));
+        let core = &commit.phases[1].macros;
+        !core.is_empty() && core.iter().all(own)
+    }
+
     /// The commits of the draft with a macro in Core and none there but the solver's own, newest first.
     fn with_own_macro(&self, acts: &[Act]) -> Vec<Drafted> {
-        let own = |held: &RecordValue| self.layer.macro_origin(held).is_some_and(|origin| own(&origin));
         let mut all = self.drafted(acts);
-        all.retain(|commit| !commit.phases[1].macros.is_empty() && commit.phases[1].macros.iter().all(own));
+        all.retain(|commit| self.has_own_macro(commit));
         all.reverse();
         all
     }
@@ -278,8 +283,7 @@ impl Copy<'_> {
             }
             Deed::Orientation { pieces } => self.orientation(pieces, said("groups")),
             Deed::ExactOrbit => {
-                let begun = self.exact_orbits(0)?;
-                let done = self.exact_orbits_now()?.iter().any(|orbit| !begun.contains(orbit));
+                let done = !self.finished_here()?.is_empty();
                 let yes = "An orbit is finished exactly that was not at the start.";
                 Ok(vec![point("deed", done, yes, "No orbit more than at the start is finished exactly.")])
             }
@@ -431,6 +435,12 @@ impl Copy<'_> {
     fn exact_orbits(&mut self, order: u64) -> Result<BTreeSet<usize>, Error> {
         let state = self.state(order)?;
         self.exact_orbits_of(&state)
+    }
+
+    /// The orbits that are finished now and were not at the start of the copy.
+    pub(super) fn finished_here(&mut self) -> Result<BTreeSet<usize>, Error> {
+        let before = self.exact_orbits(0)?;
+        Ok(self.exact_orbits_now()?.difference(&before).copied().collect())
     }
 
     fn exact_orbits_now(&self) -> Result<BTreeSet<usize>, Error> {
@@ -597,18 +607,7 @@ impl Copy<'_> {
         let mut commits = self.with_own_macro(&acts);
         let used = !commits.is_empty();
         commits.retain(|commit| named_target(&acts, commit.order) == Some((target, target)));
-        let orbit = self.kernel().position_orbits()[target];
-        let orbits = self.kernel().position_orbits().iter().enumerate();
-        let pieces: Vec<i64> = orbits.filter(|&(_, &of)| of == orbit).map(|(piece, _)| piece as i64).collect();
-        let done = self.a_commit(&commits, |kernel, _, before, after| {
-            let (before, after) = (kernel.positions(before, &pieces)?, kernel.positions(after, &pieces)?);
-            let mut both = before.iter().zip(&after);
-            let brought = |(before, after): (&c600_kernel::PiecePosition, &c600_kernel::PiecePosition)| {
-                before.piece == target && !before.position_correct() && after.position_correct()
-            };
-            Ok(both.clone().any(brought)
-                && both.all(|(before, after)| !before.position_correct() || after.position_correct()))
-        })?;
+        let done = self.a_commit(&commits, |kernel, _, before, after| came_home(kernel, target, before, after))?;
         Ok(vec![
             point(
                 "macro",
@@ -623,6 +622,51 @@ impl Copy<'_> {
                 "No such commit brought the Wanted piece of the named Target home and kept what was home in its orbit.",
             ),
         ])
+    }
+
+    /// Whether the commit `order` had macros of the solver's own in Core and no other ones, and brought the piece of the
+    /// Target that was named then home and kept what was home in its orbit.
+    pub(super) fn brings_home(&mut self, order: u64) -> Result<bool, Error> {
+        let reader = self.layer.store().history_reader();
+        let Some((target, post)) = reader.read_transactions(|all| {
+            let post = all.iter().rev().find(|t| t.order == order)?.post.clone();
+            let before = all.iter().rev().filter(|t| t.order < order);
+            let mut writes = before.flat_map(|t| t.record.iter().chain(&t.records).rev());
+            let named = writes.find(|write| write.name == TARGET)?;
+            Some((target_of(named.value.as_ref()?)?, post))
+        })?
+        else {
+            return Ok(false);
+        };
+        let (piece, place) = target;
+        if piece != place {
+            return Ok(false);
+        }
+        let stands = self.layer.snapshot();
+        let after = if stands.digest() == post { stands.clone() } else { self.state(order)? };
+        let home = |state: &Snapshot| -> Result<bool, Error> {
+            Ok(self.layer.kernel().positions(state, &[piece as i64])?[0].position_correct())
+        };
+        // Most commits end here, and only what follows reads the whole journal.
+        if !home(&after)? {
+            return Ok(false);
+        }
+        let commit = reader.read_transactions(|all| {
+            let commit = all.iter().rev().find(|t| t.order == order)?;
+            let records = standing(all, order, |_| true);
+            let mut fresh = 0;
+            for t in all.iter().rev().skip_while(|t| t.order >= order) {
+                let names = t.record.iter().chain(&t.records).filter_map(|write| write.name.strip_prefix(DRAFT));
+                names.filter_map(|name| PHASES.iter().position(|phase| *phase == name)).for_each(|at| fresh |= 1 << at);
+                if t.kind == TransactionKind::Commit && COMMITS.contains(&t.row.as_str()) {
+                    break;
+                }
+            }
+            drafted(&records, fresh, order, &commit.literal)
+        })?;
+        let Some(commit) = commit.filter(|commit| self.has_own_macro(commit)) else { return Ok(false) };
+        let before = self.before(&after, &commit.letters())?;
+        came_home(self.layer.kernel(), piece, &before, &after)
     }
 
     fn orientation(&mut self, pieces: &[usize], groups: &Value) -> Result<Vec<Point>, Error> {
@@ -842,20 +886,54 @@ fn locked_then(acts: &[Act], order: u64, orbit: usize) -> bool {
 fn named_target(acts: &[Act], order: u64) -> Option<(usize, usize)> {
     let before = acts.iter().rev().filter(|act| act.order < order);
     let (_, value) = before.flat_map(|act| act.writes.iter().rev()).find(|(name, _)| name == TARGET)?;
-    let payload = &value.as_ref()?.payload;
-    let id = |key: &str| number(payload.get(key)?, c600_kernel::PIECES);
+    target_of(value.as_ref()?)
+}
+
+fn target_of(value: &RecordValue) -> Option<(usize, usize)> {
+    let id = |key: &str| number(value.payload.get(key)?, c600_kernel::PIECES);
     Some((id("piece")?, id("destination")?))
 }
 
+/// The records with a `wanted` name as they stood before the action `order`.
+pub(super) fn standing<'a>(
+    all: &'a Actions,
+    order: u64,
+    wanted: impl Fn(&str) -> bool,
+) -> HashMap<&'a str, &'a RecordValue> {
+    let mut stand = HashMap::new();
+    for write in all.iter().take_while(|t| t.order < order).flat_map(|t| t.record.iter().chain(&t.records)) {
+        match &write.value {
+            _ if !wanted(&write.name) => None,
+            Some(value) => stand.insert(write.name.as_str(), value),
+            None => stand.remove(write.name.as_str()),
+        };
+    }
+    stand
+}
+
+/// Whether the piece `target` came to its own place from `before` to `after`, and every piece of its orbit that stood at
+/// its own place still does.
+fn came_home(kernel: &Kernel, target: usize, before: &Snapshot, after: &Snapshot) -> Result<bool, Error> {
+    let orbit = kernel.position_orbits()[target];
+    let orbits = kernel.position_orbits().iter().enumerate();
+    let pieces: Vec<i64> = orbits.filter(|&(_, &of)| of == orbit).map(|(piece, _)| piece as i64).collect();
+    let (before, after) = (kernel.positions(before, &pieces)?, kernel.positions(after, &pieces)?);
+    let mut both = before.iter().zip(&after);
+    let came = both
+        .clone()
+        .any(|(before, after)| before.piece == target && !before.position_correct() && after.position_correct());
+    Ok(came && both.all(|(before, after)| !before.position_correct() || after.position_correct()))
+}
+
 /// Whether nobody but the solver had a part in a macro of this origin, as the Library tells it.
-fn own(origin: &Value) -> bool {
+pub(super) fn own(origin: &Value) -> bool {
     let kind = origin.get("kind").and_then(Value::as_str);
     origin.get("label") == Some(&Value::Null) && !matches!(kind, None | Some("program" | "imported"))
 }
 
-/// The phases of the draft, or else of a work sheet, whose word `act` committed, from the records as they stood then. Of
-/// the phases, `fresh` are those that were written since the commit before.
-fn drafted(records: &HashMap<&str, &RecordValue>, fresh: u8, act: &Act) -> Option<Drafted> {
+/// The phases of the draft, or else of a work sheet, whose word the commit `order` made, from the records as they stood
+/// then. Of the phases, `fresh` are those that were written since the commit before.
+fn drafted(records: &HashMap<&str, &RecordValue>, fresh: u8, order: u64, literal: &str) -> Option<Drafted> {
     let phases = PHASES.map(|phase| {
         let value = records.get(format!("{DRAFT}{phase}").as_str());
         let parts = value.and_then(|value| value.payload.get("parts")?.as_array()).unwrap_or_default();
@@ -870,7 +948,7 @@ fn drafted(records: &HashMap<&str, &RecordValue>, fresh: u8, act: &Act) -> Optio
     });
     let made = |phases: &[Phase; 3]| {
         let letters: Vec<i64> = phases.iter().flat_map(|phase| &phase.letters).copied().collect();
-        literal_digest(Alphabet::Full, &letters) == act.literal
+        literal_digest(Alphabet::Full, &letters) == literal
     };
     // An earlier commit emptied the phases that were not written since, unless an undo took it back. So first the fresh
     // ones, then every phase, and then the rest.
@@ -882,12 +960,12 @@ fn drafted(records: &HashMap<&str, &RecordValue>, fresh: u8, act: &Act) -> Optio
         let (Some(prepare), Some(core), Some(cleanup)) = (held(0), held(1), held(2)) else { continue };
         let phases = [prepare, core, cleanup];
         if made(&phases) {
-            return Some(Drafted { order: act.order, phases });
+            return Some(Drafted { order, phases });
         }
     }
     // A work sheet is previewed and committed as it stands, without the draft.
     let sheets = records.values().filter_map(|value| Worksheet::from_payload(&value.payload));
-    let sheet = sheets.into_iter().find(|sheet| literal_digest(Alphabet::Full, &sheet.letters()) == act.literal)?;
+    let sheet = sheets.into_iter().find(|sheet| literal_digest(Alphabet::Full, &sheet.letters()) == literal)?;
     let named = sheet.macro_version.iter().filter(|held| held.record.starts_with(MACRO_PREFIX));
     let named = named.filter_map(|held| records.get(held.record.as_str()).map(|value| RecordValue::clone(value)));
     let mut macros = [Vec::new(), named.collect(), Vec::new()].into_iter();
@@ -895,7 +973,7 @@ fn drafted(records: &HashMap<&str, &RecordValue>, fresh: u8, act: &Act) -> Optio
         let turns = turns(&letters).unwrap_or_default();
         Phase { letters, turns, macros: macros.next().unwrap_or_default() }
     });
-    Some(Drafted { order: act.order, phases })
+    Some(Drafted { order, phases })
 }
 
 /// The letters of one part of a phase, those that it spells out or those of the record that it names, and the record when

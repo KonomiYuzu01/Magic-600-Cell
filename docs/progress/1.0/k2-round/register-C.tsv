@@ -1,0 +1,600 @@
+source	item	where	note
+adr-round/P11.md	goal: one search, twelve shows, keys lit, moved, compared, saved, one page ends the day, Review	P11.25, P11.29, P11.10, P11.12, P11.15, P11.42, P11.32
+adr-round/P11.md	decided 1 the order of the five parts	P11.1	the pieces: settings, keys, Help, Review, day; order in the package
+adr-round/P11.md	decided 2 "Show me" plays in the practice window, the name is an argument at its start	P11.26
+adr-round/P11.md	decided 3 a show is data, names rows, never keys; what the copy lacks is said	P11.27, P11.28, P11.29
+adr-round/P11.md	decided 4 the twelve, none commits	P11.29
+adr-round/P11.md	decided 5 a press on the map only says; "Try keys"; three keys always pass	P11.11, P11.14
+adr-round/P11.md	decided 6 a taken key: Swap, Take it, Leave	P11.13
+adr-round/P11.md	decided 7 settings are one page instead of three docks	P11.1
+adr-round/P11.md	decided 8 the day from local midnight; opens by a press; closing asks what it asks today	P11.42, P11.44
+adr-round/P11.md	decided 9 the end of a solve gives one line	P11.39
+adr-round/P11.md	decided 10 import says before the yes what stays; the whole solve comes back only from a backup	P11.37, W7.7
+adr-round/P11.md	act: ask about what is under the pointer	P11.25
+adr-round/P11.md	act: search help and lessons	P11.25
+adr-round/P11.md	act: have an act shown	P11.26
+adr-round/P11.md	act: next step, again, stop	P11.27
+adr-round/P11.md	act: see a key, move a command	P11.11, P11.12
+adr-round/P11.md	act: compare, save, read in a key set	P11.15, P11.16, P11.17
+adr-round/P11.md	act: find a setting, set it back	P11.1, P11.2
+adr-round/P11.md	act: take a consent back	P11.9
+adr-round/P11.md	act: end the day, write the line for tomorrow	P11.42, P11.43
+adr-round/P11.md	act: check, export, import, back up, restore	P11.34, P11.35, P11.37, P11.41
+adr-round/P11.md	never: a show writes into the solve, commits, goes on, or shows a wrong key	P11.27	section Must never happen
+adr-round/P11.md	never: a key acts on the puzzle while the map is tried	P11.11
+adr-round/P11.md	never: an export writes over a file without asking	P11.35
+adr-round/P11.md	never: an import without a press on its bar	P11.37
+adr-round/P11.md	never: a restore writes over an open solve	W7.6
+adr-round/P11.md	use: what stands (Help, Learn, PracticeWindow, KeyMap, RadialEdits, Settings)	P11.1	section Stands already
+adr-round/P11.md	use: file.log.summary	P11.33
+adr-round/P11.md	use: file.keymap.export and .check	P11.15, P11.16
+adr-round/P11.md	use: no call yet for a restore	W7.6	the host has it since the wiring; the sentence of the brief is old
+adr-round/P11.md	use: format c600log; "with my words" only for the record; say what goes along	P11.35
+adr-round/P11.md	files and lines for shared files	P11.45
+adr-round/P11.md	shared with P4 and P7 and P12 and W	P11.43, P11.4, P12.15
+adr-round/P11.md	seats and styles' roles	P11.46, P11.45	
+adr-round/P11.md	what replaces what: Learn layout, three docks, RecordPanel	P11.25, P11.1, P11.32
+adr-round/P11.md	tests first 1 to 6	P11.29, P11.12, P11.16, P11.42, P11.33, P11.34, P11.35, P11.44	section Must never happen
+adr-round/P11.md	only the window can show	P11.45	section Done when
+adr-round/P11.md	the one try for each part	P11.45	section Done when
+adr-round/P12.md	decided 1 a window of this process, the control moves	P12.1
+adr-round/P12.md	decided 2 what may be done there is a rule of rows	P12.7
+adr-round/P12.md	decided 3 a key belongs to the window in which it went down	P12.5
+adr-round/P12.md	decided 4 a part with an open question settles first	P12.6
+adr-round/P12.md	decided 5 asking for another part brings the first home	P12.4
+adr-round/P12.md	decided 6 its place is second.place; half of it on a screen	P12.8
+adr-round/P12.md	decided 7 it never opens by itself	P12.1
+adr-round/P12.md	act: send a part there	P12.2
+adr-round/P12.md	act: bring it back	P12.3
+adr-round/P12.md	act: from one window to the other	P12.5
+adr-round/P12.md	act: the whole screen for it	P12.5
+adr-round/P12.md	F8 is free; the integrator sets it	done:tools/looklab/app/Chrome/Model/SecondSteps.cs
+adr-round/P12.md	never: turns, prepares, commits there; a part twice or nowhere; text lost; text of another solve	P12.7, P12.9
+adr-round/P12.md	use: Surfaces, SurfaceEnd, ISecondWindow, the two rows	P12.1, P12.16
+adr-round/P12.md	the exit's question counts the texts of both windows	P12.9
+adr-round/P12.md	files and lines for shared files	P12.16
+adr-round/P12.md	shared with P7, P9, P3, P11	P12.12, P12.13, P12.14, P12.15
+adr-round/P12.md	the seat says where the part is and keeps its size	P12.3
+adr-round/P12.md	joined first with the editor of today	P12.11
+adr-round/P12.md	"there is no second window here" stays for safe mode only	P12.10
+adr-round/P12.md	tests first 1 to 6	P12.7, P12.9, P12.5, P12.8	section Must never happen
+adr-round/P12.md	only the window can show; the one try	P12.9	section Done when
+adr-round/P13.md	goal and half A	P13.1, P13.4
+adr-round/P13.md	decided 1 A: 21 stops, compiled when the slider rests	P13.3, P13.4
+adr-round/P13.md	decided 2 B: a depth and a flag in the core	out:owner-decisions-2027-01-01-card.md, no change of the core
+adr-round/P13.md	decided 3 nearer is a larger w; the depth lies between two cell middles	P13.2
+adr-round/P13.md	decided 4 the count is by middles; pushed, partly	P13.5
+adr-round/P13.md	decided 5 nothing is held back; marked pieces too	P13.7
+adr-round/P13.md	decided 6 an own view made from the text has its depth in it	P13.9
+adr-round/P13.md	act: open the picture	P13.1
+adr-round/P13.md	act: set the depth	P13.3
+adr-round/P13.md	act: turn in the fourth direction	P13.8
+adr-round/P13.md	act: pick a pushed cell or piece	P13.8
+adr-round/P13.md	act: read how many are pushed	P13.5
+adr-round/P13.md	act: open its text as an own view	P13.9
+adr-round/P13.md	never: a cell left out, a number of another depth, a piece counted twice	P13.4, P13.5
+adr-round/P13.md	use: own_stage, OwnStageView, CorePlaces	P13.4
+adr-round/P13.md	to look at first: colours, marks, pick when only the vertex stage is replaced; marked pieces	P13.12
+adr-round/P13.md	files; the text under examples/stages	P13.9	it ships in the host instead; the brief's place is old
+adr-round/P13.md	lines for shared files; inventory	P13.13
+adr-round/P13.md	shared with P10	P13.1
+adr-round/P13.md	seats and roles of the style	P13.14, P13.13	
+adr-round/P13.md	tests first 1 to 6	P13.6, P13.11, P13.4	1 and 2 stand in renderer/bridge/host/src/readings/tests/fourth.rs; the rest in section Must never happen
+adr-round/P13.md	only the window can show; the one try	P13.12	section Done when
+adr-round/P13-push.md	outwards alone uncovers nothing: outwards 2, back 5	done:renderer/bridge/host/src/readings/fourth.6cs
+adr-round/P13-push.md	the count by hand, eight rows	done:renderer/bridge/host/src/readings/fourth.rs
+adr-round/P13-push.md	window: m6h_solve_read, eye is the last row of the 4D turn	P13.2
+adr-round/P13-push.md	window: when the slider rests, text to the own view until shown with the same source	P13.4
+adr-round/P13-push.md	window: while the view turns ask with the drawn depth	P13.2
+adr-round/P13-push.md	window: stop 0 has no text, the stage is cleared	P13.3
+adr-round/P13-push.md	window: cells is null off the lattice	P13.6
+adr-round/P13-push.md	window: named counts what moved or conflicts	P13.7
+adr-round/P13-push.md	window: two stops may have one depth	P13.3
+adr-round/P13-push.md	window: the text ships in the host and not in examples	P13.10
+adr-round/P13-push.md	only Windows can show: sight, bend, 5 as the way back, the time	P13.12
+adr-round/WINDOW.md	25 the second window asks a part to settle and leave; one control moves	P12.6
+adr-round/WINDOW.md	27 desk.undo and desk.redo with Ctrl+Alt+Z and Y	W12.13	the card of 1 January is newer: Ctrl+Shift
+adr-round/WINDOW.md	33 the registry of parts for P11 and P12	P11.45, P12.16
+adr-round/WINDOW.md	the rule for texts that are typed (Settle, Leave, Home, MayLeave)	P12.9
+adr-round/can-wait.md	P5-H part 4, 1 the situation is worked out for every filter	stage3:speed, not measured
+adr-round/can-wait.md	P5-H part 4, 2 a pane is left out of one frame while another is added	stage3:one frame, no wrong state
+adr-round/can-wait.md	P5-H part 4, 3 ranges of a lock record are not checked	stage3:no row can write such a record
+adr-round/can-wait.md	P5-H part 4, 4 judge_word makes the whole list first	stage3:speed only
+adr-round/can-wait.md	P13 fourth.rs counts by the middle, the line must not say the others stand still	P13.5
+adr-round/can-wait.md	P13 fourth.rs goes through all pieces in each call	P13.2, stage3:speed, measured there
+adr-round/can-wait.md	P13 the eye's distance 1.18 stands in the text	P13.12, stage3:no other distance is used today
+adr-round/can-wait.md	rescue: an undo that leaves the solve cannot be answered	W12.4
+adr-round/can-wait.md	rescue: a newer member is called damaged and not newer	stage3:rule for whoever adds to an action
+adr-round/can-wait.md	rescue: a newer record behind the last step; the state of a playback is not named	stage3:wording of a rare case
+adr-round/can-wait.md	rescue: later steps that do read are told as steps that do not	stage3:wording
+adr-round/can-wait.md	rescue: a note that an undo took back counts as lost	stage3:no case is known
+adr-round/can-wait.md	rescue: with Jumble on an undo over the first two steps is refused	W12.5
+adr-round/can-wait.md	rescue: every refusal is told as a full disk; a text that does not read is not named; two yes make two copies	W12.2, stage3:the host's sentence; the window sends one yes
+adr-round/can-wait.md	rescue: one unreadable object ends the whole rescue	stage3:the original stays whole
+adr-round/can-wait.md	rescue: damage of reading is told as damage; 64 MB read again for each page	W12.3, stage3:speed
+adr-round/can-wait.md	an export whose end was not known stays so	stage3:the file is whole
+adr-round/can-wait.md	plan: a closed layer that cannot be judged shows none	stage3:the turn is refused all the same
+adr-round/can-wait.md	full disk after an error with a code gives two codes	W12.6
+adr-round/can-wait.md	no test of undo and redo in a rescued solve	W12.5
+adr-round/can-wait.md	long solves: a new solve, a copy and a rescued solve get no mark	W12.20, stage3:speed
+adr-round/can-wait.md	long solves: three maps over all steps	stage3:a few milliseconds at 5,000 actions
+adr-round/can-wait.md	long solves: a stopped record says "could not be read"	W8.11
+adr-round/can-wait.md	two rules for one question, 1 in which solve is a step	stage3:they agree wherever they are asked
+adr-round/can-wait.md	two rules for one question, 2 which orbits are held whole	stage3:what is held is the same
+adr-round/can-wait.md	two rules for one question, 3 where a practice copy begins	stage3:they agree today
+adr-round/can-wait.md	checker: a text written for it can take all memory	stage3:one structure, a process of its own, before the release
+adr-round/can-wait.md	checker: own scripts beyond a limit are refused	stage3:none is known
+adr-round/can-wait.md	checker: the limit counts types and begins anew	stage3:part of the same structure
+adr-round/can-wait.md	checker: a case with --release in the full tier	stage3:one run
+adr-round/can-wait.md	R0 logs: inspect keeps the keys of before while the journal is recovered	P11.15, stage3:no case is known
+adr-round/can-wait.md	R0 logs: the table says file.keymap.export is no job	stage3:one line of the table
+adr-round/can-wait.md	R0 logs: the log of an earlier save stays where no log can be made	W12.8
+adr-round/can-wait.md	judge: a long record has no bound in memory	JUDGE.20
+adr-round/can-wait.md	judge: Layers.held is slow; an orbit held piece by piece is not counted; drill with cases 0; index without a check; leads of the judge's lines	JUDGE.21, JUDGE.22, JUDGE.4, JUDGE.23	the index without a check: no input is known that reaches it, stage 3
+adr-round/can-wait.md	seam: the packet calls saved macros entries of the move history	DRIVER.16	tasks.json line 15: only the words are old
+adr-round/can-wait.md	seam: kept texts follow a save within a quarter of a second	stage3:asks at the next start, nothing is lost
+adr-round/can-wait.md	seam: the stand-in of the renderer keeps every picture	stage3:tests only
+adr-round/can-wait.md	small repairs: the check before an import is silent about open scripts, notebooks, single locks, policy, draft, Target, buffers, keys, panels	P11.37
+adr-round/can-wait.md	small repairs: a block with no place left is counted	stage3:one number in a sentence
+adr-round/can-wait.md	small repairs: watch is not counted with Jumble on	stage3:a test's reach
+adr-round/can-wait.md	small repairs: a flipped byte that looks like a later version	stage3:needs two faults
+adr-round/can-wait.md	small repairs: an export ends as unknown_outcome under load	stage3:the answer is right
+adr-round/can-wait.md	P7 log: a notebook that the solve has already is skipped	stage3:its pictures are in the backup
+adr-round/joined.md	67 the question is shown where the undo leaves a solve	W12.4
+adr-round/joined.md	114 closed_locks, unread_locks, no_log in the answers	W12.9	no_log and closed_locks stand in ServiceAnswers.cs, unread_locks after an exit does not
+adr-round/joined.md	115 Ctrl+Z that would leave the solve	W12.4, W12.6
+adr-round/joined.md	117 P13: the line must not say that others stand still	P13.5
+adr-round/joined.md	119 answer 11 is not built on this line	W12.7
+adr-round/joined.md	120 the export's notebooks argument; a backup's message and pictures_left	W12.8, W7.3
+adr-round/joined.md	122 P11: keys as files; a hand edit or a script can still take Escape	P11.14, P11.16
+adr-round/joined.md	C# settled by a hand and unbuilt (ViewSeats, Own, InputRoutes, ChromeFrame)	done:commit 94593f712, the joined line compiles and its window tests ran
+adr-round/joined.md	five C# tests read renewed answers	W12.22
+adr-round/joined.md	tests that look for old source text, three names	W12.22
+adr-round/joined.md	178 members without a verdict in solve-state.json	done:renderer/shell/solve-state.json, 94593f712
+adr-round/joined.md	layout_parts on the rows of work.layout.set	done:commit 3ed06f8ad, the judge's words in the window
+adr-round/joined.md	depth test with --release on Windows	stage3:one run of cargo test
+wiring-2/joined.md	C# settled by hand 1: ShellAdapters.Services.cs, AdrP9Tests.cs:786	done:94593f712
+wiring-2/joined.md	C# settled by hand 2: SolveStrip.cs	done:94593f712
+wiring-2/joined.md	C# settled by hand 3: K2P3Tests.cs	done:94593f712
+wiring-2/joined.md	red for the window's half: test_d03_a, test_d03_c, test_d02_drawing, test_the_host_library_calls	W12.22	the list of the library calls is repaired; d03_c is to be looked at
+wiring-2/joined.md	open: layout_parts for M2	done:commit 3ed06f8ad
+wiring-2/joined.md	open: the migration format stays, a long 0.4 solve is refused	W6.8
+wiring-2/joined.md	window W13: no_log, poses, no_import, the sentence of Instead	W12.10, W12.11	no_log stands in ServiceAnswers.cs and the Instead sentence is changed
+wiring-2/joined.md	window W8: nine calls	W8.1, W8.2, W8.8, W8.13
+wiring-2/joined.md	window W9: declare, list, check, questions, marks	W9.1, W9.2, W9.6, W9.7, W9.8
+wiring-2/joined.md	window W4: things, busy twice, practice, kinds, solve_history	W4.4, W4.6, W4.7, W4.9, W4.13, P6.2
+wiring-2/joined.md	window ADR round: interface version 19	done:renderer/shell/project/HostLibrary.cs
+wiring-2/joined.md	window P7-H2 and P7-H3: consent sheet for cells; m6h_program_text for shipped stages	P7.40, P13.10
+wiring-2/joined.md	Windows: does the window compile	done:94593f712
+wiring-2/joined.md	Windows: W8's five points	W8.2, W8.8	section Done when
+wiring-2/joined.md	Windows: W16's handle refuses others and is gone before a rename	REHEARSAL.49, stage3:one look while a backup runs	
+wiring-2/joined.md	Windows: where the marks lie, two programs at once	W9.8
+wiring-2/joined.md	Windows: the frame rate with record, pair and replay	W8.15
+wiring-2/HANDOVER.md	faults that only the joined state showed, ten	done:each has its test, named on the page
+wiring-2/HANDOVER.md	red: recorded answers and lists	W12.22
+wiring-2/HANDOVER.md	stage 3: a rescue of a practice copy leaves its own customisations behind	stage3:the old folder keeps them
+wiring-2/HANDOVER.md	stage 3: a consent taken back while a copy is made; the end of a consent that the disk refused; a take-back that waits	stage3:three rare cases in a copy
+wiring-2/HANDOVER.md	stage 3: a log that cannot be imported does not name its notebooks	W12.11
+wiring-2/HANDOVER.md	stage 3: a torn 0.4 log is only "damaged" in the look	W6.8
+wiring-2/HANDOVER.md	stage 3: 210 files are not formatted; line ends of a script in a copy; a test red now and then; the lists of the reads	stage3:no user meets them
+wiring-2/W4-window.md	things with five kinds, all on; what is off is sent as false	W4.2, W4.4
+wiring-2/W4-window.md	refusals: beside a fixture, unknown kind, no boolean	W4.5
+wiring-2/W4-window.md	the appearance and a set that a lock needs always come	W4.3
+wiring-2/W4-window.md	came and stayed with kinds, reasons, why; count 0 with a reason; names	W4.6, W4.7
+wiring-2/W4-window.md	1 the first taking over is always busy	W4.13, W12.2
+wiring-2/W4-window.md	2 a copy has its own customisations; practice, applied	W4.8, W4.9, W4.11
+wiring-2/W4-window.md	3 a copy has its own script files	W4.12
+wiring-2/W4-window.md	4 scripts.json is restored	W4.12
+wiring-2/W4-window.md	5 the source solve_history	P6.2
+wiring-2/W4-window.md	what stays: the backup of a copy has no customisations and says so	W7.3
+wiring-2/W4-window.md	what stays: jumble-contact-classes.json is not copied	W4.3
+wiring-2/W8-window.md	never: files 1 to 7	W8.5, W8.4	section Must never happen
+wiring-2/W8-window.md	never: replay 1 to 6	W8.9, W8.10, W8.11
+wiring-2/W8-window.md	never: click 1 to 3	W8.13
+wiring-2/W8-window.md	pictures: start, state, cancel, the camera	W8.1, W8.2
+wiring-2/W8-window.md	pictures: of solve, stretch, entry; names; replace	W8.2, W8.5
+wiring-2/W8-window.md	pictures: size	W8.3
+wiring-2/W8-window.md	pictures: running, asks, done, cancelled, failed, unconfirmed	W8.4, W8.5
+wiring-2/W8-window.md	pictures: the question can come twice	W8.5
+wiring-2/W8-window.md	pictures: the job goes on while the solver turns	W8.4
+wiring-2/W8-window.md	pictures: a refused start has words	W8.16	
+wiring-2/W8-window.md	replay: seek, play, stop; millis	W8.8, W8.9
+wiring-2/W8-window.md	replay: the bar over steps; asked; drawn	W8.9, W8.10
+wiring-2/W8-window.md	replay: keep drawing frames while playing; passes over pictures on a slow machine	W8.17	
+wiring-2/W8-window.md	replay: every end; after a lost display	W8.11
+wiring-2/W8-window.md	replay: refusals with their words	W8.16, W8.11	
+wiring-2/W8-window.md	replay: stopped with why	W8.11
+wiring-2/W8-window.md	view.open no longer says that a journal is damaged	W8.11
+wiring-2/W8-window.md	click: piece, place, step, place not on the lattice	W8.13
+wiring-2/W8-window.md	click: stale, missed, none	W8.13
+wiring-2/W8-window.md	click: never a selection	W8.13
+wiring-2/W8-window.md	changed meaning of sticker and position	W8.13	
+wiring-2/W8-window.md	rows proposed: file.solve.picture.export	W8.6
+wiring-2/W8-window.md	measured numbers	W8.9, W12.20
+wiring-2/W8-window.md	the record of a unit names an earlier picture	JUDGE.14	the evidence names an earlier picture by its action and that action's digest; a picture inside an action has no name
+wiring-2/W8-window.md	Windows still has to show, 1 to 5	W8.14, W8.2, W8.15, W8.11, W8.5	section Done when
+wiring-2/W9.md	7.1 declare the three calls	W9.1
+wiring-2/W9.md	7.2 the list from the host	W9.2
+wiring-2/W9.md	7.3 Try for every copy	W9.4
+wiring-2/W9.md	7.4 the forms of the questions	W9.6
+wiring-2/W9.md	7.5 the check	W9.7
+wiring-2/W9.md	7.6 marks.line, lasting, fault	W9.8
+wiring-2/W9.md	7.7 rows for LV9, LV11, LV12	W9.10, W9.11
+wiring-2/W9.md	7.8 the page after each part	W9.13
+wiring-2/W9.md	7.9 the language path	W9.15
+wiring-2/W9.md	7.10 LJ2	W9.16, W5.1
+wiring-2/W9.md	7.11 LJ3 release and withdraw	W9.17
+wiring-2/W9.md	7.12 LJ4	W9.18, P8.22
+wiring-2/W9.md	7.13 LJ5	W9.19, W5.7
+wiring-2/W9.md	7.14 LJ6	W9.20
+wiring-2/W9.md	6.1 LV0 has no mark	W9.3
+wiring-2/W9.md	6.2 to 6.9 readings of LV2, LV4, LV9, LV7, LV8, LV13, LV10, LV11, LV12, LV14, LV15	done:renderer/bridge/host/tests/lesson_deeds.rs	as proposed by the owner's word of 31 December
+wiring-2/W9.md	6.10 the task texts are drafts	W9.12	at most 40 words each
+wiring-2/W9.md	6.11 the parts; the page has no text	W9.3, W9.13	six parts there; the card of 1 January has four, see W9, section Not here
+wiring-2/W9.md	6.12 to 6.15 S1 to S7	W9.15
+wiring-2/W9.md	6.16 to 6.21 LJ1 to LJ6	done:renderer/bridge/host/tests/lesson_jumble.rs, lesson_branches.rs
+wiring-2/W9.md	6.22 transfer has no measure	W9.14
+wiring-2/W9.md	small 1 LV4 counts only a refused turn	W9.21	the tip says so; the check: stage 3
+wiring-2/W9.md	small 2 the line about a set-aside list is not told	stage3:needs two faults
+wiring-2/W9.md	small 3 turns let go are kept without a limit	stage3:a few hundred bytes each
+wiring-2/W9.md	small 4 LJ3: host and list disagree after a whole check	W9.17, stage3:one rare order
+wiring-2/W9.md	small 5 LV10 takes a cleared block	stage3:harmless
+wiring-2/W9.md	small 6 a kept word in Core is not asked where it came from	stage3:harmless
+wiring-2/W9.md	small 7 an own macro in Prepare alone can count	stage3:harmless
+wiring-2/W9-owner.md	1 the texts	W9.12
+wiring-2/W9-owner.md	2 transfer	W9.14
+wiring-2/W9-owner.md	3 the page after each part	W9.13
+wiring-2/W9-owner.md	4 LV0	W9.3
+wiring-2/W9-owner.md	5 LV14 and LV15	W9.4
+wiring-2/W9-owner.md	6 LV12's key stays	W9.11
+wiring-2/W9-owner.md	7 LJ4 and LJ5 pass with any	W9.18, W9.19
+wiring-2/W9-owner.md	8 LJ5's zero is not announced	W9.19
+wiring-2/W9-owner.md	9 LJ6 "Reached"	W9.3, W9.20
+wiring-2/W9-owner.md	10 names of the branches	W9.3
+wiring-2/W9-owner.md	11 no command clears the marks	W9.3, W9.9
+wiring-2/W9-owner.md	12 raw fields	W9.15
+wiring-2/W13.md	never 1 to 7, the form, the check	done:rust/c600-log, tests named on the page
+wiring-2/W13.md	window 1 no_log at a save and an exit	done:renderer/shell/project/ServiceAnswers.cs
+wiring-2/W13.md	window 2 poses "ends with Jumble on" before the yes	W12.10
+wiring-2/W13.md	window 3 no_import: message, button off	W12.11
+wiring-2/W13.md	window 4 the sentence in Instead.cs goes	done:tools/looklab/tests/K2P3Host.cs	the page means the stand-in of the host: Jumble stands there for a log that is too large, line 109
+wiring-2/W13.md	three statements that are not worked out again	out:owner-decisions-2026-11-26-log-flow.md, a log says them as statements
+wiring-2/import-leads.md	a name that is there already; the wording of a place	W6.8
+wiring-2/import-leads.md	a torn log of 0.4 is called damaged in the look	W6.8
+wiring-2/import-leads.md	the finding on the wording	done:commit ea57f9f7
+wiring-2/import-leads.md	leads of the read, each answered on the page	done:commit ea57f9f7
+k2-import-host.md	look: a folder or the file, jobs with a stop	W6.2
+k2-import-host.md	look: one solve, a list of 64, none	W6.3
+k2-import-host.md	what comes, what is record or copy	W6.4
+k2-import-host.md	start, menu where no solve is open	W6.5
+k2-import-host.md	progress parts and stop, too late	W6.5, W6.6
+k2-import-host.md	again	W6.7
+k2-import-host.md	every why with what to do	W6.8
+k2-import-host.md	the receipt, session, puzzle null	W6.9
+k2-import-host.md	what must never happen	W6.5	section Must never happen
+k2-import-host.md	not measured: long solves; the limit of the format	W6.8
+k2-fast-resume.md	what an opening must do, by clause	done:rust/c600-session/src, the page's tests
+k2-fast-resume.md	never N1 to N8	done:the tests named in its table
+k2-fast-resume.md	no checkpoint	out:owner's word of 1 January 2027, the format stays
+k2-fast-resume.md	the window: nothing but progress and a stop	W12.20
+k2-fast-resume.md	not run: Windows, the laptop of run 2, a played solve	W12.20, REHEARSAL.50	open ES's largest start state once on the machine of run 2 and write the time down
+owner-decisions-2026-12-31-lessons-and-faults	1 texts are drafts, read once in the window	W9.12
+owner-decisions-2026-12-31-lessons-and-faults	2 the second quiet mark; first time and share	W9.14
+owner-decisions-2026-12-31-lessons-and-faults	3 the page that looks back	W9.13
+owner-decisions-2026-12-31-lessons-and-faults	4 LV0 no mark	W9.3
+owner-decisions-2026-12-31-lessons-and-faults	5 LV14, LV15 stay	W9.4, W9.13
+owner-decisions-2026-12-31-lessons-and-faults	6 LV12's key stays	W9.11
+owner-decisions-2026-12-31-lessons-and-faults	7 LJ4, LJ5 pass with any	W9.18, W9.19
+owner-decisions-2026-12-31-lessons-and-faults	8 the zero of LJ5	W9.19
+owner-decisions-2026-12-31-lessons-and-faults	9 LJ6 "Reached"	W9.3
+owner-decisions-2026-12-31-lessons-and-faults	10 names of the branches	W9.3
+owner-decisions-2026-12-31-lessons-and-faults	11 no clearing	W9.9
+owner-decisions-2026-12-31-lessons-and-faults	12 raw fields stay	W9.15
+owner-decisions-2026-12-31-lessons-and-faults	faults: only lost work, wrong results, crashes, a crossed boundary and run 2's blockers now	W12.1	the rule by which the rows stage3 here were chosen
+owner-decisions-2026-12-31-adr-round	second window and fourth direction belong to 1.0	P12.1, P13.1
+owner-decisions-2026-12-31-adr-round	nothing of 1.0 is cut; the order is only an order	P11.1
+owner-decisions-2026-12-31-adr-round	no switch Draft or Direct; stencil; the line that stands counts	P11.40, P6.15
+owner-decisions-2026-12-31-adr-round	a reading cell after the solver's own edit	P12.7
+owner-decisions-2027-01-01-card	2 a unit may be played again; limits of ES and EJ	DRIVER.4, DRIVER.8
+owner-decisions-2027-01-01-card	card-boundary: another author's script draws nothing after reading the state	P7.39
+owner-decisions-2027-01-01-card	8 finished on another line is shown as finished, the line named	P11.40, P3.27
+owner-decisions-2027-01-01-card	9 the migration format stays	W6.8
+owner-decisions-2027-01-01-card	10 no change of the render core for the fourth direction	P13.4
+owner-decisions-2027-01-01-card	11 export without notebook and remarks unless ticked	W12.7, W12.8
+owner-decisions-2027-01-01-card	12 desk undo and redo on Ctrl+Shift	W12.13
+owner-decisions-2027-01-01-card	13 small matters of look are built as they are; the owner picks once	JOINT-LOOK.37	among them the names of the four parts of Learn: W9.3
+owner-decisions-2027-01-01-card	14 ZIP; credits and licences in Learn	P11.31
+owner-decisions-2026-12-25-wiring-card	what a filter leaves out is faded and thin	JOINT-LOOK.7, GRAPHITE.25, PAPER.24	faded or hidden stands (M/FilterRest.cs); thin comes with the look
+owner-decisions-2026-12-25-wiring-card	light and colours	JOINT-LOOK.3, JOINT-LOOK.5, JOINT-LOOK.7, GRAPHITE.25, PAPER.24	the changes of 25 December hold for both families
+owner-decisions-2026-12-25-wiring-card	a recording with Jumble on can be played to look at it	P3.16
+owner-decisions-2026-12-25-wiring-card	a note at a solve; a record of a solve as a file	done:tools/looklab/app/Chrome/Model/SolveRecord.cs
+owner-decisions-2026-12-25-wiring-card	a picture of a solve as a file	W8.2
+owner-decisions-2026-12-25-wiring-card	settings of sound and of rewards	P11.5, P11.4
+owner-decisions-2026-12-25-wiring-card	one value of the display mode for the fourth direction	W12.21, P13.1
+owner-decisions-2026-12-25-wiring-card	two sources of views	P10.12
+owner-decisions-2026-12-25-wiring-card	the Jumble scramble	done:rust/c600-jumble, 10,000 and 1,000 steps
+owner-decisions-2026-12-25-wiring-card	seeds as text	done:tools/looklab/app/Chrome/Model/OrbitPage.cs
+owner-decisions-2026-12-25-wiring-card	no lock by itself	P4.15
+owner-decisions-2026-12-31-scripts-glsl-frame-rate	GLSL for own stages	done:renderer/bridge/host/tests/own_stage.rs
+owner-decisions-2026-12-31-scripts-glsl-frame-rate	filters from scripts	done:renderer/bridge/editor/tests/scripts.rs
+owner-decisions-2026-12-31-scripts-glsl-frame-rate	the two-minute look at the frame rate in place of the long runs	REHEARSAL.6, W8.15
+k2-picks.md, Learning	sixteen levels on a main line with two branches	W9.3
+k2-picks.md, Learning	one large drawing table	W9.3
+k2-picks.md, Learning	a prepared practice copy	W9.4
+k2-picks.md, Learning	a page after each part	W9.13
+k2-picks.md, Learning	a small remaining puzzle at the end	W9.13
+k2-picks.md, Learning	practice in a small window that unfolds level by level	W9.5
+k2-picks.md, Learning	the levels are an offer at the first entry	P11.30
+k2-picks.md, Learning	S4.1 to S4.4, S3.4, G3: picture, replay, stretch as three pictures	W8.7, W8.8, W8.2
+k2-picks.md, Learning	the silent film of a solve	out:k2-picks.md, later
+k2-first-feel.md	1 who enters, seven levels	done:renderer/shell/k2_reference/packet.md, the entry of every unit
+k2-first-feel.md	2 what is played: a free entry first, pictures, notes at fixed moments	done:renderer/shell/k2_reference/packet.md, line 114
+k2-first-feel.md	3 what is measured	JUDGE.45
+k2-first-feel.md	4 the suggestions and the report	DRIVER.27, REHEARSAL.47
+k2-r1-r10-matrix.md	R2 the rail draws a mark for an unknown frame	P4.10
+k2-r1-r10-matrix.md	R8 "Check full effect" runs	P2.9, P2.18
+k2-r1-r10-matrix.md	R8 a Library macro leads to the active phase	P6.6
+k2-r1-r10-matrix.md	R8 the template is open where it is needed	P6.11
+k2-r1-r10-matrix.md	R8 Commit with no preview says why	done:tools/looklab/tests/K2P4PreviewTests.cs, K2P4TheCommitButtonSaysWhatItDoes	again in P2.10
+k2-r1-r10-matrix.md	R8 macros with different effects have different signatures	P6.22
+k2-r1-r10-matrix.md	R9 a preview by a visible control	P2.16
+k2-r1-r10-matrix.md	R9 "Save as macro" says why	P6.7
+k2-r1-r10-matrix.md	R9 the recording rows while a recording runs	P3.18
+k2-r1-r10-matrix.md	R10 the History buttons	P3.9, P3.19
+k2-r1-r10-matrix.md	R10 rows readable in full	P3.20, P6.3
+k2-r1-r10-matrix.md	R10 Settings show names	P11.8
+k2-r1-r10-matrix.md	R10 a layout echo names the tab	JOINT-LOOK.33	change a tab and read the echo in the console
+k2-r1-r10-matrix.md	R10 Gallery says "(rearranged)" only after a change	JOINT-LOOK.33	open it and read the head before anything is moved
+k2-r1-r10-matrix.md	R10 cap labels and their sum	P8.28
+k2-r1-r10-matrix.md	open R3: clicks step in sample mode	done:no open part is known
+k2-r1-r10-matrix.md	open R4: the key map's own note of a held key	P11.24
+k2-r1-r10-matrix.md	open R6: five files still show concrete examples	W12.23	no example in a live solve names a piece, a position or a macro; the words are gone through with the registries
+k2-r1-r10-matrix.md	open R7: scripts open the palette with F1	P11.45
+k2-r1-r10-matrix.md	every row: the product window	JOINT-LOOK.33	the walk by keys of R1 to R10 once
+k2-backend-inventory.md	state, twists, undo, sessions: new, resume, reset, practice	done:renderer/bridge/host/src/lifecycle.rs
+k2-backend-inventory.md	logs and documents, logs with Jumble on	done:rust/c600-session/src/documents.rs, W13
+k2-backend-inventory.md	macros and protection; macro.filter, compose, files	P6.4, P6.20
+k2-backend-inventory.md	filters and queries; structure.find	done:tools/looklab/app/Chrome/Model/PieceFilter.cs	the finder answers structure.find
+k2-backend-inventory.md	camera, layouts, keymaps; file.keymap	P11.15, P11.16
+k2-backend-inventory.md	.6cs behind the frame's editor	P7.16
+k2-backend-inventory.md	Jumble: survey, observe, covers, nu	W5.1, W5.7, P8.28
+k2-backend-inventory.md	research in the host	P9.1
+k2-backend-inventory.md	import from 0.4	W6.1
+k2-backend-inventory.md	flow 1 one cap twist	P8.11
+k2-backend-inventory.md	flow 2 one block under protection	W12.25, done:tools/looklab/tests/AdrP5Tests.cs
+k2-backend-inventory.md	flow 3 write and run a macro	P7.25
+k2-backend-inventory.md	flow 4 Jumble repair	P8.22
+k2-backend-inventory.md	flow 5 the research panel	P9.4
+k2-backend-inventory.md	flow 6 logs and documents	P11.32
+k2-backend-inventory.md	risk 1 a solver cannot continue a session	done:session.resume
+k2-backend-inventory.md	risk 2 the picture can go stale after a commit	done:renderer/bridge/host/tests
+k2-backend-inventory.md	risk 3 missing services	W12.23	what is still closed stands in Instead.cs; each row has its package
+k2-backend-inventory.md	risk 4 Jumble panels on recorded states	W5.8
+k2-backend-inventory.md	risk 5 research and the solve exclude each other	P9.1
+k2-backend-inventory.md	two smaller defects: redo in History, check after an undo	done:tools/looklab/tests/K2HistoryTests.cs
+M/Instead.cs, rows closed today	session.report	P11.32
+M/Instead.cs, rows closed today	session.scramble, jumble.scramble, solve.open	W12.23	second names of New solve and Resume: the finder runs the control
+M/Instead.cs, rows closed today	session.branch.select and .open .take .name .drop	P3.13, P3.14
+M/Instead.cs, rows closed today	file.session.backup	W7.1
+M/Instead.cs, rows closed today	file.proof.export	W7.8
+M/Instead.cs, rows closed today	jumble.checkpoint.check	W12.23	second name of "Restore checkpoint"
+M/Instead.cs, rows closed today	jumble.word.commit, operation.cleanup.from_prepare, input.destination.set	W12.23	second names of Commit and of the steps part
+M/Instead.cs, rows closed today	twist.apply	P2.33	P1 has the key's turn
+M/Instead.cs, rows closed today	view.forecast.select, view.cycle.mode, view.effect.scope, view.findings, view.reason, view.recommendations, view.journal.delta	P2.11, P2.20
+M/Instead.cs, rows closed today	view.entry_slots, view.residuals, buffer.analyse	P4.10
+M/Instead.cs, rows closed today	object.actions, object.copy, view.names, object.inspect.clear	W12.23	second names: the menu, the piece's page, Esc
+M/Instead.cs, rows closed today	structure.find, structure.select, structure.filter.compose	W12.23	second names: the finder, a press on a cell, the filter's sentence
+M/Instead.cs, rows closed today	macro.compose, .operand.set, .replace, .filter, .variant.create, .metadata.set, .socket.set	P6.20, P6.12, P6.4, P6.19, P6.28
+M/Instead.cs, rows closed today	macro.compare, .library.check, .reference.check, reference.set	P6.22, P6.23, P6.24
+M/Instead.cs, rows closed today	endgame.configure, .choices, .check	P6.26, P6.27
+M/Instead.cs, rows closed today	file.certificate.export	P6.25
+M/Instead.cs, rows closed today	type.scale.set	P11.4
+M/Instead.cs, rows closed today	history.dock.mode, list.move, palette.pin	W12.23	history.dock.mode falls with the layout's history; the others are the list itself
+M/Instead.cs, rows closed today	keymap.edit, .save, .name, .defaults, file.keymap.export, .check	P11.12, P11.15, P11.16, P11.18
+M/Instead.cs, rows closed today	grip.rebind, keyboard.toggle, radial.edit, palette.alias	P11.19, P11.20, P11.21, P11.22
+M/Instead.cs, rows closed today	camera.rotate, view.local.configure	P10.22, P10.33
+M/Instead.cs, rows closed today	jumble.survey, .observe, .twist.append	P8.28
+M/Instead.cs, rows closed today	jumble.release.check	P8.13, W9.17
+M/Instead.cs, rows closed today	jumble.certificate.inspect, .straddlers, .focus.straddlers	W5.3, W5.4
+M/Instead.cs, rows closed today	jumble.covers	W5.1
+M/Instead.cs, rows closed today	jumble.nu, .correction.lookup, .corrections.check, .corrections.mark	W5.7
+M/Instead.cs, rows closed today	jumble.seat.hold	P8.31
+M/Instead.cs, rows closed today	target.frame.set, block.reference.set, target.block.next, orbit.jump, intent.set	W12.25	P5 was joined without them
+M/Instead.cs, rows closed today	worksheet.save, .load, .compare	W9.10
+M/Instead.cs, rows closed today	grip.anchor.set, .behavior.set, .frames, .rotations, .members	W12.24	P1 was joined without them
+M/Instead.cs, rows closed today	structure.compare, .adjacency, .vertex, view.cell_views	P10.16
+M/Instead.cs, rows closed today	view.cycle.select, .page	P2.7
+M/Instead.cs, rows closed today	display.frame.toggle, .references.set, .mode.set, .adjust, .adaptive.toggle, motion.preset.set	W12.21
+M/Instead.cs, rows closed today	work.fullscreen.toggle	W12.12
+M/Instead.cs, rows closed today	work.surface.show, .close	P12.16
+M/Instead.cs, rows closed today	panel.mount, .unmount	P10.33
+M/Instead.cs, rows closed today	solve.goal.begin, .name, .end	P3.10
+M/Instead.cs, rows closed today	solve.plan.set, .take	P4.2, P4.14
+M/Instead.cs, rows closed today	recording.stretch.set	P3.15
+M/Instead.cs, rows closed today	research.claim.make, .edit	P9.9, P9.5
+M/Instead.cs, rows closed today	file.box.set	P7.5
+M/Instead.cs, rows closed today	file.log.summary	P11.33
+M/Instead.cs, rows closed today	file.layout.export, .check, .apply, file.log.layout, file.log.compare	out:private plan section 11, no row of the table
+M/Instead.cs, rows closed today	script.bar, status.sample.show	out:sample mode only
+ADR-D01 revision 7	D01.14 keys of the desk	W12.13	the card is newer
+ADR-D01 revision 7	D01.14 no history for arrangement, names, switches	P11.4
+ADR-D01 revision 7	D01.24 how many pages are pinned	P11.4	1 to 8, four at first
+ADR-D01 revision 7	D01.32 Settings list every consent; taking back	P11.9
+ADR-D01 revision 7	D01.36 one switch shows all parts	P11.4
+ADR-D01 revision 7	D01.36 four rooms, growth	P11.32
+ADR-D01 revision 7	D01.37 one second window	P12.1
+ADR-D01 revision 7	D01.38 arrangements chosen and named	P11.6
+ADR-D01 revision 7	D01.42 the picture of the fourth direction in the third pane	P13.1
+ADR-D01 revision 7	D01.50 tuning of motion, grain, shadow, glow, kept as a difference	P11.4, S7.7, JOINT-LOOK.17	the swap of single parts is JOINT-LOOK.17
+ADR-D01 revision 7	D01.73 Help, lessons, Show me	P11.25, P11.26
+ADR-D01 revision 7	D01.74 key map with pages, moving, sets, three keys	P11.10, P11.12, P11.14, P11.16
+ADR-D01 revision 7	D01.78 the hand-over sheet can be switched off	P11.4
+ADR-D01 revision 7	D01.80 what a log holds	P11.35, W12.8
+ADR-D01 revision 7	D01.82 a log opens in the third pane	P11.38
+ADR-D01 revision 7	D01.84 a read and a check are two words	P11.34
+ADR-D01 revision 7	D01.86 second window, parts, rule of rows, keys, its place, its ends	P12.1, P12.5, P12.7, P12.8, P12.9
+ADR-D01 revision 7	D01.87 fourth direction: slider, rules, count, line	P13.3, P13.5, P13.7
+ADR-D01 revision 7	D01.88 opening small; end of the day; import in the solve menu only	P4.18, P11.42, P11.44, P11.48, W6.1	P4.18 has the map and yesterday's line at the opening
+ADR-D01 revision 7	D03.35 and .45 wording of History entry and Learn board	P11.25, P11.12
+ADR-D01 revision 7	D03.46 a key of a part that is not shown yet	P11.10
+ADR-D01 revision 7	D03.16 and .17 earlier states stand in the third pane	P11.38
+ADR-D01 revision 7	revision table: G1.2 and G1.3	W6.1, W6.10
+join of 1 January 2027	W15 layout_parts	done:commit 3ed06f8ad
+join of 1 January 2027	answer 11: the tick for notebooks and remarks; the export says what stayed	W12.7, W12.8
+join of 1 January 2027	undo over the start of a new solve: the question with its yes	W12.4
+join of 1 January 2027	ServiceAnswers.Exited ignores unread_locks	W12.9
+join of 1 January 2027	desk undo and redo	W12.13
+join of 1 January 2027	full screen: a row and a key	W12.12
+join of 1 January 2027	clean-up of the old lab pages and tests	LL.1, LL.4, LL.9
+private: wiring-2.md	1.1 resume of a long solve	W12.20	the host's half is done
+private: wiring-2.md	1.2 practice copy	W4.1, W4.2, W4.6
+private: wiring-2.md	1.3 word_keys in a script	done:rust/c600-library/src/word_keys.6cs	its test is renderer/bridge/editor/tests/imports.rs
+private: wiring-2.md	1.4 facts of a named cap	W5.1, W5.3, W5.5, W5.6, W5.7
+private: wiring-2.md	1.5 marks on what is left	W3.1, W3.2, W3.4
+private: wiring-2.md	1.6 empty places in shipped layouts	done:tools/looklab/app/Chrome/Model/Parts.cs, the seats of K0
+private: wiring-2.md	2.1 a solve brought over from 0.4	W6.1, W6.5
+private: wiring-2.md	2.2 the two key sets compared	W6.10, P11.17
+private: wiring-2.md	2.3 backup	W7.1, W7.6
+private: wiring-2.md	2.4 lessons: Try	W9.4
+private: wiring-2.md	2.5 time line, 08b	P3.4
+private: wiring-2.md	2.6 second window, 09b	P12.1
+private: wiring-2.md	2.7 replay, 28e part 2	W8.8
+private: wiring-2.md	2.8 picture as a file, 28d	W8.2
+private: wiring-2.md	2.9 a click in an earlier picture	W8.13
+private: wiring-2.md	2.10 full screen	W12.12
+private: wiring-2.md	3.1 rows whose work another control does	W12.23
+private: wiring-2.md	3.2 target.next, target.frame, reference.set	P4.12, W12.25, P6.24
+private: wiring-2.md	3.3 endgame	P6.27
+private: wiring-2.md	3.4 macro.compare and checks	P6.22, P6.23
+private: wiring-2.md	3.5 certificate, proof	P6.25, W7.8
+private: wiring-2.md	3.6 five grip rows	W12.24
+private: wiring-2.md	3.7 structure rows, cell views	P10.16
+private: wiring-2.md	3.8 inspect.clear, cycles	P2.7
+private: wiring-2.md	3.9 radial, alias, inverse toggle	P11.21, P11.22	twist.inverse.toggle is P1's and stands
+private: wiring-2.md	3.10 panel.mount and empty places	P10.33
+private: wiring-2.md	3.11 layout files, log.layout, log.compare	out:private plan section 11, two logs stand one after the other in the third pane
+private: wiring-2.md	3.12 research.check.trace, .run.view	out:private plan section 11, the report answers
+private: wiring-2.md	3.13 fourth direction	P13.1
+private: wiring-2.md	3.14 second window	P12.1
+private: wiring-2.md	3.15 13c, 13k	out:no source in the repository says what they are; the integrator asks the three notes' author once
+private: wiring-2.md	4.1 blocks and single locks	done:P5 and its host half
+private: wiring-2.md	4.2 session.branch.select	P3.8
+private: wiring-2.md	4.3 compose, 22c	P6.20
+private: wiring-2.md	4.4 eight key rows	P11.12, P11.15
+private: wiring-2.md	4.5 intent and work sheets	W9.10	P6 decides where a sheet stands
+private: wiring-2.md	4.6 display rows, motion.preset	W12.21
+private: wiring-2.md	4.7 the drawn map of the orbits	P4.4
+private: wiring-2.md	4.8 sound	P11.5, SOUND.1, SOUND.6, SOUND.8, SOUND.15	events and settings stand, no sound file
+private: wiring-2.md	4.9 an own library	P7.35
+private: wiring-2.md	4.10 "Show me" on a copy	P11.26
+private: wiring-2.md	4.11 drawings after a restart	P9.20, done:owner's word, by a press
+private: wiring-2.md	W1 word keys	done:joined, wiring-2/joined.md
+private: wiring-2.md	W2 back into a long solve	done:k2-fast-resume.md
+private: wiring-2.md	W3	W3.1
+private: wiring-2.md	W4 host	done:wiring-2/reads/W4.md
+private: wiring-2.md	W5	W5.1
+private: wiring-2.md	W6 host	done:k2-import-host.md
+private: wiring-2.md	W7 host	done:renderer/bridge/host/tests/backup.rs
+private: wiring-2.md	W8 host	done:wiring-2/reads/W8.md
+private: wiring-2.md	W9 host	done:wiring-2/reads/W9.md
+private: wiring-2.md	W10	P3.4	the same as the time line
+private: wiring-2.md	W11	W12.12, P12.1
+private: wiring-2.md	not checked: 83.33 s on the laptop	W12.20
+private: wiring-2.md	not checked: a log carries macros and scripts; the class own in a copy	W4.12
+private: wiring-2.md	W12 rescue, host	done:renderer/bridge/host/src/lifecycle/rescue.rs
+private: wiring-2.md	W12 rescue, window: list, press, question, end line, start	W12.1, W12.2, W12.3
+private: wiring-2.md	W13 a log of a solve with Jumble	done:wiring-2/reads/W13.md
+private: wiring-2.md	W14 codes of a full disk	done:wiring-2 join f8c7f4e30
+private: wiring-2.md	untested: the record as a file of a solve with Jumble	W8.6	tried once in Done when
+private: wiring-2.md	D01.63 Next, the bookmarked piece	P4.12
+private: wiring-2.md	W15	done:commit 3ed06f8ad
+private: wiring-2.md	F01 and F02	W12.10, W7.6
+private: wiring-2.md	F04, F05, F14, F15, F19, F20, lead 5	done:commits 95b00a4c5 and 7b8b77e48, which findings are repaired and where
+private: wiring-2.md	k2-leads: lead 9, lead 2, lead 8c, lead 5	done:tools/looklab/tests/K2LeavingTests.cs, K2RailTests.cs
+private: wiring-2.md	later: F03, F06, F07, F09, F11, F12, F13, F17, F18, F21 to F25	stage3:the stage-3 player's list
+private: wiring-2.md	seen: a scramble is offered a second time	P2.15	look once: after the commit of a scramble it is not offered again
+private: wiring-2.md	seen: typed text of an unsaved script at a kill	done:main's keeper of the texts
+private: wiring-2.md	seen: session.reset leaves a recovery folder	stage3:disk space only
+private: wiring-2.md	seen: no typed code on a full disk	done:W14
+private: wiring-2.md	seen: protection.orbit.set without its confirmation	P4.11
+private: wiring-2.md	seen: briefs P3-H, P9-H, P7-H1	P3.15, P9.6
+private: wiring-2.md	W16, W17	done:adr-round/joined.md
+private: wiring-2.md	window of the undo 1 the refusal is shown and asked about; no raw code	W12.4, W12.6
+private: wiring-2.md	window of the undo 2 the question is SessionLifecycle's own	W12.4
+private: wiring-2.md	window of the undo 3 one question; the yes with the hint; a second refusal	W12.4, W12.6
+private: wiring-2.md	window of the undo 4 a History jump	W12.5
+private: wiring-2.md	host, later: the text for jumps, a test, "after a restart" for a rescued solve	W12.5
+private: PLAN.md	110 Q8.6 read, checked, handed over in one place	P11.32, P11.33, P11.34
+private: PLAN.md	123 Q13.1	P11.26
+private: PLAN.md	124 Q13.2	P11.12
+private: PLAN.md	125 Q13.3	P11.42
+private: PLAN.md	136 small picks of P11: map moved and zoomed, sets compared, settings, sounds, pictures of arrangements, Copy as .6cs, levels at first entry	P11.10, P11.17, P11.3, P11.5, P11.6, P11.7, P11.30
+private: PLAN.md	139 P12 and P13 are in 1.0	P12.1, P13.1
+private: PLAN.md	140 replay and pictures	W8.2, W8.8
+private: PLAN.md	216 P11-H keys	done:renderer/bridge/host/src/overlay.rs
+private: PLAN.md	238 P11	P11.45
+private: PLAN.md	239 P12	P12.9
+private: PLAN.md	240 P13	P13.13
+private: PLAN.md	243 to 244 P12: what stands, no new row, a reading cell may run there	P12.7
+private: PLAN.md	245 to 248 P13: three things to look at first	P13.12
+private: PLAN.md	250 wiring packages that touch the same files	W12.23	section Meets others of each W package
+private: PLAN.md	266 P11: Show me, the shows' form	P11.29	the files that are written have the newer form with a context
+private: PLAN.md	section 7, the joint check, 1 to 9	JOINT-LOOK.29, JOINT-LOOK.32, JOINT-LOOK.33, JOINT-LOOK.34, JOINT-LOOK.35, JOINT-LOOK.36	nine points: walk, restarts, keyboard only, sizes, both puzzles, boundary, frame rate, the benchmark's steps, fixed suites
+private: PLAN.md	section 7.8 the benchmark's steps recorded anew	DRIVER.18, DRIVER.20, DRIVER.21, JOINT-LOOK.36	open there: D03's 21 scripts (renderer/shell/d03_reference/scripts) are run again in sample mode, and those whose keys or places changed are recorded anew
+private: PLAN.md	section 8, what the art round changes	GRAPHITE.11, GRAPHITE.12, GRAPHITE.13, GRAPHITE.16, GRAPHITE.20, GRAPHITE.21	the other five styles have the same list
+private: PLAN.md	section 9, five questions	done:owner-decisions-2026-12-31-adr-round
+private: PLAN.md	section 10, not checked	JOINT-LOOK.32	no window was seen for the plan; the cost of blocked caps is P8's
+private: PLAN.md	section 11, rows of P11, P12, P13, W5, W7	P11.19, P11.21, P11.22, W7.8, W5.3
+private: notes-for-windows.md	read of R0's log part 1 left_out counts texts and entries	W12.8
+private: notes-for-windows.md	2 an import's left_out and message	P11.37
+private: notes-for-windows.md	3 a log refused for a closed lock	P11.37, W7.7
+private: notes-for-windows.md	4 goals, lines, stretches, layers without a name	P11.35
+private: notes-for-windows.md	5 layouts and keys without a label	P11.37
+private: notes-for-windows.md	6 a warning before .c600 or MPUlt with a closed lock	P11.36
+private: notes-for-windows.md	P3, P13: a stopped record counts as open	W8.12, P3.24
+private: notes-for-windows.md	P9: a loss of typed claim text	P9.12
+private: decisions.md	P11: build, own tests, the whole run	P11.45
+private: decisions.md	w2-window: six letters of the name; the open problem keeps its place	W12.18
+private: decisions.md	w2-arrange: a hand-set divider goes with the undo of the script's layout	done:commit 3ed06f8ad and before, see the branch
+private: decisions.md	w2-leave: a failed resume is followed by the rescue question	W12.3
+private: neon5-for-builders.md	P11: a left-hand set where X and Z mean two things	P11.23
+private: neon5-for-builders.md	P11: Space moves the show on; the slash in the key map	P11.27, P11.1
+private: neon5-for-builders.md	P12: Ctrl+Enter and cell keys must not commit from there	P12.7
+private: neon5-for-builders.md	P13: a depth exactly on a sticker's value differs between shader and count	P13.2
+private: neon5-for-builders.md	engine points without a package	stage3:small, listed there by the reader
+private: pause note p11.md	models, twelve shows and 35 tests written, not compiled clean	P11.1	kept as refs/keep/k2-adr-p11/1231-1735; section Stands already
+private: pause note p11.md	missing 1 to 5: build, tests, red once, solve-state, line ends	P11.45
+private: pause note p11.md	decision: a key file is refused whole or one key by name	P11.16
+private: pause note p11.md	decision: a set is not offered where the counts differ	P11.16
+private: pause note p11.md	decision: an import checks again without a sentence	P11.37
+private: pause note p11.md	decision: a backup that is not "published" is not called written	W7.2
+private: pause note p11.md	decision: a show's turn is an item number	P11.27
+private: pause note p11.md	build_shell.py must stage design/shows	P11.29
+private: pause notes w2-arrange, w2-leave, w2-window	w2-arrange: dividers, the newer of two arrangements wins	done:joined before W15
+private: pause notes w2-arrange, w2-leave, w2-window	w2-arrange: k2-abcd checks	stage3:the order of four arrangements, looked at once
+private: pause notes w2-arrange, w2-leave, w2-window	w2-leave: pieces 1 and 2, files, tests first	W12.1, W12.4	section Must never happen
+private: pause notes w2-arrange, w2-leave, w2-window	w2-window: five repairs written, live run missing	W12.18
+private: k2-left (TASK, ANSWER, patch)	11m marks on what is left	W3.1, W3.2, W3.3, W3.4, W3.5
+private: k2-left (TASK, ANSWER, patch)	08b time line	P3.4
+private: k2-left (TASK, ANSWER, patch)	09b second window	P12.1
+private: k2-left (TASK, ANSWER, patch)	28d a picture of a solve as a file	W8.2
+private: k2-left (TASK, ANSWER, patch)	28e part 2 the replay	W8.8
+private: k2-left (TASK, ANSWER, patch)	28f fourth direction	P13.1
+private: k2-left (TASK, ANSWER, patch)	22c compose	P6.20
+private: k2-left (TASK, ANSWER, patch)	13c, 13k	out:no source in docs/progress or docs/wiki names them
+private: k2-left (TASK, ANSWER, patch)	the patch no longer applies to three files	W3.6
+adr-round/P11.md	table of acts: keys of the head of the map and of Review's buttons	P11.46	
+adr-round/P11.md	a show names rows, never keys	P11.29	
+adr-round/P13.md	what a closed layer holds back is pushed too and counted	P13.7	
+adr-round/P12.md	table of acts: the window's own button for the whole screen	P12.5	
+ADR-D01 revision 7	D01.88 Review holds older records; what the summary names	P11.47, P11.33	
+ADR-D01 revision 7	D01.73 the copy of a show has the same room, size and state; lessons are no room	P11.26, P11.25	
+ADR-D01 revision 7	D01.86 the closing button asks nothing	P12.3	
+k2-import-host.md	a start refused at once: number 0, no receipt, m6h_last_error, one import at a time	W6.8	
+k2-import-host.md	neither a backup nor a practice copy has the record of 0.4	W6.4	
+wiring-2/W9.md	small 8 a sheet committed as it stands is judged by its macro as it is then	stage3:needs a macro changed between the save and the commit	
+wiring-2/W9.md	small 9 LV9 does not count a sheet saved before any Target was named	stage3:the next save counts	
+wiring-2/W9.md	small 10 LV6 takes two turns of one cell in one word for one turn	stage3:as the notation shows them	
+wiring-2/W9.md	small 11 a check reads the whole journal	stage3:cost only, 1.4 s with 120 commits	
+SOUND.md, Meets others	W9 gives the event that a level opens	W9.22	
+W4.md, W4.9 and W4.10	the words of a practice copy on Settings and the page of keys	P11.49	

@@ -18,7 +18,8 @@
 //! - [`record`](mod@record): the workspace record beside it, which knows how the text of each script came (BND.18), with
 //!   the same safe write. Safe mode does not reach it: it changes nothing of the program ([`Record`]; K2's package P6).
 //! - [`marks`](mod@marks): the levels of the lessons that the solver passed, in the same folder and by the same safe write
-//!   ([`Marks`]; K2's wiring round 2, W9). Safe mode does not reach them either.
+//!   ([`Marks`]; K2's wiring round 2, W9), and what they used and made of them is that of [`uses`](mod@uses) ([`Uses`]).
+//!   Safe mode does not reach them either.
 //! - [`kernel`]: the check of the kernel zone's files against the list that the build wrote.
 //!
 //! Two kinds of fault are kept apart. A file that breaks the format is set aside whole. An entry that is well formed
@@ -39,11 +40,13 @@ pub mod form;
 pub mod kernel;
 pub mod keys;
 pub mod lay;
+mod lasting;
 pub mod marks;
 pub mod own;
 pub mod plan;
 pub mod read;
 pub mod record;
+pub mod uses;
 
 pub use entry::{one_each, stored_changes, StoredChange};
 pub use file::{CommitError, Found, Prepared, SetAsideStep, Store, WriteStep, FILE, LOCK, VERSIONS};
@@ -61,3 +64,4 @@ pub use own::{
 pub use plan::{content, content_for, plan, sets, settings, step, with_parts, without_effect, Plan, LAYOUT_IN_USE};
 pub use read::{Fault, Reason};
 pub use record::{Came, Finding, Known, Record, RECORD, RECORD_LOCK};
+pub use uses::{Uses, USES, USES_LOCK};

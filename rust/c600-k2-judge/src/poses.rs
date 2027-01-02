@@ -35,15 +35,19 @@ impl Exact {
         word.is_some_and(|w| !w.is_empty() && *steps == Value::Array(w.into_iter().map(Value::Int).collect()))
     }
 
-    /// The one of this repository, which is read once: that takes seconds, and the tests ask a judge thousands of times.
+    /// The one of the judge's own files, which is read once: that takes seconds, and the tests ask a judge thousands of times.
     pub fn shared() -> Option<&'static Self> {
         static EXACT: OnceLock<Option<Exact>> = OnceLock::new();
-        EXACT.get_or_init(|| Self::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).ok()).as_ref()
+        EXACT.get_or_init(|| Self::load(model::root().ok()?).ok()).as_ref()
     }
 
     pub fn load(root: &Path) -> Result<Self> {
+        Self::read(root).map_err(|fault| model::unread(fault.detail))
+    }
+
+    fn read(root: &Path) -> Result<Self> {
         let ctx = Context::load(&root.join("assets")).map_err(engine)?;
-        let data = fs::read(root.join("research/jumbling/fixtures/wj-I_a.json"))?;
+        let data = fs::read(root.join(model::MENU))?;
         let fixture = json::parse(&data).map_err(engine)?;
         let menu = Arc::new(Menu::from_record(&ctx, field(&fixture, "menu")?).map_err(engine)?);
         let identity = object([
@@ -934,8 +938,7 @@ mod tests {
 
     #[test]
     fn poses_match_flat_reference_across_60_seeded_words() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let exact = Exact::load(&root).expect("load exact");
+        let exact = Exact::load(model::root().unwrap()).expect("load exact");
         let id4 = q5::identity4();
         let non_id: Vec<usize> =
             exact.menu.items.iter().enumerate().filter(|(_, (_, m))| *m != id4).map(|(i, _)| i).collect();

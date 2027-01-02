@@ -1,0 +1,649 @@
+source	item	number or reason	note
+adr-round/P7.md	5 goal: notebook with results under their cells and their step	P7.16, P7.27	
+adr-round/P7.md	5 goal: one box with five shelves	P7.3	
+adr-round/P7.md	5 goal: versions of own modules, who uses them, back after a removal	P7.36, P7.37	
+adr-round/P7.md	5 goal: a module of another author on one sheet	P7.38	
+adr-round/P7.md	8 one reader of the format, the Rust one	P7.13	the patch has it, never compiled
+adr-round/P7.md	9 one text field; caret, selection, scroll for each cell	P7.14, P7.16	
+adr-round/P7.md	10 a cell runs as a script, one at a time; the queue and what ends it	P7.25, P7.28	
+adr-round/P7.md	11 a result belongs to cell, digest and run; a late one is thrown away	P7.26	
+adr-round/P7.md	12 Documents.cs alone has the open text, the box has none	P7.3, P7.14	
+adr-round/P7.md	13 a new result makes unsaved, a dimmed one does not	P7.26	
+adr-round/P7.md	14 the live solve is no tab	P7.5	
+adr-round/P7.md	14 a .6cs opens as a notebook of one cell and is not rewritten	P7.21	
+adr-round/P7.md	15 a script in the finder has two entries	P7.44	
+adr-round/P7.md	16 pictures need two host calls that do not exist	done:renderer/bridge/host/tests/notebook_pictures.rs	six calls stand; the window's use is P7.22
+adr-round/P7.md	18 picks Q8.1, Q8.4 box and shelves	P7.3, P7.6	
+adr-round/P7.md	18 pick Q9.1 the notebook	P7.16, P7.2	
+adr-round/P7.md	18 pick Q9.2 runs again by itself	P7.29, P7.30	
+adr-round/P7.md	18 pick Q9.6 own modules use own modules	P7.34, P7.35, P7.36, P7.37	
+adr-round/P7.md	18 clause D01.81 stands	P7.34	
+adr-round/P7.md	24 act: new cell above or below, its kind	P7.18	
+adr-round/P7.md	25 act: go through the cells, into one, out of it	P7.17	
+adr-round/P7.md	26 act: move, remove, bring back a cell	P7.19	
+adr-round/P7.md	27 act: run a cell	P7.25	
+adr-round/P7.md	27 act: run from here	P7.28	Shift+F5, not Shift+Ctrl+Enter
+adr-round/P7.md	27 act: stop, Esc twice	P7.25	
+adr-round/P7.md	28 act: pause running again by itself	P7.30	
+adr-round/P7.md	29 act: put in a picture	P7.22	
+adr-round/P7.md	30 act: open a file of the box	P7.4	
+adr-round/P7.md	30 act: pin it	P7.5	
+adr-round/P7.md	30 act: move it to a shelf	P7.6	
+adr-round/P7.md	31 act: take it out of the box	P7.7	
+adr-round/P7.md	32 act: see a stage in the third view	P7.46	
+adr-round/P7.md	33 act: save a module	P7.35	
+adr-round/P7.md	33 act: take a newer version	P7.36	
+adr-round/P7.md	33 act: remove, bring back	P7.37	
+adr-round/P7.md	34 act: read in a package, first key on Decline	P7.38	
+adr-round/P7.md	36 never: a cell that prepares or is unknown starts by itself	P7.29	
+adr-round/P7.md	36 never: a turn, commit, step back, reopening or other cell starts one	P7.29	
+adr-round/P7.md	36 never: a result looks fresh after its text or state changed	P7.27	
+adr-round/P7.md	36 never: text is lost by a kill, refused save, clash, other solve, second window, input method	P7.14, P7.24	
+adr-round/P7.md	36 never: members or cells of a later version are lost	P7.15	
+adr-round/P7.md	36 never: a pause that does not pause	P7.30	
+adr-round/P7.md	37 never: a removed version is called deleted	P7.37	
+adr-round/P7.md	37 never: a package runs before the consent or becomes own	P7.38, P7.42	
+adr-round/P7.md	37 never: Ctrl+Enter in a cell commits a turn	P7.17, P7.25	
+adr-round/P7.md	40 m6h_documents with shelf, pinned, box, looking	P7.1	
+adr-round/P7.md	40 m6h_look_at_box asked when the box opens	P7.3	
+adr-round/P7.md	40 file.box.set takes `document` with the file's name	P7.4	
+adr-round/P7.md	40 rows new, open, save, save_as, close with notebook	P7.2	
+adr-round/P7.md	41 a file's word	P7.9	
+adr-round/P7.md	42 running: the four calls and the share	P7.25, P7.31	
+adr-round/P7.md	42 whether a cell only reads is the checker's answer; 0.6 s	P7.29	
+adr-round/P7.md	42 write.rerun for all, on at first	P7.30	
+adr-round/P7.md	43 stands with the text	P7.34	
+adr-round/P7.md	43 removed versions are neither newest nor offered	P7.37	
+adr-round/P7.md	43 take is one step of the text's own way back	P7.36	
+adr-round/P7.md	43 ask for the list again after every refusal	P7.37	
+adr-round/P7.md	44 problems stand at their cell	P7.12	
+adr-round/P7.md	45 package, agree, withdraw, consent in the list	done:renderer/bridge/host/src/overlay/copies/packages.rs	the brief says not built; its window is P7.38 to P7.41
+adr-round/P7.md	47 files of the package	P7.49	
+adr-round/P7.md	49 lines for shared files	P7.49	
+adr-round/P7.md	49 the finder's entries of scripts	P7.44	
+adr-round/P7.md	49 the language inventory names notebook.rs	P7.13	the integrator adds it
+adr-round/P7.md	50 shared: P6 uses the cell's editor	P7.16	
+adr-round/P7.md	50 shared: P10 Own.Show	P7.46	
+adr-round/P7.md	50 shared: P9's own view opens as a new script	P9.20	
+adr-round/P7.md	50 shared: P11 has the log's summary	P11.33	
+adr-round/P7.md	50 shared: P11 has the consents in Settings	P11.9	
+adr-round/P7.md	50 shared: P12 takes notebook and box together	P12.12	
+adr-round/P7.md	52 seats page, lookup, aside; only pinned files are tabs	P7.5, P7.50	
+adr-round/P7.md	54 roles stale, pending, invalid; kind.* for the shelf	P7.27, P7.3	
+adr-round/P7.md	56 drafts: own reading and writing goes, text goes to Documents	P7.14	
+adr-round/P7.md	56 drafts: LogSummary is one type with P11	P11.33	P7 makes none
+adr-round/P7.md	60 the column of results goes, the live solve's tab goes	P7.48	
+adr-round/P7.md	60 own modules stay a sheet with the new lines	P7.36	
+adr-round/P7.md	63 test: 500 random runs of starts	P7.29	
+adr-round/P7.md	64 test: a late result	P7.26	
+adr-round/P7.md	65 test: text at a kill between two keys	P7.14	
+adr-round/P7.md	66 test: files of the Rust tests byte for byte; later version; damaged	P7.13, P7.15	
+adr-round/P7.md	67 test: the box after Save as, closed, missing, taken out, no file, refused pin	P7.5, P7.6, P7.7	
+adr-round/P7.md	68 test: the library with removed versions only; refusal after the change; take and back	P7.36, P7.37	
+adr-round/P7.md	69 test: Ctrl+Enter in a cell, the box and a view	P7.17	
+adr-round/P7.md	71 window: the editor moves with an input method open	P7.16, P7.24	
+adr-round/P7.md	71 window: 200 cells scrolled	P7.16	
+adr-round/P7.md	71 window: a drawing under a cell beside the corner picture	P7.27	
+adr-round/P7.md	73 the one try, whole	P7.27, P7.29	
+adr-round/P7.md	73 the one try, first half: the box	P7.4, P7.5, P7.6	
+adr-round/P7-H1.md	8 three kinds of document, one box, five shelves	P7.1, P7.3	
+adr-round/P7-H1.md	9 picture folder beside the notebook, moves at Save As	done:rust/c600-session/tests/notebooks.rs	
+adr-round/P7-H1.md	10 what never starts a cell; the old result stays dimmed	P7.27, P7.29	
+adr-round/P7-H1.md	11 Review shows a summary first	P11.33	
+adr-round/P7-H1.md	14 kinds of document, drafts at a kill	done:rust/c600-session/tests/notebooks.rs	
+adr-round/P7-H1.md	15 file.box.set in no history; null refused	done:rust/c600-command/tests/shelves.rs	the window leaves members out: P7.4
+adr-round/P7-H1.md	16 record box/<file name>	done:rust/c600-command/tests/shelves.rs	
+adr-round/P7-H1.md	20 the format 600-cell-notebook-1	done:rust/c600-editor/tests/notebook.rs	
+adr-round/P7-H1.md	28 limits: 1,000 cells, 1 MiB, 16 MiB, 64 pictures of 16 MiB	P7.23	engine done, words are the window's
+adr-round/P7-H1.md	28 a picture that is not there reads missing	P7.22	
+adr-round/P7-H1.md	32 read and write	done:rust/c600-editor/tests/notebook.rs	
+adr-round/P7-H1.md	33 apply with the inverse	P7.13	the inverse stays in Rust as steps
+adr-round/P7-H1.md	34 shelf and pin; "Save it first"	P7.5	
+adr-round/P7-H1.md	34 without a record the kind decides the shelf	done:rust/c600-command/tests/shelves.rs	
+adr-round/P7-H1.md	35 what lies in the box; `there` at the last look	P7.3, P7.9	
+adr-round/P7-H1.md	35 names a closed file by `file`	P7.4	wrong in the brief: the handler takes `document`
+adr-round/P7-H1.md	36 empty shelf takes the record away	P7.7	
+adr-round/P7-H1.md	37 the shelf of pictures by notebook and cell	P7.4, P7.6	
+adr-round/P7-H1.md	38 the summary of a log	P11.33	
+adr-round/P7-H1.md	40 notebooks travel in a log	P7.11	
+adr-round/P7-H1.md	42 an older build and a notebook	done:rust/c600-session/tests/notebooks.rs	
+adr-round/P7-H1.md	44 never: text lost at a kill or an exit	done:rust/c600-session/tests/notebooks.rs	
+adr-round/P7-H1.md	44 never: a result without its step	P7.27	
+adr-round/P7-H1.md	44 never: a .6cs is rewritten	P7.21	
+adr-round/P7-H1.md	44 never: a picture from outside the folder	done:rust/c600-session/tests/notebooks.rs	
+adr-round/P7-H1.md	45 never: a script runs by a summary	done:rust/c600-session/tests/log_summary.rs	
+adr-round/P7-H1.md	48 to 54 tests of the half	done:rust/c600-session/tests/shelves.rs	with c600-editor/tests/notebook.rs, c600-session/tests/notebooks.rs, log_summary.rs, c600-log/tests/notebooks.rs
+adr-round/P7-H2.md	9 clause OV-7	P7.34, P7.37	
+adr-round/P7-H2.md	21 import "cycles@3"	done:rust/c600-module/tests/script.rs	
+adr-round/P7-H2.md	23 every save is a version	P7.35	
+adr-round/P7-H2.md	24 take the new version is an edit at the solver's press	P7.36	
+adr-round/P7-H2.md	25 a shipped name wins, refusal at the save	P7.35	
+adr-round/P7-H2.md	26 rights of an imported own module	done:rust/c600-module/tests/origin.rs	
+adr-round/P7-H2.md	27 the least trusted module decides	done:rust/c600-module/tests/origin.rs	
+adr-round/P7-H2.md	28 removed versions are in the list	P7.37	
+adr-round/P7-H2.md	35 modules, versions, used_by	P7.36	
+adr-round/P7-H2.md	37 take with its edit	P7.36	
+adr-round/P7-H2.md	39 the completion lists own names under a heading	done:renderer/bridge/editor/tests/imports.rs	
+adr-round/P7-H2.md	41 never: a circle, a gone text, another version in place	done:rust/c600-overlay/tests/own.rs	
+adr-round/P7-H2.md	41 never: a stranger's module becomes own	done:rust/c600-module/tests/origin.rs	
+adr-round/P7-H2.md	45 to 52 tests of the first part	done:rust/c600-overlay/tests/own.rs	
+adr-round/P7-H2.md	49 a fault in an import names module, version, line	P7.12	shown at the cell
+adr-round/P7-H2.md	58 the form of a package, 256 KiB, five words	done:renderer/bridge/editor/tests/packages.rs	
+adr-round/P7-H2.md	59 what the sheet shows; refusals with reason	P7.38	
+adr-round/P7-H2.md	60 agree, withdraw, consent in the list	P7.38, P7.41	
+adr-round/P7-H2.md	61 never: run without consent, own, network, refusal with effect	P7.38, P7.42	
+adr-round/P7-H2.md	61 a withdrawal ends a run that goes on	done:renderer/bridge/editor/tests/packages.rs	
+adr-round/P7-H2.md	report line 41: cells of an own notebook after a restart	stage3:branch claude/k2-adr-p7cells is not joined	what the window must not promise stands in P7, Meets others
+adr-round/P7-H2.md	report: cells of somebody else's notebook have no sheet	P7.40	
+adr-round/P8.md	5 goal: arrangement with Jumble on	P8.6, P8.8	
+adr-round/P8.md	5 goal: up to three rows side by side	P8.24	
+adr-round/P8.md	5 goal: a twist by key, press or number	P8.11	
+adr-round/P8.md	8 the dial gives a loose step and nothing else	P8.11	
+adr-round/P8.md	8 blocked is refused at the shadow, the place says what blocks	P8.14	
+adr-round/P8.md	9 a failed check is "not known"	P8.13	
+adr-round/P8.md	10 one needle where a number is not known; the ends	P8.16	
+adr-round/P8.md	11 the line is kept by step	P8.19	
+adr-round/P8.md	12 the line is the second lane of the time line	P8.21	
+adr-round/P8.md	13 a compared row keeps its state; what clears it	P8.25	
+adr-round/P8.md	15 picks Q10.1	P8.6, P8.8	
+adr-round/P8.md	15 picks Q10.2, B1.4	P8.9	
+adr-round/P8.md	15 picks Q10.3	P8.16, P8.19	
+adr-round/P8.md	15 picks Q10.4	P8.24	
+adr-round/P8.md	15 pick G4.2, no needle direction is better	P8.16, P8.18	
+adr-round/P8.md	15 pick G4.4, the facts at the cap	P8.14, P8.26	
+adr-round/P8.md	15 W5 the facts of a cap	P8.26	
+adr-round/P8.md	21 act: name a cap	P8.7	
+adr-round/P8.md	22 act: take a twist	P8.11	
+adr-round/P8.md	23 act: yes to it	P8.12	
+adr-round/P8.md	24 act: ask what blocks	P8.14	
+adr-round/P8.md	25 act: read a gauge	P8.18	
+adr-round/P8.md	26 act: go along N	P8.20	
+adr-round/P8.md	27 act: list the repairs	P8.22	
+adr-round/P8.md	27 act: put a row side by side	P8.24	Space, not C
+adr-round/P8.md	28 act: make a row the preview	P8.23	
+adr-round/P8.md	29 act: kept checks, covers, cap map, one open at a time	P8.26, P8.28	
+adr-round/P8.md	31 never: the list's order changes or anything ranks	P8.22	
+adr-round/P8.md	31 never: a row is staged or a twist laid by itself	P8.3, P8.23	
+adr-round/P8.md	31 never: a place moves by the state	P8.9	
+adr-round/P8.md	31 never: a number of an earlier state beside a new one	P8.2	
+adr-round/P8.md	31 never: two rows change their answers	P8.25	
+adr-round/P8.md	31 never: blocked caps worked out for the list	P8.24	
+adr-round/P8.md	31 never: the program names a cap	P8.7	
+adr-round/P8.md	32 never: more than four words in a frame	P8.4	
+adr-round/P8.md	32 never: N at 0 looks like nothing known	P8.16	
+adr-round/P8.md	34 m6h_jumble_observe, pending asked again	P8.4	
+adr-round/P8.md	35 after: letters, stay, heights, above_6, largest	P8.17, P8.24	
+adr-round/P8.md	36 possible is never read from after	P8.13	
+adr-round/P8.md	37 trend: null, next, complete, jumble.off	P8.19	
+adr-round/P8.md	38 the five facts get their place	P8.26	
+adr-round/P8.md	39 the list as a job, a row as a preview	P8.22, P8.23	
+adr-round/P8.md	40 the order of the 60 places	P8.9	
+adr-round/P8.md	42 files of the package	P8.1	
+adr-round/P8.md	44 leave the filter alone	P8.29	
+adr-round/P8.md	45 lines for shared files	P8.31	
+adr-round/P8.md	46 shared: P1, P2, P3, P9, P10	P8.5, P8.20, P8.21, P8.28	
+adr-round/P8.md	48 seats: gauges, dial, repairs, cap map, N	P8.6, P8.28	
+adr-round/P8.md	48 the switch is the exact lattice flag	P8.6	
+adr-round/P8.md	48 the threshold field	P8.28	
+adr-round/P8.md	50 roles of the style; the kind is a shape	P8.10, P8.17, P8.19	
+adr-round/P8.md	52 the four models and their tests	P8.1, P8.9, P8.16, P8.19, P8.24	models and tests stand; nothing in the program makes them yet
+adr-round/P8.md	55 what leaves Local; CapReadout; the dock	P8.8, P8.30	
+adr-round/P8.md	55 the stretch of 59 checks at the dial	P8.15	
+adr-round/P8.md	58 test: the 60 places	done:tools/looklab/tests/AdrP8Tests.cs	
+adr-round/P8.md	59 test: key, press and number are one step	done:tools/looklab/tests/AdrP8Tests.cs	again in the window: P8.11
+adr-round/P8.md	60 test: five different words	done:tools/looklab/tests/AdrP8Tests.cs	
+adr-round/P8.md	61 test: the line over 40 commits	done:tools/looklab/tests/AdrP8Tests.cs	
+adr-round/P8.md	62 test: three rows and the preview	done:tools/looklab/tests/AdrP8Tests.cs	
+adr-round/P8.md	63 test: gauges	done:tools/looklab/tests/AdrP8Tests.cs	
+adr-round/P8.md	64 test: no word ranks	P8.22	now also over the controls
+adr-round/P8.md	66 window: names at 220 px, seat keys, three rows at 1366x768, frame rate	P8.10, P8.19, P8.24	
+adr-round/P8.md	68 done when, with keys alone	P8.11, P8.26	
+adr-round/P8-H.md	9 three gauges, dashed needle, line of N, nothing good or bad	P8.16, P8.17, P8.19	
+adr-round/P8-H.md	10 three rows with N and the caps that stay blocked	P8.24	
+adr-round/P8-H.md	18 measured: 600 caps in at most 0.38 s	done:renderer/bridge/host/tests/jumble_observe.rs	
+adr-round/P8-H.md	23 after and trend	done:renderer/bridge/host/tests/jumble_observe.rs	
+adr-round/P8-H.md	30 the answer does not repeat the word; stay by number; no named cap is null	P8.4, P8.7	
+adr-round/P8-H.md	31 no blocked caps and no floor in the line	P8.19	
+adr-round/P8-H.md	34 never: a question changes the solve; old head; five answers; a thread stays	done:renderer/bridge/host/tests/jumble_observe.rs	
+adr-round/P8-H.md	38 to 44 tests of the half	done:renderer/bridge/host/tests/jumble_observe.rs	
+adr-round/P9.md	5 goal: a claim has one page	P9.4	
+adr-round/P9.md	5 goal: a number is made into a claim	P9.13	
+adr-round/P9.md	5 goal: six examples	P9.16	
+adr-round/P9.md	5 goal: marks lead to their line	P9.21	
+adr-round/P9.md	8 the verdict is the engine's line; start; running; started_by	P9.7, P9.6	
+adr-round/P9.md	9 check starts from the claim	P9.6	
+adr-round/P9.md	10 typing is kept for each claim	P9.5	
+adr-round/P9.md	11 a claim is put away	P9.8	
+adr-round/P9.md	12 which six examples	P9.16	
+adr-round/P9.md	13 the numbering is the program's	P9.17	
+adr-round/P9.md	15 picks Q11.1	P9.2, P9.4	
+adr-round/P9.md	15 picks Q11.2	P9.13	
+adr-round/P9.md	15 picks Q11.4	P9.16	
+adr-round/P9.md	15 D01.31, the rest	P9.21, P9.22	
+adr-round/P9.md	15 D01.85 page, lookup; D01.86	P9.26	
+adr-round/P9.md	21 act: go to Research	done:tools/looklab/tests/K2SkeletonTests.cs	key 3
+adr-round/P9.md	22 act: a claim from a number	P9.13	Shift+F10 beside the menu key
+adr-round/P9.md	23 act: from a file, from nothing	P9.9	
+adr-round/P9.md	24 act: write, Ctrl+S	P9.4, P9.5	
+adr-round/P9.md	25 act: put a picture in	P9.10	
+adr-round/P9.md	26 act: check it, stop	P9.6	
+adr-round/P9.md	27 act: put it away, bring it back	P9.8	
+adr-round/P9.md	28 act: records, runs, obligations	P9.3	
+adr-round/P9.md	29 act: move a number of an example	P9.17	
+adr-round/P9.md	30 act: own view	P9.20	
+adr-round/P9.md	31 act: from a mark to its line	P9.21	
+adr-round/P9.md	33 never: reads like Pass without a finished check	P9.7	
+adr-round/P9.md	33 never: a way into a solve	P9.1	
+adr-round/P9.md	33 never: A saved into B	P9.5	
+adr-round/P9.md	33 never: a damaged claim hidden or sound	P9.2	
+adr-round/P9.md	33 never: a missing picture without a word	P9.10	
+adr-round/P9.md	33 never: the verdict typed	P9.7	
+adr-round/P9.md	33 never: an example's earlier number without a word	P9.19	
+adr-round/P9.md	34 never: a mark takes the click	P9.24	
+adr-round/P9.md	34 never: the origin is changed	P9.4	
+adr-round/P9.md	37 research.claims, list and page	P9.1, P9.2	
+adr-round/P9.md	38 make and edit, version	P9.5	
+adr-round/P9.md	39 check.run, runs, report, obligations	P9.3, P9.6	
+adr-round/P9.md	40 pictures as a grant	P9.10	
+adr-round/P9.md	41 limits	P9.11	
+adr-round/P9.md	42 sources of the examples	P9.18	
+adr-round/P9.md	44 files of the package	P9.1	
+adr-round/P9.md	46 ShellAdapters.Own.cs goes to P10	P10.7	
+adr-round/P9.md	47 lines for shared files	P9.28	
+adr-round/P9.md	48 shared: P8's model of N	P9.18	
+adr-round/P9.md	48 shared: derived state in the third pane	P10.15	
+adr-round/P9.md	48 shared: P12, the page may leave	P9.26	
+adr-round/P9.md	48 shared: P7, the text opens as a script	P9.20	
+adr-round/P9.md	50 seats	P9.1, P9.16	
+adr-round/P9.md	52 marks: F12	P9.21	
+adr-round/P9.md	52 marks: set of up to 4,096 pieces	P9.22	
+adr-round/P9.md	52 marks: projection, schematic, table	P9.23	
+adr-round/P9.md	54 the models from the drafts	P9.1, P9.16	models and tests stand; only ClaimPages is made by the program
+adr-round/P9.md	54 the six texts tested by the checker	P9.20	run window_examples again after the change of their comments
+adr-round/P9.md	55 pictures for the origin	P9.15	
+adr-round/P9.md	57 what replaces what; check.trace, run.view	P9.28	
+adr-round/P9.md	60 test: the verdict for each answer	done:tools/looklab/tests/AdrP9Tests.cs	
+adr-round/P9.md	61 test: two claims, one check	done:tools/looklab/tests/AdrP9Tests.cs	again in the window: P9.6
+adr-round/P9.md	62 test: edits	done:tools/looklab/tests/AdrP9Tests.cs	
+adr-round/P9.md	63 test: the list	done:tools/looklab/tests/AdrP9Tests.cs	
+adr-round/P9.md	64 test: no way back	P9.1	over the controls
+adr-round/P9.md	65 test: examples	done:tools/looklab/tests/AdrP9Tests.cs	
+adr-round/P9.md	66 test: marks	P9.22, P9.24	
+adr-round/P9.md	68 window: right click in every part that has a number	P9.14	
+adr-round/P9.md	68 window: 0.15 s without a stall; 4,096 pieces	P9.17, P9.22	
+adr-round/P9.md	70 done when	P9.7, P9.13	
+adr-round/P9-H.md	9 the clause D02.44	P9.4	
+adr-round/P9-H.md	20 the record	done:rust/c600-research/tests/claims.rs	
+adr-round/P9-H.md	26 limits	P9.11	engine done
+adr-round/P9-H.md	27 check none or run	P9.6	
+adr-round/P9-H.md	29 the page's verdict is derived	P9.7	
+adr-round/P9-H.md	32 never: pass without a run; a way back; origin edited; dead link; cut text; path	done:rust/c600-research/tests/claims.rs	
+adr-round/P9-H.md	37 to 42 tests	done:rust/c600-research/tests/claims.rs	
+adr-round/P9-H.md	47 the two rows, called by own scripts too	done:rust/c600-research/tests/panel.rs	who started it: P9.7
+adr-round/P9-H.md	50 own and group	P9.2	
+adr-round/P9-H.md	51 a record with an unknown member is damaged	P9.2	
+adr-round/P9-H.md	52 pictures there or missing; a running check is no verdict	P9.6, P9.10	
+adr-round/P9-H.md	53 pictures: grant, copy, then record	P9.10	
+adr-round/P9-H.md	54 tests with a stop before and after	done:renderer/bridge/host/tests/research.rs	
+adr-round/P10.md	3 three parts, each joined by itself	P10.1, P10.21, P10.29	
+adr-round/P10.md	5 goal: one pane with what the solver chooses	P10.1, P10.3	
+adr-round/P10.md	8 a thin chooser and no third model	P10.1	
+adr-round/P10.md	9 only an act of the solver changes the choice	P10.14	
+adr-round/P10.md	10 leaving an entry closes what it opened	P10.7	
+adr-round/P10.md	11 a refused view does not take the name	P10.3	
+adr-round/P10.md	12 whether a stopped stage may be drawn is the host's answer	P10.7	
+adr-round/P10.md	13 closing a solve drops all choices	P10.14	
+adr-round/P10.md	14 a pinned pane refuses another choice	P10.11	
+adr-round/P10.md	15 Offer(ThirdView)	P10.1, P10.15	
+adr-round/P10.md	16 without C the rest is dimmed and the head says it	P10.5	
+adr-round/P10.md	17 C is the third accepted change	P10.29	
+adr-round/P10.md	18 the rings have no rotation of their own	P10.21	
+adr-round/P10.md	19 six rings, with the hand, a name to the eye, marks	P10.21, P10.22, P10.23, P10.26	
+adr-round/P10.md	20 their keys act only with the focus	P10.25	
+adr-round/P10.md	21 the wipe, first by two openings	P10.28	
+adr-round/P10.md	22 rows of a cell	P10.16	
+adr-round/P10.md	24 picks Q12.2, H3.2	P10.21	
+adr-round/P10.md	24 picks Q12.3	P10.1, P10.5	
+adr-round/P10.md	24 D01.40 the pair shows the committed state or a preview	P10.5	
+adr-round/P10.md	24 D02.18 the raw view	P10.6	
+adr-round/P10.md	30 act: open the pane, choose	P10.2	
+adr-round/P10.md	31 act: choose pieces for this pane	P10.30	
+adr-round/P10.md	32 act: pin, back to now	P10.11	
+adr-round/P10.md	33 act: compare two states	P10.28	
+adr-round/P10.md	34 act: see and clear a stage or drawing	P10.7, P10.10	
+adr-round/P10.md	35 act: turn in one plane	P10.22, P10.25	
+adr-round/P10.md	36 act: along an axis, to the start	P10.23, P10.24	
+adr-round/P10.md	37 act: store a view, bring it back	P10.26	Insert, not Ctrl+M
+adr-round/P10.md	38 act: close	P10.2	
+adr-round/P10.md	40 never: the pair loses or dims a piece	P10.5, P10.29	
+adr-round/P10.md	40 never: an earlier state as if now	P10.3	
+adr-round/P10.md	40 never: a click turns the puzzle	P10.13	
+adr-round/P10.md	40 never: two views under one name	P10.3	
+adr-round/P10.md	40 never: an overlap	P10.4	
+adr-round/P10.md	40 never: a stage keeps a pane after an error, or bans the next	P10.7	
+adr-round/P10.md	40 never: a choice of the closed solve	P10.14	
+adr-round/P10.md	40 never: a ring undoes a right drag or lies over a sticker	P10.21, P10.22	
+adr-round/P10.md	43 ViewSeats.Ask and its four answers	P10.4	
+adr-round/P10.md	44 Own.Show, Close, ClearOwnStage	P10.7	
+adr-round/P10.md	45 the earlier state	P10.12	
+adr-round/P10.md	46 cameras, link, presets, plans of Local	P10.6, P10.21, P10.24	
+adr-round/P10.md	47 m6h_set_piece_style, one owner	P9.22	
+adr-round/P10.md	48 four panes are the limit	P10.4	
+adr-round/P10.md	49 view.open, close, pin	P10.11, P10.32	
+adr-round/P10.md	49 panel.mount, unmount	P10.18	
+adr-round/P10.md	51 files of the package	P10.1	
+adr-round/P10.md	53 RoundView has to be asked for	P10.21	it stands; only the lab's own checks call it
+adr-round/P10.md	53 lines for shared files	P10.33	
+adr-round/P10.md	54 one public function from a sentence to a set	P10.30	
+adr-round/P10.md	54 shared: P7's "Show in third view"	P7.46	
+adr-round/P10.md	56 roles of the style	P10.3, P10.21	
+adr-round/P10.md	58 drafts: what to keep	P10.1, P10.21	
+adr-round/P10.md	60 what is not there says so in the list	P10.15	
+adr-round/P10.md	62 what replaces what	P10.24, P10.32	
+adr-round/P10.md	65 test: the table of panes	P10.4	
+adr-round/P10.md	66 test: late answers	P10.14	
+adr-round/P10.md	67 test: 200 random runs of the binding	P10.3, P10.11	
+adr-round/P10.md	68 test: the filter	P10.29, P10.30	
+adr-round/P10.md	69 test: rings	P10.22, P10.23, P10.24	
+adr-round/P10.md	70 test: own stages, safe mode	P10.7	
+adr-round/P10.md	71 test: a fifth view	P10.4	
+adr-round/P10.md	73 window: rings found, 1366x768, two minutes, the gate	P10.25, P10.31	
+adr-round/P10.md	75 the one try, A, B and C	P10.2, P10.24, P10.30	
+adr-round/WINDOW.md	9 two halves, model and part	P7.14, P8.1, P9.1, P10.1	
+adr-round/WINDOW.md	12 parts, seats, Filled, Title	P7.16, P8.9, P9.26, P10.1	
+adr-round/WINDOW.md	13 one control, keeps text and place, works nothing out while hidden	P7.24, P9.18, P9.26	
+adr-round/WINDOW.md	14 one line of Brought	P7.49, P8.31, P9.28, P10.33	
+adr-round/WINDOW.md	15 a part comes when it is needed; no key is refused for it	P10.2	
+adr-round/WINDOW.md	16 ViewSeats is the one table of panes	P10.4	
+adr-round/WINDOW.md	19 the look only from the style	P8.31, P10.21	a source check in each package's tests
+adr-round/WINDOW.md	20 nothing moves under the pointer	P7.3, P8.22, P9.2	
+adr-round/WINDOW.md	22 words; never draft, direct, phase, Prepare, Core, Cleanup	P7.47	
+adr-round/WINDOW.md	22 no text says better, best, next, safe	P8.22	
+adr-round/WINDOW.md	24 Insert, F2, Delete, Space, /	P7.8, P7.18, P7.20, P9.2, P9.9, P10.26, P10.30	
+adr-round/WINDOW.md	24 a row that changes something needs the solver's UserEvent	P7.29, P8.11	
+adr-round/WINDOW.md	26 nothing optional is sent as null; refusals in words; older answers dropped	P7.4, P7.26, P8.2, P9.5	
+adr-round/WINDOW.md	26 pending says "not known yet"	P8.16	
+adr-round/WINDOW.md	27 two histories; the keys of the desk	W12.13	The desk's undo and redo are Ctrl+Shift+Z and Ctrl+Shift+Y (card of 1 January) and not Ctrl+Alt+Z and Y.
+adr-round/WINDOW.md	29 a loose step goes to one place	P8.5, P8.11	
+adr-round/WINDOW.md	42 shared files are closed	P7.49, P8.31, P9.28, P10.33	
+adr-round/WINDOW.md	45 a draft is read and not trusted	P7.14, P10.1	
+adr-round/WINDOW.md	47 the old way goes away	P7.48, P8.30, P9.28, P10.32	
+adr-round/WINDOW.md	49 tests by an answer of the engine	P7.13	
+adr-round/WINDOW.md	50 a real window before "works" is said	P7.27, P8.11, P9.13, P10.2	
+adr-round/K0.md	13 the four rooms	done:tools/looklab/tests/K2SkeletonTests.cs	
+adr-round/K0.md	29 seats third, hand, page, lookup	done:tools/looklab/app/Chrome/Model/Parts.cs	
+adr-round/K0.md	30 parts further, script_panel without a part yet	P10.1, P10.18	
+adr-round/K0.md	30 parts gauges, dial, repairs, capmap without a part yet	P8.9, P8.16, P8.22, P8.28	
+adr-round/K0.md	30 parts notebook, box without a part yet	P7.3, P7.16	
+adr-round/K0.md	30 parts claim, examples without a part yet	P9.4, P9.16	
+adr-round/K0.md	31 stops and dial never both in hand	P2.14	
+adr-round/K0.md	39 the core has four panes, a fifth is refused with a line	P10.4	
+adr-round/K0.md	44 outside Solve the pair is the live picture in the corner	done:tools/looklab/tests/K2SkeletonTests.cs	
+adr-round/K0.md	45 notebook and box leave as one	P12.12	
+adr-round/K0.md	45 the own viewport is asked for focus, scale and pop-ups	P7.24, P9.26	
+adr-round/K0.md	46 script panel 1 stays as the seat of a program's panel	P10.18	
+adr-round/K0.md	46 Canvas, Script view, Tune, Scripts, Inspector go	P7.48, P10.32	
+adr-round/K0.md	56 a pane is not cleared while an owner still has it	P10.7	
+adr-round/can-wait.md	P7-H2: a text of which nothing is known reads "another author wrote it"	stage3:only a damaged record or two typed copies reach it	
+adr-round/can-wait.md	P7-H2: a package may take the name of an own module that is all removed	stage3:rare, nothing is lost	
+adr-round/can-wait.md	P7-H2: a consent taken back stops an own version with the same text	stage3:needs the same text twice, own first	
+adr-round/can-wait.md	P7-H2: a consent taken back in another window does not end a run here	stage3:needs two windows of the program	
+adr-round/can-wait.md	P7-H2: the first lay reads the library on the frame's thread	stage3:a wait at the start, nothing wrong	
+adr-round/can-wait.md	P7-H2: 512 files of the archive	stage3:the refusal says what to remove	
+adr-round/can-wait.md	P7-H2: script_of, an own cell never run is refused after a restart	stage3:branch claude/k2-adr-p7cells	P7 says it in words at the cell
+adr-round/can-wait.md	P7-H2: cells of somebody else's notebook have no sheet	P7.40	
+adr-round/can-wait.md	P7-H2: stages that ship count as another author's	P7.42, P13.10	
+adr-round/can-wait.md	P7-H2: scripts opened from files are refused until the sheet is there	P7.40	
+adr-round/can-wait.md	P7-H2: a script of a practice copy asks for one consent	P7.40	the same sheet
+adr-round/can-wait.md	P7-H2: the list may offer a consent for a text that is the solver's own too	stage3:needs the same text twice	
+adr-round/can-wait.md	P7-H2: a drawing stays after its consent was taken back	P7.41	
+adr-round/can-wait.md	P7-H2: for the owner, a drawing may name pieces	P7.43	answered by the card, point 7: it names none
+adr-round/can-wait.md	P7-H2: the sheet does not say that drawing and a value together are refused	P7.39	
+adr-round/can-wait.md	P7-H2: the comment at `draw` in programs.rs	stage3:a comment	
+adr-round/can-wait.md	P7-H3: 64 waiting pictures may hold 1 GB	stage3:nobody puts in 64 pictures of 16 MiB at once	
+adr-round/can-wait.md	P7-H3: two windows over one notebook	P7.24	the second window moves the part; two programs over one file stay as documents are
+adr-round/can-wait.md	P7 log: arrive skips a notebook that is there with its pictures	stage3:the file keeps them	
+adr-round/can-wait.md	P7 log: a backup does not name an unopened notebook of the box	W7.3, P7.11	the engine's message leaves it out; the test of P7.11 shows it
+adr-round/can-wait.md	P7 log: no limit to the number of notebooks	stage3:only an invented log	
+adr-round/can-wait.md	P7 log: the log's limit within a few bytes	stage3:only at the limit	
+adr-round/can-wait.md	P7 log: a script above 8 MB is saved and not opened	stage3:no script is so long	
+adr-round/can-wait.md	P7 log: links.rs	stage3:read only, no fault named	
+adr-round/can-wait.md	reader: a type of a stage that doubles at each `let`	stage3:the check of another author's text in a process of its own	
+adr-round/can-wait.md	reader: a large argument before the count	stage3:the same structure	
+adr-round/can-wait.md	reader: a function value that is copied and not counted	stage3:the same structure	
+adr-round/can-wait.md	reader: 6cs-1 has limits now	P7.23	
+adr-round/can-wait.md	reader: the limit counts types and begins anew for each function	stage3:the same structure	
+adr-round/can-wait.md	readings/fourth.rs each call goes through all pieces	P13.4	not measured; the pane of P10 only shows it
+adr-round/can-wait.md	keeper.rs: the kept texts follow within a quarter of a second	stage3:nothing is lost, the program asks	
+adr-round/can-wait.md	import is silent about open scripts and notebooks of the log	W3.1	the sheet of an import names them; if W3 does not say it, its writer takes it in
+adr-round/joined.md, For the window packages (without the item of P5)	layout_parts on the rows of work.layout.set	done:commit 3ed06f8ad on claude/k2-round	W15, joined after this worktree was cut
+adr-round/joined.md, For the window packages (without the item of P5)	closed_locks, unread_locks, no_log in words	done:renderer/shell/project/ServiceAnswers.cs	
+adr-round/joined.md, For the window packages (without the item of P5)	Ctrl+Z that would leave the solve	P3.9	
+adr-round/joined.md, For the window packages (without the item of P5)	P13: the line says what it does not count	P13.5	
+adr-round/joined.md, For the window packages (without the item of P5)	P7: no script of somebody else before the sheet; how a stage's text came	P7.38, P7.40, P7.42	
+adr-round/joined.md, For the window packages (without the item of P5)	the log's export leaves the notebooks out unless ticked	P7.11, P11.35	
+adr-round/joined.md, For the window packages (without the item of P5)	P7: the answer of an export and a backup names what stays behind	P7.11	
+adr-round/joined.md, For the window packages (without the item of P5)	P4: a take of the tool alone	P4.14	
+adr-round/joined.md, For the window packages (without the item of P5)	P11: keys as files	P11.14	
+adr-round/joined.md, For the window packages (without the item of P5)	limits of the language's reader	P7.23	
+ADR-D01 revision 7	D01.9 a preview by a parameter of a tool	P7.32, P10.20	
+ADR-D01 revision 7	D01.13 a dial's twist is a loose step	P8.11	
+ADR-D01 revision 7	D01.31 marks of an own drawing	P9.21, P9.22	
+ADR-D01 revision 7	D01.32 a package of another author	P7.38, P7.39, P7.41	
+ADR-D01 revision 7	D01.40 the pair keeps its picture beside the pane	P10.5	
+ADR-D01 revision 7	D01.42 what the pane shows; always its source and state	P10.1, P10.3	
+ADR-D01 revision 7	D01.42 a filter of its own	P10.30	
+ADR-D01 revision 7	D01.42 pinned, compared by a wipe, returned	P10.11, P10.28	
+ADR-D01 revision 7	D01.42 stages in the chooser, "Show in the third view", clearing	P10.7, P7.46	
+ADR-D01 revision 7	D01.42 no free pane beside it, no numbered channels	P10.32	
+ADR-D01 revision 7	D01.43 the caret moves the slider of the preview that Run made	P7.32	no brief had it
+ADR-D01 revision 7	D01.55 and D01.77 moves and layers of a style	JOINT-LOOK.21	Dial, gauges, rings and the pane get their moves from the style and none of their own.
+ADR-D01 revision 7	D01.57 the notebook fills Write	P7.16	
+ADR-D01 revision 7	D01.58 when a reading cell runs again: own edit, this sitting, notebook open	P7.29	
+ADR-D01 revision 7	D01.58 what never starts it	P7.29, P7.27	
+ADR-D01 revision 7	D01.58 a preparing cell waits; the old result stays; the pause	P7.27, P7.30, P7.32	
+ADR-D01 revision 7	D01.59 a note, a .6cs, pictures beside the file	P7.2, P7.21, P7.22	
+ADR-D01 revision 7	D01.59 lighter ways to the language stay	done:renderer/shell/project/Editor/EditorLookup.cs	finder, command line and `=` are not touched
+ADR-D01 revision 7	D01.66 one row of steps, no Draft	P7.47	
+ADR-D01 revision 7	D01.76 an own view is a page in Research	P9.3, P9.20	
+ADR-D01 revision 7	D01.79 three kinds, five shelves, pinned tabs, no live tab	P7.1, P7.3, P7.5, P7.6	
+ADR-D01 revision 7	D01.81 stands	P7.34	
+ADR-D01 revision 7	D01.82 a log opens in the third pane	P10.12	
+ADR-D01 revision 7	D01.85 seats third, page, lookup, hand, over, under, aside	P7.16, P8.9, P8.16, P8.19, P9.16, P10.1	
+ADR-D01 revision 7	D01.86 notebook with box, page of Research may leave	P7.24, P9.26, P12.12	
+ADR-D01 revision 7	D01.86 a reading cell runs in the second window	P12.7	
+ADR-D01 revision 7	D01.87 the fourth direction is an entry	P10.15, P13.1	
+ADR-D01 revision 7	D02.5 a comparison shows more than the row	P8.24	
+ADR-D01 revision 7	D02.6 the arrangement with Jumble on	P8.6, P8.8, P8.26, W5.3	
+ADR-D01 revision 7	D02.6 the 60 places	P8.9, P8.10, P8.14	
+ADR-D01 revision 7	D02.10, D02.34 the slider under a chart	P2.30	
+ADR-D01 revision 7	D02.12 no projection, filter or shrink changes	P8.29	
+ADR-D01 revision 7	D02.13 the cap map is a tab, one press to the third pane	P8.28	
+ADR-D01 revision 7	D02.15 the threshold field	P8.28	
+ADR-D01 revision 7	D02.22 three gauges and the line	P8.16, P8.17, P8.19, P8.33	
+ADR-D01 revision 7	D02.28 band of nu, corrections	P8.6, P8.27, W5.7	
+ADR-D01 revision 7	D02.33 three rows	P8.24, P8.25	
+ADR-D01 revision 7	D02.44 Research is a room, one page, one way only	P9.2, P9.4, P9.13	
+ADR-D01 revision 7	D02.45 a derived state in the third pane	P10.15	
+ADR-D01 revision 7	D02.46 the words of a verdict	P9.7	
+ADR-D01 revision 7	D03.16 history views are the third pane	P10.12	
+ADR-D01 revision 7	D03.17 the wipe is the third pane's	P10.28	
+ADR-D01 revision 7	D03.18 the rings are the fourth way	P10.21	
+ADR-D01 revision 7	D03.38 a notebook's cells	P7.16	
+ADR-D01 revision 7	D03.46 a key shows its part first	P10.2	
+ADR-D01 revision 7	section 10: Template, Library, Draft and the like	P7.47, P4.1	P6 has the shelf's words
+ADR-D01 revision 7	section 10: gauge.*, twist.place.* slots	P8.31	
+ADR-D01 revision 7	section 11: B1.4 no place moves	P8.9	
+ADR-D01 revision 7	section 11: B2.1 a notebook in the closing list	P7.10	
+ADR-D01 revision 7	section 11: M6.1 the view under the hand stands still	P10.27	
+ADR-D01 revision 7	section 11: Q9.5, OV-9 reads and prepares in one command	done:renderer/bridge/editor/tests/reads_and_prepares.rs	its words in the window: P7.32
+ADR-D01 revision 7	section 11: Q11.3, OV-10 reads in portions	done:renderer/bridge/editor/tests/reads_in_portions.rs	
+ADR-D01 revision 7	section 11: Q9.7, OV-11 a run waits at its limit	done:renderer/bridge/editor/tests/shares.rs	its press under the cell: P7.31
+ADR-D01 revision 7	section 11: Q9.8 computed numbers in `turn`	done:rust/c600-editor/tests/computed_turn.rs	
+private: PLAN.md, the plan of the round	P7 row: cell, kill, pause	P7.29, P7.14, P7.30	
+private: PLAN.md, the plan of the round	P7 row: plan, tool and report of the long unit in one notebook	P7.16, P7.45	
+private: PLAN.md, the plan of the round	P7 row: lookup and controls work in a cell	P7.33	
+private: PLAN.md, the plan of the round	P7 row: "Show in the third view" at a stage's text	P7.46	
+private: PLAN.md, the plan of the round	P7 row: removal puts aside, names users, offers back	P7.37	
+private: PLAN.md, the plan of the round	P7: closing names a notebook	P7.10	
+private: PLAN.md, the plan of the round	P8 row: order, rank, staged by itself	P8.22, P8.23	
+private: PLAN.md, the plan of the round	P8 row: number, key, click; three rows; facts of a cap	P8.11, P8.24, P8.26	
+private: PLAN.md, the plan of the round	P9 row: research output becomes a preview	P9.1	
+private: PLAN.md, the plan of the round	P9 row: made from N, checked, reopened the next day	P9.7, P9.13	
+private: PLAN.md, the plan of the round	P10 row: the pair loses pieces	P10.5, P10.29	
+private: PLAN.md, the plan of the round	P10 row: one orbit there while Global shows all; own stages shown and cleared	P10.5, P10.7	
+private: PLAN.md, the plan of the round	P10 row: the view under the hand stands still	P10.27	
+private: PLAN.md, the plan of the round	5.1 P7, library: as in the notes of its engine half	P7.34, P7.36, P7.37	
+private: PLAN.md, the plan of the round	5.1 P7: a stranger's library.json beside the archive, 4,096 removed files, both files lost	stage3:only damaged or strange folders	
+private: PLAN.md, the plan of the round	5.1 P7: a solve's script has the version and no digest	stage3:the version is the promise of OV-7	
+private: PLAN.md, the plan of the round	5.1 P7, notebook and box: way of a run, checker's answer, 0.6 s, pause, tabs, states	P7.5, P7.9, P7.25, P7.29, P7.30	
+private: PLAN.md, the plan of the round	5.1 P7, package: its sheet, first key on Decline	P7.38	
+private: PLAN.md, the plan of the round	5.1 P8: order of the places, no row, largest, pending, no floor	P8.9, P8.11, P8.19	
+private: PLAN.md, the plan of the round	5.1 P9: start, damaged, running, line of an older check, pictures	P9.2, P9.6, P9.7, P9.10	
+private: PLAN.md, the plan of the round	5.1 P9: filter and order last while the room is open	P9.2	
+private: PLAN.md, the plan of the round	5.1 P9: ranges, 0.15 s, sources, own view from a text	P9.17, P9.18, P9.20	
+private: PLAN.md, the plan of the round	5.2 shared registries	P7.49, P8.31, P9.28, P10.33	
+private: PLAN.md, the plan of the round	8 art round: six forms of the dial, rings, faces of the gauges	GRAPHITE.16, GRAPHITE.17, GRAPHITE.18, GRAPHITE-EXPANDED.16, GRAPHITE-EXPANDED.17, GRAPHITE-EXPANDED.18, GRAPHITE-BOLD.5, GRAPHITE-BOLD.12, GRAPHITE-BOLD.13, PAPER.12, PAPER.19, PAPER-EXPANDED.4, PAPER-EXPANDED.10, PAPER-EXPANDED.15, PAPER-BOLD.3, PAPER-BOLD.7	forms for `dial`, `gauges`, `further` and the rings; function stands before them.
+private: notes-for-windows.md	P7: the six facts of the library from its first read	P7.34, P7.36, P7.37	
+private: notes-for-windows.md	P7: box row in read-only recovery	done:rust/c600-command/tests/shelves.rs	
+private: notes-for-windows.md	P9: start read or not read	P9.7	
+private: notes-for-windows.md	P9: claim rows from a researcher's script	done:rust/c600-research/tests/panel.rs	
+private: notes-for-windows.md	P9: who started a check	P9.7	
+private: notes-for-windows.md	P9: starts of older runs are lost without files	stage3:said as silence	
+private: notes-for-windows.md	all: no null, no confirm checked by the dispatch	P7.4	
+private: notes-for-windows.md	P10: own stages work on the real card	done:tools/looklab/tests/K2OwnStageTests.cs	tried by hand on 31 December
+private: notes-for-windows.md	P10: the third view follows Global's zoom and is cut	P10.8	
+private: notes-for-windows.md	P10: a refusal's first line whole, the two sentences	P10.9	
+private: notes-for-windows.md	P10: the hint bar lies over the third view	P10.17	
+private: notes-for-windows.md	P10: a stopped record counts as open in the past view	P3.24	
+private: notes-for-windows.md	P10: "it is the open preview" after Esc	P10.19	
+private: notes-for-windows.md	P9: a loss of claim text has `Text` false	P9.12	
+private: decisions.md, answers for the builders	all: each package takes its own sentences out of Instead.cs	P7.49, P8.31, P9.28, P10.33	
+private: decisions.md, answers for the builders	P7 changes ServiceAnswers.cs and SessionServices.cs; an unknown kind is listed	P7.1, P7.2	
+private: decisions.md, answers for the builders	P8: the maker of IStepsHost comes from P1	P8.5	
+private: decisions.md, answers for the builders	P9: the verdicts in solve-state.json first	done:renderer/shell/solve-state.json	the classes of P9 stand there
+private: p7.md, the paused builder	6 handle and six functions	P7.13	
+private: p7.md, the paused builder	8 the inverse stays in Rust	P7.13	
+private: p7.md, the paused builder	9 a result is no step	P7.26	
+private: p7.md, the paused builder	10 a damaged file gives a handle without text	P7.15	
+private: p7.md, the paused builder	13 ServiceAnswers and SessionServices	P7.1, P7.2	
+private: p7.md, the paused builder	14 DocumentKind and the editor's switch over it	P7.1	
+private: p7.md, the paused builder	15 a difference never cuts a UTF-16 pair	P7.14	
+private: p7.md, the paused builder	16 digest of the sheet in agree; consent of an open document	P7.38, P7.40	both stand in the engine now
+private: p7.md, the paused builder	19 step 1: tests and the recorded conversation	P7.13	
+private: p7.md, the paused builder	20 step 2: kind and `File ?? Id`	P7.1, P7.4	
+private: p7.md, the paused builder	21 step 3: NotebookPage	P7.14, P7.26, P7.28, P7.29	
+private: p7.md, the paused builder	22 step 4: FileBox	P7.3, P7.5	
+private: p7.md, the paused builder	23 step 5: OwnModules	P7.36, P7.37	
+private: p7.md, the paused builder	24 step 6: PackageSheet	P7.38	
+private: p7.md, the paused builder	25 step 7: delegate and key table	P7.17, P7.46	
+private: p7.md, the paused builder	26 step 8: AdrP7Tests	P7.29	
+private: p7.md, the paused builder	27 step 9: LogSummary	P11.33	
+private: p8.md, the paused builder	4 tested: JumbleTable, words, PreviewTurns	P8.1	see the nine new tests red once
+private: p8.md, the paused builder	9 never compiled: Fact, Pieces, IsSeat and five controls	P8.1, P8.9, P8.16, P8.19, P8.24	
+private: p8.md, the paused builder	12 JumbleLists: key C	P8.24	Space
+private: p8.md, the paused builder	16 missing 1: the wiring	P8.1, P8.4	
+private: p8.md, the paused builder	20 missing 2: the first build	P8.1	
+private: p8.md, the paused builder	21 missing 3: tests and source checks	P8.1, P8.31	
+private: p8.md, the paused builder	22 missing 4: mutations	P8.1	
+private: p8.md, the paused builder	23 missing 5: shared files, verdicts of the four models	P8.31	
+private: p8.md, the paused builder	26 missing 6: classes of test_renderer_shell.py	P8.31	
+private: p8.md, the paused builder	29 the seam Steps	P8.5	
+private: p8.md, the paused builder	31 facts as heads under the sections	P8.26	
+private: p8.md, the paused builder	33 TwistStretchView stays for the numbers without room	P8.15	
+private: p8.md, the paused builder	34 `timeline` only until P3; "before your 2 kept steps"	P8.12, P8.21	
+private: p8.md, the paused builder	35 a style has only a face's name	P8.10	
+private: p9.md, the paused builder	3 typed claim text is not lost at a close	done:tools/looklab/tests/AdrP9Tests.cs	
+private: p9.md, the paused builder	6 small points of the models	done:tools/looklab/tests/AdrP9Tests.cs	
+private: p9.md, the paused builder	8 ClaimView, ExampleShapes, Edit, Do, Has	P9.1	never built with the shell
+private: p9.md, the paused builder	14 missing 1: verdicts	done:renderer/shell/solve-state.json	
+private: p9.md, the paused builder	15 missing 2: pane, page, examples	P9.3, P9.4, P9.16	
+private: p9.md, the paused builder	16 missing 3: rows, dialogs, drop, ExamplesLive	P9.1, P9.9, P9.10, P9.18	
+private: p9.md, the paused builder	17 missing 4: Brought, menu, Instead	P9.28	
+private: p9.md, the paused builder	18 missing 5: a headless check of the controls	P9.28	
+private: p9.md, the paused builder	19 missing 6: marks	P9.21, P9.22	
+private: p9.md, the paused builder	22 Put frees the old control	P9.1	
+private: p9.md, the paused builder	23 one field for a list; Enter and Tab	P9.4	
+private: p9.md, the paused builder	24 when a TextEdit tells a change	P9.5	
+private: p9.md, the paused builder	25 arguments of make; the archive	P9.3, P9.9	
+private: p9.md, the paused builder	26 own view opens as the solver's own script	P9.20	
+private: neon5-for-builders.md, points of a reader	keys: a focused list says which keys it keeps	P7.17, P8.11, P10.25	
+private: neon5-for-builders.md, points of a reader	keys: the same gestures everywhere	P7.8, P9.2, P9.9	
+private: neon5-for-builders.md, points of a reader	P7: a file out of the box breaks the journal	done:rust/c600-session/tests/shelves.rs	a_solve_goes_on_after_a_file_left_the_box
+private: neon5-for-builders.md, points of a reader	P7: a backup with notebooks cannot be restored	done:renderer/bridge/host/src/backup/book.rs	it reads the version with notebooks now; P7.11 tries it in the window
+private: neon5-for-builders.md, points of a reader	P7: file.document.compile on a script with an import	P7.12	
+private: neon5-for-builders.md, points of a reader	P7: a cell of a notebook is not in the workspace record	stage3:branch claude/k2-adr-p7cells	
+private: neon5-for-builders.md, points of a reader	P7: undo of an own change can bring back an old own copy	stage3:one line in m6h_overlay_undo beside copies::entering; rare	
+private: neon5-for-builders.md, points of a reader	P7: Ctrl+Z on a cell	P7.19	
+private: neon5-for-builders.md, points of a reader	P7: Shift+F5	P7.28	
+private: neon5-for-builders.md, points of a reader	P8: the dial owns its digits	P8.11	
+private: neon5-for-builders.md, points of a reader	P8: Space for Compare	P8.24	
+private: neon5-for-builders.md, points of a reader	P9: the folder check misses research/pictures	P9.27	
+private: neon5-for-builders.md, points of a reader	P9: a refused stop of a job is thrown away	stage3:rare, in a read-only solve	
+private: neon5-for-builders.md, points of a reader	P9: Shift+F10	P9.13	
+private: neon5-for-builders.md, points of a reader	P10: Insert on a ring	P10.26	
+order of this register, from the join of 1 January 2027	1 CapFactsModel, JumbleTrend, RepairCompare, TwistDial `.Stand`, then JumbleGauges.Read, at every step, null included	P8.2	
+order of this register, from the join of 1 January 2027	1 Examples.Take with JumbleTrend.Stand before Examples.Step	P9.18	
+order of this register, from the join of 1 January 2027	1 a new ClaimTriedLines for each claim	P9.1	
+order of this register, from the join of 1 January 2027	1 TwistDial.Chosen stays over a switch of the solve	P8.3	
+order of this register, from the join of 1 January 2027	1 the opening belongs into the compared head	P8.2	
+order of this register, from the join of 1 January 2027	2 the live Library still says draft, Prepare, Core, Cleanup	P7.47	
+order of this register, from the join of 1 January 2027	3 no control calls Own.Show and ClearOwnStage	P10.7, P7.46	
+order of this register, from the join of 1 January 2027	4 keys Shift+F5, Space, Shift+F10, Insert	P7.28, P8.24, P9.13, P10.26	
+order of this register, from the join of 1 January 2027	5 card 6: another author's script that read the state draws nothing	P7.39	the engine holds it by OV-5; the sheet says it
+order of this register, from the join of 1 January 2027	5 card 7: another author's drawing names no piece	P7.43, P7.39	
+order of this register, from the join of 1 January 2027	5 policy: own tools read and prepare in one command, standard puzzle only	P7.32	
+order of this register, from the join of 1 January 2027	5 policy: observation in portions	done:renderer/bridge/editor/tests/reads_in_portions.rs	
+order of this register, from the join of 1 January 2027	5 policy: one more equal share by the solver's press	P7.31	
+order of this register, from the join of 1 January 2027	5 policy: on the jumbled puzzle observation and drawing only	P7.32	
+order of this register, from the join of 1 January 2027	5 the repair pairs in a neutral order	P8.22	
+order of this register, from the join of 1 January 2027	6 what the windows of P7, P8 and P10 offer for T1 to T8	P7.33, P7.45, P10.18, P10.19, P10.20, P9.25	
+owner-decisions-2027-01-01-card.md	another author's script that read draws nothing	P7.39	
+owner-decisions-2027-01-01-card.md	another author's drawing names no piece	P7.43	
+owner-decisions-2027-01-01-card.md	the fourth direction gets no change of the core	out:owner-decisions-2027-01-01-card.md	
+owner-decisions-2027-01-01-card.md	the export leaves notebook and remarks out	P7.11, P11.35	
+owner-decisions-2027-01-01-card.md	undo and redo of the desk	W12.13	Ctrl+Shift+Z and Ctrl+Shift+Y in the key map, the tips and the help.
+owner-decisions-2027-01-01-card.md	small matters of look are built as they are	P10.21, P8.10	
+k2-expert-units.md, the orbit tool	T1 both buffers, what stands in them, how it is turned	P10.18, P10.19	read by `choices` and `positions`
+k2-expert-units.md, the orbit tool	T2 names every locked thing that a word would move, before the preview	P10.20	`net_check`, `strict_check` of the shipped library
+k2-expert-units.md, the orbit tool	T3 keeps the solver's macros and finds the ones that fit	P7.33, P7.36	own modules; the macro's numbers stand in the library's reports
+k2-expert-units.md, the orbit tool	T4 tests for a star and says which condition fails	P7.27	`effect_report`, `orbit_report`; its lines stand under the cell and in the panel
+k2-expert-units.md, the orbit tool	T5 joins in four ways	P7.35, P7.36	own modules that use each other; `concat` of recipes
+k2-expert-units.md, the orbit tool	T6 shows a piece's way in Global and Local, how it lies at the end	P9.25, P7.33	
+k2-expert-units.md, the orbit tool	T7 one tool for all 35 orbits	P7.33, P7.45	the orbit is read from `choices` or given as an input
+k2-expert-units.md, the orbit tool	T8 opened by its name, in the program's panels, there after a restart	P7.45, P10.18	
+k2-expert-units.md, the orbit tool	automation: same ten pieces in at most a tenth of the time	P7.33	measured by the run, not by a package
+k2-expert-units.md, the orbit tool	automation: at most 10 inputs from a finished orbit to the next preview	P7.45, P10.19	with P4's hand-over and Next
+k2-expert-units.md, the orbit tool	convenience: median 4 inputs to a preview	P7.33, P10.19	
+k2-expert-units.md, the orbit tool	convenience: piece and goal in sight without a turn	P9.25	
+k2-expert-units.md, the orbit tool	convenience: at most 2 panels, 20 words	P10.18	
+k2-expert-units.md, the orbit tool	convenience: what will move where is said before the commit	P10.20, P9.25	
+k2-expert-units.md, the orbit tool	convenience: at most 2 minutes after a break	P7.45, P10.18	
+k2-expert-units.md, the orbit tool	line 180: a script reads the solver's choices	done:renderer/bridge/editor/tests/tool.rs	
+k2-expert-units.md, the orbit tool	line 182: a script draws on the puzzle in both views	done:tools/looklab/tests/K2MarksTests.cs	
+k2-expert-units.md, the orbit tool	line 183: a click on a piece as input, a key runs it again	done:tools/looklab/app/Chrome/Ui/ScriptWidgets.cs	in a cell: P7.33
+k2-expert-units.md, the orbit tool	line 184: factors in one preview	done:renderer/bridge/host/tests/k2_factors.rs	
+overlays of the language's policy	OV-5 what a class may do; another author prepares nothing	P7.32, P7.39	
+overlays of the language's policy	OV-7 own library with versions	P7.34, P7.35, P7.36, P7.37	
+overlays of the language's policy	OV-9 own class reads and prepares; the preview says it	P7.32	
+overlays of the language's policy	OV-10 portions of 1 to 4,096, next is -1 at the end	done:renderer/bridge/editor/tests/reads_in_portions.rs	
+overlays of the language's policy	OV-11 one press is one equal share, no means stop	P7.31	
+M/Instead.cs, closed rows of these packages	file.box.set	P7.49	
+M/Instead.cs, closed rows of these packages	file.log.summary	P11.33	
+M/Instead.cs, closed rows of these packages	jumble.twist.append, straddlers, release.check, certificate.inspect	P8.31	
+M/Instead.cs, closed rows of these packages	jumble.covers, nu, correction.lookup, corrections.check	P8.31	what they do stands in W5.1, W5.7
+M/Instead.cs, closed rows of these packages	jumble.focus.straddlers, corrections.mark, seat.hold, survey, observe	P8.31	W5.4 and W5.7 do the first two
+M/Instead.cs, closed rows of these packages	research.claim.make, research.claim.edit	P9.28	
+M/Instead.cs, closed rows of these packages	research.run.view, research.check.trace	P9.28	
+M/Instead.cs, closed rows of these packages	structure.compare, adjacency, vertex, view.cell_views	P10.33	
+M/Instead.cs, closed rows of these packages	panel.mount, panel.unmount, view.local.configure, the wipe's reason	P10.33	
+wiring-2/joined.md	34 unsaved claims come first in OfTheWindow	done:renderer/shell/project/ShellAdapters.Services.cs	
+wiring-2/joined.md	37 AdrP9Tests looks for the old form of Losses	done:tools/looklab/tests/AdrP9Tests.cs	
+wiring-2/joined.md	81 sheet for a notebook's cell; stages that ship	P7.40, P7.42	
+wiring-2/joined.md	W4-window 40: what no practice copy has, a notebook in the box among it	W4.3, W4.7	The list of what a copy lacks names notebooks of the box.
+ADR-D02	D02.32 words, keys, coverage and whole rows of the repair list	P8.32
+ADR-D02	D02.34 moving set of one step, "Repair k of m"	P8.32
+ADR-D01 revision 7	D01.57 console and problems below the notebook	P7.50
+ADR-D01 revision 7	D01.32 another digest or a wish for more asks again	P7.38
+ADR-D01 revision 7	section 10: slots that fall, mark.route, draft.phase, route.switch, cue.route	P7.47	the six style packages and SOUND still list route.switch and cue.route
+ADR-D01 revision 7	section 10: third.source	P10.33

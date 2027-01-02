@@ -664,9 +664,14 @@ fn fixture_recipes() {
     );
 }
 
-/// `completion.exact_completion` on piece 0 at solved.
+/// `completion.exact_completion` on piece 0 at solved. Not optimised, the interpreter and the command layer take more than the 2 MiB of a
+/// test's thread here; optimised they take less than half a mebibyte, and the program gives one at the least.
 #[test]
 fn fixture_completion() {
+    std::thread::Builder::new().stack_size(8 << 20).spawn(completion).unwrap().join().unwrap();
+}
+
+fn completion() {
     let s = subject("completion");
     let input = input(&s);
     let mut layer = layer_at(common::kernel().solved(), "fixture");

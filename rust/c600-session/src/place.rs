@@ -200,7 +200,9 @@ pub(crate) fn take_name(new: &Path, path: &Path, bytes: &[u8]) -> io::Result<()>
         let _ = fs::remove_file(path);
     }
     written?;
-    ours.then_some(()).ok_or(io::ErrorKind::AlreadyExists)?;
+    // Windows gives a file that takes the name of another one that other's time of creation. So its bytes say whether it is ours.
+    let holds = ours && fs::read(path).is_ok_and(|now| now == bytes);
+    holds.then_some(()).ok_or(io::ErrorKind::AlreadyExists)?;
     fs::remove_file(new)
 }
 

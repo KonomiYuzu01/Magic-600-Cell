@@ -16,6 +16,10 @@ pub(crate) struct Full {
 
 impl Full {
     pub fn load(assets: &Path, kernel: &Kernel) -> Result<Self> {
+        Self::read(assets, kernel).map_err(|fault| model::unread(fault.detail))
+    }
+
+    fn read(assets: &Path, kernel: &Kernel) -> Result<Self> {
         let files = c600_kernel::verify_assets(assets, &["primitives.npz", "model.npz"]).map_err(engine)?;
         ensure(files.model_id == kernel.identity().model_id, "different primitive model")?;
         let read = |file: &str, member: &str| -> Result<Vec<i32>> {

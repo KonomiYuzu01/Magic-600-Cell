@@ -67,7 +67,7 @@ Not run: every C# test, everything of Windows, clippy. `test_language_rust_check
 
 ## Open beside this join
 
-- **Before run 2:** R0's page names what the window still has to write for M2 (`layout_parts` on the rows of `work.layout.set`), under "For the window packages".
+- **Done with W15:** what R0's page names for M2 (`layout_parts` on the rows of `work.layout.set`) is written by the window.
 - **The migration format stays as it is** (owner, 1 January 2027, `docs/wiki/decisions/owner-decisions-2027-01-01-card.md` on `main`). So a 0.4 solve of about 6,000 commits with the raw copy, or 20,000 without it, is refused in words, and the program no longer ends over it. What a change would take is in [import-leads.md](import-leads.md).
 - **For stage 3:** the lists in [HANDOVER.md](HANDOVER.md), the [reads](reads/) and R0's [can-wait.md](../adr-round/can-wait.md).
 

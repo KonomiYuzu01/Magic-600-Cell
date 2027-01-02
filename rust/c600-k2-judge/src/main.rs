@@ -16,7 +16,8 @@ fn end(result: Result<(), Failure>) -> ExitCode {
 
 const UNIT: &str = "c600-k2-judge unit UNIT_FOLDER --start START_FACTS --out OUT.json [--handoff FILE] [--world DIR] [--record DIR]";
 
-/// 0, 2 and 4 are the verdict that stands in OUT.json. A wrong call writes none and has a code of its own.
+/// 0, 2 and 4 are the verdict that stands in OUT.json. A wrong call writes none and has a code of its own, and so has
+/// a judge whose own files are not whole (`OWN_FILES`).
 fn run_unit(args: &[OsString]) -> ExitCode {
     let wrong = || {
         eprintln!("Usage: {UNIT}");

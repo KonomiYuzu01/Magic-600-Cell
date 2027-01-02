@@ -14,7 +14,7 @@ Sizes and times here are worked out from the drawings and today's tokens. Nothin
 | `paper-bold` | pz2 | orange | 9 (15 MB) | water, falls, spray |
 
 Each style is drawn in full: Solve at 1920x1080 and at 960x600, Solve with Jumble, Write, Research, Review and a sheet of the controls in their states. **The owner has not passed these stills yet**, and moving versions are being drawn; what follows is a plan, and no code is written from it before the owner's word.
-The parts file has 136 entries: 33 parts of K0 and 103 details, controls, signs, scenes and layers. `graphite-bold` has a line for each, 46 of them by its rules and in no picture (`by_rule`). In the other five, 48 to 54 entries have a line, 23 to 33 say `drawn: <sheet>`, which means that a still shows them and nobody has put them into words,
+The parts file has 137 entries: 34 parts of K0 and 103 details, controls, signs, scenes and layers. `graphite-bold` has a line for each, 46 of them by its rules and in no picture (`by_rule`). In the other five, 48 to 54 entries have a line, 23 to 33 say `drawn: <sheet>`, which means that a still shows them and nobody has put them into words,
 and 55 to 64 say "to be designed"; `kin` then names the drawn part whose form they follow. 49 entries are in no still of these five, among them help, settings, the key map, the second window, the first page and all reward scenes but that of a finished orbit.
 
 ## 1. What a style file holds
@@ -32,7 +32,8 @@ Materials are shared text files in `styles/materials/*.gdshader`, loaded as text
   "moves":     { "mount.open": {"calm": 140, "full": 420, "ease": "enter"} },
   "plays":     { "Committed": "scenes/commit.json" },
   "layers":    { "below": ["backdrop", "tray"], "above": ["falls"] },
-  "sounds":    "glass", "swaps": { "timeline": ["paper"] } }
+  "sounds":    "glass", "swaps": { "timeline": ["paper"] },
+  "puzzle":    { "palette": "paper-bold", "left_out": { "thin": {"strength": 0.3, "width": 0.5, "grey": 0.8} }, "grow": 2.6 } }
 ```
 
 - **Further names.** `fallback` names another style (default `plain`); `high` gives inks for high contrast; `corner` is cut, round or square; `lines` is true or false; `about` is free text. A style for both themes lists two families and schemes and may write a value as `{"dark": …, "light": …}`.
@@ -122,10 +123,10 @@ K0 has taken the eight changes K0-a to K0-h that this section asked for. The pla
 | --- | --- | --- |
 | `third` | the third view has a place of its own (all six); K0 gives it half of the pair or page, so a narrow page falls under its least size, and a pair standing in a page is covered | the plan's key `third`: seat, side, share. Until then no pair stands in a page |
 | `band` | the band has a line of its own (all six); K0 lays it over the views, and with Jumble over the gauges beside them | shape `row` takes room, `line` lies over the views; needs a word in ADR-D01.85 |
-| `together` | parts of one seat stand at once: script beside console, repairs over slider and Commit | `together` in a leaf: the parts that share the front |
-| `seat.two` | with Jumble the rail is a quiet card while the gauges stand elsewhere (all but `graphite-bold`) | two leaves for `over`, as `views` has; until then a tab |
+| `together` | parts of one seat stand at once: script beside console, repairs over slider and Commit | taken: `together` in a leaf names the parts that share the front |
+| `seat.two` | with Jumble the rail is a quiet card while the gauges stand elsewhere (all but `graphite-bold`) | taken: two leaves for `over`, as `views` has |
 | `around` | the gauges stand round a dial that holds Local (`graphite`, `paper-bold`) | the fault "covers" asks only whether the form leaves the opening free |
-| `functions` | a list of functions in Write (all six) | a part `functions` in `aside`; until then a block of the console or of the files |
+| `functions` | a list of functions in Write (all six) | taken: the part `functions`, with the console or with the files as each still has it |
 | `focus` | the ring of `graphite-bold` stays round Global | look for the small plan `<style>.focus` |
 | `pair` | Global or Local is missing in Review (all six) and Research (`paper-expanded`, `paper-bold`) | none: the plans place both; where is the owner's word |
 | `curve`, `key` | panes fit along a circle; the last key of a page stands outside it (`paper-bold`) | none: the wheel is as wide as its column, the key stands in the page |

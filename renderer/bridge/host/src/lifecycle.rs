@@ -407,6 +407,11 @@ impl Lifecycle {
         }
     }
 
+    /// Whether a solve of the solver's own is open: neither a practice copy nor a measured run.
+    pub(super) fn of_the_solver(&self) -> bool {
+        self.active.as_ref().is_some_and(|place| place.practice.is_none())
+    }
+
     /// In a practice copy: how many actions it was made with.
     pub(super) fn practice(&self) -> Option<u64> {
         self.active.as_ref().and_then(|place| place.practice)
@@ -841,6 +846,7 @@ fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
     // Only an accepted opening can write its interrupted pause.
     pause(shell);
     shell.note_last();
+    crate::lessons::used::opens(shell);
     crate::backup::follow(shell);
     ready.receipt
 }

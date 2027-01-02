@@ -652,4 +652,30 @@ public sealed class PlanChoice
         (Plan, Stands) = (plan, next);
         return !same;
     }
+
+    // The plan of a style that failed in this window, and the rooms of which that was said.
+    private FloorPlan? failed;
+    private readonly HashSet<(string Style, Room Room, bool Jumble)> said = new();
+
+    /// <summary>Where everything stands in a room: `way` is what the window makes of its plan (focus mode, the large pair). A style's plan that throws, or
+    /// whose layout breaks a rule (Places.Faults), gives its place to the plan behind it, for this room alone and while it fails: the forms, the
+    /// layers and the other rooms stay the style's. `report` hears of each room once.</summary>
+    public Places Lay(PlanSet set, Room room, bool jumble, Func<PlanSet, FloorPlan, FloorPlan> way, PlanWindow window, bool dragging, IPartStyle style, Action<string> report, IReadOnlyDictionary<string, string>? asked = null, Func<string, bool>? stands = null)
+    {
+        Places Of(PlanSet of, FloorPlan plan, bool keeps) { Take(of, way(of, plan), window, keeps, asked, stands); return of.Lay(Stands!, window, style, stands); }
+        FloorPlan own = set.Of(room, jumble);
+        // It is of the plans behind already: there is nothing that could stand for it.
+        if (set.Behind is not { } behind || own.Style != set.Style) { failed = null; return Of(set, own, dragging); }
+        if (!dragging || !ReferenceEquals(failed, own))
+        {
+            string fault = "";
+            // The arrangement that an edge is dragged with may not fit any more where another one of the same plan does.
+            foreach (bool keeps in dragging ? new[] { true, false } : new[] { false })
+                try { Places places = Of(set, own, keeps); if (places.Faults().FirstOrDefault() is not { } wrong) { failed = null; return places; } fault = wrong; }
+                catch (Exception error) { fault = error.Message; }
+            failed = own;
+            if (said.Add((set.Style, room, jumble))) report($"the style {set.Style}, {room}{(jumble ? " with Jumble" : "")}: in a window of {window.Width} by {window.Height}, {fault}. The plan of {behind.Style} stands there");
+        }
+        return Of(behind, behind.Of(room, jumble), dragging);
+    }
 }

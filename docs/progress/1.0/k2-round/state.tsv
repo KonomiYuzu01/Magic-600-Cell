@@ -1,0 +1,16 @@
+number	commit or decision	what was tried
+S5.1	750f9b341	the six files are what the tool writes, byte for byte; its tests
+S5.2	750f9b341	the six files are what the tool writes, byte for byte; its tests
+S5.3	750f9b341	the six files are what the tool writes, byte for byte; its tests
+S5.4	750f9b341	the six files are what the tool writes, byte for byte; its tests
+S5.5	750f9b341	the six files are what the tool writes, byte for byte; its tests
+S5.6	afe2f47dd	30 plans and 9 small ones laid in 900 cases
+S5.7	afe2f47dd	the same cases with Jumble
+S5.9	afe2f47dd	a test for each point
+S5.10	afe2f47dd	K2SkeletonTests read the six files
+S5.11	afe2f47dd	a plan that throws or breaks a rule gives the room to plain, one log line
+S5.12	afe2f47dd	window tests; lanes k0-seats and k0-life on the joined branch
+S5.15	afe2f47dd	six palettes, the distances of their colours; no style uses one yet
+P2.1	7d6e3f551	the rest of a row is what is left, in every phase; the marks of a program stay through edits, "Last row" and a reopening; read twice
+P2.2	8755a2070	a way around the rest opens again after a restart
+P2.3	415b341f4	the row that stays has its Commit again; AdrP2ABeginningOfTheRowThatWasLetGo

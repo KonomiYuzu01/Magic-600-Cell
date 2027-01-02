@@ -188,7 +188,7 @@ struct Log {
 
 impl Reader {
     fn new() -> Check<Self> {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let assets = model::root().map_err(|_| Unprovable)?.join("assets");
         let kernel = Kernel::load(&assets).map_err(|_| Unprovable)?;
         let full = Full::load(&assets, &kernel).map_err(|_| Unprovable)?;
         Ok(Self { kernel, full })
@@ -840,15 +840,15 @@ fn practised(name: &str, folder: &Path, seal: &Value, scratch: &Path) -> Result<
 }
 
 fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Result<Practice> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let kernel = Kernel::load(&root.join("assets")).map_err(engine)?;
+    let root = model::root()?;
+    let kernel = Kernel::load(&root.join("assets")).map_err(model::unread)?;
     let mut reader = BufReader::new(File::open(folder.join("journal"))?);
     let first = input::frame(&mut reader)?.ok_or_else(|| bad("empty journal"))?;
     ensure(string(seal, "genesis")? == first.hash, "foreign genesis of a practice copy")?;
     let (start, genesis) = (first.value.clone(), first.hash.clone());
     let (mut notes, labels) = input::Input::open(folder, first, &kernel, nat(seal, "length")?)?;
     let mut index = Index::new(index, File::open(folder.join("journal"))?)?;
-    let mut fold = replay::Fold::new(&root, &kernel, &start, seal, labels)?;
+    let mut fold = replay::Fold::new(root, &kernel, &start, seal, labels)?;
     let mut versions = versions::Versions::default();
     let (mut entries, mut actions, mut prepared, mut preparing) = (vec![fold.boundary("genesis", 1)], 0, 0, true);
     loop {
@@ -876,6 +876,8 @@ fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Resul
                 unit::check_taken_back(std::slice::from_ref(&row), prepared)?;
                 let (origin, import) = noted?;
                 let from = if preparing { Value::Null } else { versions.action(&notes, &mut index, tx, &origin)? };
+                // Here each row is one record of the journal, so a marked stretch is known from now on and has no row.
+                if !preparing { versions.stretches(&notes, &mut index, tx, &fold.lines, (&kernel, &fold.full, &start))?; }
                 versions.facts(&notes, &mut index, tx, &origin, import.as_deref(), extend(row, [("recording", from)]))?
             }
             "command_workspace" => {

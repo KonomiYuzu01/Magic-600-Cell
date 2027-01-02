@@ -447,6 +447,11 @@ impl<S: Store> CommandLayer<S> {
             .or_else(|| self.scramble_at(order).cloned().map(Origin::Scramble))
     }
 
+    /// When the action `order` was made, to the second, as its note says; `None` without one.
+    pub fn made_at(&self, order: u64) -> Option<SystemTime> {
+        read_utc(&self.ledger.notes.get(&order)?.utc)
+    }
+
     /// Remembers the word of an inline draft that the layer hands out, with the block that it was made with and the name
     /// of its document ([`Proposed`]).
     pub(super) fn propose(&mut self, draft: &Value, maker: Option<Maker>) {

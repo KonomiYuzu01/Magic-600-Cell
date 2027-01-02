@@ -12,6 +12,7 @@ claims:
   - {id: styles-last-drawing, evidence_kind: decision, checked_at: 2026-12-31}
   - {id: styles-last-word, evidence_kind: decision, checked_at: 2026-12-31}
   - {id: styles-final, evidence_kind: decision, checked_at: 2026-12-31}
+  - {id: styles-settled, evidence_kind: decision, checked_at: 2027-01-01}
 ---
 
 # Owner decisions: the six window styles (31 December 2026)
@@ -104,3 +105,11 @@ In the first hours of 1 January 2027 the owner heard the new sounds on the page.
 - **The timbres are final.** "The timbres are designed very well this time, do not change this part."
 - **The melodies are composed anew.** As written they had too much of an AI's default in them; the owner wants them "with the feel of real composition". Each style gets one theme with its own rhythm, harmony and cadence, and every musical event is a piece of it; while a person keeps turning, the turns follow a written line.
 - **Two styles get a direction of their own.** The soundtrack of the bold Graphite style is inspired by industrial music, and that of the bold Paper style by the classics of Frutiger Aero music and sound effects.
+
+## The directions are settled, and the art round begins (styles-settled)
+
+On 1 January 2027, after listening to the page as a whole:
+
+- **The sounds and the music of five styles are final.** Only the reserved Graphite style was changed once more: its bell-like timbre did not suit classical composition. Its music was written again out of the spectrum of its own timbre, and the other five were left alone.
+- **All six styles are settled, in pictures and in sound,** as the last page shows and plays them. "The directions of the six sets are settled like this; the preparation for the art round can end, and the work itself begins." No more drafts, options or rounds of sound are made.
+- **One round for the windows, the art and the wiring.** The remaining windows of the ADR changes, the art round and the window half of wiring round 2 are built as one round. Each finished piece joins the common line at once and is tried in the real window there, and a part works before it gets its looks. Solver run 2 follows this round.

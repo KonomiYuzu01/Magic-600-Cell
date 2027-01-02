@@ -66,6 +66,9 @@ CHECKS: list[list[str]] = [
     ["tools/skills/sync.py", "--check"],
     ["tests/test_checkout_bytes.py"],
     ["tests/test_ci_headless.py"],
+    # Every derived file of the repository is up to date, and nothing waits for a verdict (tools/ci/renew.py renews them).
+    ["tools/ci/renew.py", "--check"],
+    ["tests/test_renew.py"],
     ["tests/test_ci_rust_cuts.py"],
     ["tests/test_core.py"],
     ["tests/test_reference_maps.py"],
@@ -161,6 +164,9 @@ CHECKS: list[list[str]] = [
     ["tests/test_k2_handoff.py"],
     # The solver's start beside the watched one: a verdict on every place that asks which start this is.
     ["tests/test_k2_start.py"],
+    # The arrangements of the six styles are what their tool writes from the parts file.
+    ["tests/test_style_plans.py"],
+    ["tests/test_walk.py"],
     # The start states of that benchmark, made twice by the shell's host from legal turns (c600-k2-fixtures).
     ["tests/test_k2_fixtures.py"],
     # The hidden states of the Jumbling unit's judge: what one call for a person does and says, on fakes.
@@ -266,6 +272,19 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     ["tests/test_language_docs.py"],
 ]
 
+# The Python tests in tests/ that no check above names, as they were on 1 January 2027 when this list was made: some need a
+# native profile, a built package, Qt or the Taste Lab's environment. It says only that no CI run plays them. A new test
+# goes into CHECKS or here; tools/ci/renew.py names one that is in neither.
+NOT_RUN = frozenset(f"tests/test_{name}.py" for name in """
+    browser_ui cell_views color_inspection d03_agent dispositions_check gate_d02_checks gate_row http_boundary
+    inspection_focus jumbling_sim mpult_log native_auxiliary_controls native_selection_http native_snapshot
+    native_snapshot_cache portable_package recovery_camera tastelab tastelab_bundle tastelab_canary
+    tastelab_cards tastelab_clip tastelab_clip_reference tastelab_images tastelab_learn tastelab_licence_sync
+    tastelab_publish_bundles tastelab_rate_ui tastelab_rounds tastelab_screen tastelab_sources tastelab_store
+    tastelab_sync_public tastelab_tastemap workbench_cli workbench_home workbench_runs workbench_ui
+    workbench_watch
+""".split())
+
 TIME_LIMIT_SECONDS = 1200
 # A check that needs longer, with its own limit. `cargo test` on the whole Rust workspace took 1045 s on the
 # Windows runner on 17 November 2026 (main e5cbf494) and about 2250 s on 20 November 2026, and it grows with every
@@ -305,6 +324,8 @@ LIGHT_CHECKS: list[list[str]] = [
     ["tools/skills/sync.py", "--check"],
     ["tests/test_checkout_bytes.py"],
     ["tests/test_ci_headless.py"],
+    ["tools/ci/renew.py", "--check"],
+    ["tests/test_renew.py"],
     ["tests/test_agent_rules_sync.py"],
     ["tests/test_codex_review.py"],
     ["tests/test_stop_gate.py"],

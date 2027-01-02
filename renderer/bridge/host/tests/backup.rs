@@ -619,7 +619,7 @@ fn a_backup_holds_the_solve_and_comes_back_as_one_of_its_own() {
 
         let back = run.brings_back(&folder, None);
         let place = made(&back);
-        assert_eq!(place.parent(), Some(ground.solves.canonicalize().unwrap().as_path()));
+        assert_eq!(place.parent().unwrap().canonicalize().unwrap(), ground.solves.canonicalize().unwrap());
         assert_eq!((at(&back, "made/session"), at(&back, "made/step")), (at(&before, "session"), &step));
         assert_eq!(at(&back, "folder"), at(&before, "folder"), "the open solve stays open");
         assert_eq!(all(&solve), bytes, "the solve changed");
@@ -1106,6 +1106,15 @@ fn a_folder_that_goes_while_the_copy_is_written_has_no_backup() {
         let mut hold = Hold::at(&folder, Act::Sync);
         let job = run.begins(&folder);
         hold.reached(&run);
+        if cfg!(windows) {
+            // The program holds the folder, so Windows moves it for nobody, and the copy gets done.
+            assert!(fs::rename(&folder, &away).is_err());
+            hold.release();
+            let receipt = run.ends(job);
+            assert_eq!(word(&receipt, "status"), "completed", "{}", receipt.canonical());
+            assert_eq!(all(&solve), bytes);
+            continue;
+        }
         fs::rename(&folder, &away).unwrap();
         if another {
             fs::create_dir(&folder).unwrap();

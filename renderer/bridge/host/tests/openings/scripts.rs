@@ -224,7 +224,9 @@ fn what_stays_of_the_scripts_is_told() {
     run.types(&typed, "// as it was typed\n");
     let made = run.finished("file.document.new", json::object([("kind", text("script"))]));
     let untitled = at(&made, "document/document").as_str().unwrap().to_owned();
-    fs::remove_dir_all(&gone).unwrap();
+    // Windows takes the files and leaves the folder itself, which the program holds open.
+    assert!(fs::remove_dir_all(&gone).is_ok() || cfg!(windows));
+    assert!(!gone.join("one.6cs").exists() && !gone.join("two.6cs").exists());
     fs::remove_file(tmp.0.join("tools/away.6cs")).unwrap();
     fs::write(solve.join(VERSIONS), "{").unwrap();
 

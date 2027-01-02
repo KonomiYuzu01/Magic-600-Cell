@@ -989,12 +989,12 @@ fn write(
     let store = held(shell)?.store.as_mut().ok_or_else(|| refuse("the overlay is not open"))?;
     let had = &store.overlay().keymap;
     let own = prepared.overlay().keymap.iter().filter(|own| !own.command.is_empty());
-    let gave_key = taken && own.into_iter().any(|own| !had.contains(own));
+    let gave_key = own.into_iter().find(|own| taken && !had.contains(own)).map(|own| own.command.clone());
     let written = store.commit_with_hook(prepared, hook);
     if written.as_ref().map_or_else(|error| error.published, |()| true) {
         install(shell, bindings)?;
-        if gave_key {
-            shell.gave_key = Some(shell.opening.clone());
+        if let Some(command) = gave_key {
+            shell.gave_key = Some((shell.opening.clone(), command));
         }
         let overlay = held(shell)?;
         overlay.enforce(laid, true);
@@ -1360,6 +1360,7 @@ pub unsafe extern "C" fn m6h_overlay_open(
             overlay.tell(None, true);
             shell.bench.account_in(folder);
             shell.marks.keep_in(folder);
+            shell.uses.keep_in(folder);
             // Until the lay nobody has read what the solver agreed to.
             let (stands, permits) = held(shell)?.stands();
             shell.bench.stand(stands, permits);

@@ -140,6 +140,8 @@ pub struct Part {
     pub part: String,
     pub name: String,
     pub levels: Vec<String>,
+    /// What the next part adds, as the review page says it; none for the last part and for a branch.
+    pub next: Option<String>,
 }
 
 pub struct Lessons {
@@ -215,7 +217,12 @@ fn words(value: &Value, key: &str) -> Option<String> {
 
 fn part(value: &Value) -> Option<Part> {
     let levels = value.get("levels")?.as_array()?.iter().map(|level| level.as_str().map(str::to_owned));
-    Some(Part { part: words(value, "part")?, name: words(value, "name")?, levels: levels.collect::<Option<_>>()? })
+    Some(Part {
+        part: words(value, "part")?,
+        name: words(value, "name")?,
+        levels: levels.collect::<Option<_>>()?,
+        next: value.get("next").map_or(Some(None), |next| next.as_str().map(|next| Some(next.to_owned())))?,
+    })
 }
 
 fn ask(value: &Value) -> Option<Ask> {

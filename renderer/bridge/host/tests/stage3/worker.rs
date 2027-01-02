@@ -268,6 +268,10 @@ impl Worker {
             return Err(format!("the opened copy is not the solve that was made: {}", stands.canonical()));
         }
         open.stand.open_folder(&open.place.docs()).map_err(told("the documents' folder"))?;
+        let named = at(&open.stand.documents().map_err(told("the documents"))?, "folders");
+        if named != Value::Array(vec![text("docs")]) {
+            return Err(format!("the documents' folder has another name here: {}", named.canonical()));
+        }
         open.place.steps(&open.stand, prepare).map_err(|why| format!("its start could not be made: {why}"))?;
         let standing = self.samples.steps(&at(&of, "standing"));
         open.place.steps(&open.stand, &standing).map_err(|why| format!("its context could not be made: {why}"))?;

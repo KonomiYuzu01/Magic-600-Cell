@@ -800,6 +800,7 @@ impl ShellHost {
         for (step, at) in steps.into_iter().zip(shown) {
             self.receive(step, at.unwrap_or(self.assigned));
         }
+        crate::lessons::used::follow(self);
     }
 
     /// Numbers and keeps the receipt of `step`, first shown at `engine_revision`.

@@ -4,9 +4,7 @@
 //!
 //! - **What it holds** ([`MARKS`]): the names of the passed levels. Marks are only added. A name that this version does not
 //!   know stays.
-//! - **Reading** is a look at the whole small file each time, so that two program windows see each other's marks.
-//! - **Writing** is on the caller's thread, under [`MARKS_LOCK`]: the file is read again, what this program knows is added,
-//!   and a synced temporary file takes its place by one rename. So two windows lose nothing of each other, and a crash
+//! - **Reading and writing** is that of [`crate::lasting`], so two program windows lose nothing of each other, and a crash
 //!   leaves the old marks or the new ones.
 //! - **What could not be written** stays known while the program runs, is tried again at the next look, and
 //!   [`Marks::fault`] says so until it is written.
@@ -14,121 +12,35 @@
 //!   and one of a later version, stays as it is.
 
 use std::collections::BTreeSet;
-use std::fs;
-use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
 
-use c600_kernel::json::{self, Value};
-use c600_platform::sync_directory;
+use c600_kernel::json::Value;
 
-use crate::file::{create_temp, over, read, set_aside_locked, write_and_sync, FolderLock};
-use crate::read::Reason;
+use crate::lasting::{look, write, Content, Hook, Look, Name};
 
 /// The file of the marks.
 pub const MARKS: &str = "lesson-marks.json";
 /// The lock of a write.
 pub const MARKS_LOCK: &str = "lesson-marks.lock";
-const STEM: &str = "lesson-marks";
-const FORMAT: &str = "magic600-lesson-marks";
-const VERSION: i64 = 1;
-/// How long a write waits for the lock. The caller may be the one that draws, and the next look tries again.
-const PATIENCE: Duration = Duration::from_millis(200);
-const STEP: Duration = Duration::from_millis(5);
 
-enum Look {
-    None,
-    Whole(BTreeSet<String>),
-    Damaged,
-    /// Nothing may be written over it, and this is why.
-    Kept(String),
-}
-
-fn look(path: &Path) -> Look {
-    match read(path) {
-        Ok(None) => Look::None,
-        Ok(Some(bytes)) => parse(&bytes),
-        Err(fault) if fault.reason == Reason::Unreadable => Look::Kept(format!("it cannot be read: {}", fault.message)),
-        Err(_) => Look::Damaged,
-    }
-}
-
-fn parse(bytes: &[u8]) -> Look {
-    let Ok(file) = json::parse(bytes) else { return Look::Damaged };
-    let version = file.get("version").and_then(Value::as_i64);
-    if file.get("format").and_then(Value::as_str) != Some(FORMAT) || version.is_none_or(|version| version < VERSION) {
-        return Look::Damaged;
-    }
-    if version > Some(VERSION) {
-        return Look::Kept("it is from a later version of the program".to_owned());
-    }
-    let passed =
-        file.as_object().filter(|fields| fields.len() == 3).and_then(|fields| fields.get("passed")?.as_array());
-    let names = passed.and_then(|names| names.iter().map(|name| name.as_str().map(str::to_owned)).collect());
-    names.map_or(Look::Damaged, Look::Whole)
-}
-
-fn text(passed: &BTreeSet<String>) -> String {
-    let passed = passed.iter().map(|level| Value::String(level.clone())).collect();
-    let fields = [
-        ("format", Value::String(FORMAT.to_owned())),
-        ("passed", Value::Array(passed)),
-        ("version", Value::Int(VERSION)),
-    ];
-    json::object(fields).canonical()
-}
-
-/// The steps of a write, in order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WriteStep {
-    MakeFolder,
-    Lock,
-    SetAside,
-    WriteTemp,
-    /// The one moment at which the new marks are there.
-    Publish,
-    SyncFolder,
-}
-
-type Hook<'a> = &'a mut dyn FnMut(WriteStep) -> io::Result<()>;
-
-/// Adds `passed` to the marks in `folder`. Gives all that stand there then, and the new name of a damaged file.
-fn write(folder: &Path, passed: &BTreeSet<String>, hook: Hook) -> Result<(BTreeSet<String>, Option<String>), String> {
-    let path = folder.join(MARKS);
-    let failed = |error: io::Error| error.kind().to_string();
-    hook(WriteStep::MakeFolder).and_then(|()| fs::create_dir_all(folder)).map_err(failed)?;
-    let deadline = Instant::now() + PATIENCE;
-    hook(WriteStep::Lock).map_err(failed)?;
-    let _guard = loop {
-        match FolderLock::try_acquire(folder, MARKS_LOCK) {
-            Ok(guard) => break guard,
-            Err(error) if over(folder, deadline) => {
-                let busy = error.kind() == ErrorKind::WouldBlock;
-                return Err(if busy { "another program window holds its lock".to_owned() } else { failed(error) });
-            }
-            Err(_) => thread::sleep(STEP),
-        }
+impl Content for BTreeSet<String> {
+    const NAME: Name = Name {
+        file: MARKS,
+        lock: MARKS_LOCK,
+        stem: "lesson-marks",
+        temp: "marks",
+        format: "magic600-lesson-marks",
+        version: 1,
     };
-    let (mut all, aside) = match look(&path) {
-        Look::None => (BTreeSet::new(), None),
-        Look::Whole(stand) if passed.is_subset(&stand) => return Ok((stand, None)),
-        Look::Whole(stand) => (stand, None),
-        Look::Kept(why) => return Err(why),
-        Look::Damaged => {
-            hook(WriteStep::SetAside).map_err(failed)?;
-            let aside = set_aside_locked(folder, MARKS, STEM, &mut |_| Ok(()));
-            (BTreeSet::new(), Some(aside.ok_or("the damaged one could not be renamed")?))
-        }
-    };
-    all.extend(passed.iter().cloned());
-    let mut temp = create_temp(folder, "marks").map_err(failed)?;
-    hook(WriteStep::WriteTemp).map_err(failed)?;
-    write_and_sync(&mut temp, text(&all).as_bytes()).map_err(failed)?;
-    hook(WriteStep::Publish).and_then(|()| temp.persist_as(&path)).map_err(failed)?;
-    // The marks are there. That the folder did not sync only means that a power cut may take the new ones back.
-    let _ = hook(WriteStep::SyncFolder).and_then(|()| sync_directory(folder));
-    Ok((all, aside))
+
+    fn read(fields: &[(&str, &Value)]) -> Option<BTreeSet<String>> {
+        let [("passed", passed)] = fields else { return None };
+        passed.as_array()?.iter().map(|name| name.as_str().map(str::to_owned)).collect()
+    }
+
+    fn fields(&self) -> Vec<(&'static str, Value)> {
+        vec![("passed", Value::Array(self.iter().map(|level| Value::String(level.clone())).collect()))]
+    }
 }
 
 /// The passed levels as this program knows them.
@@ -174,25 +86,28 @@ impl Marks {
             return;
         };
         self.fault = None;
-        let stand = match look(&folder.join(MARKS)) {
+        let stand = match look::<BTreeSet<String>>(folder) {
             Look::Whole(stand) if self.passed.is_subset(&stand) => stand,
             Look::None if self.passed.is_empty() => return,
             Look::Kept(why) => {
                 self.fault = Some(why);
                 return;
             }
-            Look::None | Look::Whole(_) | Look::Damaged => match write(folder, &self.passed, hook) {
-                Ok((stand, aside)) => {
-                    if let Some(name) = aside {
-                        self.line = Some(format!("The list of your passed levels is damaged. It was kept as {name}."));
+            Look::None | Look::Whole(_) | Look::Damaged => {
+                match write(folder, &self.passed, |all| all.extend(self.passed.iter().cloned()), hook) {
+                    Ok((stand, aside)) => {
+                        if let Some(name) = aside {
+                            self.line =
+                                Some(format!("The list of your passed levels is damaged. It was kept as {name}."));
+                        }
+                        stand
                     }
-                    stand
+                    Err(why) => {
+                        self.fault = Some(why);
+                        return;
+                    }
                 }
-                Err(why) => {
-                    self.fault = Some(why);
-                    return;
-                }
-            },
+            }
         };
         self.passed.extend(stand);
     }
@@ -202,7 +117,12 @@ impl Marks {
 /// version or one that does not read at the moment overwritten; a mark that is said to last and does not.
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::io::{self, ErrorKind};
+
     use super::*;
+    use crate::file::FolderLock;
+    use crate::lasting::WriteStep;
 
     struct Folder(PathBuf);
 
@@ -327,7 +247,7 @@ mod tests {
 
     #[test]
     fn a_lock_that_another_window_holds_is_waited_for_and_then_told() {
-        let folder = Folder::new("lock");
+        let folder = Folder::new("held by another window");
         folder.marks().pass("LV1");
         let held = FolderLock::try_acquire(&folder.0, MARKS_LOCK).unwrap();
         let mut marks = folder.marks();

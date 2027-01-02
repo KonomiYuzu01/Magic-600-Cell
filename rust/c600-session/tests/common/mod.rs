@@ -20,6 +20,15 @@ use c600_syntax::{lower, parse};
 
 pub const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
 
+/// The bytes of a file in the folder of a solve that may be open. Windows lets nobody read a file that the open solve has locked:
+/// its lock. That one holds no data of the solve and counts as empty.
+pub fn bytes_beside_an_open_solve(file: &std::path::Path) -> Vec<u8> {
+    match std::fs::read(file) {
+        Err(why) if cfg!(windows) && why.raw_os_error() == Some(33) => Vec::new(),
+        read => read.unwrap(),
+    }
+}
+
 /// The kernel of the model in `assets/`, loaded once per test binary.
 pub fn kernel() -> Arc<Kernel> {
     static KERNEL: OnceLock<Arc<Kernel>> = OnceLock::new();

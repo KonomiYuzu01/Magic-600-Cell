@@ -109,6 +109,8 @@ struct Step {
     to: Place,
     /// Whether an undo of it leads back to the older line too. An undo of a turn stays on the line of the turn.
     moved: bool,
+    /// The step whose turns it is: itself, or the one inside which a partial undo went back.
+    of: u64,
 }
 
 struct Line {
@@ -145,7 +147,7 @@ pub(crate) struct Lines {
 impl Default for Lines {
     fn default() -> Self {
         let at = Place { line: 0, step: 0 };
-        let start = Step { after: 0, goes: false, line: 0, solve: 0, node: 0, from: at, to: at, moved: true };
+        let start = Step { after: 0, goes: false, line: 0, solve: 0, node: 0, from: at, to: at, moved: true, of: 0 };
         Self {
             steps: BTreeMap::from([(0, start)]),
             lines: BTreeMap::from([(0, Line { solve: 0, head: 0 })]),
@@ -202,6 +204,23 @@ impl Lines {
             at = self.steps[&at].after;
         }
         at == step
+    }
+
+    /// The steps on the way from `first` to `last`, both included, as a marked stretch has them. A partial undo stands for
+    /// the step inside which it went back.
+    pub fn stretch(&self, first: u64, last: u64) -> Result<Vec<u64>> {
+        let astray = || bad("a stretch whose last step does not follow its first one");
+        let (first, mut at) = (self.steps.get(&first).ok_or_else(astray)?.of, last);
+        let solve = self.steps.get(&last).ok_or_else(astray)?.solve;
+        let mut steps = vec![at];
+        while self.steps[&at].of != first {
+            let after = self.steps[&at].after;
+            ensure(after < at && after >= first && self.steps[&after].solve == solve, "a stretch whose last step does not follow its first one")?;
+            at = after;
+            steps.push(at);
+        }
+        steps.reverse();
+        Ok(steps)
     }
 
     /// Where the solver is after going to `to`: on their line if its way leads there, or on the one that stands, or on the
@@ -329,7 +348,8 @@ impl Lines {
         let holder = Place { line: self.steps[&after].line, step: after };
         self.at = if goes { self.going(after).unwrap_or(holder) } else { Place { line, step: order } };
         let moved = goes || opens || begins || base != from;
-        self.steps.insert(order, Step { after, goes, line, solve, node, from, to: self.at, moved });
+        let of = if let Act::Kept { of } = act { of } else { order };
+        self.steps.insert(order, Step { after, goes, line, solve, node, from, to: self.at, moved, of });
         self.stand(order);
     }
 
