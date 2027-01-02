@@ -23,6 +23,8 @@ public static class ShellResearch
 {
     /// <summary>The mounted pane, or null before Load.</summary>
     public static ResearchPane? Pane { get; private set; }
+    /// <summary>Replaces the mounted pane when the live claim part builds its own (P9.1).</summary>
+    internal static void Use(ResearchPane pane) => Pane = pane;
     /// <summary>The pane's model in sample mode, or null when no research source is loaded.</summary>
     public static ResearchModel? Model { get; private set; }
     /// <summary>The draft rows the sample's pane registers (research.record.read).</summary>
