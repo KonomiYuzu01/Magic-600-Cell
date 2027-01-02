@@ -7,6 +7,27 @@ namespace Magic600.Chrome;
 
 // W4: the sheet before a practice copy, with five switches for what comes along (TakeAlong), and the list after it (CameAlong).
 
+// The lines of the practice copy under Local: each is a button with its words.
+public static class CopyLines
+{
+    public const string ButtonName = "PracticeCopy", ChooseName = "PracticeCopyChoose", LineName = "PracticeCopyAlong", ListName = "PracticeCopyList", AgainName = "PracticeCopyAgain";
+
+    // Without words the line is not there. All of them are made at once, so that they always stand in one order.
+    public static void Way(Control readouts, string name, string? words, string? why, Action press, bool small = false)
+    {
+        Button? button = readouts.GetNodeOrNull<Button>(name);
+        if (button is null)
+        {
+            button = new PartButton(name, "", "", small ? ControlSlots.SmallKey : "ToolButton") { AutowrapMode = TextServer.AutowrapMode.WordSmart, Alignment = HorizontalAlignment.Left };
+            button.Pressed += press;
+            readouts.AddChild(button);
+        }
+        // The keyboard stays at the lines where the button that had it goes.
+        if (words is null && button.HasFocus()) readouts.GetNodeOrNull<Button>(ButtonName)?.GrabFocus();
+        (button.Visible, button.Text, button.Disabled, button.TooltipText) = (words is not null, words ?? "", why is not null, why ?? "");
+    }
+}
+
 // Tab goes through the switches and the two answers, Space switches, Enter makes the copy, Escape leaves. All switches are on at each opening.
 // It stays as it is while the host refuses: the sentence stands in it, and it closes only when the copy is being made.
 public sealed partial class TakeAlongSheet : ChromeOverlay
@@ -27,8 +48,7 @@ public sealed partial class TakeAlongSheet : ChromeOverlay
         foreach (AlongSwitch one in TakeAlong.Switches)
         {
             var button = new CheckButton { Name = SwitchName + one.Kind, Text = one.Words, ButtonPressed = true, FocusMode = FocusModeEnum.All };
-            // Enter is the sheet's, wherever the keyboard stands among the switches: the button would take it as its own press.
-            button.GuiInput += e => { if (e is InputEventKey { Pressed: true, Echo: false, Keycode: Godot.Key.Enter or Godot.Key.KpEnter, CtrlPressed: false, AltPressed: false, ShiftPressed: false, MetaPressed: false }) { button.AcceptEvent(); Ask(); } };
+            Keyed(button, () => button.ButtonPressed = !button.ButtonPressed, Ask);
             button.Toggled += _ => Tell(null);
             switches.Add(button); column.AddChild(button);
         }
@@ -39,8 +59,32 @@ public sealed partial class TakeAlongSheet : ChromeOverlay
         Button make = ChromeWidgets.Tool(TakeAlong.Make, TakeAlong.Make + " (Enter)"), cancel = ChromeWidgets.Tool(TakeAlong.Cancel, TakeAlong.Cancel + " (Esc)");
         (make.Name, make.ThemeTypeVariation, cancel.Name) = (MakeName, ControlSlots.MainTool, CancelName);
         make.Pressed += () => { if (CanAnswer(answers)) Ask(); }; cancel.Pressed += Close;
+        Keyed(make, Ask, Ask); Keyed(cancel, Close, Close);
         answers.AddChild(make); answers.AddChild(cancel);
         Sheet(column, answers);
+        ring = new Control[] { make, cancel };
+    }
+
+    private readonly Control[] ring;
+
+    // What Space and Enter do on a control of the sheets. The engine's button leaves both keys to the window after its own press, where Space opens
+    // the palette and Enter would be the sheet's: so each is taken here, once.
+    internal static void Keyed(Button on, Action space, Action enter) => on.GuiInput += e =>
+    {
+        if (e is not InputEventKey { Keycode: Godot.Key.Space or Godot.Key.Enter or Godot.Key.KpEnter, CtrlPressed: false, AltPressed: false, ShiftPressed: false, MetaPressed: false } key) return;
+        on.AcceptEvent();
+        if (key is { Pressed: true, Echo: false }) (key.Keycode == Godot.Key.Space ? space : enter)();
+    };
+
+    // The keyboard stays in the sheet, whose controls these are, in this order: what lies beneath it has no key while it is open.
+    internal static void Ring(params Control[] order)
+    {
+        for (int i = 0; i < order.Length; i++)
+        {
+            Control on = order[i], back = order[Math.Max(0, i - 1)], next = order[Math.Min(order.Length - 1, i + 1)];
+            (on.FocusNext, on.FocusPrevious) = (on.GetPathTo(order[(i + 1) % order.Length]), on.GetPathTo(order[(i + order.Length - 1) % order.Length]));
+            (on.FocusNeighborTop, on.FocusNeighborLeft, on.FocusNeighborBottom, on.FocusNeighborRight) = (on.GetPathTo(back), on.GetPathTo(back), on.GetPathTo(next), on.GetPathTo(next));
+        }
     }
 
     internal static Label Wrapped(string text, string look) =>
@@ -51,6 +95,7 @@ public sealed partial class TakeAlongSheet : ChromeOverlay
         foreach (CheckButton one in switches) one.SetPressedNoSignal(true);
         Tell(null);
         base.Open();
+        Ring(switches.Concat(ring).ToArray());
         switches[0].GrabFocus();
     }
 
@@ -73,7 +118,7 @@ public sealed partial class TakeAlongSheet : ChromeOverlay
 // What came along and what stayed: one line for each kind, with the names of those that have one and the host's reason.
 public sealed partial class CameAlongSheet : ChromeOverlay
 {
-    public const string SheetName = "CameAlongSheet", CloseName = "CameAlongClose", RowName = "CameAlongRow";
+    public const string SheetName = "CameAlongSheet", CloseName = "CameAlongClose", RowMeta = "row";
     public CameAlong? Shown { get; private set; }
 
     public CameAlongSheet(Func<TokenSet> tokens) : base(tokens, .44f, .12f) { Name = SheetName; }
@@ -91,16 +136,24 @@ public sealed partial class CameAlongSheet : ChromeOverlay
             if (these.Length == 0) column.AddChild(TakeAlongSheet.Wrapped(CameAlong.Nothing, "DimLabel"));
             foreach (AlongRow row in these)
             {
-                var lines = new VBoxContainer { Name = RowName, SizeFlagsHorizontal = SizeFlags.ExpandFill }; lines.AddThemeConstantOverride("separation", 0); column.AddChild(lines);
+                var lines = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; lines.SetMeta(RowMeta, row.Words); lines.AddThemeConstantOverride("separation", 0); column.AddChild(lines);
                 lines.AddChild(TakeAlongSheet.Wrapped(row.Why.Length == 0 ? row.Words : row.Words + ": " + row.Why, ""));
                 if (row.Names.Length > 0) lines.AddChild(TakeAlongSheet.Wrapped(row.Names, "DimLabel"));
             }
         }
         column.AddChild(new HSeparator());
         var answers = new HFlowContainer { Alignment = FlowContainer.AlignmentMode.End };
-        Button close = ChromeWidgets.Tool("Close", "Close (Esc)"); close.Name = CloseName; close.Pressed += Close; answers.AddChild(close);
+        Button close = ChromeWidgets.Tool("Close", "Close (Esc)"); close.Name = CloseName; close.Pressed += Close; TakeAlongSheet.Keyed(close, Close, Close); answers.AddChild(close);
         Sheet(column, answers);
-        Open(); close.GrabFocus();
+        // The arrows move the list, where it is longer than the sheet.
+        close.GuiInput += e =>
+        {
+            if (e is not InputEventKey { Pressed: true, Keycode: Godot.Key.Up or Godot.Key.Down or Godot.Key.Pageup or Godot.Key.Pagedown } key || Panel.FindChildren("*", nameof(ScrollContainer), true, false).OfType<ScrollContainer>().FirstOrDefault() is not { } scroll) return;
+            int step = key.Keycode is Godot.Key.Up or Godot.Key.Down ? t.Px("row.height") : Math.Max(1, (int)scroll.Size.Y - t.Px("row.height"));
+            scroll.ScrollVertical += key.Keycode is Godot.Key.Up or Godot.Key.Pageup ? -step : step;
+            close.AcceptEvent();
+        };
+        Open(); TakeAlongSheet.Ring(close); close.GrabFocus();
     }
 
     public override bool Key(string key)

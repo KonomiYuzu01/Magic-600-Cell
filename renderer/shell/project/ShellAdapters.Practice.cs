@@ -31,7 +31,6 @@ internal static partial class ShellAdapters
 /// its list (<see cref="CameAlongSheet"/>) stand in their place. In a copy the band above the views says what it is.</summary>
 internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
 {
-    private const string ButtonName = "PracticeCopy", ChooseName = "PracticeCopyChoose", AgainName = "PracticeCopyAgain", LineName = "PracticeCopyAlong", ListName = "PracticeCopyList";
     // One for the program: a copy that runs is not forgotten when the frame or the host is another one.
     private readonly PracticeWindow _window;
     private AdapterSeat? _seat;
@@ -105,11 +104,11 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
         if (_list is { IsOpen: true } list && !ReferenceEquals(list.Shown, along)) list.Close();
         if (_shown == (line, again, why, along)) return;
         _shown = (line, again, why, along);
-        Way(seat, ButtonName, line, why, () => Runs(null));
-        Way(seat, ChooseName, line == PracticeWindow.TryWords ? TakeAlong.Title : null, why, Chooses, true);
-        Way(seat, LineName, along?.Line, null, Lists);
-        Way(seat, ListName, along is null ? null : CameAlong.Title, null, Lists, true);
-        Way(seat, AgainName, again, why, () => Runs(SessionLifecycle.AgainArgument));
+        CopyLines.Way(seat.Frame.Local.Readouts, CopyLines.ButtonName, line, why, () => Runs(null));
+        CopyLines.Way(seat.Frame.Local.Readouts, CopyLines.ChooseName, line == PracticeWindow.TryWords ? TakeAlong.Title : null, why, Chooses, true);
+        CopyLines.Way(seat.Frame.Local.Readouts, CopyLines.LineName, along?.Line, null, Lists);
+        CopyLines.Way(seat.Frame.Local.Readouts, CopyLines.ListName, along is null ? null : CameAlong.Title, null, Lists, true);
+        CopyLines.Way(seat.Frame.Local.Readouts, CopyLines.AgainName, again, why, () => Runs(SessionLifecycle.AgainArgument));
         if (along is null || ReferenceEquals(along, _said)) return;
         _said = along;
         // Where Local does not show its lines, the window says it once.
@@ -142,25 +141,6 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
     private void Lists()
     {
         if (_window.Along(ShellAdapters.Lifecycle.Open, PracticeWindow.Own) is { } along) _list?.Show(along);
-    }
-
-    // One of the lines: a button with these words. Without words it is not there.
-    private static void Way(AdapterSeat seat, string name, string? words, string? why, Action press, bool small = false)
-    {
-        var readouts = seat.Frame.Local.Readouts;
-        var button = readouts.GetNodeOrNull<Button>(name);
-        if (button is null)
-        {
-            // All of them are made at once, so that they always stand in one order.
-            button = ChromeWidgets.Tool("", "");
-            (button.Name, button.AutowrapMode, button.Alignment, button.FocusMode) = (name, TextServer.AutowrapMode.WordSmart, HorizontalAlignment.Left, Control.FocusModeEnum.All);
-            if (small) button.ThemeTypeVariation = ControlSlots.SmallKey;
-            button.Pressed += press;
-            readouts.AddChild(button);
-        }
-        // The keyboard stays at the line where the button that had it goes.
-        if (words is null && button.HasFocus()) readouts.GetNodeOrNull<Button>(ButtonName)?.GrabFocus();
-        (button.Visible, button.Text, button.Disabled, button.TooltipText) = (words is not null, words ?? "", why is not null, why ?? "");
     }
 
     (ulong Job, string? Why) ICopyHost.Begin(string request) =>
