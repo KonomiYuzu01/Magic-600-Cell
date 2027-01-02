@@ -5031,6 +5031,7 @@ class ControlRows(unittest.TestCase):
         "work.changes.restore": "it is one step of the layout history, made of the rows of what it puts back (K2 C1)",
         "work.layout.retry": "it asks again for a change of the layout that waits (K2 C1)",
         "work.modules.open": "the list of the program's modules is a surface of the window; what is pressed in it is no row, so no key, script or macro has it (K2 gap 26w)",
+        "view.left_pieces": "it shows or hides the window's own marks on the pieces that are left; the host keeps nothing of it (K2 W3)",
         "research.folder.open": "opens or starts a research session folder; takes a typed path or opens the file dialog (K2 M9)",
         "research.files.add": "grants files for reading in the open research session; takes a typed path or opens the file dialog (K2 M9)",
         "file.session.restore": "the host's own name for the job that opens a backup beside the solve; the solver presses it on the page of the backup, and no key, script or macro has it (K2 P9)",

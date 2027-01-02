@@ -230,7 +230,7 @@ internal static partial class Program
         foreach (string part in new[] { "Strip", "Find", "Views" }) Check(all.IndexOf(part, StringComparison.Ordinal) < all.LastIndexOf("Left", StringComparison.Ordinal), "the marks of " + part + " come to lie beneath");
         // Nothing is sent, run or chosen, and of the other parts only the model's places and the stream of events are used.
         Check(!Regex.IsMatch(adapter + model, @"\.(Send|SendOn|Run|Invoke\w*|Execute|Prepare|Switched)\b\s*[(?]|ShellPick\.(Choose|Clear|Click|Point|Retire|DropClicks)"), "the marks act");
-        Sequence(Regex.Matches(adapter, @"ShellAdapters\.(\w+)\.(\w+)").Select(use => use.Groups[1].Value + "." + use.Groups[2].Value).Distinct(), new[] { "Lifecycle.Events", "Lifecycle.Open", "Strip.Places" }, "the marks use another part");
+        Sequence(Regex.Matches(adapter, @"ShellAdapters\.(\w+)\.(\w+)").Select(use => use.Groups[1].Value + "." + use.Groups[2].Value).Distinct(), new[] { "Lifecycle.Events", "Lifecycle.Open", "Strip.Places", "Steps.Carried" }, "the marks use another part");
         // Under the strip's squares, Wanted's dot and the ring of a found place, in a form of their own, and no press ends on them.
         K2P4InOrder(adapter, "the marks lie beneath", "OnViews.AddChild(marks);", "OnViews.MoveChild(marks, 0);");
         Check(!Regex.IsMatch(adapter, @"\bDraw(Arc|Circle|Rect)\("), "a ring, a dot or a square"); Check(adapter.Contains("MouseFilterEnum.Ignore", StringComparison.Ordinal), "they take a press");
@@ -259,7 +259,12 @@ internal static partial class Program
         for (int i = 0; i < 5; i++) Check(!left.Place(true, 1, 2, host.Spot, null, 999), "a still frame is placed again");
         Equal((host.Spots, ReferenceEquals(stands, left.Picture)), (0, true));
         Check(left.Place(true, 2, 2, host.Spot, null, null) && left.Place(true, 2, 2, host.Spot, 4, null) && left.Place(true, 2, 2, host.Spot, 4, 6), "a move is not followed");
-        Check(!Regex.IsMatch(Repo(K2LeftModel) + Repo(K2LeftAdapter), @"\b(Thread|Task|Wait|Sleep|GetAwaiter|while \(_)\b"), "a frame waits");
+        // The window's side: no reading ends a turn or a key, what it opens is followed before the answer is used, and the pointer's piece is of this picture.
+        string adapter = Repo(K2LeftAdapter);
+        Check(adapter.Contains("_model.Step(this, D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);", StringComparison.Ordinal), "a reading ends the keys on their way");
+        K2P4InOrder(adapter, "the answer of another solve", "library.SolveRead(seat.Host, request, present);", "return seat.Follow() ? request.Failed(SessionRows.OtherSession) : answer;");
+        Check(adapter.Contains("HoverAtPointer is { } hover && hover.Revision == adopted ?", StringComparison.Ordinal), "the pointer's piece is of an earlier picture");
+        Check(!Regex.IsMatch(Repo(K2LeftModel) + adapter, @"\b(Thread|Task|Wait|Sleep|GetAwaiter|while \(_)\b"), "a frame waits");
     }
 
     // The turn is answered before its picture comes, and the core may draw the same state anew under a later number.
@@ -276,7 +281,13 @@ internal static partial class Program
         LeftPicture stands = left.Picture; left.Take(host.Writes()); left.Place(left.Drawn(host.Revision), 1, 2, host.Spot, null, null);
         Check(ReferenceEquals(stands, left.Picture) && left.Pieces != null, "the marks go at a write that moves nothing");
         // What a preview leads to is no picture of the state either.
-        K2P4InOrder(Repo(K2LeftAdapter), "a preview in the views", "_model.Drawn(adopted) && _model.Pieces != null && D02.ShellPreview.Pair is not { Picks: PairPicks.Piece };", "_model.Place(drawn,");
+        string adapter = Repo(K2LeftAdapter), elsewhere = adapter.Split("private static bool Elsewhere(ulong adopted) =>")[1].Split(';')[0];
+        K2P4InOrder(adapter, "a picture with pieces elsewhere", "var drawn = _model.Drawn(adopted) && _model.Pieces != null && !Elsewhere(adopted);", "_model.Place(drawn,");
+        foreach (string way in new[] { "ShellTurn.Runs", "ShellPreview.Pair is { Picks: PairPicks.Piece }", "Steps.Carried is not null", "ShellSlice.MovingAt(adopted) is not null" }) Check(elsewhere.Contains(way, StringComparison.Ordinal), "the marks stand over " + way);
+        // These are all that draw a turn. Another one that comes has to be asked about there too.
+        string[] Who(string call) => System.IO.Directory.GetFiles(System.IO.Path.Combine(Root!, "renderer/shell/project"), "*.cs", System.IO.SearchOption.AllDirectories)
+            .Where(path => System.IO.File.ReadAllText(path).Contains(call, StringComparison.Ordinal)).Select(path => System.IO.Path.GetFileName(path)).Order(StringComparer.Ordinal).ToArray();
+        Sequence(Who("ibrary.SetTransform("), new[] { "ShellAdapters.Steps.cs", "ShellTurn.cs" }, "another part draws a turn"); Sequence(Who("ShellTurn.Preview(library"), new[] { "ShellSlice.cs" }, "another part lays a turn on");
         // Jumble on is another state.
         host.Mode = "jumble_on"; left.Take(host.Receipt()); Equal((left.Pieces, left.Picture), (null, LeftPicture.None), "the marks of the other puzzle stay");
     }
@@ -305,6 +316,9 @@ internal static partial class Program
         // The same where the receipt comes first, and where nothing but another receipt of the same state comes.
         left.Take(host.Turn()); left.Step(host, false); left.Take(host.Writes()); K2LeftSteps(left, host, 5); Equal(left.Pieces?.Count, 5);
         left.Take(host.Turn()); host.Fails = true; K2LeftSteps(left, host, 3); host.Fails = false; left.Take(host.Receipt()); K2LeftSteps(left, host, 5); Equal(left.Pieces?.Count, 5);
+        // The reading that failed was the one before the moment.
+        host = new K2LeftHost { Fails = true }; left = new LeftPieces(2); left.Take(host.Receipt()); left.Step(host, false); host.Fails = false;
+        left.Show(host.Event(), true, false); K2LeftSteps(left, host); Equal(left.Line, "3 left", "the moment waits for another receipt");
     }
 
     // W3.1 and W3.2: what is pointed at and what is chosen is stressed, and one piece shows its home, with a line where one view shows both.
@@ -351,6 +365,10 @@ internal static partial class Program
                 Equal(spots.At(place, view), strip, "place " + place); if (strip == null) hidden++; else seen++;
             }
         Check(seen > 50 && hidden > 50, $"{seen} seen, {hidden} hidden: nothing is compared");
+        // At the edge of a picture a place may have its first sticker outside and another one inside: it is marked there.
+        CoreView near = global with { Zoom = 9 };
+        int[] edge = Enumerable.Range(0, CorePlaces.Slots).Where(slot => tables.Core.Place(slot, near) != null).Select(slot => tables.Position(slot)!.Value).Distinct().Where(place => tables.Core.Place(tables.Lowest(place)!.Value, near) == null).Take(20).ToArray();
+        Equal(edge.Length, 20, "no such place"); foreach (int place in edge) Equal(spots.At(place, near), tables.Slots(place).Select(slot => tables.Core.Place(slot, near)).First(at => at != null), "place " + place);
     }
 
     // W3.4: the row's words.
