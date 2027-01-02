@@ -75,7 +75,7 @@ public static partial class Laps
         foreach (One one in now) since[one.Path] = since.GetValueOrDefault(one.Path) + one.Bytes;
         if (picture % 500 == 250)
         {
-            File.AppendAllText(file!, "since the last one here: " + string.Join("; ", since.OrderByDescending(one => one.Value).Take(16).Select(one => (one.Value / 1024).ToString(CultureInfo.InvariantCulture) + "K " + one.Key)) + "\nkinds: " + kinds?.Said() + "\n"); since.Clear();
+            File.AppendAllText(file!, "since the last one here: " + string.Join("; ", since.OrderByDescending(one => one.Value).Take(60).Select(one => (one.Value / 1024).ToString(CultureInfo.InvariantCulture) + "K " + one.Key)) + "\nkinds: " + kinds?.Said() + "\n"); since.Clear();
         }
         if (GC.CollectionCount(1) != swept1)
         {
