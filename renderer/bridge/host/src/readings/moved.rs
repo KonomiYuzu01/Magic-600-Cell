@@ -1,8 +1,8 @@
 //! What one step moved, `history.moved` (ADR-D03.16, revision 7; K2 P3.33). The window outlines these pieces where they
 //! are now while a step of the history is chosen.
 //!
-//! `{"read": "history.moved", "entry"}` → `{"entry", "count", "orbits": [[orbit, pieces], ...], "mask"}`, or `{"entry",
-//! "pending": true}` while it is worked out: then the window asks again.
+//! `{"read": "history.moved", "entry"}` → `{"entry", "count", "orbits": [[orbit, pieces], ...], "mask", "stands"}`, or
+//! `{"entry", "pending": true}` while it is worked out: then the window asks again.
 //!
 //! - `entry` is the number of an action as `history.page` and `solve.tree` give it, on whatever line, applied or undone. An
 //!   undo and a redo have no such entry: a number that is none is refused with `KN2:stale.revision_gone`.
@@ -13,6 +13,9 @@
 //! - `mask` is the base64 (the standard alphabet, with padding) of one bit for each piece: bit `i % 8` of byte `i / 8` is
 //!   piece `i`, and bit 0 is the lowest. `orbits` counts them by orbit in rising order, without an orbit that has none; -1
 //!   stands for the centres, which no turn moves.
+//! - `stands` is a mask of the same form with the places where these pieces are in the present state, each place named by
+//!   the piece whose home it is: that is how the core's styles name what they draw. It is of the answer's revision and no
+//!   other, and null with Jumble on, where a piece may stand on no place.
 //! - An act of the desk and a switch of Jumble moved nothing. A return to a mark and a move to another step moved what
 //!   differs between the two states.
 //! - A step with Jumble on is refused with `KN5:input.retained_tool_needs_jumble_off`. So is one that came from there. Of a
@@ -62,7 +65,8 @@ struct Held {
 
 enum Known {
     Pending,
-    Made(Value),
+    /// The answer but for `stands`, and the pieces.
+    Made(Value, Arc<[bool]>),
     /// Why there is none, and at which head: another one may be nearer.
     Failed(u64, Error),
 }
@@ -75,7 +79,7 @@ struct Job {
 
 struct Done {
     entry: u64,
-    made: Result<Value, Error>,
+    made: Result<(Value, Arc<[bool]>), Error>,
 }
 
 impl Drop for Held {
@@ -96,12 +100,31 @@ pub(super) fn read<S: Store>(
     let entry = entry.filter(|_| asked.as_object().is_some_and(|fields| fields.len() == 1));
     let entry = entry.ok_or_else(|| Error::new(ARGUMENT_FORM, "what a step moved takes the number of its entry"))?;
     if !layer.entry_turned(entry)? {
-        return Ok(answer(entry, layer.kernel(), &[false; PIECES]));
+        return Ok(standing(layer, answer(entry, layer.kernel(), &[false; PIECES]), &[false; PIECES]));
     }
     let head = event_order(&layer.revision().head).unwrap_or(0);
     let mut held = moved.0.lock().unwrap_or_else(PoisonError::into_inner);
     held.land(head);
-    held.of(entry, head, source, || layer.standing_states())
+    let (made, pieces) = held.of(entry, head, source, || layer.standing_states())?;
+    drop(held);
+    Ok(pieces.map_or(made.clone(), |pieces| standing(layer, made, &pieces)))
+}
+
+/// `made` with the places where `pieces` are now.
+fn standing<S: Store>(layer: &CommandLayer<S>, mut made: Value, pieces: &[bool]) -> Value {
+    let stands = (layer.revision().mode != JUMBLE_ON_MODE).then(|| {
+        let (of, mut places) = (layer.kernel().slot_positions(), vec![false; PIECES]);
+        for (slot, &label) in layer.snapshot().labels().iter().enumerate() {
+            if pieces[of[label as usize] as usize] {
+                places[of[slot] as usize] = true;
+            }
+        }
+        text(&base64(&bits(&places)))
+    });
+    if let Value::Object(fields) = &mut made {
+        fields.insert("stands".into(), stands.unwrap_or(Value::Null));
+    }
+    made
 }
 
 impl Held {
@@ -111,7 +134,10 @@ impl Held {
             match worker.done.try_recv() {
                 Ok(Some(Done { entry, made })) => {
                     if let Some((_, known)) = self.known.iter_mut().find(|(of, _)| *of == entry) {
-                        *known = made.map_or_else(|error| Known::Failed(head, error), Known::Made);
+                        *known = made.map_or_else(
+                            |error| Known::Failed(head, error),
+                            |(value, pieces)| Known::Made(value, pieces),
+                        );
                     }
                 }
                 // It was given up before the thread came to it.
@@ -129,7 +155,7 @@ impl Held {
         head: u64,
         source: Option<&Source>,
         states: impl FnOnce() -> Vec<(u64, Snapshot)>,
-    ) -> Result<Value, Error> {
+    ) -> Result<(Value, Option<Arc<[bool]>>), Error> {
         let at = self.known.iter().position(|(of, _)| *of == entry);
         let known = at.map(|at| self.known.remove(at).1);
         let known = known.filter(|known| !matches!(known, Known::Failed(then, _) if *then != head));
@@ -139,9 +165,9 @@ impl Held {
         }
         let known = known.unwrap_or(Known::Pending);
         let answer = match &known {
-            Known::Made(value) => Ok(value.clone()),
+            Known::Made(value, pieces) => Ok((value.clone(), Some(pieces.clone()))),
             Known::Failed(_, error) => Err(error.clone()),
-            Known::Pending => Ok(json::object([("entry", number(entry)), ("pending", Value::Bool(true))])),
+            Known::Pending => Ok((json::object([("entry", number(entry)), ("pending", Value::Bool(true))]), None)),
         };
         self.known.push((entry, known));
         let gone = self.known.len().saturating_sub(KEPT);
@@ -178,18 +204,24 @@ impl Held {
 
 /// The answer for `entry`, which moved the pieces of `mask`.
 fn answer(entry: u64, kernel: &Kernel, mask: &[bool]) -> Value {
-    let (mut orbits, mut bytes) = (BTreeMap::<i32, u64>::new(), vec![0u8; PIECES.div_ceil(8)]);
+    let mut orbits = BTreeMap::<i32, u64>::new();
     for (piece, _) in mask.iter().enumerate().filter(|(_, moved)| **moved) {
         *orbits.entry(kernel.position_orbits()[piece]).or_default() += 1;
-        bytes[piece / 8] |= 1 << (piece % 8);
     }
     let row = |(orbit, pieces): (&i32, &u64)| Value::Array(vec![Value::Int((*orbit).into()), number(*pieces)]);
     json::object([
         ("entry", number(entry)),
         ("count", number(orbits.values().sum())),
         ("orbits", Value::Array(orbits.iter().map(row).collect())),
-        ("mask", text(&base64(&bytes))),
+        ("mask", text(&base64(&bits(mask)))),
     ])
+}
+
+/// One bit for each of `mask`, the lowest first.
+fn bits(mask: &[bool]) -> Vec<u8> {
+    let mut bytes = vec![0u8; mask.len().div_ceil(8)];
+    mask.iter().enumerate().filter(|(_, on)| **on).for_each(|(at, _)| bytes[at / 8] |= 1 << (at % 8));
+    bytes
 }
 
 /// Standard base64 with padding.
@@ -230,7 +262,12 @@ impl Walker {
         Done { entry, made }
     }
 
-    fn moved(&mut self, entry: u64, states: &[(u64, Snapshot)], goes_on: &dyn Fn() -> bool) -> Result<Value, Error> {
+    fn moved(
+        &mut self,
+        entry: u64,
+        states: &[(u64, Snapshot)],
+        goes_on: &dyn Fn() -> bool,
+    ) -> Result<(Value, Arc<[bool]>), Error> {
         self.reader.read_on(goes_on).map_err(unread)?;
         // The head after the action number `order`, and whether Jumble was on there. The first action has the number 1.
         let head = |order: u64| match (order as usize).checked_sub(1) {
@@ -252,7 +289,7 @@ impl Walker {
         for (&was, _) in before.labels().iter().zip(after.labels()).filter(|(was, is)| was != is) {
             mask[kernel.slot_positions()[was as usize] as usize] = true;
         }
-        Ok(answer(entry, kernel, &mask))
+        Ok((answer(entry, kernel, &mask), mask.into()))
     }
 
     /// The state after the action `node`, which the journal wrote as `digest`, from the nearest of `states` and of the one

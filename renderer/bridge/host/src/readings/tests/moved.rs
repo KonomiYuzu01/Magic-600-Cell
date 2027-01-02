@@ -128,7 +128,16 @@ impl Told {
         let (before, after) = (stands(before), stands(after));
         let moved: Vec<usize> = (0..PIECES).filter(|&piece| before[piece] != after[piece]).collect();
         let value = get(&answer, "value");
-        assert_eq!(value.as_object().unwrap().len(), 4);
+        assert_eq!(value.as_object().unwrap().len(), 5);
+        let now = self.solve.layer.snapshot();
+        if self.solve.layer.revision().mode == c600_command::layer::JUMBLE_ON_MODE {
+            assert_eq!(get(value, "stands"), &Value::Null, "with Jumble on a piece may stand on no place");
+        } else {
+            let (now, of) = (stands(now), model().0.slot_positions());
+            let mut places: Vec<usize> = moved.iter().map(|&piece| of[now[piece][0]] as usize).collect();
+            places.sort_unstable();
+            assert!(pieces(get(value, "stands").as_str().unwrap()) == places, "where the pieces of entry {entry} are");
+        }
         assert_eq!(get(value, "entry"), &number(entry));
         assert!(pieces(get(value, "mask").as_str().unwrap()) == moved, "the mask of entry {entry}");
         assert_eq!(get(value, "count"), &number(moved.len() as u64));
@@ -203,7 +212,12 @@ fn a_mask_has_the_pieces_that_its_step_moved() {
     let last = told.commit(&[7, 9]);
     let all = [first, word, none, same, last];
     told.all_agree(&all);
-    assert_eq!(get(&told.answer(first), "value"), get(&first_answer, "value"));
+    assert_eq!(get(&told.answer(first), "value.mask"), get(&first_answer, "value.mask"));
+    assert_ne!(
+        get(&told.answer(first), "value.stands"),
+        get(&first_answer, "value.stands"),
+        "they are elsewhere by now"
+    );
     // Nor is there an entry of a step back, of one that is still to come, or of the start.
     for entry in [0, back, again, last + 1] {
         told.refused(entry, REVISION_GONE);

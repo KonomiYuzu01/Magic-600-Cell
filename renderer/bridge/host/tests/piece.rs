@@ -1097,7 +1097,11 @@ fn what_a_step_moved_is_read_from_the_open_solve() {
     let request = |entry: u64| json::object([("read", text("history.moved")), ("entry", int(entry))]);
     let answer = |entry: u64| {
         let ready = || Some(run.value(&request(entry))).filter(|value| value.get("pending").is_none());
-        run.until("what a step moved", ready)
+        let mut value = run.until("what a step moved", ready);
+        // Where the pieces are now changes with the state, and nothing else does.
+        let Value::Object(fields) = &mut value else { panic!("no object") };
+        assert!(fields.remove("stands").is_some_and(|stands| stands.as_str().is_some()));
+        value
     };
     run.press("KeyJ");
     let entry = run.newest();
