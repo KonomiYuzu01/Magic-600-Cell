@@ -541,3 +541,26 @@ fn a_long_stage_is_checked_on_a_small_stack() {
     };
     std::thread::Builder::new().stack_size(1 << 20).spawn(long).expect("a thread").join().expect("no overflow");
 }
+
+/// A few dozen short lines may make a type that no memory holds, since each can build on the one before it, and a few
+/// thousand one that no stack goes down. Both are refused in words, as the ordinary checker refuses them, and a large type
+/// that can be held is none of them.
+#[test]
+fn a_stage_type_that_grows_without_measure_is_refused_in_words() {
+    let lines = |n: usize, line: fn(Expr) -> Expr| {
+        (1..n).rev().fold(var("x"), |body, at| let_(&format!("a{at}"), line(var(&format!("a{}", at - 1))), body))
+    };
+    let doubled: fn(Expr) -> Expr = |a| record(vec![("a", a.clone()), ("b", a)]);
+    let deeper: fn(Expr) -> Expr = |a| record(vec![("a", a)]);
+    let of = |n: usize, line| program(vec![vertex(let_("a0", var("x"), lines(n, line)))]);
+    for (what, p) in [("twice as many fields", of(24, doubled)), ("one deeper", of(400, deeper))] {
+        let error = check(&p).expect_err(what).to_string();
+        assert!(error.contains("too large a type"), "{what}: {error}");
+        let error = admit_stage(&p, "v", "main", &limits()).expect_err(what).to_string();
+        assert!(error.contains("v.main") && error.contains("too large a type"), "{what}: {error}");
+    }
+    for p in [of(12, doubled), of(200, deeper)] {
+        assert_eq!(findings(&p), vec![]);
+        assert_eq!(admission_codes(&p, "v", "main", &limits()), vec![]);
+    }
+}

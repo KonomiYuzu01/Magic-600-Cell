@@ -40,7 +40,10 @@ use c600_ir::{
     EXEC_CONTRACT, IR_VERSION,
 };
 
-use crate::{check, path_text, type_text, Diagnostic, Found, IrError, Mismatch, IR_VERSION_UNSUPPORTED, TYPE_MISMATCH};
+use crate::{
+    check, path_text, type_text, Diagnostic, Found, IrError, Mismatch, DEEP, IR_VERSION_UNSUPPORTED, TYPES,
+    TYPE_MISMATCH,
+};
 
 /// `LG2:type.stage_rule_violation` (LG2.24; RPI.69 to RPI.71).
 pub const STAGE_RULE_VIOLATION: &str = "LG2:type.stage_rule_violation";
@@ -84,6 +87,19 @@ impl STy {
                 format!("record {{ {} }}", fields.join(", "))
             }
             STy::Array(_) => "List<Approx<P24>>".into(),
+        }
+    }
+
+    /// Takes the types that this one is written out of from `left`, as [`crate::counted`] does for the ordinary checker.
+    /// `false` when they are more, or nested deeper than `deep`.
+    fn counted(&self, deep: usize, left: &mut usize) -> bool {
+        if deep == 0 || *left == 0 {
+            return false;
+        }
+        *left -= 1;
+        match self {
+            STy::Record(fields) => fields.iter().all(|(_, field)| field.counted(deep - 1, left)),
+            _ => true,
         }
     }
 
@@ -198,6 +214,8 @@ struct Walker<'p> {
     cur: (usize, usize),
     path: Vec<u32>,
     env: Vec<(String, Option<STy>)>,
+    /// How many types the checker may still write out for the values of the current function ([`TYPES`]).
+    types_left: usize,
 }
 
 impl<'p> Walker<'p> {
@@ -211,6 +229,7 @@ impl<'p> Walker<'p> {
             cur: (0, 0),
             path: Vec::new(),
             env: Vec::new(),
+            types_left: TYPES,
         }
     }
 
@@ -299,6 +318,7 @@ impl<'p> Walker<'p> {
         self.cur = (mi, fi);
         self.path.clear();
         self.env.clear();
+        self.types_left = TYPES;
         let decl = self.decl();
         if f.kind != FnKind::Helper {
             self.refuse(format!("a stage function is a plain `fn`, and `{}` is a {:?}", f.name, f.kind));
@@ -365,7 +385,19 @@ impl<'p> Walker<'p> {
         Ok(())
     }
 
+    /// Checks an expression, whose type is counted against [`TYPES`]: each line of a body can build on the one before it,
+    /// so a short text may ask for a type that no memory holds. A record is put together from types that were counted.
     fn expr(&mut self, e: &Expr) -> Result<Option<STy>, IrError> {
+        let ty = self.expr_of(e)?;
+        if ty.as_ref().is_some_and(|ty| !ty.counted(DEEP, &mut self.types_left)) {
+            let note =
+                format!("more than {TYPES} types in the values of one function, or one nested more than {DEEP} deep");
+            return Err(self.err(format!("too large a type: {note}")));
+        }
+        Ok(ty)
+    }
+
+    fn expr_of(&mut self, e: &Expr) -> Result<Option<STy>, IrError> {
         if let Some(why) = outside(e) {
             self.refuse(format!("{why}; a stage has only the `pure` effect, with no allocation, callable, engine call, file or renderer handle"));
             return Ok(None);
