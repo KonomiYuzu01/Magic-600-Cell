@@ -50,8 +50,7 @@ internal static partial class Program
     private static readonly string[] K2StartSampleRows =
     {
         "file.layout.apply", "file.layout.check", "file.layout.export", "file.log.compare",
-        "file.log.layout", "jumble.corrections.check", "jumble.corrections.mark",
-        "jumble.focus.straddlers", "jumble.seat.hold", "orbit.jump",
+        "file.log.layout", "jumble.seat.hold", "orbit.jump",
         "radial.edit", "script.bar", "status.sample.show", "target.block.next",
         "view.committed", "view.local.plan.default",
     };

@@ -20,7 +20,7 @@ public sealed partial class JumbleHost
     public Func<int, RepairRow, int, bool[]?>? RepairStepMoving { get; set; }
     // The overlay's pieces or its never-hidden set changed: the renderer sends the bytes again.
     public event Action? OverlayChanged;
-    private (int? Cap, int Row, int Step, string? Record, string? HoveredRecord, IReadOnlyList<int>? Poses) drawnOverlay;
+    private (int? Cap, int Row, int Step, string? Record, string? HoveredRecord, IReadOnlyList<int>? Poses, int LiveStraddlers) drawnOverlay;
 
     private void WireOverlay()
     {
@@ -38,7 +38,8 @@ public sealed partial class JumbleHost
         string? record = cap is int c && RecordSource != null && PosesFit ? RecordSource(c) : null;
         string? hovered = Source.State.Mode && Naming.Hovered is int h && h != cap && PosesFit ? RecordSource?.Invoke(h) : null;
         int row = Scrub.Row?.Number ?? 0, step = Scrub.Row == null ? 0 : Scrub.Step;
-        var now = (cap, row, step, record, hovered, PoseOf);
+        int straddlerTag = !Samples ? liveStraddlersVersion : 0;
+        var now = (cap, row, step, record, hovered, PoseOf, straddlerTag);
         if (now == drawnOverlay)
         {
             OverlayWords();
@@ -52,6 +53,16 @@ public sealed partial class JumbleHost
             {
                 long pieces = moved.LongCount(b => b);
                 Overlay = new OverlayView(OverlayLayer.MovingSet, liveCap, false, Scrub.Label, moved, moved, pieces, pieces, null, null, moved);
+            }
+            else if (!Samples && cap is int sCap && Scrub.Row == null && map.Class(sCap) == CapClass.Blocked
+                && LiveStraddlers?.Invoke(sCap) is { Count: > 0 } listed && PoseOf is { Count: > 0 } livePoses)
+            {
+                var mask = new bool[livePoses.Count];
+                long pieces = 0;
+                foreach (int piece in listed) if (piece >= 0 && piece < mask.Length && !mask[piece]) { mask[piece] = true; pieces++; }
+                Overlay = pieces > 0
+                    ? new OverlayView(OverlayLayer.CutTrace, sCap, true, "", mask, mask, pieces, pieces, null)
+                    : OverlayView.Empty;
             }
             else
             {

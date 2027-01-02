@@ -42,6 +42,8 @@ public sealed partial class JumbleSurface : VBoxContainer
     private JumbleRepairs? liveRepairs;
     private ulong? shownRun; // the running list that the sections were built for
     private bool repairCoverage;
+    // K2 W5: the five live facts of a named cap (stands here until P8.26 moves it under the repairs part).
+    private CapFactsView? capFacts;
     // The solver picked a repair row in the list, or pressed the live section / ask / stop controls.
     public event Action<RepairRow, UserEvent>? RepairPicked;
     public event Action<UserEvent>? RepairSectionOpened;
@@ -91,6 +93,19 @@ public sealed partial class JumbleSurface : VBoxContainer
     }
 
     public void SetStretch(TwistStretchView value) { stretch = value; RefreshOrHold(); }
+
+    public void SetCapFacts(CapFactsView? value)
+    {
+        if (ReferenceEquals(capFacts, value)) return;
+        if (capFacts != null && capFacts.GetParent() == this) RemoveChild(capFacts);
+        capFacts = value;
+        if (capFacts != null)
+        {
+            capFacts.GetParent()?.RemoveChild(capFacts);
+            AddChild(capFacts);
+        }
+        RefreshOrHold();
+    }
 
     public void SetCovers(CapCovers? value, CoversInspect inspect, Func<CapMapModel> map)
     {
@@ -221,6 +236,12 @@ public sealed partial class JumbleSurface : VBoxContainer
         }
         // While its section is closed it waits here, out of sight.
         if (stretch != null && stretch.GetParent() == null) { stretch.Visible = false; AddChild(stretch); }
+        if (capFacts != null && IsInstanceValid(capFacts))
+        {
+            capFacts.Visible = jumbleSections;
+            if (capFacts.GetParent() == this) MoveChild(capFacts, GetChildCount() - 1);
+            capFacts.Refresh();
+        }
     }
 }
 

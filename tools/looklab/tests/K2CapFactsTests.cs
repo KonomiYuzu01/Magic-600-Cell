@@ -1,15 +1,31 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Magic600.Chrome;
 
-// K2 W5: the facts of a named cap, filled in (W5.1, W5.2, W5.8).
+// K2 W5: the facts of a named cap, filled in (W5.1-W5.8).
+// Covers all five "Must never happen" rules:
+// 1. Stale/foreign facts (opening, revision, digest, cap, seat, correction set).
+// 2. Undefined / not known never shown as "no" or "0".
+// 3. Human-solve boundary: no ranking/proposing/hinting; neutral ascending id order.
+// 4. Single asker waiting both ways and reusing straddler count; non-blocking.
+// 5. Partial or stopped lists never told as whole.
 internal static partial class Program
 {
     private static IEnumerable<(string Name, Action Run)> K2CapFactsTests() => new (string, Action)[]
     {
         ("K2CapFactsCardCoversOnlyNamedAndOpen", K2CapFactsCardCoversOnlyNamedAndOpen),
         ("K2CapFactsSingleAskerWaitsBothWaysAndReusesCount", K2CapFactsSingleAskerWaitsBothWaysAndReusesCount),
+        ("K2CapFactsStaleAndForeignRejectedForAllFive", K2CapFactsStaleAndForeignRejectedForAllFive),
+        ("K2CapFactsStraddlersCertificateAndViewFocus", K2CapFactsStraddlersCertificateAndViewFocus),
+        ("K2CapFactsSeatChecksSeparateNotKnownFromBlocked", K2CapFactsSeatChecksSeparateNotKnownFromBlocked),
+        ("K2CapFactsExitRefusalOpensExitHeadAndPartialListSaysSo", K2CapFactsExitRefusalOpensExitHeadAndPartialListSaysSo),
+        ("K2CapFactsNuCorrectionsOrderLookupAndHostCheck", K2CapFactsNuCorrectionsOrderLookupAndHostCheck),
+        ("K2CapFactsHumanSolveBoundaryAndLiveRows", K2CapFactsHumanSolveBoundaryAndLiveRows),
     };
 
     private static string K2CfCoversResult(int cap, int[]? undefinedBlocked = null, int[]? undefinedClosed = null, int[]? coveredBy = null, int[]? covers = null)
@@ -30,6 +46,27 @@ internal static partial class Program
         }
         return $"{{\"domain\":[{string.Join(",", domain)}],\"next\":null,\"parameters\":{{\"cap\":{cap},\"menu_identity\":\"m\",\"menu_order_digest\":\"o\",\"threshold\":3}},\"rows\":[{string.Join(",", domain.Select(Row))}],\"total\":80}}";
     }
+
+    private static string K2CfCatalogueJson(int count = 36, bool reverse = false)
+    {
+        IEnumerable<int> ids = reverse ? Enumerable.Range(0, count).Reverse() : Enumerable.Range(0, count);
+        string One(int id)
+        {
+            int[] row = new int[NuConstants.Count];
+            row[id % 35] = 1;
+            if (id % 5 == 0) row[43] = (id % 4) + 1;
+            return $"{{\"family\":\"{(id < 18 ? "commutator" : "conjugate")}\",\"id\":{id},\"length\":{12 + id},\"row\":[{string.Join(",", row)}]}}";
+        }
+        return "[" + string.Join(",", ids.Select(One)) + "]";
+    }
+
+    private static CommandReceipt K2CfOffReceipt(string opening, ulong revision, string digest, CommandOutcome outcome, string? code, bool opens = false, string row = "jumble.off") =>
+        new(1, "user", 1, row, $"{{\"revision\":{revision}}}", Array.Empty<Letter>(), outcome, code, "refused", "s1", false, HistoryChange.None, null, 0,
+            new(0, 0, 0, 0, null, null), new(0, 0, 0, 0, null, null), null, null, PictureState.Current, revision, opens)
+        {
+            Opening = opening,
+            Moment = new SolveMoment(opening, "s1", 1, "id", "jumble_on", "h1", (long)revision, 0, 0, digest),
+        };
 
     // W5.1, W5.2, Never #1, #2, #4: live cap card covers asked only when card is open and cap is named, never on hover;
     // undefined carries host reason and never reads "no" or "0"; blocked/closed cap shows host refusal.
@@ -196,5 +233,324 @@ internal static partial class Program
         Check(CapStraddlers.Follow(now4, cap4, host4, facts4, new CapStraddlerFlight()), "CapStraddlers did not adopt cut_off");
         Equal(host4.Questions.Count, q4After, "CapStraddlers re-asked after Straddlers cut_off");
         Equal(now4.Facts!.Caps.Readout(cap4).U, Numeral.Incomplete);
+    }
+
+    // Never #1: every one of the five facts (plus nu check) rejects late and foreign answers across opening, revision, digest, cap, seat, and correction set.
+    private static void K2CapFactsStaleAndForeignRejectedForAllFive()
+    {
+        var at = new JumbleHead("o1", 4, AdrP8Digest(4));
+        var otherOpening = at with { Opening = "o2" };
+        var otherRev = at with { Revision = 3 };
+        var otherDigest = at with { Digest = AdrP8Digest(3) };
+        int[] items = AdrP8Seats().Seat(2).Twists.Select(t => t.Item).Order().ToArray();
+        string seatResult(int cap, int seat) => $"{{\"cap\":{cap},\"checks\":[{string.Join(",", items.Select(item => $"{{\"check\":{K2P7Yes(cap)},\"item\":{item}}}"))}],\"items\":[{string.Join(",", items)}],\"seat\":{seat},\"total\":12}}";
+
+        var cases = new (CapFactKind Kind, string Name, int? Cap, string Payload)[]
+        {
+            (CapFactKind.Straddlers, "straddlers", 57, $"{{\"blocked\":true,\"cap\":57,\"counts\":{{}},\"exact_evaluations\":1,\"next\":null,\"rows\":[{AdrP8Certificate(7)}],\"total\":1}}"),
+            (CapFactKind.Covers, "covers", 57, K2CfCoversResult(57)),
+            (CapFactKind.Nu, "nu", null, $"{{\"catalogue\":{K2CfCatalogueJson(4)},\"check\":null,\"nu\":{{\"defined\":true,\"is_zero\":true,\"nonzero\":[],\"undefined\":null}}}}"),
+            (CapFactKind.Seat, "seat_checks", 57, seatResult(57, 2)),
+            (CapFactKind.Exit, "exit_pieces", null, "{\"allowed\":false,\"checkpoint\":null,\"detail\":null,\"fact\":{\"fact\":\"off_lattice\",\"off\":1},\"next\":null,\"pieces\":[4],\"reason\":\"off_lattice\",\"total\":1}"),
+        };
+
+        foreach (var (kind, name, cap, payload) in cases)
+        {
+            var facts = new CapFactsModel();
+            facts.Stand(at, 57);
+            if (kind == CapFactKind.Seat) facts.PressSeat(2, AdrP8Hand);
+            facts.Press(kind, AdrP8Hand);
+            foreach (JumbleHead foreign in new[] { otherOpening, otherRev, otherDigest })
+            {
+                Check(!facts.Follow(_ => AdrP8Says(name, "complete", foreign, cap, payload), false), $"{kind} accepted foreign head {foreign}");
+                Equal(facts.Page!.State, CapFactState.Waiting, $"{kind} left Waiting on foreign head");
+            }
+            if (cap != null)
+            {
+                Check(!facts.Follow(_ => AdrP8Says(name, "complete", at, 58, payload), false), $"{kind} accepted foreign cap");
+                Equal(facts.Page!.State, CapFactState.Waiting);
+            }
+            if (kind == CapFactKind.Seat)
+            {
+                // Wrong seat inside result must not stand under Seat 2.
+                Check(facts.Follow(_ => AdrP8Says(name, "complete", at, 57, seatResult(57, 3)), false) && facts.Page!.State == CapFactState.Ended,
+                    "Seat 2 accepted checks of seat 3");
+            }
+        }
+
+        // Nu check rejects mismatched correction set (foreign set from an earlier press).
+        var nuFacts = new CapFactsModel();
+        nuFacts.Stand(at, 57);
+        nuFacts.Press(CapFactKind.Nu, AdrP8Hand);
+        Check(nuFacts.Follow(_ => AdrP8Says("nu", "complete", at, null, $"{{\"catalogue\":{K2CfCatalogueJson()},\"check\":null,\"nu\":{{\"defined\":true,\"is_zero\":false,\"nonzero\":[[\"b0\",1]],\"undefined\":null}}}}"), false), "base nu failed");
+        Check(nuFacts.MarkCorrection(0, 1, AdrP8Hand), "mark 0 failed");
+        Equal(nuFacts.PressCheckCorrections(AdrP8Hand), null, "check press failed");
+        string wrongSetCheck = $"{{\"catalogue\":{K2CfCatalogueJson()},\"check\":{{\"defined\":true,\"is_zero\":true,\"labels_not_predicted\":true,\"nonzero\":[],\"predicted\":[{string.Join(",", Enumerable.Repeat(0, 45))}],\"set\":[[1,1]],\"undefined\":null}},\"nu\":{{\"defined\":true,\"is_zero\":false,\"nonzero\":[[\"b0\",1]],\"undefined\":null}}}}";
+        Check(!nuFacts.Follow(_ => AdrP8Says("nu", "complete", at, null, wrongSetCheck), false), "nu check accepted answer for a different correction set");
+        Check(nuFacts.CheckedNu == null && nuFacts.CheckingNu, "foreign correction set overwrote check state");
+    }
+
+    // W5.3, W5.4, Never #3, #5: straddlers in piece-number order, exact certificate inspection, partial list status,
+    // "Show these in both views" off by default, blocked cap only, clears on close/switch, never touches cap map.
+    private static void K2CapFactsStraddlersCertificateAndViewFocus()
+    {
+        var at = new JumbleHead("o1", 4, AdrP8Digest(4));
+        var facts = new CapFactsModel();
+        facts.Stand(at, 57);
+        facts.Press(CapFactKind.Straddlers, AdrP8Hand);
+
+        // Out-of-order straddlers are refused (piece-number order invariant).
+        var badOrder = new CapFactsModel();
+        badOrder.Stand(at, 57);
+        badOrder.Press(CapFactKind.Straddlers, AdrP8Hand);
+        Check(badOrder.Follow(_ => AdrP8Says("straddlers", "complete", at, 57,
+            $"{{\"blocked\":true,\"cap\":57,\"counts\":{{}},\"exact_evaluations\":2,\"next\":null,\"rows\":[{AdrP8Certificate(9)},{AdrP8Certificate(7)}],\"total\":2}}"), false), "bad order did not end");
+        Equal(badOrder.Page!.State, CapFactState.Ended, "out-of-order straddlers were accepted");
+
+        // Partial first page: ListStatus says 1 of 3 (never whole); FocusStraddlers is OFF by default.
+        Check(facts.Follow(_ => AdrP8Says("straddlers", "complete", at, 57,
+            $"{{\"blocked\":true,\"cap\":57,\"counts\":{{}},\"exact_evaluations\":9,\"next\":7,\"rows\":[{AdrP8Certificate(7)}],\"total\":3}}"), false), "page 1");
+        Check(!facts.FocusStraddlers, "FocusStraddlers turned on by itself");
+        Equal(facts.HighlightedStraddlers(CapClass.Blocked), null, "highlighted without solver press");
+        string partial = CapFactsModel.ListStatus(facts.Page!);
+        Check(partial.Contains("1", StringComparison.Ordinal) && partial.Contains("3", StringComparison.Ordinal) && !partial.Contains("all", StringComparison.OrdinalIgnoreCase),
+            "partial straddlers list told as whole: " + partial);
+
+        // W5.3: inspecting a piece shows its exact certificate (below + above corners & exact heights).
+        Check(facts.InspectStraddler(7, AdrP8Hand), "InspectStraddler failed");
+        Equal(facts.InspectedPiece, 7);
+        Check(facts.InspectedCertificate != null, "InspectedCertificate was null");
+        var cert = CapFactsModel.CertificateFields(facts.InspectedCertificate!, 57);
+        Check(cert.Any(f => f.Value.Contains("1√5", StringComparison.Ordinal) && f.Value.Contains("2", StringComparison.Ordinal)), "certificate missing below vertex/height");
+        Check(cert.Any(f => f.Value.Contains("(3 − 1√5)/4", StringComparison.Ordinal) && f.Value.Contains("4", StringComparison.Ordinal)), "certificate missing above vertex/height");
+
+        // W5.4: "Show these in both views" works ONLY at a blocked cap on explicit solver press, never at unblocked caps.
+        Check(!facts.CanFocusStraddlers(CapClass.AboveFloor) && !facts.CanFocusStraddlers(CapClass.Closed) && !facts.CanFocusStraddlers(CapClass.Pending), "allowed focus on unblocked cap");
+        Check(!facts.SetFocusStraddlers(true, CapClass.AboveFloor, AdrP8Hand) && !facts.FocusStraddlers, "turned on focus at unblocked cap");
+        Check(facts.CanFocusStraddlers(CapClass.Blocked), "blocked cap with straddlers refused focus");
+        Check(facts.SetFocusStraddlers(true, CapClass.Blocked, AdrP8Hand) && facts.FocusStraddlers, "did not turn on focus at blocked cap");
+        Sequence(facts.HighlightedStraddlers(CapClass.Blocked)!, new[] { 7 }, "highlighted straddlers mismatch");
+        Equal(facts.HighlightedStraddlers(CapClass.Closed), null, "highlighted even when cap became closed");
+
+        // Closing or switching head clears FocusStraddlers automatically.
+        facts.Press(CapFactKind.Nu, AdrP8Hand);
+        Check(!facts.FocusStraddlers, "FocusStraddlers stayed on after switching head");
+        facts.Press(CapFactKind.Straddlers, AdrP8Hand);
+        Check(!facts.FocusStraddlers, "FocusStraddlers turned back on by itself when reopening");
+
+        // Second page fails after the first: fetched piece stays, ListStatus says stopped at 1 of 3 with reason.
+        facts.PressMore(AdrP8Hand);
+        Check(facts.Follow(_ => AdrP8Says("straddlers", "cut_off", at, 57, cut: "{\"reason\":\"eval_budget\"}"), false), "cut_off on page 2");
+        Equal(facts.Page!.Straddlers.Count, 1, "first page straddler lost on page 2 cut_off");
+        string stopped = CapFactsModel.ListStatus(facts.Page!);
+        Check(stopped.Contains("1", StringComparison.Ordinal) && stopped.Contains("3", StringComparison.Ordinal) && stopped.Contains(CapStraddlers.AtLimit, StringComparison.Ordinal),
+            "stopped straddlers list did not say where and why: " + stopped);
+
+        // CapMapControl never reads FocusStraddlers or dims.
+        string capMapUi = Read("app/Chrome/Ui/CapMapControl.cs");
+        Check(!capMapUi.Contains("FocusStraddlers", StringComparison.Ordinal) && !capMapUi.Contains("LiveStraddlers", StringComparison.Ordinal), "CapMapControl was touched by straddlers focus");
+    }
+
+    // W5.5, Never #2: seat 1-4 checks show "possible", "blocked", or "not known"; "not known" counted apart from "blocked".
+    private static void K2CapFactsSeatChecksSeparateNotKnownFromBlocked()
+    {
+        var at = new JumbleHead("o1", 4, AdrP8Digest(4));
+        SeatKeys seats = AdrP8Seats();
+        int[] items = seats.Seat(3).Twists.Select(t => t.Item).Order().ToArray();
+        const string uncertain = """{"status":"ok","admissible":false,"failing_status":"uncertain","letter_cap":60,"rim_after":null,"floor":null}""";
+        const string broken = "{\"status\":\"error\"}";
+        string payload = $"{{\"cap\":60,\"checks\":[{string.Join(",", items.Select((item, i) => $"{{\"check\":{(i == 0 ? K2P7No(60, "7,9") : i == 1 ? uncertain : i == 2 ? broken : K2P7Yes(60))},\"item\":{item}}}"))}],\"items\":[{string.Join(",", items)}],\"seat\":3,\"total\":12}}";
+
+        var facts = new CapFactsModel();
+        facts.Stand(at, 60);
+        facts.Press(CapFactKind.Seat, AdrP8Hand);
+        facts.PressSeat(3, AdrP8Hand);
+        Check(facts.Follow(_ => AdrP8Says("seat_checks", "complete", at, 60, payload), false), "seat 3 checks did not load");
+
+        SeatCheckCounts counts = CapFactsModel.CountSeats(facts.Page!.Checks);
+        Equal(counts, new SeatCheckCounts(Possible: 9, Blocked: 1, NotKnown: 2, Undecided: 1), "seat counts merged not known into blocked");
+        IReadOnlyList<SeatCheckRow> rows = CapFactsModel.SeatRows(60, 3, facts.Page!.Checks, seats);
+        Equal(rows.Count, 12);
+        Equal(rows[0].Verdict, "blocked");
+        Sequence(rows[0].Blocking, new[] { 7, 9 }, "blocking pieces on blocked turn");
+        Equal(rows[1].Verdict, "not known");
+        Equal(rows[1].Detail, "undecided");
+        Equal(rows[2].Verdict, "not known");
+        Check(rows.Skip(3).All(r => r.Verdict == "possible"), "possible turns mislabelled");
+        Check(rows.All(r => r.Verdict is "possible" or "blocked" or "not known"), "unexpected verdict word");
+
+        // Seat cut_off never says 0 or blocked.
+        var cut = new CapFactsModel();
+        cut.Stand(at, 60);
+        cut.Press(CapFactKind.Seat, AdrP8Hand);
+        Check(cut.Follow(_ => AdrP8Says("seat_checks", "cut_off", at, 60, cut: "{\"reason\":\"eval_budget\",\"checked\":4,\"total\":12}"), false), "seat cut_off");
+        Equal(cut.Page!.State, CapFactState.Ended);
+        Check(cut.Line!.Contains("Not known", StringComparison.Ordinal) && !cut.Line.Contains("blocked", StringComparison.OrdinalIgnoreCase) && !cut.Line.Contains(" 0 ", StringComparison.Ordinal), cut.Line);
+    }
+
+    // W5.6, Never #1, #5: live refused jumble.off opens Exit head; stale/historical/other refusals do not; partial exit list says so.
+    private static void K2CapFactsExitRefusalOpensExitHeadAndPartialListSaysSo()
+    {
+        var at = new JumbleHead("o1", 4, AdrP8Digest(4));
+        var facts = new CapFactsModel();
+        facts.Stand(at, 57);
+
+        // Historical/stale/wrong-opening/other-code receipts must NOT open Exit head.
+        foreach (CommandReceipt ignored in new[]
+        {
+            K2CfOffReceipt("o1", 4, at.Digest, CommandOutcome.Refused, SolveCrossing.OffLatticeCode, opens: true),
+            K2CfOffReceipt("o2", 4, at.Digest, CommandOutcome.Refused, SolveCrossing.OffLatticeCode),
+            K2CfOffReceipt("o1", 3, at.Digest, CommandOutcome.Refused, SolveCrossing.OffLatticeCode),
+            K2CfOffReceipt("o1", 4, at.Digest, CommandOutcome.Committed, null),
+            K2CfOffReceipt("o1", 4, at.Digest, CommandOutcome.Refused, SolveCrossing.StaleCode),
+            K2CfOffReceipt("o1", 4, at.Digest, CommandOutcome.Refused, SolveCrossing.BusyCode),
+            K2CfOffReceipt("o1", 4, at.Digest, CommandOutcome.Refused, SolveCrossing.NeedsOnCode),
+            K2CfOffReceipt("o1", 4, at.Digest, CommandOutcome.Refused, SolveCrossing.OffLatticeCode, row: "jumble.on"),
+        })
+        {
+            Check(!facts.FollowReceipt(ignored) && facts.Open == null, "unexpected receipt opened Exit head: " + ignored.Code);
+        }
+
+        // Live refused jumble.off for off_lattice, nu_nonzero, or not_shown_reachable opens Exit head.
+        foreach (string code in new[] { SolveCrossing.OffLatticeCode, SolveCrossing.NuNonzeroCode, SolveCrossing.NotShownReachableCode })
+        {
+            var one = new CapFactsModel();
+            one.Stand(at, 57);
+            Check(one.FollowReceipt(K2CfOffReceipt("o1", 4, at.Digest, CommandOutcome.Refused, code)), "refused jumble.off did not open Exit head: " + code);
+            Equal(one.Open, CapFactKind.Exit);
+        }
+
+        // Paged exit_pieces: partial says X of Y; failure on page 2 keeps fetched pieces and reports why.
+        Check(facts.FollowReceipt(K2CfOffReceipt("o1", 4, at.Digest, CommandOutcome.Refused, SolveCrossing.OffLatticeCode)), "open exit");
+        Check(facts.Follow(_ => AdrP8Says("exit_pieces", "complete", at, null,
+            "{\"allowed\":false,\"checkpoint\":null,\"detail\":null,\"fact\":{\"fact\":\"off_lattice\",\"off\":5},\"next\":9,\"pieces\":[4,9],\"reason\":\"off_lattice\",\"total\":5}"), false), "exit page 1");
+        string part = CapFactsModel.ListStatus(facts.Page!);
+        Check(part.Contains("2", StringComparison.Ordinal) && part.Contains("5", StringComparison.Ordinal) && !part.Contains("all", StringComparison.OrdinalIgnoreCase), "partial exit told as whole: " + part);
+        facts.PressMore(AdrP8Hand);
+        Check(facts.Follow(_ => AdrP8Says("exit_pieces", "failed", at, null, message: "\"cancelled by budget\""), false), "exit page 2 fail");
+        Sequence(facts.Page!.Pieces, new[] { 4, 9 }, "page 1 exit pieces lost");
+        string stop = CapFactsModel.ListStatus(facts.Page!);
+        Check(stop.Contains("2", StringComparison.Ordinal) && stop.Contains("5", StringComparison.Ordinal) && stop.Contains("cancelled by budget", StringComparison.Ordinal), "exit stop status: " + stop);
+    }
+
+    // W5.7, Never #2, #3: nu coordinates + 36 catalogue rows in ascending id order, lookup by id,
+    // mark signed multiplicities with overflow guard, check sent to host, neutral output saying "labels not predicted".
+    private static void K2CapFactsNuCorrectionsOrderLookupAndHostCheck()
+    {
+        var at = new JumbleHead("o1", 4, AdrP8Digest(4));
+        var facts = new CapFactsModel();
+        facts.Stand(at, 57);
+        facts.Press(CapFactKind.Nu, AdrP8Hand);
+
+        // Out-of-order catalogue must be rejected.
+        var badCat = new CapFactsModel();
+        badCat.Stand(at, 57);
+        badCat.Press(CapFactKind.Nu, AdrP8Hand);
+        Check(badCat.Follow(_ => AdrP8Says("nu", "complete", at, null,
+            $"{{\"catalogue\":{K2CfCatalogueJson(36, reverse: true)},\"check\":null,\"nu\":{{\"defined\":true,\"is_zero\":true,\"nonzero\":[],\"undefined\":null}}}}"), false), "bad catalogue did not end");
+        Equal(badCat.Page!.State, CapFactState.Ended, "out-of-order catalogue was accepted");
+
+        // Valid nu + 36 catalogue rows in id order 0..35.
+        var asked = new List<string>();
+        Check(facts.Follow(q =>
+        {
+            asked.Add(q);
+            return AdrP8Says("nu", "complete", at, null,
+                $"{{\"catalogue\":{K2CfCatalogueJson(36)},\"check\":null,\"nu\":{{\"defined\":true,\"is_zero\":false,\"nonzero\":[[\"b8\",1],[\"C5_17\",2]],\"undefined\":null}}}}");
+        }, false), "nu failed");
+        Equal(facts.Catalogue.Count, 36, "catalogue must hold 36 corrections");
+        Sequence(facts.Catalogue.Select(r => r.Id), Enumerable.Range(0, 36), "catalogue not in ascending id order");
+
+        // Lookup by id (0..35 or c00..c35).
+        Equal(CapFactsModel.ParseCorrectionId("0"), 0);
+        Equal(CapFactsModel.ParseCorrectionId("c07"), 7);
+        Equal(CapFactsModel.ParseCorrectionId("C35"), 35);
+        Equal(CapFactsModel.ParseCorrectionId("36"), null);
+        Equal(CapFactsModel.ParseCorrectionId("-1"), null);
+        Check(facts.LookupCorrection(12, AdrP8Hand), "LookupCorrection failed");
+        Equal((facts.SelectedCorrection, facts.LookedUpCorrection), (12, 12));
+        string rowLine = facts.CorrectionLine(facts.Catalogue[12]);
+        Check(rowLine.Contains("c12", StringComparison.Ordinal) && rowLine.Contains("b12", StringComparison.Ordinal), "correction line missing label or static nu: " + rowLine);
+
+        // Mark signed multiplicities, overflow guard, and ascending id order.
+        Equal(CapFactsModel.ParseMark("c07 -2"), (7, -2));
+        Equal(CapFactsModel.ParseMark("35 +1"), (35, 1));
+        Equal(CapFactsModel.ParseMark("35 999999999999"), null);
+        Check(facts.MarkCorrection(35, 1, AdrP8Hand) && facts.MarkCorrection(7, -2, AdrP8Hand), "mark failed");
+        Sequence(facts.Marks.Select(p => (p.Key, p.Value)), new[] { (7, -2), (35, 1) }, "marks not in ascending id order");
+        Check(facts.MarkRefusal(35, int.MaxValue) != null && !facts.MarkCorrection(35, int.MaxValue, AdrP8Hand), "overflow mark not refused");
+
+        // Check sends {"kind":"nu","corrections":[[7,-2],[35,1]]} to host and shows "labels not predicted".
+        Equal(facts.PressCheckCorrections(AdrP8Hand), null, "PressCheckCorrections failed");
+        Check(facts.CheckingNu, "CheckingNu not set");
+        asked.Clear();
+        string zeroCheckJson = $"{{\"catalogue\":{K2CfCatalogueJson(36)},\"check\":{{\"defined\":true,\"is_zero\":true,\"labels_not_predicted\":true,\"nonzero\":[],\"predicted\":[{string.Join(",", Enumerable.Repeat(0, 45))}],\"set\":[[7,-2],[35,1]],\"undefined\":null}},\"nu\":{{\"defined\":true,\"is_zero\":false,\"nonzero\":[[\"b8\",1],[\"C5_17\",2]],\"undefined\":null}}}}";
+        Check(facts.Follow(q => { asked.Add(q); return AdrP8Says("nu", "complete", at, null, zeroCheckJson); }, false), "nu check did not complete");
+        Equal(asked.Single(), "{\"kind\":\"nu\",\"corrections\":[[7,-2],[35,1]]}", "host request did not carry exact corrections");
+        Check(facts.CheckedNu is { Defined: true, IsZero: true, LabelsNotPredicted: true }, "CheckedNu not populated");
+        string checkLine = facts.NuCheckLine!;
+        Check(checkLine.Contains("ν after this set", StringComparison.Ordinal) && checkLine.Contains("zero", StringComparison.Ordinal)
+            && checkLine.Contains("labels not predicted", StringComparison.Ordinal), "check line missing required words: " + checkLine);
+
+        // Editing marks clears CheckedNu immediately.
+        Check(facts.MarkCorrection(7, 2, AdrP8Hand), "unmark via +2 failed");
+        Check(!facts.Marks.ContainsKey(7) && facts.CheckedNu == null, "mark edit left stale check");
+
+        // Off-lattice check: shows "undefined" + reason and "labels not predicted", NEVER "zero" or "0".
+        Equal(facts.PressCheckCorrections(AdrP8Hand), null);
+        string offCheckJson = $"{{\"catalogue\":{K2CfCatalogueJson(36)},\"check\":{{\"defined\":false,\"is_zero\":null,\"labels_not_predicted\":true,\"predicted\":null,\"set\":[[35,1]],\"undefined\":\"off_lattice\"}},\"nu\":{{\"defined\":false,\"is_zero\":null,\"undefined\":\"off_lattice\",\"values\":null}}}}";
+        Check(facts.Follow(_ => AdrP8Says("nu", "complete", at, null, offCheckJson), false), "off-lattice check did not complete");
+        string offLine = facts.NuCheckLine!;
+        Check(offLine.Contains("undefined", StringComparison.Ordinal) && offLine.Contains("off the lattice", StringComparison.Ordinal)
+            && offLine.Contains("labels not predicted", StringComparison.Ordinal) && !offLine.Contains(": zero", StringComparison.Ordinal),
+            "off-lattice check showed zero or omitted reason: " + offLine);
+
+        // Empty set refused on Check; Forget clears marks and check.
+        facts.ClearCorrections(AdrP8Hand);
+        Check(facts.PressCheckCorrections(AdrP8Hand) != null, "empty check was allowed");
+        facts.MarkCorrection(0, 1, AdrP8Hand);
+        facts.Forget();
+        Equal((facts.Marks.Count, facts.CheckedNu, facts.LookedUpCorrection), (0, (NuCheckFact?)null, (int?)null));
+    }
+
+    // Never #3 + wiring checks: no ranking/proposing words in W5 files, W5 rows leave SampleRows/Instead, no hardcoded colours/sizes/timings in CapFactsView.
+    private static void K2CapFactsHumanSolveBoundaryAndLiveRows()
+    {
+        var ranks = new Regex(@"\b(best|better|good|great|worse|worst|bad|recommend\w*|suggest\w*|prefer\w*|optimal|ideal|improv\w*|safe\w*|favou?r\w*|winner|rank\w*|progress|should|try this|closer|ahead|warning|danger\w*)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        string[] w5Files =
+        {
+            "tools/looklab/app/Chrome/Model/CapFacts.cs",
+            "tools/looklab/app/Chrome/Ui/CapFactsView.cs",
+            "renderer/shell/project/ShellAdapters.CapFacts.cs",
+        };
+        foreach (string rel in w5Files)
+        {
+            string full = Path.Combine(Root, rel);
+            Check(File.Exists(full), "missing W5 file: " + rel);
+            string text = File.ReadAllText(full);
+            foreach (string line in text.Split('\n').Select(l => l.Trim()).Where(l => !l.StartsWith("//", StringComparison.Ordinal)))
+                foreach (Match m in Regex.Matches(line, "\"((?:[^\"\\\\]|\\\\.)*)\""))
+                    Check(!ranks.IsMatch(m.Groups[1].Value), $"{rel} contains forbidden ranking word: {m.Groups[1].Value}");
+        }
+
+        // CapFactsView uses tokens / PartStyles only: no hardcoded Color constructors or raw timer calls.
+        string viewSrc = Read("app/Chrome/Ui/CapFactsView.cs");
+        Check(!viewSrc.Contains("new Color(", StringComparison.Ordinal) && !viewSrc.Contains("Colors.", StringComparison.Ordinal)
+            && !viewSrc.Contains("GetTicksMsec", StringComparison.Ordinal), "CapFactsView hardcodes colour or timing");
+
+        // All W5 rows have left SampleRows and Instead.
+        string[] liveRows =
+        {
+            "jumble.straddlers", "jumble.certificate.inspect", "jumble.focus.straddlers",
+            "jumble.covers", "jumble.nu", "jumble.corrections.mark", "jumble.correction.lookup", "jumble.corrections.check",
+        };
+        var insteadAll = new HashSet<string>(Instead.Rows.Concat(Instead.OfSamples), StringComparer.Ordinal);
+        foreach (string row in liveRows)
+        {
+            Check(!SampleRows.Has(row), row + " is still in SampleRows");
+            Check(!insteadAll.Contains(row), row + " is still in Instead");
+        }
     }
 }
