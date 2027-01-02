@@ -941,6 +941,8 @@ internal static partial class Program
         {
             day = new P11Today { Fails = true }; day.Value["tomorrow"] = "From yesterday"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Bl"); day.Page.Type("Blind"); day.Fails = false; if (went) { Another(42, "Of B"); day.Page.Type("Blind 2"); } day.Page.Save(P11Press); Equal(day.Sent.Count, 0, "a line that nobody saw is written over"); Check(day.Page.TomorrowNote!.Contains(went ? "Of B" : "From yesterday", StringComparison.Ordinal), day.Page.TomorrowNote); P11Plain(day.Page.TomorrowNote);
         }
+        // Begun blind for the one solve and ended in the next, which has no line: it is still one that the solver is asked about.
+        day = new P11Today { Fails = true }; day.Page.Open(P11Press); day.Page.Type("Bl"); day.Fails = false; Another(44, null); day.Page.Step(false); day.Page.Type("Blind"); day.Page.Save(P11Press); Equal((day.Sent.Count, day.Page.Tomorrow), (0, "Blind"), "a line that was begun for another solve is sent"); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Blind");
         // A's refused line stays A's while the plan of what stands here cannot be read.
         day = new P11Today { Refuses = "the solve is busy" }; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Of A"); day.Page.Save(P11Press); day.Refuses = null; day.Fails = true; Another(43, null); day.Page.Type("Of A and more"); day.Fails = false; Check(day.Page.Unkept!.Contains("\u201cOf A\u201d", StringComparison.Ordinal), "A's line is gone: " + day.Page.Unkept);
         // What the plan has already is kept, and is not sent: the engine refuses an edit that changes nothing.
