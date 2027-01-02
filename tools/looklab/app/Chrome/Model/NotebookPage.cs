@@ -160,7 +160,7 @@ public sealed class NotebookPage : IDisposable
     }
 
     // Half a character alone has no place in a file: it becomes the sign for one that is not known.
-    private static string Whole(string text)
+    internal static string Whole(string text)
     {
         char[]? whole = null;
         for (int i = 0; i < text.Length; i++)
