@@ -35,7 +35,7 @@ internal static class RowGround
             int from = label.Text.IndexOf(typed, StringComparison.OrdinalIgnoreCase); if (from < 0 || Form == null) return;
             Font font = label.GetThemeFont("font"); int size = label.GetThemeFontSize("font_size"); Color ink = ChromeBody.Engine(PartStyles.Now.Ink(Parts.Bar, "accent.line"));
             Rect2 first = label.GetCharacterBounds(from), last = label.GetCharacterBounds(from + typed.Length - 1); if (first.Size.X <= 0 || last.End.X > label.Size.X) return;
-            label.DrawString(font, new Vector2(first.Position.X, first.Position.Y + font.GetAscent(size)), label.Text.Substring(from, typed.Length), HorizontalAlignment.Left, -1, size, ink);
+            label.DrawString(font, new Vector2(first.Position.X, first.Position.Y + font.GetAscent(size)), NumberKeeper.Words(label, font, size, label.Text.Substring(from, typed.Length), first.Position.X, label.Size.X - first.Position.X + 1), HorizontalAlignment.Left, -1, size, ink);
         };
     }
 

@@ -112,7 +112,7 @@ public sealed partial class SetupSlotView : VBoxContainer
             line.AutowrapMode = TextServer.AutowrapMode.WordSmart; line.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             var act = new HBoxContainer { Name = "SetupRowButtons", Alignment = BoxContainer.AlignmentMode.End };
             row.AddChild(line); row.AddChild(act);
-            Button fill = ChromeWidgets.Tool(SetupSearch.FillTitle(i + 1), SetupSearch.FillTip(i + 1, null), false, ControlSlots.SmallKey); fill.Name = "Fill";
+            Button fill = ChromeWidgets.Tool(SetupSearch.FillTitle(i + 1), SetupSearch.FillTip(i + 1, null)); fill.Name = "Fill"; fill.ThemeTypeVariation = ControlSlots.SmallKey;
             fill.Pressed += () => Safe.Raise(Command, SetupSearch.Use, n);
             fills.Add((fill, i + 1));
             Button alone = ChromeWidgets.Tool(SetupSearch.AloneTitle(i + 1), "Row " + n + "'s setup alone as the preview (operation.preview " + SetupSearch.PreviewArgument + n + ")", false, ControlSlots.SmallKey); alone.Name = "Alone";
