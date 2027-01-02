@@ -3931,6 +3931,81 @@ mod copies {
         }
     }
 
+    /// Never (P7.12): the session's compile of a script does not know a module that its editor and its run use, or goes on with
+    /// one that the solver took off.
+    #[test]
+    fn a_compile_of_a_script_knows_the_modules_in_use() {
+        let run = start("compile-modules");
+        run.ok(run.session());
+        // A row on the open script `id`, and its command.
+        let sent = |row: &str, id: &str, more: Option<(&str, Value)>| {
+            let args = [("document", string(id))].into_iter().chain(more);
+            let args = Value::Object(args.map(|(name, value)| (name.to_owned(), value)).collect()).canonical();
+            let (expect, mut job) = (run.mark(id), 0);
+            // SAFETY: a live handle, readable bytes and a writable job.
+            run.ok(unsafe {
+                let (at, len) = (expect.as_ptr(), expect.len());
+                m6h_invoke_on(run.host, at, len, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job)
+            });
+            word(&run.answer(), "command")
+        };
+        // The problems of `source` as an open script, each with its line.
+        let compiled = |source: &str| {
+            let id = run.script();
+            run.edit(&id, source);
+            let command = sent("file.document.compile", &id, None);
+            let started = std::time::Instant::now();
+            loop {
+                // SAFETY: a live handle.
+                run.ok(unsafe { m6h_pump(run.host) });
+                // SAFETY: a live handle and readable bytes.
+                run.ok(unsafe {
+                    m6h_job_result(run.host, command.as_ptr(), command.len(), ptr::null(), 0, ptr::null(), 0)
+                });
+                let answer = run.answer();
+                if let Some(value) = answer.get("value").filter(|value| **value != Value::Null) {
+                    let problems = list(value, "problems");
+                    assert_eq!(field(value, "passed"), Value::Bool(problems.is_empty()), "{}", value.canonical());
+                    let said = |one: &Value| (field(one, "line").as_i64(), word(one, "message"));
+                    let found = problems.iter().map(said).collect::<Vec<_>>();
+                    // A version stays while an open script imports it.
+                    sent("file.document.close", &id, Some(("discard", Value::Bool(true))));
+                    return found;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(60),
+                    "the compile does not end: {}",
+                    answer.canonical()
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let caller = |import: &str, call: &str| {
+            format!(
+                "edition \"6cs-1\";\nmodule mine requires [];\nimport m \"{import}\";\n\n\
+                 export fn f() -> Word effects [] {{\n    return {call};\n}}\n"
+            )
+        };
+        let own = "edition \"6cs-1\";\nmodule near requires [];\nimport w \"words\";\n\n\
+                   export fn twice(x: Word) -> Word effects [] {\n    return w.power(x, 2);\n}\n";
+        let (shipped, mine) = (caller("words", "m.power(word[1, 3], 2)"), caller("near@1", "m.twice(word[1, 3])"));
+        assert_eq!(compiled(&shipped), []);
+        assert_eq!(compiled(&mine), [(Some(3), "you have saved no module near".to_owned())]);
+
+        // Saved while the session is open, and taken off again.
+        run.edit(&run.script(), own);
+        run.noted(own, Came::Own);
+        let save = [("do", string("save")), ("text", string(own))];
+        let saved = run.ask_copies(&json::object(save)).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(compiled(&mine), []);
+        let remove = [("do", string("remove")), ("name", field(&saved, "digest"))];
+        run.ask_copies(&json::object(remove)).unwrap_or_else(|why| panic!("{why}"));
+        let found = compiled(&mine);
+        assert_eq!((found.len(), found[0].0), (1, Some(3)), "{found:?}");
+        assert!(found[0].1.contains("near"), "{found:?}");
+        assert_eq!(compiled(&shipped), []);
+    }
+
     fn request(what: &str, more: &[(&'static str, &str)]) -> Value {
         let more = more.iter().map(|(name, value)| ((*name).to_owned(), string(value)));
         Value::Object([("do".to_owned(), string(what))].into_iter().chain(more).collect())

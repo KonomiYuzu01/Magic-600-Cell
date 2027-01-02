@@ -49,7 +49,8 @@ The checker depends on the IR crate only, and the syntax crate on the IR and dig
 also run the checker. The interpreter depends on the IR and digest crates and the big-integer crates, not on the
 checker; its tests run checked source programs, so the checker and the syntax crate are its dev-dependencies. The
 kernel depends on the digest crate only. The session crate depends on the kernel, the interpreter, the IR, digest and
-evidence crates and on the command layer; its job tests run checked source programs too, and its jumbling tests read
+evidence crates and on the command layer, and for the compile of an open script on the editor, checker and module
+crates; its job tests run checked source programs too, and its jumbling tests read
 the twist menu through the jumbling crate, a dev-dependency. The evidence library depends on the digest crate only.
 The builder depends on the interpreter, the IR and digest crates: it is the host envelope that reads captured inputs
 and writes the build cache and the published files, so the interpreter itself keeps no file-system call (CT-KN4-01).
@@ -4732,6 +4733,17 @@ amend them; owner, 23 November 2026), a draft.
   `PS1:input.digest_mismatch` for changed bytes). The checkpoint is the session's log before the import, at
   `<session file>.checkpoint-<n>.c600log`, the first number no file holds. `c600-session` now depends on
   `c600-log` and `c600-editor`; `c600-log` still has no path to `c600-run`, `c600-command` or `c600-session`.
+- The compile of a script (`c600_session::documents::scripts`; K2, P7.12): an open `.6cs` or a cell of a notebook is
+  diagnosed with the modules that its imports name, as the editor does. `DocumentStore::set_modules` gives the solver's
+  copies and the versions of their library as they are at that moment; without it only the shipped modules are there.
+  Each problem is `{"code", "line", "message"}`, in a notebook with its `cell` too. `line` is counted in the script, and
+  is null for a problem in the text of an imported module, which its message names with the line there, and for one that
+  the editor services give no place.
+- The record of a solve (`c600_command::layer::solve_record`, the reading `solve.record`; K2, SM-03 and P3.27): beside
+  `complete`, which is of the line that the record is of, `finished_on` is `{"line", "name", "entry", "utc"}` while that
+  line is not finished and the solve stands finished at the end of another one, neither the line that counts nor the one
+  where the solver is; otherwise it is null. Of several lines it is the one that was finished first, and a hidden one only
+  when all of them are. Tests: `c600-command/tests/solve_record.rs`.
 - Tests: `c600-command/tests/documents.rs` (a fake service: every row `row_not_built` without one; opening, saving,
   compiling, checking and exporting change no live state; the gates come before the token's authentication; one
   undoable entry after the checkpoint that a reopen replays; protection, model, start and state refusals; playback
