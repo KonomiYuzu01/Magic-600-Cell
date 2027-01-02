@@ -160,14 +160,21 @@ fn a_set_never_takes_the_ways_out() {
         let why = plan_keys(&product(), &Overlay::default(), &alone, SUM).unwrap_err();
         assert_eq!(why, "your keys are those of Alone already");
     }
-    // An overlay by hand may have moved Escape. Reading any set in gives it back, and the way back is whole.
+    // An overlay by hand may have asked for Escape. It never had it, so a set that is saved has no such entry and the same set
+    // changes nothing. Reading another set in takes the entry out of the file, and the way back is whole.
     let mut mine = full();
     mine.keymap.push(binding("editor", "Escape", "help.open"));
-    let out = own_set(&product(), &mine, "Mine");
-    let (counts, refused) = checked(&mine, &out);
-    assert_eq!((counts, refused.len()), ((0, 0, 1), 1), "{refused:?}");
+    let held = ("editor".to_owned(), "Escape".to_owned());
+    assert!(!lay(&product(), &mine).keys.contains_key(&held), "Escape is not taken");
+    let mut out = own_set(&product(), &mine, "Mine");
+    assert_eq!(out, own_set(&product(), &full(), "Mine"));
+    assert_eq!(checked(&mine, &out), ((0, 0, 0), vec![]));
+    out.bindings.push(binding("global", "F7", "help.open"));
+    assert_eq!(checked(&mine, &out), ((1, 0, 0), vec![]));
     let (next, change) = read_in(&mine, &out);
-    assert_eq!(next, full());
+    let mut whole = full();
+    whole.keymap.push(binding("global", "F7", "help.open"));
+    assert_eq!(next, whole);
     assert_eq!(step(&product(), &next, &stepped(&change, true), &[]).unwrap().0, mine);
 }
 
@@ -215,7 +222,7 @@ fn the_answer_of_the_check() {
     let mine = set("Mine", &[binding("global", "F7", "help.open"), binding("global", "Escape", "help.open")]);
     let answer = check_keys(&product(), &Overlay::default(), &mine).json();
     let expected = br#"{"name": "Mine", "new": 1, "changed": 0, "lost": 0, "refused": [
-        {"key": "Escape", "why": "Escape always closes what is open, so no set of keys changes it"}]}"#;
+        {"key": "Escape", "why": "Escape always closes what is open, so it stays as it is"}]}"#;
     assert_eq!(answer, json::parse(expected).unwrap());
 }
 

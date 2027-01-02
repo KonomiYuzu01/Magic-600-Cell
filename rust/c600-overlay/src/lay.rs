@@ -14,6 +14,7 @@ use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 
 use crate::form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Tool};
+use crate::keys::ways_out;
 use crate::read::number;
 
 /// The rows beside the commit rows whose shipped keys no overlay binds and that get no new key: the palette, which
@@ -174,7 +175,7 @@ fn in_place(product: &Product, tools: &BTreeMap<String, Tool>, tool: &Tool) -> R
     }
 }
 
-/// The chords that no overlay binds, each with the row that keeps it: those of every commit row, of [`KEPT_ROWS`], in
+/// The chords that no overlay binds beside the three of [`ways_out`], each with the row that keeps it: those of every commit row, of [`KEPT_ROWS`], in
 /// the product's key map and in the router's under every declared keyboard layout, and of the shipped held-seat and
 /// retained twist gestures read from the shipped design keymap.
 fn kept(product: &Product, commits: &impl Fn(&str) -> bool) -> BTreeMap<Chord, String> {
@@ -206,6 +207,9 @@ fn bind(
     binding: &Binding,
 ) -> Result<Vec<Vec<BindingSpec>>, Refused> {
     let Binding { key, command, .. } = binding;
+    if let Some(why) = ways_out(key) {
+        return Err(("kept-key", why.to_owned()));
+    }
     let Some(chord) = chord(key) else {
         return Err((
             "unknown-key",

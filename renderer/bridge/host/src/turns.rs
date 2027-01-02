@@ -1890,7 +1890,8 @@ impl Turns {
     /// `query` row with no argument, since a run commits nothing (ADR-D01.58), with `label` and no grant
     /// (`Registration::labelled`). With `chord` (the checked key map's form, such as `Ctrl+Shift+KeyR`), the one key map
     /// the router and the shell share binds the row in the global routing class, so the palette shows the key. A chord
-    /// that is not one, that the map binds already or that the map refuses under a declared layout (EV4.7), and a row
+    /// that is not one, that is nobody's to take ([`c600_overlay::ways_out`]), that the map binds already or that the map
+    /// refuses under a declared layout (EV4.7), and a row
     /// the layer refuses (`KN5:input.overlay_row_conflict` for a second registration), change nothing. The registration
     /// is not journaled: a reopen registers again. The answer is the row's ID.
     pub fn register_row(
@@ -1903,7 +1904,16 @@ impl Turns {
         let row = row_id(module, entry);
         let mut bound = None;
         if let Some(chord) = chord {
-            if ChordIntent::parse(chord).is_none() {
+            let intent = ChordIntent::parse(chord);
+            // The key by its one name, whatever its spelling. Shift alone is no chord, and has its own reason.
+            let name = match &intent {
+                Some(ChordIntent::Physical(chord)) => chord.to_string(),
+                _ => chord.to_owned(),
+            };
+            if let Some(why) = c600_overlay::ways_out(&name) {
+                return Err(why.to_owned());
+            }
+            if intent.is_none() {
                 return Err(format!("`{chord}` is not a chord"));
             }
             let mut specs = self.specs.clone();
