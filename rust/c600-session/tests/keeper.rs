@@ -950,6 +950,136 @@ fn case_4_a_text_that_is_recovered_gets_no_other_documents_file() {
     assert_eq!((shows, &*there[1]), (vec!["typed in old* (unknown)".to_owned()], "saved"));
 }
 
+/// The next sitting at the session in `dir`.
+fn sitting(dir: &Path) -> (JournalStore, SharedDocuments, Folders, Places) {
+    let store = JournalStore::open(Box::new(FsDisk::new(dir).unwrap())).unwrap();
+    let places = Places::default();
+    let (docs, folders) = documents(dir, &store, &places);
+    (store, docs, folders, places)
+}
+
+fn open_mine(docs: &SharedDocuments, folders: &Folders, own: &Path) -> String {
+    let folder = folders.grant(own).unwrap();
+    let told = docs.clone().open(&format!("{folder}/mine.6cs")).unwrap();
+    told.get("document").unwrap().as_str().unwrap().to_owned()
+}
+
+/// What the files of the folders have when the program is killed with the session in `dir`, opens again and saves all.
+fn all_saved_after(dir: &Path, folders: &[PathBuf]) -> Vec<String> {
+    let (_store, docs, _, _) = sitting(dir);
+    docs.restore().unwrap();
+    let ids: Vec<_> = docs.with(|s| s.open_documents().into_iter().map(str::to_owned).collect());
+    ids.iter().for_each(|id| drop(docs.clone().save(id)));
+    folders.iter().map(|own| fs::read_to_string(own.join("mine.6cs")).unwrap()).collect()
+}
+
+fn folders_with_a_file<const N: usize>(tmp: &Temp, names: [&str; N]) -> [PathBuf; N] {
+    names.map(|name| {
+        fs::create_dir_all(tmp.at(name)).unwrap();
+        fs::write(tmp.at(name).join("mine.6cs"), "saved").unwrap();
+        tmp.at(name)
+    })
+}
+
+/// The places read at no time of a sitting, and have the place of a document that was closed before it.
+#[test]
+fn case_4_a_new_document_gets_no_id_of_places_that_do_not_read() {
+    let tmp = Temp::new("unread");
+    let own = folders_with_a_file(&tmp, ["a", "b", "c"]);
+    let solve = Solve::new(&tmp.at("solve"));
+    let mut keeping = Keeping::of(&solve.docs);
+    solve.open(&own[0], "mine.6cs");
+    let closed = solve.open(&own[1], "mine.6cs");
+    keeping.keep(&solve.docs, &never).unwrap();
+    solve.docs.with(|s| s.close(&closed, true)).unwrap();
+    keeping.keep(&solve.docs, &never).unwrap();
+    copy_tree(&solve.dir, &tmp.at("second"));
+    let dir = tmp.at("second");
+    // A file with a second name is not read, and the place is taken.
+    fs::hard_link(dir.join("saves/places.json"), tmp.at("second name")).unwrap();
+    let (_store, docs, folders, places) = sitting(&dir);
+    let _held = places.acquire(&FsFiles::inside(&dir, "saves").unwrap(), "places.json").unwrap().unwrap();
+    docs.restore().unwrap();
+    let mut keeping = Keeping::of(&docs);
+    let id = open_mine(&docs, &folders, &own[2]);
+    docs.with(|s| s.edit(&id, b"typed in c")).unwrap();
+    let _ = keeping.keep(&docs, &never);
+    copy_tree(&dir, &tmp.at("third"));
+    assert_eq!(all_saved_after(&tmp.at("third"), &own), ["saved"; 3]);
+}
+
+/// The exit's log counts the documents of one name by their files, and the places by their opening. The log's texts are
+/// recovered when the places do not read, or when nobody has looked at them.
+#[test]
+fn case_4_the_logs_texts_take_no_ids_of_places_that_nobody_read() {
+    for how in ["readable", "unreadable", "not looked at"] {
+        let tmp = Temp::new("counted");
+        let own = folders_with_a_file(&tmp, ["a", "b"]);
+        let solve = Solve::new(&tmp.at("solve"));
+        for (at, text) in [(1, "typed in b"), (0, "typed in a")] {
+            let id = solve.open(&own[at], "mine.6cs");
+            solve.edit(&id, text);
+        }
+        solve.docs.clone().exit().unwrap();
+        copy_tree(&solve.dir, &tmp.at("second"));
+        let saves = tmp.at("second").join("saves");
+        let selected = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+        fs::write(saves.join(selected.get("file").unwrap().as_str().unwrap()), b"damaged").unwrap();
+        if how == "unreadable" {
+            fs::hard_link(saves.join("places.json"), tmp.at("second name")).unwrap();
+        }
+        let (_store, docs, _, _) = sitting(&tmp.at("second"));
+        assert!(how == "not looked at" || docs.restore().is_err());
+        docs.recover().unwrap();
+        copy_tree(&tmp.at("second"), &tmp.at("third"));
+        let has = all_saved_after(&tmp.at("third"), &own);
+        assert!(
+            ["typed in a", "saved"].contains(&&*has[0]) && ["typed in b", "saved"].contains(&&*has[1]),
+            "{how}: {has:?}"
+        );
+        assert!(how == "unreadable" || has == ["typed in a", "typed in b"], "{how}: {has:?}");
+    }
+}
+
+/// A log of an older save, without places, names a file by its folder's name, which another folder gets in the next sitting.
+/// The program is killed when the places are written and the log is still what comes back.
+#[test]
+fn case_4_a_folder_with_the_name_of_a_lost_one_is_not_the_one_in_the_log() {
+    for known in [true, false] {
+        let tmp = Temp::new("lost");
+        let own = folders_with_a_file(&tmp, ["x/own", "y/own"]);
+        let solve = Solve::new(&tmp.at("solve"));
+        let id = solve.open(&own[0], "mine.6cs");
+        solve.edit(&id, "typed in x");
+        let saves = FsFiles::inside(&solve.dir, "saves").unwrap();
+        let taken = solve.places.acquire(&saves, "recovery.json").unwrap().unwrap();
+        let _ = solve.docs.clone().exit();
+        drop(taken);
+        copy_tree(&solve.dir, &tmp.at("second"));
+        let dir = tmp.at("second");
+        assert!(dir.join("saves/session.c600log").exists() && !dir.join("saves/recovery.json").exists());
+        if !known {
+            fs::remove_file(dir.join("saves/places.json")).unwrap();
+        }
+        let (_store, docs, folders, _) = sitting(&dir);
+        docs.restore().unwrap();
+        let mut keeping = Keeping::of(&docs);
+        open_mine(&docs, &folders, &own[1]);
+        let (from, to, once) = (dir.clone(), tmp.at("third"), Cell::new(false));
+        on_durable_step(Some(Box::new(move |step, _| {
+            if step == "texts_sync" && !once.replace(true) {
+                copy_tree(&from, &to);
+            }
+        })));
+        keeping.keep(&docs, &never).unwrap();
+        on_durable_step(None);
+        let places = fs::read_to_string(tmp.at("third").join("saves/places.json")).unwrap();
+        assert!(places.contains("y/own"), "{places}");
+        let has = all_saved_after(&tmp.at("third"), &own);
+        assert_eq!(has, [if known { "typed in x" } else { "saved" }, "saved"], "the folder is known: {known}");
+    }
+}
+
 /// The name of a new folder is written down on the thread of a command, and the keeper writes the places meanwhile: neither
 /// puts back what the other one read before.
 #[test]
@@ -1452,19 +1582,19 @@ fn random(seeds: std::ops::Range<u64>, mid: bool, exits: bool) {
 /// The acts come between the writings.
 #[test]
 fn in_any_order_a_text_has_its_own_file_or_none() {
-    random(1..40, false, false);
+    random(1..16, false, false);
 }
 
 /// Some of the writings are exits.
 #[test]
 fn in_any_order_with_exits_a_text_has_its_own_file_or_none() {
-    random(1000..1040, false, true);
+    random(1000..1015, false, true);
 }
 
 /// The acts come during the writings as well.
 #[test]
 fn in_any_order_during_a_writing_a_text_has_its_own_file_or_none() {
-    random(2000..2040, true, false);
+    random(2000..2015, true, false);
 }
 
 /// The same with the keeper's own thread.

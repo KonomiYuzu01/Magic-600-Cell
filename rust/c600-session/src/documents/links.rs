@@ -144,7 +144,8 @@ impl DocumentStore {
         let mut kept = Kept { folders: self.named_folders(), ..Kept::default() };
         for (id, _, doc) in self.keyed() {
             let Some(path) = self.path(doc) else { continue };
-            kept.names.extend(doc.named().map(|name| (id.clone(), name.to_owned())));
+            let name = doc.named().filter(|name| !self.owners.borrow().lost.contains(*name));
+            kept.names.extend(name.map(|name| (id.clone(), name.to_owned())));
             kept.documents.insert(id, path);
         }
         kept
@@ -171,6 +172,9 @@ pub(super) struct Owners {
     /// Whether the folder was looked at, and what makes ids new where its places did not read and can have any.
     read: bool,
     salt: Option<String>,
+    /// The names of files in the log whose places nobody knows. They are written with no place while that log can come back:
+    /// another folder can have got the name of theirs by now.
+    lost: BTreeSet<String>,
 }
 
 impl Owners {
@@ -186,6 +190,11 @@ impl Owners {
         }
     }
 
+    /// Whether the folder was looked at.
+    pub(super) fn is_read(&self) -> bool {
+        self.read
+    }
+
     /// The id of a text, none of `taken`: `base`, or one made from it where that is of another file. `named` says that the text
     /// has or had a file, and `path` where that is, if anybody knows. A text that never had one gets no file by its id.
     pub(super) fn id(&mut self, base: &str, named: bool, path: Option<String>, taken: &BTreeSet<String>) -> String {
@@ -198,7 +207,8 @@ impl Owners {
             }
         }
         let base = match &self.salt {
-            Some(salt) if named && !self.files.contains_key(base) => format!("{base}{salt}"),
+            // What does not read can have a place for it, also where a text that came back has the id.
+            Some(salt) if named && self.files.get(base) != Some(&path) => format!("{base}{salt}"),
             _ => base.to_owned(),
         };
         let numbered = (taken.len() + 1..).map(|n| format!("{base}-{n}"));
@@ -254,7 +264,14 @@ pub(super) fn beside(
     let path = at.and_then(|at| placed?.documents.get(at));
     let path = path.filter(|path| Path::new(path).file_name().and_then(|leaf| leaf.to_str()) == name).cloned();
     if path.is_none() && name.is_some() {
-        s.owners.borrow_mut().files.entry(id.to_owned()).or_default();
+        let owners = &mut *s.owners.borrow_mut();
+        if let Beside::Log(names) = beside {
+            owners.lost.extend(names.get(id).cloned());
+        }
+        // A place that does not read can only be for a text that is selected: the ids of the others say nothing of it.
+        if s.placed.is_some() || matches!(beside, Beside::Selected) {
+            owners.files.entry(id.to_owned()).or_default();
+        }
     }
     let was = path.as_ref().and_then(|_| placed?.names.get(at?).cloned());
     let note = path.is_some().then_some(FOLDER);
@@ -325,8 +342,9 @@ pub(super) fn know(held: &mut impl Held, folder: &Path) {
     });
 }
 
-/// Gives the texts that came back their files again, as far as their places are known ([`beside`]). Nothing here fails the opening: a document whose file is not to be
-/// had says why, and keeps its place for the next time. When all is then as it is kept, nothing is left to write down.
+/// Gives the texts that came back their files again, as far as their places are known ([`beside`]). Nothing here fails the
+/// opening: a document whose file is not to be had says why, and keeps its place for the next time. When all is then as it is
+/// kept, nothing is left to write down.
 pub(super) fn follow(held: &mut impl Held, folder: &Path, stop: &AtomicBool) {
     if saves(folder).is_none() {
         return;

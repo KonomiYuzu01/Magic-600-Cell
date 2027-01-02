@@ -504,6 +504,10 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     let (private, history, kernel, places, log_name, stored_menu) = held.with(|s| Ok(store_ctx(s)))?;
     let eff_menu = menu.cloned().or(stored_menu);
     let Some(folder) = private else { return claim(held, false).and_then(|p| standalone(held, p, stop, false)) };
+    // The opening can have ended before it looked.
+    if held.with(|s| Ok(!s.owners.borrow().is_read()))? {
+        links::know(held, &folder);
+    }
     let disk = Fs::new(places.clone(), crate::fresh::one_name);
     let b = Backup::new(&kernel, eff_menu.as_ref(), &disk);
     let root_opt = saves_root(&folder, false).map_err(storage)?;
