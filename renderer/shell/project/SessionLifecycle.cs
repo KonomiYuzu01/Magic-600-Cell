@@ -516,20 +516,26 @@ internal sealed class SessionLifecycle
     }
 
     // Takes over the solve that the solver opened. The open one has a say as it is now: while they are asked about it, the other waits.
-    // The texts that they agreed to lose go here, now that the other solve stands, and not before: one that does not open takes none.
+    // The texts that they agreed to lose go here, once the host needs nothing else for the switch: a solve that does not open takes none.
     private SolveCall? Takes(string given, IReadOnlyList<Loss> agreed, Rescue? of, Yes? yes)
     {
         SolveCall? call = course == null ? null : Leaving(Resume, given, agreed, yes);
-        if (call == null && course != null && yes != null)
+        string? answer = null, why = null;
+        if (call == null)
         {
-            call = GivesUp(given, agreed, yes);
-            (resumes, yes) = (resumes!.Value with { Yes = null }, null);
+            (answer, why) = host!.Take(Opening!.Value.Job);
+            // Nothing but the texts is in the way any more (lifecycle.rs, m6h_lifecycle_take).
+            if (why != null && course != null && yes != null && why.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal))
+            {
+                call = GivesUp(given, agreed, yes);
+                (resumes, yes) = (resumes!.Value with { Yes = null }, null);
+                if (call == null) (answer, why) = host.Take(Opening!.Value.Job);
+            }
         }
         // A text that a long act keeps back is asked about, or in the session, once that has ended. The other solve waits so long.
         if (call is { End: SolveEnd.Refused } && Texts()?.Waits != null) return null;
         if (call == null)
         {
-            (string? answer, string? why) = host!.Take(Opening!.Value.Job);
             if (answer == null && why == null) return null;
             if (answer != null) { Opens(null); return Switches(answer, of); }
             call = Fails(Resume, given, Open.Opening, why!, agreed, of, yes);

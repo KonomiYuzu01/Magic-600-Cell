@@ -46,7 +46,7 @@ internal static partial class Program
         private static readonly string[] Takes = Regex.Matches(Regex.Match(Repo("renderer/bridge/host/src/lifecycle.rs"), @"rescue::ROW => &\[(.*?)\]").Groups[1].Value, "\"(.*?)\"").Select(m => m.Groups[1].Value).ToArray();
         public long Steps = 4998; public bool Whole = true, Copy; public string Opening = K2RescueDamage, More = ""; public string? Last;
         // Every request, and the rescues that made a solve. Busy: the takes that still answer that the host is at it, as the first one of each new solve does.
-        public readonly List<string> Asked = new(), Made = new(); public int Busy, Looks; public bool Beside = true, Stands = true; public readonly List<ulong> Dropped = new();
+        public readonly List<string> Asked = new(), Made = new(); public int Busy, Looks; public bool Beside = true, Stands = true; public string? Ends; public readonly List<ulong> Dropped = new();
         private (ulong Job, string Request)? job; private ulong jobs;
 
         public bool Is(object? library, IntPtr handle) => real.Is(library, handle);
@@ -86,13 +86,14 @@ internal static partial class Program
             return (jobs, last ? JsonSerializer.Serialize(new { last = Last }) : "", null);
         }
 
-        public (bool Stands, ulong Done, ulong Total)? At(ulong of) => job?.Job == of && !Refuses ? (Stands, 1, 2) : null;
+        public (bool Stands, ulong Done, ulong Total)? At(ulong of) => job?.Job == of && !Refuses && Ends == null ? (Stands, 1, 2) : null;
         // An opening of the damaged solve has ended with its refusal, as the host says it, and stands at no moment. So has a rescue with another number.
         private bool Refuses => job?.Request is { } request && (!request.Contains(SessionLifecycle.RescueRow, StringComparison.Ordinal) || !request.Contains($"\"steps\":{Steps},", StringComparison.Ordinal));
 
         public (string? Answer, string? Why) Take(ulong of)
         {
             Equal(job?.Job, of, "a job that ended is taken");
+            if (Ends is { } end) { (job, Ends) = (null, null); return (null, end); }
             if (Busy > 0) { Busy--; return (null, null); }
             string request = job!.Value.Request; int asked = Asked.Count;
             var (taken, answer, why) = Lifecycle(request);
@@ -204,6 +205,12 @@ internal static partial class Program
         // Another number between the two: the text stays, and the new number is asked about.
         K2RescuePress(life); K2RescueYes(life); host.Steps = 4990; Equal(K2RescueYes(life).End, SolveEnd.Opens); Equal(K2LastSteps(life, 60), new SolveCall(SolveEnd.Asked)); K2RescueIsAsked(life, 4990); Equal((window.Closes, host.Made.Count), (0, 0), "a text went for a rescue that was not made");
         host.Stands = false; Equal(K2RescueYes(life).End, SolveEnd.Opens); Equal((K2LastSteps(life, 60), window.Closes), (null, 0), "a text goes before the new solve stands"); host.Stands = true; Equal(K2LastSteps(life, 60)?.End, SolveEnd.Switched); Equal((window.Closes, host.Made.Count), (1, 1));
+        // The new solve is getting its place, and the disk is full, or the solver stops it then.
+        foreach (bool stop in new[] { true, false })
+        {
+            (window, host, life) = K2RescueOpen(); window.Text("let a = 1;"); K2RescuePress(life); K2RescueYes(life); host.Busy = 1; Equal(K2RescueYes(life).End, SolveEnd.Opens); Equal((K2LastSteps(life, 1), host.Busy), (null, 0)); Equal(window.Closes, 0, "a text goes before the new solve has its place");
+            host.Ends = stop ? "KN7:cancelled.by_user: the opening was stopped" : "KN7:storage.disk_full: the disk is full"; Equal(K2LastSteps(life, 60)?.End, SolveEnd.Refused); Equal((window.Closes, window.Docs.Texts, life.Open.Folder, host.Made.Count), (0, "let a = 1;", @"C:\solves\one", 0));
+        }
         // The damaged solve is none any more: the text stays.
         (window, host, life) = K2RescueOpen(); window.Text("let a = 1;"); K2RescuePress(life); K2RescueYes(life); (host.Whole, host.Steps) = (false, 1);
         Equal(K2RescueYes(life).End, SolveEnd.Opens); Equal(K2LastSteps(life, 60)?.End, SolveEnd.Refused); Equal((window.Closes, window.Docs.Texts, host.Made.Count), (0, "let a = 1;", 0));

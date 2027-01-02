@@ -45,8 +45,8 @@ pub(crate) use import::Imports;
 use openings::Ground;
 pub(crate) use openings::Openings;
 pub use openings::{OpeningStep, Watch};
-pub(crate) use rescue::{looked, told, Stamp};
 use rescue::Rescue;
+pub(crate) use rescue::{looked, told, Stamp};
 
 const INVENTORY: &str = "workspace.json";
 const PREVIOUS: &str = "previous";
@@ -209,13 +209,19 @@ impl Ready {
         Ok(())
     }
 
-    /// What a replay beside the open solve leaves for the moment that it is taken over ([`Turns::settle_in`]). The files
-    /// must still hold what was replayed; the solve's lock kept every program away that asks for one.
-    fn settle(&mut self, shell: &ShellHost) -> Result<(), Failure> {
+    /// Whether the files of the solve still hold what was replayed.
+    fn still(&self) -> Result<(), Failure> {
         self.pending.still().map_err(store_error)?;
         if seen(&self.place.folder, &self.place.menu) != self.seen {
             return Err(fail("the solve or its twist menu changed while it was being opened"));
         }
+        Ok(())
+    }
+
+    /// What a replay beside the open solve leaves for the moment that it is taken over ([`Turns::settle_in`]). The files
+    /// must still hold what was replayed; the solve's lock kept every program away that asks for one.
+    fn settle(&mut self, shell: &ShellHost) -> Result<(), Failure> {
+        self.still()?;
         let overlay = shell.overlay.as_ref().ok_or_else(|| fail("the customisation overlay is not installed"))?;
         let copy = self.place.practice.is_some();
         self.turns.settle_in(&self.place.folder, overlay, self.theirs.as_ref(), copy).map_err(fail)
@@ -1639,6 +1645,11 @@ impl Asked {
         Ok(Some(Asked::Undo { row: row.to_owned(), args: args.clone(), place, origin }))
     }
 
+    /// Whether it makes a new solve of a damaged one.
+    fn rescues(&self) -> bool {
+        matches!(self, Asked::Rescue(_))
+    }
+
     /// Whether the open solve stays open.
     fn stays(&self) -> bool {
         matches!(self, Asked::Restore(_)) || matches!(self, Asked::Practice(plan) if !plan.open)
@@ -2583,7 +2594,8 @@ fn begin(shell: &mut ShellHost, row: &str, args: &Value, files: Option<Value>) -
 /// Switches to the solve of the opening `job`, whose job waits, and answers as [`m6h_lifecycle`] does for the request
 /// that began it, with the same codes and words ([`crate::m6h_answer`], [`crate::m6h_last_error`]). What the open solve
 /// must agree to is asked now. Unsaved documents refuse the call with `KN5:input.confirmation_required` and leave the
-/// opening waiting, as does a call before the solve stands (`KN7:busy.lane_full`). Every other refusal ends the opening
+/// opening waiting, as does a call before the solve stands (`KN7:busy.lane_full`). They are asked about last: a solve whose
+/// files changed is refused for that, and a rescue has its place by then. Every other refusal ends the opening
 /// and changes nothing else. An opening that has ended answers why, if it was the newest, and an unknown number
 /// [`M6H_E_INVALID_ARGUMENT`].
 ///
