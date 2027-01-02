@@ -252,7 +252,7 @@ public sealed class SolveBackups(IBackupHost host)
 {
     public const string BackUp = "Back up", RestoreWord = "Restore", BackupRow = "file.session.backup", RestoreRow = "file.session.restore", HoldsTexts = "m6h:backup.holds_texts";
     public const string NotYet = "not possible yet", LookFirst = "choose the folder of a backup first", Looking = "Looking at the backup\u2026", Apart = "The open solve stays as it is.";
-    private ulong? saving, coming; private string folder = ""; private int look; private bool waits;
+    private ulong? saving, coming; private string folder = ""; private int look; private bool waits; private string? asker;
 
     public event Action? Changed;
     public string? Line { get; private set; }
@@ -319,9 +319,11 @@ public sealed class SolveBackups(IBackupHost host)
     /// <summary>The end of the job, with its result where it has one. The way back ends once the solve has its place in the list.</summary>
     public void Take(CommandReceipt receipt, string? result = null)
     {
+        // The question is about the texts of the solve that was open then.
+        if (AsksTexts && receipt.Opening != asker) { AsksTexts = false; Say(null); }
         if (receipt.Job is not { } job || job != saving && job != coming) return;
         bool back = job == coming, done = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect; (saving, coming) = (null, null);
-        if (!back && receipt.Code == HoldsTexts) { AsksTexts = true; Say(RowWords.Plain(receipt.Message) ?? "The backup there has texts that this solve has not any more. Write over it?"); return; }
+        if (!back && receipt.Code == HoldsTexts) { (AsksTexts, asker) = (true, receipt.Opening); Say(RowWords.Plain(receipt.Message) ?? "The backup there has texts that this solve has not any more. Write over it?"); return; }
         // A backup that has its name but that the folder did not confirm is not one that is simply there.
         if (!back && done && Unsure(result) is { } unsure) { Say("The backup is written, but " + unsure); return; }
         string why = receipt.Outcome == CommandOutcome.Unknown ? SessionFeed.OutcomeUnknown : RowWords.Plain(receipt.Message) ?? SolveAction.NotNow;
