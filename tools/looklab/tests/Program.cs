@@ -652,6 +652,7 @@ internal static partial class Program
         tests.AddRange(K2LeftTests());
         tests.AddRange(PlacesTests());
         tests.AddRange(WindowTests());
+        tests.AddRange(LabPagesTests());
         // A list that is added twice runs twice: a join of two lines does that without a word.
         if (tests.GroupBy(t => t.Item1).FirstOrDefault(g => g.Count() > 1) is { } twice) { Console.WriteLine($"FAIL {twice.Key}: added {twice.Count()} times"); return 1; }
         int passed = 0, failed = 0, skipped = 0, all = tests.Count;
