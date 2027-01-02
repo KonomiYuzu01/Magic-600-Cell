@@ -11,7 +11,8 @@ namespace Magic600.Chrome;
 internal sealed partial class SeatBox : Control
 {
     private readonly PanelContainer ground = new() { Name = "Ground", MouseFilter = MouseFilterEnum.Stop };
-    private readonly HBoxContainer head = new() { Name = "SeatHead" };
+    // The tabs go on in a second line where one is too short: they ask for no width, which would push what stands below them out of the seat.
+    private readonly HFlowContainer head = new() { Name = "SeatHead" };
     private readonly VBoxContainer column = new();
     private readonly Action<string> press; private readonly Action close;
     private string? tabs;
@@ -27,6 +28,9 @@ internal sealed partial class SeatBox : Control
     private readonly List<(string Part, Control Body)> held = new();
     public string? Part { get; private set; }
     public Control? Of(string part) => held.FirstOrDefault(one => one.Part == part).Body;
+    // The pixels that the part is high here, with the grounds round it, so that nothing of it is cut.
+    public int High(string part) => !View && Of(part) is ScrollContainer mount && mount.GetChildren().OfType<Control>().FirstOrDefault() is { } body
+        ? (int)Math.Ceiling(body.GetCombinedMinimumSize().Y + mount.GetThemeStylebox("panel").GetMinimumSize().Y + ground.GetThemeStylebox("panel").GetMinimumSize().Y) : 0;
 
     public SeatBox(string key, bool view, Action<string> press, Action close)
     {

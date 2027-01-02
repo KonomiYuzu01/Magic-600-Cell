@@ -214,16 +214,16 @@ def get_signs_c() -> dict[str, Entry]:
 
     @reg("follow.goto")
     def _(st: str):
-        # Diagonal tracking arrow plunging into a target diamond bottom-right
+        # After the piece: its trail of steps, an arrow, and the piece itself, solid
         full = (
-            seg(3.5, 3.5, 12.5, 12.5, ink="ink")
-            + poly([(12.5, 7.5), (12.5, 12.5), (7.5, 12.5)], ink="ink")
-            + poly([(16.5, 11.5), (21.5, 16.5), (16.5, 21.5), (11.5, 16.5)], ink="part", closed=True)
+            poly([(15, 2), (22, 2), (22, 9), (15, 9)], ink="ink", filled=True)
+            + seg(2.5, 20.5, 12, 11, ink="ink")
+            + poly([(6, 10.5), (12.5, 10.5), (12.5, 17)], ink="ink")
         )
         simple = (
-            seg(2, 2, 9, 9, ink="ink", simple=True)
-            + poly([(9, 5), (9, 9), (5, 9)], ink="ink", simple=True)
-            + poly([(11, 8), (14, 11), (11, 14), (8, 11)], ink="part", closed=True, simple=True)
+            poly([(10, 1), (15, 1), (15, 6), (10, 6)], ink="ink", filled=True, simple=True)
+            + seg(2, 14, 8, 8, ink="ink", simple=True)
+            + poly([(4, 8), (8, 8), (8, 12)], ink="ink", simple=True)
         )
         return full, simple
 

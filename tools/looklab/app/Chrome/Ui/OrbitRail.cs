@@ -7,7 +7,7 @@ namespace Magic600.Chrome;
 
 // The orbit rail on the body of the locked pair (ADR-D01.64): one cell for each of the 35 orbits, in an order that
 // never depends on the state. Nothing on it moves at idle and no cell is emphasised for being unfinished.
-public sealed partial class OrbitRail : PanelContainer
+public sealed partial class OrbitRail : PanelContainer, IPointed
 {
     // K2 gap package 5: the sample or the open solve gives the cells and says what a press comes to. The drawing is one.
     private readonly IRailSource source;
@@ -72,6 +72,8 @@ public sealed partial class OrbitRail : PanelContainer
     public event Action<int>? Chosen;
     public void SetOrder(bool byId) { ByOrbitId = byId; Refresh(); Safe.Raise(OrderChanged); }
     public IReadOnlyList<RailCell> Cells() => source.Cells(ByOrbitId);
+    // S7: "cell.7" is the cell of that orbit, in whatever order they stand, and "cell.n" the one that the solver works at, since an act does not say its orbit.
+    public Rect2? PlaceOf(string point) => point == "cell.n" ? cells.CellOf(null) : point.StartsWith("cell.", StringComparison.Ordinal) && int.TryParse(point.AsSpan(5), out int orbit) ? cells.CellOf(orbit) : null;
     // ADR-D03 D8: whether the screen text names every cell, an open one too; a host turns it on, else only the locks are spelled.
     public bool NamesAll { get; set; }
     // ADR-D03 D15 (ADR-D03.23): a host turns this on, and each cell then draws its orbit's orientation glyph, the
@@ -342,6 +344,11 @@ internal sealed partial class RailCells : Control, ITipPart
     public void Retip() { if (Hover is { } orbit) TooltipText = rail.Tip(orbit); }
 
     private float Step => Size.X / OrbitAtlas.Count;
+    public Rect2? CellOf(int? orbit)
+    {
+        var all = rail.Cells(); for (int i = 0; i < all.Count; i++) if (orbit is { } one ? all[i].Orbit == one : all[i].Working) return GetGlobalTransform() * new Rect2(i * Step, 0, Step, Size.Y);
+        return null;
+    }
     private int? AtIndex(Vector2 at)
     {
         var all = rail.Cells(); (_, float name, int? working) = Names(all);

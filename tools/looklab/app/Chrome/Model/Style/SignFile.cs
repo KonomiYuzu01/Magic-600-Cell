@@ -134,6 +134,9 @@ public sealed class SignBook
 {
     // From this size on a sign is drawn in full.
     public const int FullFrom = 20;
+    // The size of a sign that fills its key: 16 on a key of 24 and 22 on one of 38 (GRAPHITE.4), and between and beyond in step with them. `own` is the
+    // size that the sign has by itself, for which a key of one and a half is made; it is never drawn smaller than that.
+    public static int InKey(double key, int own) => key > own * 1.5 ? (int)Math.Round(own + (key - own * 1.5) * 6 / 14) : own;
     private readonly Func<string, string?> open; private readonly Action<string> report; private readonly Dictionary<string, SignFile?> files = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Styles, string Meaning, bool Full), SignDrawing?> drawn = new(); private readonly HashSet<string> said = new(StringComparer.Ordinal);
 

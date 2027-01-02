@@ -2,7 +2,8 @@
 
   python tools/looklab/bench.py <folder> build                              stage and compile Look Lab once in a folder outside the checkout
   python tools/looklab/bench.py <folder> run style=paper out=<folder> ...   on the graphics card: pictures, costs, the whole window (frame=1), or a page that stays (show=1)
-  python tools/looklab/bench.py <folder> check [k2-bench-state]             without a card: every page is built and every part moves
+  python tools/looklab/bench.py <folder> run style=graphite plays=1 out=<folder>   every play of the style, counted as in the program; plays=0.1 is a tenth of the speed
+  python tools/looklab/bench.py <folder> check [k2-bench-state]             without a card: every page is built and every part moves; with plays=1 every play comes to its end
   python tools/looklab/bench.py <folder> mode <mode> [card] [fault]         any other check of app/Entry.cs, such as k2-baker
 
 What `run` can be asked stands at BenchAsks in app/Chrome/Model/Style/Bench.cs. Pictures, costs and drawings never go into the repository.
@@ -76,7 +77,7 @@ def main(argv):
     mode, faults = (rest[0], [one for one in rest[1:] if one != "card"]) if what == "mode" else ("k2-bench", [one for one in rest if one.startswith("k2-bench-")])
     env["M600_BENCH"] = " ".join(one for one in rest if "=" in one or what == "run" and one not in faults)
     arguments = [*(["--rendering-driver", "d3d12"] if card else ["--headless"]), "--", str(check.ROOT), str(folder), mode, *faults]
-    check.godot_run(godot, folder / "stage", folder, env, arguments, graphics=card, timeout=3600 if "show=1" in rest else 230, **({"expected_failure": faults[0]} if faults else {}))
+    check.godot_run(godot, folder / "stage", folder, env, arguments, graphics=card, timeout=3600 if "show=1" in rest or any(one.startswith("plays=") for one in rest) else 230, **({"expected_failure": faults[0]} if faults else {}))
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ from typing import Callable
 from sign_lib import (
     Stroke, arc, circle, close, dot, fill, hatch_lines, line_to, mirror_h, move, poly,
     rect, reg_poly_pts, seg, wash_poly, wash_rect,
-    ground_history, ground_library, ground_preview, ground_protect, ground_script,
+    ground_history, ground_library, ground_preview, ground_protect, ground_script, ground_way,
 )
 
 Builder = Callable[[str], tuple[list[Stroke], list[Stroke]]]
@@ -147,23 +147,21 @@ def get_signs_a() -> dict[str, Entry]:
 
     @reg("glyph.piece.20", "glyph")
     def _(st: str):
-        # 20-sticker vertex piece: icosahedral projection (outer decagon + inner star + hub)
-        outer = reg_poly_pts(12, 12, 9.5, 10, -90)
-        inner = reg_poly_pts(12, 12, 5, 5, -90)
-        full = (
-            poly(outer, ink="ink", closed=True)
-            + poly(inner, ink="second", closed=True)
-            + [dot(12, 12, 2, ink="part")]
-        )
-        for i in range(5):
-            full += seg(inner[i][0], inner[i][1], outer[i * 2][0], outer[i * 2][1], ink="second")
-        s_out = [(8, 1), (13, 3), (15, 8), (13, 13), (8, 15), (3, 13), (1, 8), (3, 3)]
-        s_in = [(8, 4), (12, 8), (8, 12), (4, 8)]
-        simple = (
-            poly(s_out, ink="ink", closed=True, simple=True)
-            + poly(s_in, ink="second", closed=True, simple=True)
-            + [dot(8, 8, 1.5, ink="part", simple=True)]
-        )
+        # 20 stickers: the icosahedron that the twenty cells round a vertex make, seen on one of its faces
+        rim = [(12, 2), (20.5, 7), (20.5, 17), (12, 22), (3.5, 17), (3.5, 7)]
+        face = [(12, 7), (17, 15.5), (7, 15.5)]
+        full = []
+        for i, (x, y) in enumerate(face):
+            for j in (-1, 0, 1):
+                full += seg(x, y, *rim[(2 * i + j) % 6], ink="second", pen=1)
+        full += poly(face, ink="part", closed=True) + poly(rim, ink="ink", closed=True)
+        s_rim = [(8, 1), (14, 4), (14, 12), (8, 15), (2, 12), (2, 4)]
+        s_face = [(8, 4), (12, 11), (4, 11)]
+        simple = []
+        for i, (x, y) in enumerate(s_face):
+            for j in (-1, 1):
+                simple += seg(x, y, *s_rim[(2 * i + j) % 6], ink="second", simple=True, pen=0.75)
+        simple += poly(s_face, ink="part", closed=True, simple=True) + poly(s_rim, ink="ink", closed=True, simple=True)
         return full, simple
 
     @reg("glyph.orbit", "glyph")
@@ -363,19 +361,24 @@ def get_signs_a() -> dict[str, Entry]:
 
     @reg("glyph.preview", "glyph")
     def _(st: str):
-        # Preview: solid current piece diamond stepping along a sightline arrow to its open preview outline ahead
+        # Previewed: seen and not yet done, an eye in the frame of the preview
         full = (
-            poly([(6.5, 14), (9.5, 17), (6.5, 20), (3.5, 17)], ink="second", filled=True)
-            + seg(9.5, 14, 12.5, 11, ink="part")
-            + poly([(10, 11), (12.5, 11), (12.5, 13.5)], ink="part")
-            + poly([(16, 4), (20.5, 8.5), (16, 13), (11.5, 8.5)], ink="ink", closed=True)
-            + poly([(17.5, 2.5), (21.5, 2.5), (21.5, 6.5)], ink="part")
+            poly([(2.5, 7), (2.5, 2.5), (7, 2.5)], ink="second")
+            + poly([(17, 2.5), (21.5, 2.5), (21.5, 7)], ink="second")
+            + poly([(21.5, 17), (21.5, 21.5), (17, 21.5)], ink="second")
+            + poly([(7, 21.5), (2.5, 21.5), (2.5, 17)], ink="second")
+            + [arc(12, 16, 8.5, 208, 332, ink="ink")]
+            + [arc(12, 8, 8.5, 28, 152, ink="ink")]
+            + [dot(12, 12, 2.5, ink="part")]
         )
         simple = (
-            poly([(4, 10), (6, 12), (4, 14), (2, 12)], ink="second", filled=True, simple=True)
-            + seg(6, 10, 8, 8, ink="part", simple=True)
-            + poly([(11, 2), (14, 5), (11, 8), (8, 5)], ink="ink", closed=True, simple=True)
-            + poly([(12, 1), (15, 1), (15, 4)], ink="part", simple=True)
+            poly([(1, 4), (1, 1), (4, 1)], ink="second", simple=True)
+            + poly([(12, 1), (15, 1), (15, 4)], ink="second", simple=True)
+            + poly([(15, 12), (15, 15), (12, 15)], ink="second", simple=True)
+            + poly([(4, 15), (1, 15), (1, 12)], ink="second", simple=True)
+            + [arc(8, 11, 6, 210, 330, ink="ink", simple=True)]
+            + [arc(8, 5, 6, 30, 150, ink="ink", simple=True)]
+            + [dot(8, 8, 1.5, ink="part", simple=True)]
         )
         return full, simple
 
@@ -603,45 +606,32 @@ def get_signs_a() -> dict[str, Entry]:
 
     @reg("panel.history", "history")
     def _(st: str):
-        # Round ground + bold clock/log hands + 3 vertical spine dots on left
+        # Time and the way back: a clock whose round is itself the arrow that goes back, in full ink
         full = (
             ground_history(st)
-            + poly([(12, 6.5), (12, 12.5), (16.5, 15)], ink="ink")
-            + [dot(7, 8.5, 1.5, ink="part"), dot(7, 12.5, 1.5, ink="second"), dot(7, 16.5, 1.5, ink="second")]
+            + [arc(12, 12, 10, 209, 540, ink="ink")]
+            + poly([(3, 2), (3, 7.5), (8.5, 7.5)], ink="ink")
+            + poly([(12, 6.5), (12, 12.5), (16, 15)], ink="ink")
         )
         simple = (
             ground_history(st, simple=True)
-            + poly([(9, 4), (9, 8), (12, 10)], ink="ink", simple=True)
-            + [dot(5, 6, 1, ink="part", simple=True), dot(5, 10, 1, ink="second", simple=True)]
+            + [arc(8, 8, 7, 206.5, 540, ink="ink", simple=True)]
+            + poly([(2, 1), (2, 5), (6, 5)], ink="ink", simple=True)
+            + poly([(8, 4), (8, 8), (11, 10)], ink="ink", simple=True)
         )
         return full, simple
 
     @reg("history.undo", "history", mirror="history.redo")
     def _(st: str):
-        # Clear step back on a timeline rail, with the point of today on the line (matches simple!)
+        # The way goes back: a strong arrow to the left that comes round from the line it stands on. No ring: at 18 pixels only the ring was seen.
         if st == "graphite":
-            step_path = poly([(16.5, 16), (16.5, 11), (15, 9.5), (7.5, 9.5)], ink="ink")
-        elif st == "paper":
-            step_path = (
-                seg(16.5, 16, 16.5, 11, ink="ink")
-                + [arc(15, 11, 1.5, 0, -90, ink="ink")]
-                + seg(15, 9.5, 7.5, 9.5, ink="ink")
-            )
+            turn_f = poly([(3.5, 8), (18, 8), (21, 11), (21, 17), (18, 20), (15, 20)], ink="ink", pen=2)
+            turn_s = poly([(2, 6), (12, 6), (14, 8), (14, 12), (12, 14), (10, 14)], ink="ink", simple=True, pen=1.5)
         else:
-            step_path = poly([(16.5, 16), (16.5, 9.5), (7.5, 9.5)], ink="ink")
-        full = (
-            ground_history(st)
-            + seg(6, 16, 18, 16, ink="second")
-            + step_path
-            + poly([(10.5, 6.5), (7.5, 9.5), (10.5, 12.5)], ink="ink")
-            + [dot(16.5, 16, 1.5, ink="part")]
-        )
-        simple = (
-            ground_history(st, simple=True)
-            + seg(4, 11, 12, 11, ink="second", simple=True)
-            + poly([(11, 11), (11, 6), (5, 6)], ink="ink", simple=True)
-            + poly([(7, 4), (5, 6), (7, 8)], ink="ink", simple=True)
-        )
+            turn_f = [move(3.5, 8, pen=2), line_to(15, 8), arc(15, 14, 6, -90, 90)]
+            turn_s = [move(2, 6, simple=True, pen=1.5), line_to(10, 6, simple=True), arc(10, 10, 4, -90, 90, simple=True)]
+        full = ground_way(st) + turn_f + poly([(8.5, 3), (3.5, 8), (8.5, 13)], ink="ink", pen=2)
+        simple = ground_way(st, simple=True) + turn_s + poly([(6, 2), (2, 6), (6, 10)], ink="ink", simple=True, pen=1.5)
         return full, simple
 
     @reg("history.redo", "history", mirror="history.undo")
@@ -651,20 +641,18 @@ def get_signs_a() -> dict[str, Entry]:
 
     @reg("history.roll", "history")
     def _(st: str):
-        # "Go back to this state": line of three states across upper-mid, rollback arrow sweeping under to an earlier one
+        # Back to this state: the states on their line, and one leap from the last to an earlier one
         full = (
-            ground_history(st)
-            + seg(6, 8.5, 18, 8.5, ink="second")
-            + [dot(7, 8.5, 1.5, ink="part"), dot(12, 8.5, 1.25, ink="second"), dot(17, 8.5, 1.25, ink="second")]
-            + poly([(17, 11), (17, 16.5), (7, 16.5), (7, 12)], ink="ink")
-            + poly([(5, 14), (7, 11.5), (9, 14)], ink="ink")
+            ground_way(st)
+            + [dot(5.5, 20, 3, ink="part"), dot(13.5, 20, 1.5, ink="second"), dot(21, 20, 1.5, ink="second")]
+            + [arc(13.5, 11, 8, 0, -180, ink="ink", pen=2)]
+            + poly([(1.5, 9), (5.5, 13), (9.5, 9)], ink="ink", pen=2)
         )
         simple = (
-            ground_history(st, simple=True)
-            + seg(4, 6, 12, 6, ink="second", simple=True)
-            + [dot(5, 6, 1.5, ink="part", simple=True), dot(8, 6, 1, ink="second", simple=True), dot(11, 6, 1, ink="second", simple=True)]
-            + poly([(11, 8), (11, 11), (5, 11), (5, 9)], ink="ink", simple=True)
-            + poly([(3, 10), (5, 8), (7, 10)], ink="ink", simple=True)
+            ground_way(st, simple=True)
+            + [dot(4, 13, 2, ink="part", simple=True), dot(9, 14, 1, ink="second", simple=True), dot(14, 14, 1, ink="second", simple=True)]
+            + [arc(9, 7, 5, 0, -180, ink="ink", simple=True, pen=1.5)]
+            + poly([(1, 5), (4, 8), (7, 5)], ink="ink", simple=True, pen=1.5)
         )
         return full, simple
 
@@ -1025,36 +1013,36 @@ def get_signs_a() -> dict[str, Entry]:
         )
         return full, simple
 
-    @reg("keymap.defaults", "script")
+    @reg("keymap.defaults")
     def _(st: str):
-        # Sheet ground + return-to-origin arrow pointing up to top-left default dot
+        # The keys as they came: the keyboard, and over it the way back
         full = (
-            ground_script(st)
-            + [dot(8, 8, 1.5, ink="part")]
-            + poly([(16, 17), (8, 17), (8, 11.5)], ink="ink")
-            + poly([(5.5, 14), (8, 11.5), (10.5, 14)], ink="ink")
+            rect(2, 11.5, 22, 21.5, ink="ink", style=st)
+            + [dot(6.5, 16.5, 1.5, ink="part"), dot(12, 16.5, 1.5, ink="part"), dot(17.5, 16.5, 1.5, ink="part")]
+            + poly([(3.5, 5), (17, 5), (19, 7), (19, 8.5)], ink="ink")
+            + poly([(7, 1.5), (3.5, 5), (7, 8.5)], ink="ink")
         )
         simple = (
-            ground_script(st, simple=True)
-            + [dot(6, 5, 1, ink="part", simple=True)]
-            + poly([(11, 12), (6, 12), (6, 8)], ink="ink", simple=True)
-            + poly([(4, 10), (6, 8), (8, 10)], ink="ink", simple=True)
+            rect(1, 8, 15, 15, ink="ink", style=st, simple=True)
+            + [dot(4, 11, 1, ink="part", simple=True), dot(8, 11, 1, ink="part", simple=True), dot(12, 11, 1, ink="part", simple=True)]
+            + poly([(2, 3), (12, 3), (13, 4), (13, 5)], ink="ink", simple=True)
+            + poly([(4, 1), (2, 3), (4, 5)], ink="ink", simple=True)
         )
         return full, simple
 
     @reg("workspace.script", "script")
     def _(st: str):
-        # Sheet ground + opposing square brackets [ . ] inside
+        # Two strong brackets, and the sheet behind them. Their feet end at one place, whichever way the pen ends.
+        foot_f, foot_s = (1, 1) if st == "plain" else (0, 0)
         full = (
             ground_script(st)
-            + poly([(10, 9), (7.5, 9), (7.5, 18), (10, 18)], ink="ink")
-            + poly([(14, 9), (16.5, 9), (16.5, 18), (14, 18)], ink="ink")
-            + [dot(12, 13.5, 1.5, ink="part")]
+            + poly([(9.5 + foot_f, 9), (7.5, 9), (7.5, 18), (9.5 + foot_f, 18)], ink="ink", pen=2.5)
+            + poly([(14.5 - foot_f, 9), (16.5, 9), (16.5, 18), (14.5 - foot_f, 18)], ink="ink", pen=2.5)
         )
         simple = (
             ground_script(st, simple=True)
-            + poly([(6, 6), (4, 6), (4, 12), (6, 12)], ink="ink", simple=True)
-            + poly([(10, 6), (12, 6), (12, 12), (10, 12)], ink="ink", simple=True)
+            + poly([(6 + foot_s, 6), (5, 6), (5, 12), (6 + foot_s, 12)], ink="ink", simple=True, pen=2)
+            + poly([(10 - foot_s, 6), (11, 6), (11, 12), (10 - foot_s, 12)], ink="ink", simple=True, pen=2)
         )
         return full, simple
 

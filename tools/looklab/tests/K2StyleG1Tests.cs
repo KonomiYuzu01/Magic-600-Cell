@@ -25,7 +25,9 @@ internal static partial class Program
     private static JsonObject G1File => JsonNode.Parse(G1Read.Value)!.AsObject();
     private static StyleResolver G1Styles(List<string> said, List<string>? noted = null, string? text = null, List<string>? read = null)
     {
-        StyleResolver styles = S1Styles(new Dictionary<string, string?> { [G1Style] = text ?? G1Read.Value }, said, noted, false, read);
+        var files = new Dictionary<string, string?> { [G1Style] = text ?? G1Read.Value };
+        foreach (string file in Directory.GetFiles(FileAt("data/design/styles/graphite/scenes"), "*.json")) files[G1 + "/scenes/" + Path.GetFileName(file)] = File.ReadAllText(file);
+        StyleResolver styles = S1Styles(files, said, noted, false, read);
         styles.Makers["nine"] = (part, form, look) => new G1Nine(ControlRecipe.Read(part, form, look)); return styles;
     }
     // The form of a control without the window: it is right when its recipe can be read.

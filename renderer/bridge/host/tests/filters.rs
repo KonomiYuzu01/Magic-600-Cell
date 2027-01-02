@@ -75,7 +75,10 @@ struct Run {
 
 impl Run {
     fn open(name: &str) -> Run {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("p5-{name}-{}", std::process::id()));
+        // Each run has a folder of its own, also where two tests give the same name.
+        static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let own = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("p5-{name}-{}-{own}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("the test's folder");
         let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));

@@ -125,6 +125,8 @@ public sealed class PlayFile
 // docs/progress/1.0/k2-style-parts.json, and those that the plays brought.
 public static class PlayPoints
 {
+    // Who marks the changed places of a window without movements (Player.ChangedPart). No scene names it.
+    public const string Changed = "window.changed";
     // The whole window in the change into the showing scene. It is no part, and no style has a form for it.
     public const string StagePart = "stage";
     private static readonly IReadOnlyDictionary<string, string[]> More = new Dictionary<string, string[]>(StringComparer.Ordinal)

@@ -70,7 +70,8 @@ public sealed class StyleResolver
     // style that it is taken from, with that style's inks, sizes and materials.
     public StyleLook Look(string id, TokenSet tokens, bool showing = false, IReadOnlyDictionary<string, string>? swaps = null)
     {
-        string asked = swaps == null ? "" : string.Join("\n", swaps.OrderBy(one => one.Key, StringComparer.Ordinal).Select(one => one.Key + "=" + one.Value));
+        // Who asked for all movements has the full forms while solving too (Movements.Full).
+        showing |= tokens.FullMotion; string asked = swaps == null ? "" : string.Join("\n", swaps.OrderBy(one => one.Key, StringComparer.Ordinal).Select(one => one.Key + "=" + one.Value));
         if (last is { } had && had.Id == id && ReferenceEquals(had.Tokens, tokens) && had.Showing == showing && had.Swaps == asked) return had.Look;
         StyleFile? plain = FileOf(PlainStyle.Id).File; Chain chain = ChainOf(id);
         if (plain == null) Say($"The style {PlainStyle.Id} cannot be used, and the look that is built in stands in its place: {FileOf(PlainStyle.Id).Why}");
@@ -79,7 +80,7 @@ public sealed class StyleResolver
         TokenSet on = tokens; IReadOnlyList<string> families = chain.Steps.Count > 0 ? chain.Steps[0].Families : Array.Empty<string>();
         if (families.Count > 0 && !families.Contains(tokens.Theme.Id))
             on = new TokenSet(system, themes.First(theme => theme.Id == families[0]), tokens.Density, tokens.DisplayScale, null, null, tokens.HighContrast)
-                { OtherCharacter = tokens.OtherCharacter, ReducedMotion = tokens.ReducedMotion, FaceStep = tokens.FaceStep, ButtonNames = tokens.ButtonNames };
+                { OtherCharacter = tokens.OtherCharacter, ReducedMotion = tokens.ReducedMotion, FullMotion = tokens.FullMotion, FaceStep = tokens.FaceStep, ButtonNames = tokens.ButtonNames };
         StyleInks? inks = plain == null ? null : InksOf(chain, plain.Words!, on.Theme, on.HighContrast); Judged($"The style {id}", inks);
         var built = new PlainStyle(on, motions); var swapped = new Dictionary<string, StyleLook>(StringComparer.Ordinal);
         foreach (var (part, other) in chain.Steps.Count > 0 && swaps != null ? swaps : new Dictionary<string, string>())

@@ -374,6 +374,8 @@ public sealed class TokenSet
     public bool OtherCharacter { get; init; }
     public bool Lines => (Theme.Character == "lines") != OtherCharacter;
     public bool ReducedMotion { get; init; }
+    // The full form of every play and move, also while solving (Movements.Full).
+    public bool FullMotion { get; init; }
     public FaceStep FaceStep { get; init; } = FaceStep.Quiet;
     public ButtonNames ButtonNames { get; init; } = new();
 
