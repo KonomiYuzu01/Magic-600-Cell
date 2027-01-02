@@ -55,9 +55,27 @@ In this order. "Model" means the classes without Godot and their tests; the cont
 | `w9-lessons` | W9.1 to W9.3, the host halves of W9.14 and W9.22 with their tests | [W9](W9.md) |
 | `ll` | LL.1 to LL.14, in the three pieces of the package; last, since it deletes much | [LL](LL.md) |
 
+## Repairs that come before the next piece
+
+Since 1 January 2027, 22:30 Pacific. Two checks by other models found these in the joined line, each with a test that fails. They are of the kinds that are repaired at once: text lost, a wrong result, an end of the program, the human-solve boundary. Finish the piece in hand, then do them in two branches, `duet/repair-boundary` and `duet/repair-saves`. For each one write the failing test first, see it fail, repair at the one place that all callers go through, and look whether the same mistake stands elsewhere. The files of the format stay as they are unless the line says so; where a repair needs another field in a file, an older file must still read.
+
+| Branch | Where | What happens | What must hold |
+| --- | --- | --- | --- |
+| `repair-boundary` | `c600-check/src/policy.rs`, `admit_on` (`unattributed`, `reads_state_alone`) | a read through a callable whose row nobody could name (`Row::Unknown`, `StateRead::Callable`) is admitted for every kind of author | what cannot be attributed is refused, as every other read that is not granted. Look at `Row::Declassified` and `Row::Outcome` in the same place |
+| `repair-boundary` | `c600-run/src/value.rs`, `holds_end_test`, `holds_unequal` | a deeply nested value ends the process (stack overflow) | no walk over a value uses the native stack; look for other recursive walks over values |
+| `repair-boundary` | `c600-check/src/stage.rs`, `Counter::function` | helpers that call each other, called inside a loop, are counted for ever | the check of a stage ends in time that grows with its text |
+| `repair-boundary` | `c600-run/src/interp.rs`, `Machine::accounting` | `unused_steps` and `used_steps` panic or answer wrongly when the solver grants one more share at that step | the limit is read after the share |
+| `repair-saves` | `c600-session/src/documents/generation.rs`, `look` | an exit wrote newer drafts into `saves/session.c600log` and was cut before `saves/recovery.json`; where the last selection is an archive, the next opening says nothing and the next exit writes over them | a log that no selection names is set aside and told, whatever kind the last selection is |
+| `repair-saves` | `c600-session/src/documents/keeper.rs`, `Keeping::same`, with `links.rs` | a clean script is saved under the same name in another folder, the program is killed, and the document opens again tied to the old file, which the next save writes over | a changed path of an open document is written to `saves/places.json`, also where the texts are the same |
+| `repair-saves` | `c600-session/src/command_store.rs`, `Inner::settle` | after a write whose fate was unknown the running timer is dropped, and a later kill loses the time of the solve | the timer's thread and its unsynced line go over to what was read again, unless the journal now ends with a stop |
+| `repair-saves` | `c600-session/src/documents.rs` (near 2261), `documents/travel.rs` (near 146) | several large open notebooks (over 64 MB together) stop the log's export and leave the saved-as file old at the exit | an exit always leaves what is open; a limit refuses the export with its own words and loses nothing |
+| `repair-saves` | `c600-session/src/command_store/whole.rs`, `Reading::whole`, `may_have_changed` | the rescue tells too few lost steps, or no change of the locks, where the damage lies in certain places | what it cannot know it calls "at least" and "perhaps". It belongs to W12.1 to W12.3 |
+
+Say in the status page of each what you repaired and which test was red before. The PC reads both before they are joined.
+
 ## The second queue: the controls of the windows
 
-Since 1 January 2027, 19:30 Pacific. The first five pieces came much faster than planned, so the windows themselves come to you too; the PC keeps everything of the looks. Begin with it as soon as a window's model half is in `duet/joined`: nobody waits for the end of the first queue. Cut as the package says ("Cut into pieces"), without the numbers that the first queue has done. Before you begin a window, look into [prep/](prep/): for some windows a page stands there that says what exists already, what the integrator decided, and where the traps are (P3, P4, P6 to P10 and P12 so far; more come).
+Since 1 January 2027, 19:30 Pacific. The first five pieces came much faster than planned, so the windows themselves come to you too; the PC keeps everything of the looks. Begin with it as soon as a window's model half is in `duet/joined`: nobody waits for the end of the first queue. Cut as the package says ("Cut into pieces"), without the numbers that the first queue has done. Before you begin a window, look into [prep/](prep/): for some windows a page stands there that says what exists already, what the integrator decided, and where the traps are (P3, P4 and P6 to P13).
 
 | In this order | What | To know |
 | --- | --- | --- |

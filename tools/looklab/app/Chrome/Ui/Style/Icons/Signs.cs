@@ -110,6 +110,7 @@ public sealed partial class SignIcon : Texture2D
 
     private void Draw(Rid to, Vector2 at, Color modulate)
     {
+        using var lap = Laps.In("sign");
         try { CanvasItem? on = asks.GetCurrentItemDrawn(); if (on is Button button) { int size = Fills && PartStyles.Stands && !PartStyles.IsPlain(PartStyles.Now) ? SignBook.InKey(Math.Min(button.Size.X, button.Size.Y), Own) : Own; Signs.Draw(to, button, at - new Vector2(size - Own, size - Own) / 2, Meaning, size); } else Signs.Draw(to, on, at, Meaning, Own, modulate, PartStates.Rest, true, false); }
         catch (Exception error) { Safe.Report(error); }
     }

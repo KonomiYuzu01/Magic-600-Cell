@@ -405,7 +405,7 @@ public sealed partial class ChromeFrame : Control
     private readonly Dictionary<DockSide, string?> openDocks = new();
     private bool lastKey;
     private Keymap? keys;
-    public Keymap? Keys { get => keys; set { keys = value; dirty = true; } }
+    public Keymap? Keys { get => keys; set { keys = value; newcomer = dirty = true; } }
     public ChromeOverlay? OpenOverlay => Overlays.GetChildren().OfType<ChromeOverlay>().LastOrDefault(o => o.IsOpen);
     private Vector2 Inside(Vector2 window) => GetCanvasTransform().AffineInverse() * window;
     // The commands that still act while an overlay is open; every other key waits until it is closed.
@@ -428,7 +428,7 @@ public sealed partial class ChromeFrame : Control
     {
         if (!IsInstanceValid(this)) return;
         bool always = Tokens.ButtonNames.Mode == ButtonNameMode.Always; if (!always) unlabelled = ButtonNames.Word(Tokens.ButtonNames.Mode);
-        if (labels != always) { labels = always; dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); }
+        if (labels != always) { labels = always; newcomer = dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); }
     }
     public event Action? LabelsChanged;
     private readonly Dictionary<string, (string Text, string Colour, string Tip)> badges = new(StringComparer.Ordinal);
@@ -621,10 +621,25 @@ public sealed partial class ChromeFrame : Control
         Tokens = tokens; if (IsInsideTree()) Dress();
         FollowNames();
         if (rebuild) { Build(); return; }
-        Theme = ChromeTheme.Build(tokens); Notice.AddThemeColorOverride("font_color", NoticeInk); SeatNotice();
+        Themed(); Notice.AddThemeColorOverride("font_color", NoticeInk); SeatNotice();
         Safe.Raise(Recoloured);
     }
     public event Action? Recoloured;
+    // A layout with other tokens, or in another style, just before Rebuilt. A part has its controls through a layout, so whoever only draws in the
+    // tokens listens by OnLook and makes nothing anew for a room, a drawer or a tab. Who comes hears the next layout.
+    public event Action? Redressed;
+    public void OnLook(Action draw) { Redressed += draw; Recoloured += draw; newcomer = true; dirty = true; }
+    private bool newcomer;
+    // A theme that is put tells every control of the window that it changed, and each measures its words again. So it is put for another look alone.
+    private readonly MadeFor themed = new();
+    private bool Themed()
+    {
+        IPartStyle? style = PartStyles.Stands ? PartStyles.Now : null;
+        if (themed.Stays(Tokens, style)) return false;
+        // With another theme each text is shaped again: what nobody sees leaves the window first, and comes back when it is asked for.
+        EmptySeats();
+        Theme = ChromeTheme.Build(Tokens); return true;
+    }
 
     // ADR-D03 C19 (ADR-D03.4, .5): what a layout keeps, for a host that gives the frame a LayoutKeeps (the shell with
     // D02 on). Each layout then keeps its working arrangement while another is shown, only "Save as" writes the user's
@@ -1121,7 +1136,7 @@ public sealed partial class ChromeFrame : Control
     public void Invalidate() => dirty = true;
     // Whether the frame stands as it was last told to: its next picture shows the layout in use.
     public bool Built => !dirty;
-    public void Flush() { if (dirty) Build(); }
+    public void Flush() { if (dirty) { using var lap = Laps.In("Flush"); Build(); } }
 
     // The most of the window's width one side dock's panel takes (owner, 26 November 2026: the pair always fits).
     public const float DockShare = .16f;
@@ -1183,6 +1198,7 @@ public sealed partial class ChromeFrame : Control
         }
         if (input is InputEventKey { Echo: false } held && (held.Keycode is Key.Ctrl or Key.Alt or Key.Shift || KeyHeldBack?.Invoke(OS.GetKeycodeString(held.Keycode)) == true)) LookAtKeys();
         if (input is InputEventMouseButton) noticeRests = 0;
+        if (input is InputEventMouseButton or InputEventKey or InputEventMouseMotion { ButtonMask: not 0 }) Quiet.Window.Act();
         if (changes == null) return;
         // C21: a button's press or release and a drag are the pointer acting, until the frame's next process step; a
         // key ends it. A control's own signal (a tab's press, a splitter's drag) comes after this, in the same event.
@@ -1198,6 +1214,7 @@ public sealed partial class ChromeFrame : Control
 
     public override void _Process(double delta)
     {
+        using var lap = Laps.In("the frame");
         // A new window size lays the frame out again, so the docks follow it.
         bool sized = GetViewportRect().Size != builtFor;
         if (GetViewportRect().Size != builtFor) { builtFor = GetViewportRect().Size; dirty = true; }
@@ -1206,7 +1223,7 @@ public sealed partial class ChromeFrame : Control
         else if (settles > 0 && (settles -= delta) <= 0) dirty = true;
         if (plans != null && (WantsThird() != (third != null) | LinesGrow())) dirty = true;
         // K0: a text in the middle of an input method is not taken out of the window for a layout; that one waits for its end.
-        if (dirty && !PartKeep.Composing(GetViewport())) Flush();
+        if (dirty && !PartKeep.Composing(GetViewport())) Flush(); else Quiet.Window.Picture();
         ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());
         PointAtNotice(delta);
         if (pointer is { } at) TipWatch.Follow(GetViewport().GuiGetHoveredControl(), at);
@@ -1216,7 +1233,7 @@ public sealed partial class ChromeFrame : Control
         // C21: the pointer's act ends with the frame it came in; a mark and then the line clear by themselves.
         changes.Pointer = false; changes.Tick(delta);
         if (!ReferenceEquals(marksShown, changes.Marked)) ShowLayoutMarks();
-        if (layoutLine != null && IsInstanceValid(layoutLine) && (LayoutLine ?? "") is var words && layoutLine.Text != words) { layoutLine.Text = words; layoutLine.TooltipText = words; layoutLine.Visible = words.Length > 0; }
+        SayLayoutLine();
     }
 
     private Container Tight(Container container) { container.AddThemeConstantOverride("separation", 0); return container; }
@@ -1227,38 +1244,42 @@ public sealed partial class ChromeFrame : Control
 
     private void Build()
     {
+        Laps.Step("PartKeep");
         // K0: what the parts would lose on their way out of the tree and back: the keyboard, a selection, their place in a scroll.
         var keep = new PartKeep(IsInsideTree() ? GetViewport() : null, Bodies(), this); bool stays = plans != null && seats != null; if (plans == null) LeaveSeats();
         dirty = false; builtFor = Window; badgeLabels.Clear(); dockTabs.Clear(); paneGroups.Clear(); layoutCells.Clear(); this.rails.Clear();
         // C21: what changed since the frame was last laid out, before the bar that says it is made.
-        changes?.See(LayoutFacts());
-        ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health);
+        Laps.Step("changes.See"); changes?.See(LayoutFacts()); Laps.Step("detach");
+        if (!stays) barFor.Goes(); barStays = barFor.Stays(BarFacts()) && topBar != null && IsInstanceValid(topBar) && barSlot != null && IsInstanceValid(barSlot);
+        if (!barStays) { ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health); }
         if (!stays) { DetachParts(); FreeSpent(); }
         rings.Clear(); drawer = null;
         if (root != null && !stays) { RemoveChild(root); root.QueueFree(); }
-        Theme = ChromeTheme.Build(Tokens);
+        Laps.Step("theme"); bool redressed = Themed() | newcomer; newcomer = false; if (redressed) viewsFor.Goes(); Laps.Step("notice");
         // Feedback in place: the notice has the quiet slot of the top bar, or stands on a card below it, so it never moves the layout.
         Control? wasBar = topBar; ClearNotice();
         Notice = ChromeWidgets.Text(noticeLeft > 0 ? message ?? Model.Refusal ?? "" : "", "DimLabel", true); Notice.Name = "FrameNotice";
         Notice.AddThemeColorOverride("font_color", NoticeInk);
         Notice.HorizontalAlignment = HorizontalAlignment.Right;
         if (plans is { } set)
-            try { Planned(set, wasBar); }
+            try { Laps.Step("Planned"); using var lap = Laps.In(""); Planned(set, wasBar); }
             catch (Exception error)
             {
                 // A style is never a reason for a window without its parts.
                 PutPlansAway(error); LeaveSeats(); DetachParts(); FreeSpent();
                 if (root != null) { RemoveChild(root); root.QueueFree(); root = null; }
             }
+        if (plans == null) Laps.Step("Arranged");
         if (plans == null) Arranged();
         if (plans == null) PlainStands();
-        TellShown();
+        Laps.Step("TellShown"); TellShown();
         if (PanelStates.TwoAxes) ShowActivity();
-        Safe.Raise(Rebuilt);
-        ShowLayoutMarks();
+        if (redressed) { Laps.Step("Redressed"); Safe.Raise(Redressed); }
+        Laps.Step("Rebuilt"); Safe.Raise(Rebuilt);
+        Laps.Step("marks, notice"); ShowLayoutMarks();
         SeatNotice();
-        keep.Back(this); CameHome(); Lead();
-        LookAtKeys();
+        Laps.Step("keep.Back"); keep.Back(this); CameHome(); Lead();
+        Laps.Step("LookAtKeys"); LookAtKeys();
     }
 
     private void DetachParts()
@@ -1359,19 +1380,19 @@ public sealed partial class ChromeFrame : Control
     }
 
     // What the frame hears of the two main views, which it has just made, and what it says of them.
-    private void WireViews(bool globalOpen, bool localDrawn)
+    private void WireViews(bool globalOpen, bool localDrawn, bool stand = false)
     {
-        Global.MarksChanged += QueuePaneMarks;
+        if (!stand) Global.MarksChanged += QueuePaneMarks;
         // C24: the main views are made again at every rebuild, so the frame keeps which marks take a click.
-        foreach (ViewFrame view in new[] { Global, Local })
+        if (!stand) foreach (ViewFrame view in new[] { Global, Local })
         {
             string name = view.ViewName;
             view.Presses = PressMarks.Contains; view.MarkPressed += mark => Safe.Raise(MarkPressed, name, mark);
         }
         layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Global] = Global; layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Local] = Local;
         Global.Hovered = Local.Hovered = () => HoverName?.Invoke(); PutRound();
-        if (globalOpen) { Global.Open = true; Global.SetFocused(false); }
-        if (localDrawn) { Local.Open = true; Local.SetFocused(false); }
+        if (globalOpen && !stand) { Global.Open = true; Global.SetFocused(false); }
+        if (localDrawn && !stand) { Local.Open = true; Local.SetFocused(false); }
         ShowChoice();
     }
 
@@ -1398,8 +1419,35 @@ public sealed partial class ChromeFrame : Control
     private IDisposable? barLaid; private IPartForm? barBy;
     private static IPartForm? BarForm => PartStyles.Stands && !PartStyles.IsPlain(PartStyles.Now) ? PartStyles.Now.Form(Parts.Bar) as IBarForm : null;
 
+    // What the bar was made for: all that is said in it but the room whose tab is pressed. While that is the same the bar stands over a layout, with what the
+    // style laid in it, and no text of it is shaped again.
+    private readonly MadeFor barFor = new(); private bool barStays; private Control? barSlot; private Button[] barRooms = Array.Empty<Button>(); private Control? barTracks;
+    private object?[] BarFacts()
+    {
+        var says = new List<string>(); void Says(params object?[] of) => says.Add(string.Join('\u001f', of)); bool modified = WorkspaceModified;
+        foreach (string id in Workspaces.Order) if (shipped.InBar(id) || id == Workspace) Says("room", id, WorkspaceName(id), RoomTip(id, id == Workspace && modified), id == Workspace && modified);
+        foreach (string id in keeps?.Saved ?? Array.Empty<string>()) if (keeps!.Filed(id, Workspaces) == null) Says("saved", id, WorkspaceName(id), id == Workspace && modified);
+        Says("way back", modified || Sizes.Has(Workspace) ? WorkspaceName(Workspace) : null); if (keeps is { } kept) Says("keeps", modified, modified && naming, kept.HasSession, kept.LoadSession);
+        if (previews?.Current is { } prepared) Says("prepared", LayoutPreviews.ChipText(prepared, previews.Stale), LayoutPreviews.ChipTip(prepared, previews.Stale), previews.Stale);
+        Says("alerts", alerts, alertTip, Health.Text.Length > 0);
+        return new object?[] { Tokens, PartStyles.Stands ? PartStyles.Now : null, BarForm, Window, Labels, string.Join('\n', says) };
+    }
+    private string RoomTip(string id, bool modified) => Hint((Rooms.Of(id) == null ? "Workspace: " : "Room: ") + WorkspaceName(id) + (modified ? " (rearranged)" : ""), "workspace.set", "layout:" + id);
+
+    // The bar stands: the tab of this room is the pressed one, and the notice, which is made with each layout, has its slot.
+    private void BarStands(Control bar)
+    {
+        topBar = bar; noticeSlot = barSlot; foreach (Node old in noticeSlot!.GetChildren()) { noticeSlot.RemoveChild(old); old.QueueFree(); } noticeSlot.AddChild(Notice);
+        foreach (Button tab in barRooms) tab.SetPressedNoSignal(tab.GetMeta("workspace").AsString() == Workspace);
+        if (menu != null && IsInstanceValid(menu)) { menu.Visible = SeatWays.Menu(Seating); ToolsByKey(lastKey); } SayLayoutLine();
+    }
+    // The style begins the rooms where the views do, and these may be elsewhere in this room: whoever follows the room that the bar has is asked again.
+    private void BarSeated() { if (barStays && barLaid != null && barTracks is { } tracks && IsInstanceValid(tracks)) tracks.EmitSignal(Control.SignalName.Resized); }
+    private void SayLayoutLine() { if (layoutLine != null && IsInstanceValid(layoutLine) && (LayoutLine ?? "") is var words && layoutLine.Text != words) { layoutLine.Text = words; layoutLine.TooltipText = words; layoutLine.Visible = words.Length > 0; } }
+
     private Control TopBar()
     {
+        ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health);
         if (barLaid is { } laid) { barLaid = null; Safe.Raise(laid.Dispose); }
         var bar = new PanelContainer { Name = "TopBar", ThemeTypeVariation = "BarTop", CustomMinimumSize = new Vector2(0, Tokens.Px("bar.height")) };
         topBar = bar;
@@ -1420,7 +1468,7 @@ public sealed partial class ChromeFrame : Control
             // A layout with no place in the bar has its tab while it is the one in use.
             if (!shipped.InBar(id) && id != Workspace) continue;
             bool modified = id == Workspace && WorkspaceModified;
-            Button tab = ChromeWidgets.Tool(WorkspaceName(id) + (modified ? " •" : ""), Hint((Rooms.Of(id) == null ? "Workspace: " : "Room: ") + WorkspaceName(id) + (modified ? " (rearranged)" : ""), "workspace.set", "layout:" + id), true, "TabButton");
+            Button tab = ChromeWidgets.Tool(WorkspaceName(id) + (modified ? " •" : ""), RoomTip(id, modified), true, "TabButton");
             if (ChromeIcons.Drawn("workspace." + id)) ChromeIcons.NamedPlace(tab, "workspace." + id, Tokens, Tokens.Px("icon.medium"), id, WorkspaceName(id), modified ? " •" : "");
             tab.SetPressedNoSignal(id == Workspace); tab.SetMeta("workspace", id);
             tab.Pressed += () => { if (!Used(SelectWorkspace(id), id)) dirty = true; };
@@ -1487,15 +1535,11 @@ public sealed partial class ChromeFrame : Control
         }
         // C21: the line of a layout change that the pointer did not make. It shares the bar's free room with the
         // notice and is shortened where it does not fit.
-        layoutLine = null;
-        if (LayoutLine is { } changed)
-        {
-            layoutLine = ChromeWidgets.Text(changed, "DimLabel", true); layoutLine.Name = LayoutLineName;
-            row.AddChild(layoutLine);
-        }
+        layoutLine = ChromeWidgets.Text("", "DimLabel", true); (layoutLine.Name, layoutLine.Visible) = (LayoutLineName, false); row.AddChild(layoutLine); SayLayoutLine();
         // The slot has the same room with the notice in it and without.
         noticeSlot = new HBoxContainer { Name = NoticeCard.SlotName, CustomMinimumSize = new Vector2(1, 0), SizeFlagsHorizontal = SizeFlags.ExpandFill };
         noticeSlot.AddChild(Notice); noticeSlot.Resized += SeatNotice; row.AddChild(noticeSlot);
+        (barSlot, barTracks, barRooms) = (noticeSlot, tracks, row.GetChildren().OfType<Button>().Where(tab => tab.HasMeta("workspace")).ToArray());
         if (alerts > 0)
         {
             // The error lamp: something failed while the window was open.

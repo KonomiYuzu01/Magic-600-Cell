@@ -157,7 +157,7 @@ internal static partial class Program
         Check(own.Keep(look)!.StartsWith(OwnChanges.NotKept + ": ", StringComparison.Ordinal), "nothing says what is not kept"); Check((bool)SettingsJson(later)["high_contrast"]!, "the rest is not written"); look.HighContrast = false; Equal(own.Keep(look), null, "the same is said again");
         Check(!(bool)SettingsJson(later)["high_contrast"]! && (string)SettingsJson(later)["marks"]! == "few", "a setting that goes back is lost: " + File.ReadAllText(SettingsFile(later)));
         // A slider that is still held as the window closes, and a file that could not be written, have one more try.
-        K2P4InOrder(Repo(SettingsWindow + "D03/RowsSettings.cs"), "the close", "frame.TreeExiting += () =>", "tree.ProcessFrame -= Rests;", "if ((waits || own.Why != null) && own.Keep(appearance.Look) is { } line)");
+        K2P4InOrder(Repo(SettingsWindow + "D03/RowsSettings.cs"), "the close", "frame.TreeExiting += () =>", "tree.ProcessFrame -= Rests;", "if ((waits || own.Owes || own.Why != null) && own.Keep(appearance.Look) is { } line)");
     }
 
     // 16. A solve brings no theme back (owner, 28 December 2026), so the undo of an earlier sitting's theme has nothing to show: it says that.

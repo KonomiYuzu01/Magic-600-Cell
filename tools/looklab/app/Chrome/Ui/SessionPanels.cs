@@ -561,6 +561,7 @@ public sealed partial class PreviewPanel : VBoxContainer
                 flip.ButtonDown += () => Model.Flip(true);
                 flip.ButtonUp += () => Model.Flip(false);
                 flip.TreeExiting += () => Model.Flip(false);
+                flip.VisibilityChanged += () => { if (!flip.IsVisibleInTree()) Model.Flip(false); };
                 head.AddChild(flip);
             }
         }

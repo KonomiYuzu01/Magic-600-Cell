@@ -78,6 +78,7 @@ public sealed partial class OverlaySession
         _sent.Clear();
         _input = null;
         _by = 0;
+        _rests = 0;
         _stands = "";
         _warned = _held = _back = _loose = false;
         if (_home != null && _window is { } window)
@@ -139,8 +140,17 @@ public sealed partial class OverlaySession
             _pending.RemoveAt(_pending.Count - 1);
         }
         if (hand || step.State != (_pending.Count == 0 ? _window!.Tracker.Current : _pending[^1].Step).State) Pends(step, by, hand, back);
-        if (!_busy!() && !_dragging!()) Within(FlushLayout);
+        // To keep it is a write on the disk, which may take as long as a picture has. The picture of the change is a long one already, so what was
+        // arranged by hand is kept after the next two, before anything else that the session is asked, and before the end.
+        if (hand) _rests = Rest;
+        else if (!_busy!() && !_dragging!()) Within(FlushLayout);
     }
+
+    internal const int Rest = 2;
+    private int _rests;
+
+    /// <summary>What was arranged by hand and is not kept yet is kept now: the session is about to be asked something else, or to end.</summary>
+    public void KeepArrangement() { if (_pending.Count > 0 && !_busy!() && !_dragging!()) { using var lap = Laps.In("the arrangement is kept"); _rests = 0; Within(FlushLayout); } }
 
     private void Pends(LayoutStep step, long by, bool hand, bool back)
     {

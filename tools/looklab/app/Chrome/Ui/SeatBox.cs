@@ -26,7 +26,13 @@ internal sealed partial class SeatBox : Control
     // What stands here now, and whose it is: a view, or the scroll that a part has for as long as the seats stand. So each tab keeps its own
     // place, also while another one is in front and when it goes to another seat.
     private readonly List<(string Part, Control Body)> held = new();
+    // A part that leaves the front stays here unseen (SeatStand), and takes no press and no keyboard then.
+    private readonly SeatStand<Control> stand;
+    private static bool Hides(Control body) => body is ScrollContainer;
+    /// <summary>Parts that nobody sees leave the window: for a change after which each of their texts is another one.</summary>
+    public void Empty() => stand.Clear();
     public string? Part { get; private set; }
+    public void Called(string key) => Name = "Seat_" + key.Replace('.', '_');
     public Control? Of(string part) => held.FirstOrDefault(one => one.Part == part).Body;
     // The pixels that the part is high here, with the grounds round it, so that nothing of it is cut.
     public int High(string part) => !View && Of(part) is ScrollContainer mount && mount.GetChildren().OfType<Control>().FirstOrDefault() is { } body
@@ -34,7 +40,10 @@ internal sealed partial class SeatBox : Control
 
     public SeatBox(string key, bool view, Action<string> press, Action close)
     {
-        Name = "Seat_" + key.Replace('.', '_'); View = view; this.press = press; this.close = close; ClipContents = true; MouseFilter = MouseFilterEnum.Ignore;
+        Called(key); View = view; this.press = press; this.close = close; ClipContents = true; MouseFilter = MouseFilterEnum.Ignore;
+        Node home = view ? this : row; string Named(Control body) => held.FirstOrDefault(one => one.Body == body).Part ?? "";
+        stand = new SeatStand<Control>(body => IsInstanceValid(body) && body.GetParent() == home, body => !view && Hides(body), (body, on) => { if (body.Visible != on) body.Visible = on; },
+            body => { using var lap = Laps.In("in " + Named(body)); ChromeWidgets.Detach(body); home.AddChild(body); }, body => { using var lap = Laps.In("out " + body.Name); ChromeWidgets.Detach(body); });
         if (view) { foreach (Node none in new Node[] { ground, column, head, row }) none.Free(); return; }
         // The picture of the core lies under the window, so what is no view has a ground of its own.
         AddChild(ground); ground.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
@@ -44,13 +53,11 @@ internal sealed partial class SeatBox : Control
     // The first is the part whose seat it is now. What stays is not touched, so a text that is written in it keeps the keyboard.
     public void Hold(string? part, IReadOnlyList<(string Part, Control Body)> bodies, bool beside = false)
     {
-        Node home = View ? this : row; Part = part; if (!View) row.Vertical = !beside;
-        foreach (var one in held.ToArray()) if (bodies.All(now => !ReferenceEquals(now.Body, one.Body))) { if (IsInstanceValid(one.Body) && one.Body.GetParent() == home) ChromeWidgets.Detach(one.Body); }
-        held.Clear(); held.AddRange(bodies);
+        Part = part; if (!View) row.Vertical = !beside;
+        held.Clear(); held.AddRange(bodies); stand.Take(bodies.Select(one => one.Body).ToArray());
         for (int i = 0; i < bodies.Count; i++)
         {
             Control body = bodies[i].Body;
-            if (body.GetParent() != home) { ChromeWidgets.Detach(body); home.AddChild(body); }
             if (View) { body.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); continue; }
             if (body.GetIndex() != i) row.MoveChild(body, i);
             PartSize wants = Parts.Of(bodies[i].Part)?.Wants ?? new PartSize(1, 1); body.SizeFlagsStretchRatio = bodies.Count == 1 ? 1 : Math.Max(1, beside ? wants.Width : wants.Height);

@@ -22,7 +22,7 @@ public sealed partial class PartGround : StyleBox
 
     public override void _Draw(Rid toCanvasItem, Rect2 rect)
     {
-        if (!PartStyles.Stands || PartStyles.Now.Form(Part) is not IControlForm form) return;
+        if (!PartStyles.Stands || PartStyles.Now.Form(Part) is not IControlForm form) return; using var lap = Laps.In("part ground");
         CanvasItem? on = GetCurrentItemDrawn(); try { form.Draw(toCanvasItem, rect, ControlPiece.Body, on != null ? ControlStates.Told(on) : PartStates.Rest, on); } catch (Exception error) { Safe.Report(error); }
     }
 }
