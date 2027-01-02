@@ -566,7 +566,7 @@ internal static partial class Program
         Check(!shell.Contains("library.Recover(", StringComparison.Ordinal), "Shell.cs recovers at every frame that failed");
         Check(chrome.Contains("string? gated(string command, string? argument) =>\n            ShellJumble.Solving ? Instead.Told(command, RowWords.Plain(explored(command, argument))) : RowWords.Plain(explored(command, argument));", StringComparison.Ordinal) && chrome.Contains("_unavailable = gated;", StringComparison.Ordinal),
             "a reason reaches the solver without RowWords");
-        foreach (string asks in new[] { "new PaletteModel(registry, keymap, gated)", "new RadialOverlay(registry, gated,", "new ContextMenuOverlay(registry, gated,", "bar.Unavailable = BarUnavailable;", "history.Unavailable = DockUnavailable;" })
+        foreach (string asks in new[] { "new PaletteModel(registry, keymap, gated)", "new RadialOverlay(registry, gated,", "new ContextMenuOverlay(registry, gated,", "history.Unavailable = DockUnavailable;" })
             Check(chrome.Contains(asks, StringComparison.Ordinal), "a control asks another function: " + asks);
     }
 

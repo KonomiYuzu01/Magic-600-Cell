@@ -93,16 +93,17 @@ internal static partial class Program
 
     private static void AdrP2FixAPressDoesNotWaitForever()
     {
-        // As long as the row waits for its own picture, and no longer: minutes after the press nobody means it any more.
-        foreach (string how in new[] { "one view has it", "no frame is seen", "it is worked out" })
+        // As long as the row waits for its own picture, and no longer: minutes after the press nobody means it any more. What is still worked out is another
+        // matter (AdrP2FALongBeginningIsWaitedFor).
+        foreach (string how in new[] { "one view has it", "no frame is seen" })
         {
-            var host = new AdrP2Host { Slow = how == "it is worked out" ? int.MaxValue : 0 }; var pair = host.Pair; ulong whole = host.Hold(12); host.Step(3); pair.Move("5", AdrP2Key("Left")); host.Step(2);
+            var host = new AdrP2Host(); var pair = host.Pair; host.Hold(12); host.Step(3); pair.Move("5", AdrP2Key("Left")); host.Step(2);
             if (how == "no frame is seen") host.Confirms = false; if (how == "one view has it") host.Takes = false; if (how == "one view has it") { host.Takes = true; pair.Commit(AdrP2Key("Enter")); host.Takes = false; } else pair.Commit(AdrP2Key("Enter"));
             Check(AdrP2Face(host).Tip.Contains("lets go by itself", StringComparison.Ordinal), how + ": the button does not say that the wait ends: " + AdrP2Face(host).Tip);
             host.Step(StepsModel.Patience - 2); Equal(pair.Waits, true, how + ": it ends too early"); host.Step(4); Equal((pair.Waits, pair.Why), (false, PreviewPair.TooLate), how); Check(AdrP2Face(host).Lines.Any(line => line.Text == PreviewPair.TooLate), how + ": the part does not say it");
             (host.Confirms, host.Takes) = (true, true); host.Step(20); Equal(host.Made.Count, 0, how + ": committed long after the press");
             // The next press is for what stands then.
-            if (how == "it is worked out") { Equal((host.Pending, pair.Slider), (whole, new PairSlider(5, 12, true, 12))); host.Slow = 0; } Equal(pair.Commit(AdrP2Key("Enter")), null, how); host.Step(6); Sequence(host.Made.Single(), Enumerable.Range(100, 5), how);
+            Equal(pair.Commit(AdrP2Key("Enter")), null, how); host.Step(6); Sequence(host.Made.Single(), Enumerable.Range(100, 5), how);
         }
     }
 

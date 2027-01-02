@@ -140,6 +140,11 @@ impl Rotations {
         Ok(inside)
     }
 
+    /// What turns the piece of `position`, the identity (0) where the effect leaves it.
+    fn turn_of(&self, position: u32) -> u16 {
+        self.moved.iter().find(|&&(moved, _)| moved == position).map_or(0, |&(_, turn)| turn)
+    }
+
     /// One byte per position: whether the effect moves it.
     pub fn mask(&self) -> Vec<u8> {
         let mut mask = vec![0u8; NP];
@@ -274,6 +279,21 @@ impl At {
             }
             (At::Posed(_), Built::Retained(_)) => vec![0; NP],
         }
+    }
+
+    /// The slot where these pieces have `sticker`, which the adopted state has in `slot`; `None` off the lattice.
+    pub(crate) fn seen(&self, exact: &Exact, sticker: u32, slot: u32) -> Result<Option<u32>, String> {
+        let (home, turn) = match self {
+            At::Turned(rotations) => (slot, rotations.turn_of(exact.model.slot_piece[slot as usize])),
+            At::Posed(state) => match state.pose_of(exact.model.slot_piece[sticker as usize] as usize).kidx() {
+                Some(turn) => (sticker, turn),
+                None => return Ok(None),
+            },
+        };
+        let tables = levels::tables(exact).map_err(|error| error.to_string())?;
+        let piece = exact.model.slot_piece[home as usize] as usize;
+        let placed = tables.piece_slots(exact, piece, turn).map_err(|error| error.to_string())?;
+        Ok(tables.slots(piece).iter().position(|&of| of == home).map(|at| placed[at]))
     }
 
     /// What letter `first + 1` turns, from the pieces after the first `first`.

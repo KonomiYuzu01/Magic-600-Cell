@@ -40,7 +40,6 @@ public partial class Shell
         FollowOwnOpening();
         if (!main.IsEmpty)
         {
-            SeatPreview();
             SeatPast();
             SeatOwn();
         }

@@ -169,7 +169,7 @@ class A1(unittest.TestCase):
         has(self, 'public const string Prefix = "Unavailable: ";', text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
         chrome = text(PROJECT / "ShellChrome.cs")
         has(self, "history.Unavailable = ", chrome)
-        has(self, "bar.Unavailable = ", chrome)
+        has(self, "sample.Demo.Bar.Unavailable = ", chrome)
         # macro.save is the sample's row since B15 (the Library takes the preview's word); the shell's own rows
         # carry no arm for it, so outside sample mode Promote still reads unavailable.
         lacks(self, '"macro.save"', text(PROJECT / "D03" / "RowsA.cs"))
@@ -188,9 +188,10 @@ class A1(unittest.TestCase):
         self.assertRegex(demo, r'case "operation\.execute":\s*case "operation\.preview\.commit":')
         rows = text(PROJECT / "D03" / "RowsA.cs")
         has(self, '"operation.execute"', rows)
-        has(self, "ShellPreview.CommitRow", rows)
-        # The palette never commits: it passes no user event for either commit row, as for the preview's.
-        has(self, 'row.Command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click("command palette")', text(PROJECT / "ShellChrome.cs"))
+        # Outside sample mode the preview's own package has the row (P2.31).
+        has(self, "CommitHand.CommitRow => current.pair.Holds", text(PROJECT / "D02" / "ShellPreview.cs"))
+        # The palette never commits: it passes no user event for a row that commits.
+        has(self, 'Presses.Commits(row.Command) ? null : UserEvent.Click("command palette")', text(PROJECT / "ShellChrome.cs"))
 
 
 class A3(unittest.TestCase):
@@ -353,8 +354,8 @@ class A5(unittest.TestCase):
         has(self, 'CheckChip.Pressed += () => Send("protection.policy.set", other);', bar)
         literals = re.findall(r'"([^"\\]*)"', "\n".join(l for l in bar.splitlines() if not l.strip().startswith("//")))
         self.assertFalse([w for w in literals if "safe" in w.lower()], "the bar shows a safe lamp")
-        # K2: the solver's start has no check source yet, so its bar has no chip.
-        has(self, "bar.ShowCheck = ShellJumble.Watched;", text(PROJECT / "ShellChrome.cs"))
+        # K2: the solver's window has no bar. Its chip stands in the part that commits (P2.36).
+        lacks(self, "new CommitBar(", text(PROJECT / "ShellChrome.cs"))
         has(self, "public static class CheckChipWords", text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
         has(self, '("D03A5CheckChipWords", D03A5CheckChipWords)', text(LAB / "tests" / "D03ATests.cs"))
         has(self, "BarCheckChipAndParameters(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
@@ -424,21 +425,21 @@ class A7(unittest.TestCase):
             has(self, message, text(LAB / path), f"{name} no longer holds its rule")
         chrome = text(PROJECT / "ShellChrome.cs")
         # The shell carries the same models: one move history and one layout history, apart; the keymap the key rule
-        # checks; the preview model whose settle the bar shows.
+        # checks; the preview model that the part's judgement follows.
         has(self, "HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
         has(self, 'Keymap.Load(Path.Combine(folder, "keymap.json"), registry)', chrome)
-        has(self, "new CommitBar(new PreviewModel(), () => frame.Tokens)", chrome)
+        has(self, "var model = new PreviewModel { Head = () => (int)revision(), Releases = jumble.Releases };", text(PROJECT / "D02" / "ShellPreview.cs"))
 
 
 class ReadMinors(unittest.TestCase):
     def test_track_as_handed_over_state_is_let_go_with_the_shell(self):
         """The integrator's read of the phase 2 head, minor 2: RowsA's statics are cleared when the shell's frame leaves the
-        tree, so Presented cannot outlive its shell."""
+        tree, so none of them can outlive its shell."""
         rows = text(PROJECT / "D03" / "RowsA.cs")
         forget = body(rows, "internal static void Forget(object frame)", "public bool Handles")
         # Only the shell that handed its state over lets it go (minor 2 of the phase 3 read).
         self.assertLess(forget.index("if (!ReferenceEquals(Owner, frame))"), forget.index("Dock = null;"))
-        for name in ("Owner", "Dock", "Look", "Keys", "Presented", "KeySetNames", "ApplyKeySet"):
+        for name in ("Owner", "Dock", "Look", "Keys", "KeySetNames", "ApplyKeySet"):
             has(self, f"{name} = null;", forget)
         chrome = text(PROJECT / "ShellChrome.cs")
         has(self, "RowsA.Owner = frame;", chrome)
@@ -967,7 +968,7 @@ class A14RailLockAndCommitKeys(unittest.TestCase):
         shell = (PROJECT / "ShellChrome.cs").read_text(encoding="utf-8")
         self.assertEqual(shell.count("KeysFor(KeyRules.Commit, null)"), 2)
         # The frame decides which key a pending preview takes, so the d03-ui lane drives the decision; the shell names the rows.
-        self.assertIn("internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;", shell)
+        self.assertIn("internal static bool PreviewRow(string command) => ShellPreview.Handles(command);", shell)
         self.assertIn("if (Frame.PreviewKey(name, PreviewRow) is not { } binding) return false;", shell)
         frame = (LAB / "app/Chrome/Ui/ChromeFrame.cs").read_text(encoding="utf-8")
         self.assertIn("public Binding? PreviewKey(string key, Func<string, bool> previewRow) =>\n"

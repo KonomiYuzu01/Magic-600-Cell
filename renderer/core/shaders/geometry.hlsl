@@ -24,7 +24,7 @@ cbuffer Constants : register(b0) {
     float4 turnU, turnV;
     uint poseEnabled, overlayMode, overlayCount, poseCount;
     float previewAngle, maxAngle;
-    uint viewFlags; // ABI 9: bit 0 orthographic, bit 1 the focus test, bit 2 the spread; 0 draws as ABI 8; ABI 10: bit 3 the Hopf rings, bit 4 laid flat as the ring sheet (B22)
+    uint viewFlags; // ABI 9: bit 0 orthographic, bit 1 the focus test, bit 2 the spread; 0 draws as ABI 8; ABI 10: bit 3 the Hopf rings, bit 4 laid flat as the ring sheet (B22), bit 7 a preview's slice by place
     float focusSpread;
     float4 focusPole; // the focus pole in the world, before Q
     float focusCos, pad2, pad3, pad4;

@@ -235,8 +235,7 @@ public sealed class ShellChrome
         frame.AddDockPanel(DockSide.Left, "tokens", "Tokens", "panel.tokens", specimen);
         foreach (var pane in ShellParts.Panes.Where(pane => ShellParts.Here(pane.Id)))
         {
-            if (pane.Id == ShellPreview.Pane && live && ShellJumble.On && !SampleOn) continue;
-            // The preview view is a free view bound to the preview (ADR-D01.10, ADR-D01.42), drawn or not.
+            // The sample's preview view is a free view bound to the preview (ADR-D01.42). Outside it a preview stands in the two views.
             // The live editor stands in its own pane; sample mode puts the sample's there.
             frame.AddPane(pane.Id, pane.Title, pane.Id == Editor.EditorPlace.Pane ? ShellAdapters.Editor.Content(frame, pane.Title)
                     : ChromeBody.PaneState("notdrawn", pane.Title + ": " + Stands),
@@ -341,7 +340,6 @@ public sealed class ShellChrome
             _ when ShellSession.Handles(command) => ShellSession.Unavailable(command),
             _ when ShellExplore.Handles(command) => ShellExplore.Unavailable(argument),
             _ when ShellScene.Handles(command) => null,
-            _ when preview != null && (ShellPreview.Handles(command) || ShellPreview.Cuts(command, argument)) => preview.Unavailable(command, argument),
             _ when ShellStatus.Handles(command) => null,
             // ADR-D03 A22: the finder with an argument opens over the selection it names, which only the sample has;
             // the "Show all" switch is a row of a palette that is open over a selection.
@@ -462,6 +460,7 @@ public sealed class ShellChrome
         {
             if (radial.Held) radial.Close();
             if (keyMap is { Shown.Held: true }) keyMap.Shown.Release(double.PositiveInfinity);
+            _preview?.Slider.Lost();
         };
         // ADR-D03 A8: keyboard.disclosure.set acts on this key map (RowsA, D02 on).
         RowsA.Keys = keyMap;
@@ -585,7 +584,9 @@ public sealed class ShellChrome
                 return;
             }
             // S7.6: the commit key answers the press, before the session has done anything.
-            if (command is ShellPreview.CommitRow or RowsA.CommitRow) frame.Pressed(Parts.Commit, "in");
+            if (Presses.Commits(command)) frame.Pressed(Parts.Commit, "in");
+            // Cancel and the chip are no such key: a press there ends what still plays at the part.
+            else if (command is ShellPreview.CancelRow or CommitHand.PolicyRow) frame.Pressed(Parts.Commit);
             // K2 P0 (R5 of ADR-D03's acceptance): the console's echo says that a call ran, so it follows the row's handler,
             // and a call that its handler refused is not echoed. A script row's own commands are echoed first; a program's
             // run is echoed at its turn (LabScripts).
@@ -600,9 +601,6 @@ public sealed class ShellChrome
                 // ADR-D03 A1 (D03-P-27): a press in the shell's History dock acts on the history that dock shows (ADR-D01.15):
                 // its own view rows go to the track that carries them out on this dock, before sample mode's History.
                 case var own when asked == RowsA.DockPress && ShellRows.Handles(own, argument): ShellRows.Execute(command, argument, asked); break;
-                case var p when preview != null && (ShellPreview.Handles(p) || ShellPreview.Cuts(p, argument)):
-                    preview.Execute(command, argument, asked);
-                    break;
                 // B28: the research rows (a rename is workspace.set research.names:<ref>=<name>), before workspace.set.
                 case var research when ShellResearch.Model != null && ResearchModel.Handles(research, argument):
                     ShellResearch.Execute(frame, command, argument);
@@ -799,16 +797,8 @@ public sealed class ShellChrome
             sample.Solve.Rail.Instruments = true; sample.Solve.LibraryView.SetKinds = true;
             // C22 (ADR-D03.23): a block's state marks beside its outline in each view and before its Library row's name.
             sample.Solve.DrawsBlockMarks = true;
-            // C11 (ADR-D03.15): a Local plan sets the shell's own framing rule, and its pending overlay is the script
-            // overlay the preview already has: the row runs where the two differ and a preview can show one.
-            if (sample.Scripts.Plans is { } plans)
-            {
-                plans.Framing = ShellLocal.Plan;
-                plans.Changed += () =>
-                {
-                    if (_preview is { } shown && shown.ScriptOverlay != plans.Current.Pending) Execute(ShellPreview.OverlayRow, null);
-                };
-            }
+            // C11 (ADR-D03.15): a Local plan sets the shell's own framing rule.
+            if (sample.Scripts.Plans is { } plans) plans.Framing = ShellLocal.Plan;
             // C10 (ADR-D03.24): each main view draws the state arrow, by the case of its own two points.
             sample.DrawArrows(() => ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain");
             // C14 (ADR-D03.16): a selected entry of the sample's History drives the history view and the main pair's
@@ -856,7 +846,7 @@ public sealed class ShellChrome
         Sight menuSaw = default;
         foreach (ChromeOverlay menu in frame.Overlays.GetChildren().OfType<ChromeOverlay>()) menu.Opening += () => menuSaw = presses.Look();
         palette.Run += row => ExecuteAt(row.Command, row.Argument, null,
-            row.Command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click("command palette") with { Saw = menuSaw });
+            Presses.Commits(row.Command) ? null : UserEvent.Click("command palette") with { Saw = menuSaw });
         // ADR-D03 A17 (ADR-D03.49): the palette's row menu adds its row to a radial menu, where the sample store keeps the keys.
         if (ShellJumble.On && sample != null)
         {
@@ -893,7 +883,7 @@ public sealed class ShellChrome
         }
         // K2 P1: a chosen entry is the solver's action, as a palette row is, and as the palette a menu never commits a preview.
         void RunEntry(string command, string? argument, string from) =>
-            ExecuteAt(command, argument, null, command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click(from) with { Saw = menuSaw });
+            ExecuteAt(command, argument, null, Presses.Commits(command) ? null : UserEvent.Click(from) with { Saw = menuSaw });
         helpCard.Learn += link => { RunEntry(link.Command, link.Argument, "help card"); learnPane.Select(link.TopicId); };
         if (ShellJumble.On) learnPane.Command += (command, argument) => RunEntry(command, argument, "learn pane");
         radial.Chosen += entry => RunEntry(entry.Command, entry.Argument, "radial menu");
@@ -922,7 +912,18 @@ public sealed class ShellChrome
                 label = frame.Model.FocusMode ? "Focus mode on" : "Focus mode off";
             frame.SayKey(KeyNotice.Line(key, label ?? row, label == null ? argument : null, spoke ? KeyNotice.Result(row, frame.Message) : null), spoke && frame.MessageWarns);
         }
-        RunOwn = own => RunKey(own.Key, own.Binding.Command, own.Binding.Argument, own.Binding.Label, UserEvent.Key(own.Key) with { Saw = own.Seen, Queued = true });
+        // The views show the other end for as long as the key is down. It may have come up while the press still waited for its turn.
+        void HoldFlip(string key, string command)
+        {
+            if (command != PreviewFlips.Row || _preview is not { } flips) return;
+            void Up() => flips.Slider.LetGo(StopsHand.ByKey);
+            if (_previewKeys.Values.Any(one => one.Command == PreviewFlips.Row && one.Key == key)) keyHold.Hold(key, Up); else Up();
+        }
+        RunOwn = own =>
+        {
+            RunKey(own.Key, own.Binding.Command, own.Binding.Argument, own.Binding.Label, UserEvent.Key(own.Key) with { Saw = own.Seen, Queued = true });
+            HoldFlip(own.Key, own.Binding.Command);
+        };
         RunTurn = own =>
         {
             // A key that went before it may have opened another solve, and the turn was asked for in the one before that.
@@ -941,7 +942,8 @@ public sealed class ShellChrome
             Binding row = sample?.KeyRow(binding) ?? binding;
             RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));
             if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);
-            keyHold.HoldFlip(row, RowsC.Compared?.Invoke());
+            if (_preview is { } flips && row.Command == PreviewFlips.Row) keyHold.Hold(binding.Key, () => flips.Slider.LetGo(StopsHand.ByKey));
+            else keyHold.HoldFlip(row, RowsC.Compared?.Invoke());
         };
         // K2 C2: a row of the frame's own controls is the solver's press, so the preview sheet's Apply is one.
         frame.RowCommand += (command, argument) => ExecuteAt(command, argument, null, UserEvent.Click("frame"));
@@ -991,17 +993,11 @@ public sealed class ShellChrome
             a.Rewards = gallery.Motion.Rewards;
         }, true, false);
 
-        var bar = new CommitBar(new PreviewModel(), () => frame.Tokens) { CommitKeys = keymap.KeysFor(KeyRules.Commit, null) };
-        bar.Command += (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("commit bar"));
         // ADR-D03 D10: a control of a document's pane runs its row with the user event that pressed it.
         ShellDocuments.Run = (row, argument, asked) => ExecuteAt(row, argument, null, asked);
         RunAsked = ShellDocuments.Run;
-        keysTaken += k => bar.CommitKeys = k.KeysFor(KeyRules.Commit, null);
-        if (sample == null)
-        {
-            frame.SetStrip(bar);
-            ShellAdapters.Place(frame, registry);
-        }
+        keysTaken += k => { if (_preview is { } shown) shown.Keys = k.KeysFor(KeyRules.Commit, null); };
+        if (sample == null) ShellAdapters.Place(frame, registry);
         // ADR-D03 A1 (D03-P-27, D03-P-29; ADR-D01.15, ADR-D01.17): the History dock's one subscriber, in every mode. Each
         // button raises its row, and the row runs through ExecuteAt as the dock's press. The dock reads each row's state
         // before the press: a row the shell has not registered, or a move-history row that only sample mode's own
@@ -1025,13 +1021,8 @@ public sealed class ShellChrome
             history.Command += (command, argument) => ExecuteAt(command, argument, null, RowsA.DockPress);
             history.Refresh();
         }
-        // The commit bars read each row's state before the press as well; Commit keeps the preview's own state.
+        // The sample's commit bar reads each row's state before the press as well; Commit keeps the preview's own state.
         string? BarUnavailable(string command, string? argument) => registry.Commands.ContainsKey(command) ? gated(command, argument) : NotHere;
-        bar.Unavailable = BarUnavailable;
-        // ADR-D03 A5 (D03-S-08): the frame-mode bar carries the check-mode chip; with no check source on sample data it
-        // reads unchecked (K2 gives it the policy in force and the preview's results). Until then the solver's bar
-        // has none, since "unchecked" would be said of a preview that the host has checked.
-        bar.ShowCheck = ShellJumble.Watched;
         if (sample != null) sample.Demo.Bar.Unavailable = BarUnavailable;
 
         void Pressed(string command, string? argument) => ExecuteAt(command, argument, null, UserEvent.Click("frame"));
@@ -1096,21 +1087,14 @@ public sealed class ShellChrome
             if (sample == null && parent is Shell owner)
             {
                 Jumble.Surface.SetStretch(new TwistStretchView(ShellSlice.Stretch, () => frame.Tokens, ShellSlice.CheckStretch));
-                _preview = preview = owner.AttachPreview(frame, host, bar,
-                    () => motions.Resolve("twist.preview", design, look.ReducedMotion),
-                    (_, _) => owner.TakeReceipts(), (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("preview")),
+                _preview = preview = owner.AttachPreview(frame, host, keymap.KeysFor(KeyRules.Commit, null),
+                    (_, _) => owner.TakeReceipts(), (row, argument, asked) => ExecuteAt(row, argument, null, asked),
                     (row, args, asked) =>
                     {
                         long before = Sent();
                         try { return owner.Gate?.Send(row, args, asked); }
                         finally { if (asked == null) besides += Sent() - before; }
                     });
-                // PV-7: the bar's operation.execute commits this preview (RowsA).
-                RowsA.Presented = preview;
-                // ADR-D03.17 by a key: the flip row flips this preview's stage. A session with no core has no preview
-                // (AttachPreview gives none), and the flip row then has no stage: it is not handled here. A stage
-                // read from no preview threw in every dump, so a scripted run without a core never left its start.
-                if (preview is { } flips) RowsC.Compared = () => flips.Stage;
                 ShellAdapters.Repairs.Attach(owner, frame, Feed, host);
             }
             var (layout, meets) = (ShellJumble.Layout(), ShellJumble.Meeting());
@@ -1254,7 +1238,6 @@ public sealed class ShellChrome
             if (GodotObject.IsInstanceValid(specimen)) specimen.Show(frame.Tokens);
             if (GodotObject.IsInstanceValid(gallery)) gallery!.Rebuild();
             if (GodotObject.IsInstanceValid(history)) history!.Refresh();
-            if (GodotObject.IsInstanceValid(bar)) bar.Refresh();
             Describe();
         }
         void Icons()
@@ -1642,7 +1625,7 @@ public sealed class ShellChrome
     }
 
     // The rows a pending preview takes a key for: its own, and the commit row.
-    internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;
+    internal static bool PreviewRow(string command) => ShellPreview.Handles(command);
 
     // Whether Z, X, C and S are the seats' now, and what keeps every seat from turning. K2 (run 1, A-13): the second says why.
     private bool SeatsHere() =>
@@ -1720,8 +1703,8 @@ public sealed class ShellChrome
         }
         if (_preview is not { Holds: true } && TakeSeatKey(key)) return true;
         if (_preview is not { Holds: true }) return false;
-        // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24). The frame
-        // decides (ChromeFrame.PreviewKey), so the d03-ui lane drives the same decision.
+        // The commit key raises operation.execute, which commits what stands in the views (D03-P-24; ShellAdapters.Preview.cs).
+        // The frame decides (ChromeFrame.PreviewKey), so the d03-ui lane drives the same decision.
         // K2 P4-02: its row is the one that it has now, and it waits for its turn among the session's keys (Shell.OwnKey).
         // A seat key that is none of the preview's keys says that the preview waits.
         if (Frame.PreviewKey(name, PreviewRow) == null && TakeSeatKey(key)) return true;

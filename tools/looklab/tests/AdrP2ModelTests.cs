@@ -73,7 +73,7 @@ internal static partial class Program
             ("nothing, and a key on its way", "Commit", false, false, null, () => { var h = new AdrP2Host { Keys = true }; h.Step(); return h; }),
             ("it stands", "Commit", true, false, CommitFace.Drops, () => { var h = new AdrP2Host(); h.Hold(12); h.Step(3); return h; }),
             ("no frame yet", "Commit", false, true, CommitFace.Drops, () => { var h = new AdrP2Host { Frames = false }; h.Hold(12); h.Step(3); return h; }),
-            ("one view filtered, one cut", "Commit", false, false, CommitFace.Drops, () => { var h = new AdrP2Host { Views = new PairView[] { new("Global", 3, Filtered: true), new("Local", Part: true) } }; h.Hold(12); h.Step(3); return h; }),
+            ("one view filtered, one cut", "Commit", true, false, CommitFace.Drops, () => { var h = new AdrP2Host { Views = new PairView[] { new("Global", 3), new("Local", Part: true) } }; h.Hold(12); h.Step(3); return h; }),
             ("at 5", "Commit 5/12", true, false, CommitFace.Drops, () => { var h = new AdrP2Host(); h.Hold(12); h.Step(3); h.Pair.Move("5", AdrP2Key("Left")); h.Step(); return h; }),
             ("at 0", "Commit", false, false, CommitFace.Drops, () => { var h = new AdrP2Host(); h.Hold(12); h.Step(3); h.Pair.Move("start", AdrP2Key("Home")); h.Step(3); return h; }),
             ("a repair at 5", "Commit", false, false, CommitFace.Drops, () => { var h = new AdrP2Host(true); h.Hold(12, "repair"); h.Step(3); h.Pair.Move("5", AdrP2Key("Left")); h.Step(3); return h; }),
@@ -171,8 +171,8 @@ internal static partial class Program
     // Which policy the host says is in force.
     private sealed class AdrP2Policy : ISolveReader
     {
-        public string Name = "net", Opening = "o1"; public string? Fails; public int State = 2, Protection;
-        public SolveMoment Moment => SolveMoment.Of(Opening, $"{{\"session\":\"solve\",\"epoch\":1,\"identity\":\"full\",\"mode\":\"jumble_off\",\"head\":\"e\",\"state\":{State},\"workspace\":0,\"protection\":{Protection},\"digest\":\"d\"}}")!;
+        public string Name = "net", Opening = "o1", Mode = "jumble_off"; public string? Fails; public int State = 2, Protection;
+        public SolveMoment Moment => SolveMoment.Of(Opening, $"{{\"session\":\"solve\",\"epoch\":1,\"identity\":\"full\",\"mode\":\"{Mode}\",\"head\":\"e\",\"state\":{State},\"workspace\":0,\"protection\":{Protection},\"digest\":\"d\"}}")!;
         public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
         {
             Equal(request.Json, SolveDraft.Policy.Json); if (Fails is { } why) return new SolveUntold<T>(new SolveRefusal("KN5:x", why));

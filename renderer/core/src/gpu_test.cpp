@@ -1717,6 +1717,121 @@ void product_sweep_picks(const Options& options) {
     harness.finish(options.debug);
 }
 
+// D01.10 (--warp --panes): a pick in a preview pane names the sticker that is drawn there. Every second piece is turned. Its
+// picks are those of a state with the same poses: at Before the adopted state's, at the end the preview's, and in the middle of
+// a turn those of the turned pieces. A frame whose preview has been replaced is stale.
+// Never: a question that the host asks several times in each picture reads the core's own files again. It did, at 2 ms each.
+void describe_is_cheap(const Options& options) {
+    Harness harness(options, SA2_QUEUE_SAME, SA2_BARRIERS_LEGACY, false);
+    std::array<char, 16384> first{}, text{};
+    uint32_t size = 0;
+    api(harness.ctx, sa2_describe(harness.ctx, first.data(), uint32_t(first.size()), &size));
+    const auto begun = std::chrono::steady_clock::now();
+    for (int i = 0; i < 400; ++i) api(harness.ctx, sa2_describe(harness.ctx, text.data(), uint32_t(text.size()), &size));
+    const double each = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - begun).count() / 400;
+    std::cout << "describe: " << each << " us each\n";
+    expect(std::string(first.data()) == text.data(), "the description is another one later");
+    expect(each < 200, "a description reads files: over 200 us");
+}
+
+void product_preview_picks(const Options& options) {
+    using namespace panes_check;
+    Harness harness(options, SA2_QUEUE_SAME, SA2_BARRIERS_LEGACY, false);
+    harness.make_ring(640, 360);
+    sa2_scene_config config{sizeof(sa2_scene_config), 1, 0, nullptr, SA2_SCENE_NO_VRAM, 1000};
+    api(harness.ctx, sa2_scene_load(harness.ctx, &config));
+    auto* ctx = harness.ctx;
+    PoseFrames frames{harness};
+    const Rows Q = double_rotation(0, 3, 0.35, 1, 2, 0.2);
+    const auto turned = [](double angle) {
+        const Rows R = double_rotation(0, 1, angle, 2, 3, 0);
+        std::vector<float> table(32, 0.0f);
+        for (int i = 0; i < 4; ++i) table[i * 5] = 1.0f;
+        for (int i = 0; i < 16; ++i) table[16 + i] = float(R[i]);
+        return table;
+    };
+    std::vector<int32_t> still(SA2_PIECES, 0), posed(SA2_PIECES);
+    std::vector<uint8_t> moving(SA2_PIECES);
+    for (uint32_t piece = 0; piece < SA2_PIECES; ++piece) { posed[piece] = int32_t(piece % 2 == 0); moving[piece] = uint8_t(piece % 2 == 0); }
+    const int32_t lattice[2] = {0, -1};
+    const float u[4] = {1, 0, 0, 0}, v[4] = {0, 1, 0, 0};
+    const auto answers = [&](uint64_t revision, uint64_t set, uint32_t flags) {
+        auto pane = make(1, set, 0, 0, harness.width, harness.height, Q);
+        pane.flags = flags;
+        frames.draw_panes(revision, {pane}, nullptr, {}, flags == SA2_PANE_PREVIEW ? 7 : 0);
+        std::vector<uint32_t> out;
+        for (uint32_t y = 100; y < 300; y += 130) for (uint32_t x = 250; x < 400; x += 70) {
+            const auto row = pick(harness, frames.frame, x, y);
+            expect(row.state == SA2_PICK_READY && row.view == 1, "a pick in a preview pane is not ready");
+            out.push_back(row.instance);
+        }
+        return out;
+    };
+    // The states themselves: as adopted, turned by 0.7 and by half of it.
+    adopt_poses(harness, 1, posed, turned(0.7), {0, -1});
+    const auto after = answers(1, pickable_set(harness, 1, 1), 0);
+    adopt_poses(harness, 2, posed, turned(0.35), {0, -1});
+    const auto middle = answers(2, pickable_set(harness, 1, 2), 0);
+    const auto identity = turned(0), table = turned(0.7);
+    adopt_poses(harness, 3, still, std::vector<float>(identity.begin(), identity.begin() + 16), {0});
+    const auto set = pickable_set(harness, 1, 3);
+    const auto before = answers(3, set, 0);
+    expect(after != before && middle != before && middle != after && std::count(before.begin(), before.end(), 0u) < int(before.size()), "the fixture tells no stop from another");
+    api(ctx, sa2_preview_poses_set(ctx, 3, posed.data(), SA2_PIECES, table.data(), lattice, 2, moving.data()));
+    expect(answers(3, set, SA2_PANE_PREVIEW) == after, "a pick names another sticker than the preview shows");
+    const auto replaced = frames.frame;
+    expect(answers(3, set, SA2_PANE_PREVIEW | SA2_PANE_PREVIEW_BEFORE) == before, "a pick at Before names another sticker than is shown");
+    api(ctx, sa2_preview_poses_set(ctx, 3, still.data(), SA2_PIECES, identity.data(), lattice, 1, moving.data()));
+    api(ctx, sa2_preview_transform_set(ctx, 3, u, v, 0.7f, moving.data(), SA2_PIECES, 0.5f));
+    expect(answers(3, set, SA2_PANE_PREVIEW) == middle, "a pick in the middle of a turn names another sticker than is shown");
+    const auto stale = pick(harness, replaced, harness.width / 2, harness.height / 2);
+    expect(stale.state == SA2_PICK_STALE && stale.stale == SA2_PICK_STALE_ENGINE, "a pick reads another preview than its frame");
+    std::cout << "preview picks: " << before.size() << " points at each of three stops as the states themselves" << std::endl;
+    // Never: a view shows another part of the puzzle, or pieces that it leaves out, because a preview stands in it. In each look
+    // of a view the preview's picture is that of a state with the same poses.
+    std::vector<uint8_t> left_out(SA2_PIECES, 0);
+    for (uint32_t piece = 0; piece < SA2_PIECES; piece += 3) left_out[piece] = SA2_STYLE_DIM;
+    sa2_view_style look{sizeof(sa2_view_style)};
+    look.matrix[0] = look.matrix[4] = look.matrix[8] = 1;
+    look.dim_mode = SA2_STYLE_HIDE_MARKED;
+    look.shell_max = 0.6f; look.slice_shrink = 1;
+    const sa2_view_focus near_cap{sizeof(sa2_view_focus), SA2_PROJECTION_ORTHOGRAPHIC, 150, 0.8f, 1.3f, 0};
+    api(ctx, sa2_view_focus_set(ctx, 1, &near_cap));
+    const auto picture = [&](uint64_t revision, uint32_t flags) {
+        api(ctx, sa2_view_style_set(ctx, 1, &look));
+        auto pane = make(1, 0, 0, 0, harness.width, harness.height, Q);
+        pane.flags = flags; pane.style = 1;
+        return frames.draw_panes(revision, {pane}, nullptr, {}, flags == SA2_PANE_PREVIEW ? 7 : 0);
+    };
+    const auto covered = [](const std::vector<uint32_t>& image) { return std::count_if(image.begin(), image.end(), [&](uint32_t pixel) { return pixel != image[0]; }); };
+    std::vector<uint8_t> nothing(SA2_PIECES, 0);
+    api(ctx, sa2_preview_poses_set(ctx, 3, posed.data(), SA2_PIECES, table.data(), lattice, 2, nothing.data()));
+    api(ctx, sa2_style_set(ctx, 3, left_out.data(), SA2_STYLE_CHANNEL_FILL));
+    const auto seen = picture(3, SA2_PANE_PREVIEW), seen_before = picture(3, SA2_PANE_PREVIEW | SA2_PANE_PREVIEW_BEFORE), stands = picture(3, 0);
+    // The slice's inside layer goes by where the pieces are in the preview: inside the cut nothing is of the outside layer.
+    look.slice_mode = SA2_SLICE_OUTSIDE; look.shell_max = 0.25f;
+    const auto outside = covered(picture(3, SA2_PANE_PREVIEW));
+    look.slice_mode = SA2_SLICE_INSIDE;
+    const auto inside = covered(picture(3, SA2_PANE_PREVIEW));
+    look.slice_mode = SA2_SLICE_OFF; look.shell_max = 0.6f;
+    adopt_poses(harness, 4, posed, turned(0.7), {0, -1});
+    api(ctx, sa2_style_set(ctx, 4, left_out.data(), SA2_STYLE_CHANNEL_FILL));
+    const auto state = picture(4, 0);
+    api(ctx, sa2_style_set(ctx, 4, nullptr, SA2_STYLE_CHANNEL_FILL));
+    const auto full = picture(4, 0);
+    std::cout << "preview picture: covered " << covered(seen) << " as the state's " << covered(state) << " of " << covered(full)
+              << "; in the cut: outside layer " << outside << ", inside layer " << inside << std::endl;
+    expect(covered(state) > 2000 && covered(state) < covered(full) && state != stands, "the fixture tells no picture from another");
+    expect(seen == state, "a preview changes what its view leaves out or where it looks");
+    expect(seen_before == stands, "a preview at Before is not the picture of the state");
+    expect(outside == 0 && inside > 0, "a preview's slice has the layers of the state before it");
+    api(ctx, sa2_view_style_set(ctx, 1, nullptr));
+    api(ctx, sa2_view_focus_set(ctx, 1, nullptr));
+    api(ctx, sa2_drain(ctx, harness.wait));
+    api(ctx, sa2_scene_unload(ctx));
+    harness.finish(options.debug);
+}
+
 void product_panes(const Options& options) {
     using namespace panes_check;
     const Rows Q1 = double_rotation(0, 3, 0.35, 1, 2, 0.2), Q2 = double_rotation(0, 2, 0.9, 1, 3, 0.4);
@@ -2910,6 +3025,8 @@ void run_focus(Suite& suite, const Options& options) {
 void run_panes(Suite& suite, const Options& options) {
     expect(options.mode == "warp", "the composite frame check runs on WARP only");
     suite.check("panes warp", [&] { product_panes(options); });
+    suite.check("describe is cheap", [&] { describe_is_cheap(options); });
+    suite.check("preview picks warp", [&] { product_preview_picks(options); });
 }
 
 // Hold this WARP producer at a known point. Always unblock before the harness drains, even on a failed assertion.
@@ -3539,6 +3656,12 @@ void run_view_stages(Suite& suite, const Options& options) {
         expect(std::count(outlined.begin(), outlined.end(), 0xffff00ffu) > 100 && !pick(h, frames.frame, 320, 180).instance
             && report(ctx, frames.frame).status == SA2_VIEW_STAGE_RAN && !sample(ctx, frames.frame)[4],
             "staged preview lost outline or became pickable or committable");
+        // With its view's set the stage draws the IDs of the preview as it does those of a state.
+        preview.resource_set = pair[1].resource_set;
+        const auto named = frames.draw_panes(1, {preview}, nullptr, {}, 123);
+        expect(named == outlined && (pick(h, frames.frame, 320, 180).instance != 0) == (named[180 * 640 + 320] != named[0]),
+            "a staged preview answers no pick, or asking changed its picture");
+        preview.resource_set = 0;
         preview.view = 2;
         preview.width = 320;
         const auto beside = frames.draw_panes(1, {preview, pair[1]}, nullptr, {}, 123);

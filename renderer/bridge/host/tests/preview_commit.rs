@@ -751,12 +751,12 @@ fn a_drawn_preview_commits_once_after_its_confirmation() {
 type Way = (&'static str, fn(&Run), fn(&Run));
 
 /// Every way the host knows of in which the preview leaves the screen: the pane it stood in is hidden, gone, another
-/// pane's, outside the window, or styled so that it leaves pieces out. The presentation ends with it, whether a frame
+/// pane's, outside the window, or cut to a part of the puzzle. The presentation ends with it, whether a frame
 /// was drawn since, a held or a failed one too, or none; and it needs a new confirmed frame once the pane is back.
 #[test]
 fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
     // SAFETY: a live handle, where the pane is cleared.
-    let ways: [Way; 11] = [
+    let ways: [Way; 9] = [
         ("Local is hidden", |run| run.local(0), |run| run.local(1)),
         ("the pane is cleared", |run| run.ok(unsafe { m6h_clear_pane(run.host, 0) }), |run| run.only_local(AFTER)),
         ("another layout", |run| run.pane(0), |run| run.only_local(AFTER)),
@@ -764,8 +764,6 @@ fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
         ("no preview pane", |run| run.flags(0), |run| run.flags(AFTER)),
         ("a smaller window", |run| run.window(SIZE.0 / 2), |run| run.window(SIZE.0)),
         ("a slice", |run| run.style(|style| (style.slice_mode, style.slice_shrink) = (SLICE_INSIDE, 0.5)), Run::plain),
-        ("the marked pieces hidden", |run| run.style(|style| style.dim_mode = STYLE_HIDE_MARKED), Run::plain),
-        ("the others hidden", |run| run.style(|style| style.dim_mode = STYLE_HIDE_UNMARKED), Run::plain),
         ("one cell's cap", |run| run.focus(1, 150, 0.968), |run| run.focus(1, 150, -1.0)),
         ("one half's chart", |run| run.focus(2, 150, 0.0), |run| run.focus(0, u32::MAX, 0.968)),
     ];
@@ -808,6 +806,80 @@ fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
         committed(run.execute(preview));
     }
     assert!(open.is_empty(), "{open:#?}");
+}
+
+/// Never: a key after a click in a preview turns another cap than the one that was clicked. A pick there names the sticker
+/// and the slot where that picture has it: after the whole word, or after its first letter, where a commit of just that puts
+/// it, and at Before where the state has it. Partway through a letter it is in no slot.
+#[test]
+fn a_pick_in_a_preview_says_where_the_sticker_is_seen() {
+    let slots: Vec<u32> = (0..433).step_by(9).chain((433..259_800).step_by(2_111)).collect();
+    for step in [1, 2] {
+        let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+        run.install();
+        let all = |flags: u32, slots: &[u32]| -> Vec<(u32, u32)> {
+            run.pane(flags);
+            run.frame();
+            slots.iter().zip(2..).map(|(&slot, x)| run.picked(slot, x)).collect()
+        };
+        let before = all(0, &slots);
+        assert!(before.iter().zip(&slots).all(|(&(_, at), &slot)| at == slot), "a pick in the state");
+        let preview = run.preview(letters(&[1, -7]));
+        run.pane(AFTER);
+        run.scrub(preview, step, 0.0);
+        let seen = all(AFTER, &slots);
+        assert!(seen.iter().zip(&before).all(|(now, was)| now.0 == was.0), "another sticker is named");
+        let other = |now: &(u32, u32), was: &(u32, u32)| now.1 / 433 != was.1 / 433;
+        assert!(seen.iter().zip(&before).any(|(now, was)| other(now, was)), "no sticker went to another cell");
+        assert_eq!(all(BEFORE, &slots), before, "a pick at Before gives another place than the state's");
+        run.pane(AFTER);
+        run.scrub(preview, 1, 0.5);
+        assert!(all(AFTER, &slots).iter().all(|&(_, at)| at == M6H_NONE), "a place partway through a letter");
+        // The commit of the letters up to that step.
+        let only = run.preview(letters(&[1, -7][..step]));
+        run.pane(AFTER);
+        run.shown();
+        committed(run.execute(only));
+        run.install();
+        let there: Vec<u32> = seen.iter().map(|&(_, slot)| slot).collect();
+        assert_eq!(all(0, &there), seen, "after {step} letters a sticker is not where it was seen");
+    }
+}
+
+/// Never: a solver who works with a filter cannot commit. What a filter hides in the one whole view bars no commit, whether it
+/// hides before the word is drawn or after; the window tells how many moved pieces it leaves out. A confirmed frame is needed
+/// as without one.
+#[test]
+fn a_filter_that_hides_pieces_bars_no_commit() {
+    for mode in [STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED] {
+        for before in [true, false] {
+            let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+            // SAFETY: a live handle.
+            run.ok(unsafe { m6h_open_local(run.host) });
+            run.install();
+            run.plain();
+            let hide = || run.style(|style| style.dim_mode = mode);
+            if before {
+                hide();
+            }
+            let (head, preview) = (run.head(), run.preview(letters(&[1, -7])));
+            run.only_local(AFTER);
+            run.frame();
+            refused(run.execute(preview.clone()), code::NO_FRESH_PREVIEW);
+            run.confirm();
+            if !before {
+                hide();
+                run.frame();
+            }
+            assert_eq!(
+                member(&run.state(), &["presented"]),
+                &Value::Bool(true),
+                "mode {mode}, hidden before: {before}"
+            );
+            committed(run.execute(preview));
+            assert_ne!(run.head(), head);
+        }
+    }
 }
 
 /// A frame that drew the word, confirmed only after its pane left, shows nothing any more, also when the pane is back.
@@ -907,6 +979,20 @@ impl Run {
         with(&mut style);
         // SAFETY: a live handle and a readable style.
         self.ok(unsafe { m6h_set_view_style(self.host, 2, &style) });
+    }
+
+    /// The sticker under a point where the state has `slot`, and the slot that the pick gives it.
+    fn picked(&self, slot: u32, x: u32) -> (u32, u32) {
+        self.fake().place(x, 20, slot as usize);
+        let (mut ticket, mut out) = (0, M6hPick::default());
+        // SAFETY: a live handle and writable rows.
+        unsafe {
+            self.ok(m6h_pick_request(self.host, x, 20, &mut ticket));
+            self.fake().complete();
+            self.ok(m6h_pick_poll(self.host, ticket, &mut out));
+        }
+        assert_eq!((out.state, out.hit), (M6H_PICK_READY, 1), "slot {slot}");
+        (out.sticker, out.slot)
     }
 
     fn plain(&self) {

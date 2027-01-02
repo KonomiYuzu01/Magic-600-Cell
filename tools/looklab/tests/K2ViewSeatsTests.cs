@@ -257,6 +257,6 @@ internal static partial class Program
             string name = System.IO.Path.GetFileName(file); if (name is "HostPanes.cs" or "HostLibrary.cs" or "HostLibrary.Films.cs" || file.Contains("obj", StringComparison.Ordinal)) continue; string source = System.IO.File.ReadAllText(file);
             foreach (string call in new[] { ".SetPane(", ".SetPaneFlags(", ".SetPaneRecord(", ".ClearPane(" }) Check(!source.Contains(call, StringComparison.Ordinal), name + " sets a pane beside the table: " + call);
         }
-        string shell = Repo(K2P2Source + "HostPanes.cs"); Check(shell.IndexOf("SeatPreview();", StringComparison.Ordinal) is >= 0 and var one && shell.IndexOf("SeatPast();", StringComparison.Ordinal) is var two && shell.IndexOf("SeatOwn();", StringComparison.Ordinal) is var three && one < two && two < three, "the order in which the further views ask");
+        string shell = Repo(K2P2Source + "HostPanes.cs"); Check(!shell.Contains("SeatPreview", StringComparison.Ordinal) && shell.IndexOf("SeatPast();", StringComparison.Ordinal) is >= 0 and var one && shell.IndexOf("SeatOwn();", StringComparison.Ordinal) is var two && one < two, "the order in which the further views ask");
     }
 }
