@@ -16,6 +16,7 @@ internal static partial class Program
         S2OnePictureForAllWhoAskTheSame, S2AnotherSizeOrStateFreesTheOldOne, S2TheOldPictureStandsUntilTheNewOne, S2AWishGivenUpIsNeverLaid, S2TheBudgetHolds,
         S2WhatIsOnScreenNeverGoes, S2WhatWasLetGoComesBack, S2NoFrameIsHeld, S2EveryPixelIsLaidOnce, S2WhoIsSeenComesFirst, S2NineSlicesKeepTheirEdges, S2EveryInputTellsPicturesApart,
         S2AMaterialThatCannotBeAPictureIsRefused, S2TheSharedPiecesRead, S2AFaultGivesTheFlatInkAndOneLine, S2APartThatFailsStopsNobody, S2AtRestThereIsNoWork, S2ABoxHasItsPlaceAtOnce, S2MaterialsAreReadAhead, S2RoomIsMadeInTheMiddleOfWork,
+        S2BakedOnRedrawsVisibleBeforeSweep, S2BakedBoxRedrawsOnlyUsersAndKeepsSeen,
     }.Select(run => (run.Method.Name, run));
 
     // A press without a graphics card: it writes down what it is asked, and each material has a cost of its own.
@@ -296,5 +297,34 @@ internal static partial class Program
         // A part that hears that its old picture went wishes another size at once: the one that made room is then nobody's, and is not kept.
         var full = new S2Room(S2Big); BakeHold part = full.Hold(S2Wish(width: 1024, height: 1024)); full.Rest(); int told = 0; part.Changed += () => { if (told++ == 0) part.Ask(S2Wish(width: 1000, height: 1024)); };
         part.Ask(S2Wish(width: 1016, height: 1024)); full.Rest(); Check(part.Shown is { Width: 1000 } && full.Book.Count == 1 && full.Press.Open.Count == 1, $"{full.Book.Count} pictures in the book, {full.Press.Open.Count} on the card"); part.Dispose(); Equal(full.Press.Open.Count, 0, "nothing is left on the card");
+    }
+
+    private static void S2BakedOnRedrawsVisibleBeforeSweep()
+    {
+        // BakedOn depends on Godot, so verify Sweep asks visible stale controls to redraw before calling Ask(null).
+        string text = Repo("tools/looklab/app/Chrome/Ui/Style/Materials/BakedOn.cs");
+        string sweep = GB1Method(text, "private static void Sweep()");
+        int visible = sweep.IndexOf("IsVisibleInTree()", StringComparison.Ordinal), redraw = sweep.IndexOf("on.QueueRedraw();", StringComparison.Ordinal), askNull = sweep.IndexOf(".Ask(null);", StringComparison.Ordinal);
+        Check(visible >= 0 && redraw > visible && askNull > redraw, "Sweep must check IsVisibleInTree() and call QueueRedraw() before calling Ask(null)");
+        Check(sweep.Contains("continue;", StringComparison.Ordinal) && sweep.Contains("again", StringComparison.Ordinal), "Sweep must skip Ask(null) on the redraw pass and schedule a follow-up sweep");
+        string changed = GB1Method(text, "private static void Changed()");
+        Check(changed.Contains("turn++;", StringComparison.Ordinal), "Changed must advance a monotonic turn so same-frame draws before the change are swept");
+    }
+
+    private static void S2BakedBoxRedrawsOnlyUsersAndKeepsSeen()
+    {
+        // BakedBox depends on Godot, so verify Tell never emits theme-wide Changed and Place never evicts seen small sizes.
+        string text = Repo("tools/looklab/app/Chrome/Ui/Style/Materials/Baker.cs");
+        string box = text[text.IndexOf("public sealed partial class BakedBox", StringComparison.Ordinal)..];
+        string tell = GB1Method(box, "private void Tell()");
+        Check(!tell.Contains("EmitChanged()", StringComparison.Ordinal), "BakedBox.Tell must not call EmitChanged() and re-apply the whole window theme");
+        Check(tell.Contains("item.QueueRedraw();", StringComparison.Ordinal), "BakedBox.Tell must still redraw items that drew it");
+        string show = GB1Method(box, "public bool Show(");
+        Check(show.Contains("Place(wish, on)", StringComparison.Ordinal), "BakedBox.Show must pass the drawing CanvasItem to Place");
+        Check(!box.Contains("unnamed", StringComparison.Ordinal), "BakedBox must not track unnamed callers to trigger EmitChanged()");
+        string place = GB1Method(box, "private BakeHold Place(");
+        Check(place.Contains("!common.Contains(one.Key) && !Seen(one)", StringComparison.Ordinal), "BakedBox.Place must only evict non-common entries that are not seen");
+        string seen = GB1Method(box, "private static bool Seen(");
+        Check(seen.Contains("IsInstanceValid(", StringComparison.Ordinal) && seen.Contains("IsVisibleInTree()", StringComparison.Ordinal), "BakedBox.Seen must check validity and visibility of drawing items");
     }
 }

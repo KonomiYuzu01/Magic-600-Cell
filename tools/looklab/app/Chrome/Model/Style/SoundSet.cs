@@ -204,6 +204,8 @@ public sealed class SoundSet
         double now = _seconds();
         int variant = PickVariant(name, entry.Variants, now);
         if (name == "preview") _lastPreview = variant;
+        // A commit closes what the preview left open, and a drop lets it go: the next commit has no preview to follow.
+        else if (name is "commit" or "drop") _lastPreview = null;
 
         double level = 1.0 - Math.Clamp(opt.Softer, 0.0, 1.0);
         double pitch = opt.Pitch;
