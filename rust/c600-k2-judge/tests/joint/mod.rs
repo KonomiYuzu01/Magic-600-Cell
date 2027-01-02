@@ -96,7 +96,9 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     }
     if matches!(twin,"M4_rollback"|"M4_turns") {
         let check = |stream:&[Value]| c600_k2_judge::m1::m4(&report,stream,&choices,&pictures,Ok(initial));
-        assert_eq!(actions(&report).iter().filter(|r| is(r,"rollback_step")).count(),2);
+        // Only the turns have a way back over several steps in one press.
+        let (kind,row) = if twin=="M4_turns" { ("rollback_step","session.rollback") } else { ("undo","desk.undo") };
+        assert_eq!(actions(&report).iter().filter(|r| is(r,kind) && v(r,"row")==&text(row)).count(),2);
         assert_eq!(check(&rows),(Passed,[Passed;5]),"{twin}");
         let mut duplicate = rows.clone();
         let mut commands = duplicate.iter_mut().filter(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"twist.apply")));

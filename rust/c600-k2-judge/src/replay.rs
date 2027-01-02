@@ -25,7 +25,7 @@ pub(crate) struct Fold<'a> {
     /// The orbits that are locked by themselves.
     locks: Vec<usize>,
     layers: Layers,
-    lines: Lines,
+    pub(crate) lines: Lines,
     layout: std::collections::BTreeMap<String, Value>,
     /// The window's own record of what stands, which is no step of the layout.
     arranged: Value,

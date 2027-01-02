@@ -461,7 +461,7 @@ fn m1(root: &Path) {
     show();
     if twin == "retry_draft" {
         press();
-        run.invoke("session.undo", hint(3, 3));
+        run.invoke("desk.undo", hint(3, 3));
         assert_eq!(word(&run.answer(), "status/name"), "committed");
         show();
     }
@@ -544,17 +544,33 @@ fn library(run: &Run, root: &Path, task: &str, mut press: impl FnMut(), show: im
         run.ok(unsafe { m6h_open_folder(run.host, p.as_ptr(), p.len()) });
         word(&run.answer(), "folder").to_owned()
     };
-    let undo_last = |run: &Run, auto: bool, press: &mut dyn FnMut()| {
+    // The turns and what was made beside them have a history each. The last thing stands on top of its own, and what was
+    // undone last is the earliest of what can come back.
+    let last_of = |run: &Run, way: &str| -> (bool, Value) {
         let last = run.receipts().pop().unwrap();
-        let hint = at(&last, "history/mechanical/undo").clone();
+        let of = |history| last.get("history")?.get(history)?.get(way).filter(|hint| **hint != Value::Null).cloned();
+        let target = |hint: &Option<Value>| hint.as_ref().map(|hint| number(hint, "target"));
+        let (turns, desk) = (of("mechanical"), of("desk"));
+        let on_desk = match (target(&turns), target(&desk)) {
+            (Some(turn), Some(own)) => (own > turn) == (way == "undo"),
+            (_, own) => own.is_some(),
+        };
+        (on_desk, if on_desk { desk } else { turns }.unwrap())
+    };
+    let undo_last = |run: &Run, auto: bool, press: &mut dyn FnMut()| {
+        let (desk, hint) = last_of(run, "undo");
         if auto {
             m6h_evidence(1, 0, 0);
         } else {
             press();
         }
-        run.invoke("session.undo", json::object([("hint", hint)]));
+        run.invoke(if desk { "desk.undo" } else { "session.undo" }, json::object([("hint", hint)]));
         assert_eq!(word(&run.answer(), "status/name"), "committed", "{}", run.answer().canonical());
         show();
+    };
+    let redo_last = |run: &Run, press: &mut dyn FnMut()| {
+        let (desk, hint) = last_of(run, "redo");
+        send(press, if desk { "desk.redo" } else { "session.redo" }, json::object([("hint", hint)]));
     };
     let fixture = json::parse(std::env::var("J5_OPERANDS").unwrap().as_bytes()).unwrap();
     let mut m3_macro: Option<String> = None;
@@ -653,13 +669,15 @@ fn library(run: &Run, root: &Path, task: &str, mut press: impl FnMut(), show: im
         let order = number(&run.receipts().pop().unwrap(),"history/mechanical/undo/order");
         send(press,"session.rollback",hint(order,target));
     };
-    if matches!(case.as_str(),"M4_rollback"|"M4_turns") {
+    if case == "M4_turns" {
         let target = number(&run.receipts().pop().unwrap(),"history/mechanical/undo/target");
-        for _ in 0..2 {
-            if case=="M4_turns" { send(&mut press,"KeyK",Value::Null); }
-            else { send(&mut press,"macro.add",json::object([("macro",reference.clone()),("phase",text("Prepare"))])); }
-        }
+        for _ in 0..2 { send(&mut press,"KeyK",Value::Null); }
         rollback(&mut press,target);
+    }
+    if case == "M4_rollback" {
+        // Only the turns have a way back to an earlier step in one press.
+        for _ in 0..2 { send(&mut press,"macro.add",json::object([("macro",reference.clone()),("phase",text("Prepare"))])); }
+        for _ in 0..2 { undo_last(run, false, &mut press); }
     }
     if matches!(case.as_str(), "M4_undo" | "M4_undo_auto") {
         send(&mut press, "macro.add", json::object([("macro", reference.clone()), ("phase", text("Prepare"))]));
@@ -678,8 +696,7 @@ fn library(run: &Run, root: &Path, task: &str, mut press: impl FnMut(), show: im
         send(&mut press, "setup.row.use", json::object([("row",row)]));
         if case == "M3_undo" {
             undo_last(run, false, &mut press);
-            let redo_hint = at(&run.receipts().pop().unwrap(), "history/mechanical/redo").clone();
-            send(&mut press, "session.redo", json::object([("hint", redo_hint)]));
+            redo_last(run, &mut press);
             send(&mut press, "operation.phase.edit", json::object([("phase", text("Prepare")), ("word", args([("text", "word[+1]")]))]));
             undo_last(run, false, &mut press);
         }
@@ -693,8 +710,7 @@ fn library(run: &Run, root: &Path, task: &str, mut press: impl FnMut(), show: im
     }
     if case == "M4_again" {
         for _ in 0..3 { undo_last(run,false,&mut press); }
-        let redo = at(&run.receipts().pop().unwrap(),"history/mechanical/redo").clone();
-        send(&mut press,"session.redo",json::object([("hint",redo)]));
+        redo_last(run, &mut press);
         reference = json::object([("record",text(name)), ("version",Value::Int(3))]);
         send(&mut press,"macro.select",json::object([("macro",reference.clone())]));
         send(&mut press,"macro.add",json::object([("macro",reference),("phase",text("Core"))]));

@@ -876,6 +876,8 @@ fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Resul
                 unit::check_taken_back(std::slice::from_ref(&row), prepared)?;
                 let (origin, import) = noted?;
                 let from = if preparing { Value::Null } else { versions.action(&notes, &mut index, tx, &origin)? };
+                // Here each row is one record of the journal, so a marked stretch is known from now on and has no row.
+                if !preparing { versions.stretches(&notes, &mut index, tx, &fold.lines, (&kernel, &fold.full, &start))?; }
                 versions.facts(&notes, &mut index, tx, &origin, import.as_deref(), extend(row, [("recording", from)]))?
             }
             "command_workspace" => {

@@ -187,6 +187,7 @@ impl Report {
                 break;
             };
             whole.update(&frame.bytes);
+            let mut marked = Vec::new();
             let row = match string(&frame.value, "record")? {
                 "command_session" => return Err(bad("second genesis")),
                 "command_epoch" => {
@@ -209,6 +210,7 @@ impl Report {
                     let (origin, import) = input.origin(&frame.hash, self.actions, preparing)?;
                     let row = fold.action(&input, &mut index, tx, (offset, self.frame), class, origin.clone())?;
                     let from = versions.action(&input, &mut index, tx, &origin)?;
+                    marked = versions.stretches(&input, &mut index, tx, &fold.lines, (&kernel, &fold.full, &genesis))?;
                     versions.facts(&input, &mut index, tx, &origin, import.as_deref(), extend(row, [("recording", from)]))?
                 }
                 "command_workspace" => {
@@ -225,6 +227,8 @@ impl Report {
             if let Some(what) = differs.as_str() {
                 return Err(bad(format!("action {} differs at {what}", self.actions)));
             }
+            // A stretch that the action marked is a recording of its own, which moved nothing.
+            for own in marked { self.emit(extend(fold.boundary("recording", self.frame), own))?; }
         }
         if self.actions < length || self.frame < frames {
             return Err(missing(format!("short journal, expected {length} actions in {frames} frames")));
