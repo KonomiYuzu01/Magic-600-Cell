@@ -63,18 +63,18 @@ internal static partial class Program
         Check(!natLeft.IsWord, "RunLeft Nat result is marked as a word");
         // No run leaves a word of the menu: a script in a jumbled solve returns no word, and the Console has the host's sentence for it. One that was
         // selected in the editor is saved as the host reads it (macros.rs, menu_codes).
-        Check(Repo("renderer/bridge/host/src/programs.rs").Contains("it cannot prepare a preview, return a word, stage", StringComparison.Ordinal), "a jumbled run may return a word now: offer Save to Library for it");
+        Check(Repo("renderer/bridge/host/src/programs.rs").Contains("it cannot prepare a preview, return a word, stage", StringComparison.Ordinal), "a jumbled run may return a word now: offer Save to the shelf for it");
         macros = K2MacOpen(host); Equal(macros.NameWord("menu[57:17, 0:3]"), null, "a menu word opens no naming question"); K2MacFrames(macros, host, 1);
         K2MacArgs(macros.Press(LibraryModel.SaveRow, macros.Asked!.Argument("jumbled")), LibraryModel.SaveRow, """{"word":{"menu":[[57,17],[0,3]]},"name":"jumbled","confirm":true}""");
 
-        // Window wiring: Editor selection menu and Console line both offer "Save to Library" through MacrosAdapter.
+        // Window wiring: Editor selection menu and Console line both offer "Save to the shelf" through MacrosAdapter.
         string editor = Repo("renderer/shell/project/Editor/EditorPanel.cs");
         string inspector = Repo("tools/looklab/app/Chrome/Ui/InspectorPanels.cs");
         string chrome = Repo("renderer/shell/project/ShellChrome.cs");
         string macrosAdapter = Repo("renderer/shell/project/ShellAdapters.Macros.cs");
-        Check(editor.Contains("Save to Library", StringComparison.Ordinal) && editor.Contains("GetMenu()", StringComparison.Ordinal), "EditorPanel lacks Save to Library in selection menu");
-        Check(inspector.Contains("Save to Library", StringComparison.Ordinal) && inspector.Contains("Saves", StringComparison.Ordinal), "FeedbackPanel lacks Save to Library on Console line");
-        Check(chrome.Contains("console.Saves =", StringComparison.Ordinal), "ShellChrome does not wire Console Save to Library");
+        Check(editor.Contains("Save to the shelf", StringComparison.Ordinal) && editor.Contains("GetMenu()", StringComparison.Ordinal), "EditorPanel lacks Save to the shelf in selection menu");
+        Check(inspector.Contains("Save to the shelf", StringComparison.Ordinal) && inspector.Contains("Saves", StringComparison.Ordinal), "FeedbackPanel lacks Save to the shelf on Console line");
+        Check(chrome.Contains("console.Saves =", StringComparison.Ordinal), "ShellChrome does not wire Console Save to the shelf");
         Check(macrosAdapter.Contains("NameWord(", StringComparison.Ordinal), "MacrosAdapter lacks NameWord");
     }
 

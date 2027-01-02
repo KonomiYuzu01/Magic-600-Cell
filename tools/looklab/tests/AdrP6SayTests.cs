@@ -17,6 +17,7 @@ internal static partial class Program
         (nameof(P6SayThreeAnswersAndNoFourth), P6SayThreeAnswersAndNoFourth),
         (nameof(P6SayHoldsACopyAgainstItsSource), P6SayHoldsACopyAgainstItsSource),
         (nameof(P6SayOffersTheKeptReferenceFirst), P6SayOffersTheKeptReferenceFirst),
+        (nameof(P6SayAStretchBecomesTheReference), P6SayAStretchBecomesTheReference),
         (nameof(P6SayTheLastBufferNamesNothing), P6SayTheLastBufferNamesNothing),
         (nameof(P6SayTheLastBufferForgetsWhatDoesNotBelong), P6SayTheLastBufferForgetsWhatDoesNotBelong),
         (nameof(P6SayTheRowsAreAnswered), P6SayTheRowsAreAnswered),
@@ -105,6 +106,16 @@ internal static partial class Program
         // One that no row would take says why, and nothing else takes its place.
         host.Reference = """{"word":{"record":"macro/two","version":1},"turns":null,"refusal":{"code":"KN5:stale.revision_changed","message":"`macro/two` has another version"}}"""; host.Tell(); host.Frames(6); Equal(desk.Offer(KeepWay.Reference), ((KeepOffer?)null, "`macro/two` has another version")); Check(desk.Checks.Reference!.Words.Contains("cannot be used", StringComparison.Ordinal), desk.Checks.Reference.Words);
         host.Reference = """{"word":{"recipe":[]},"turns":0,"refusal":null}"""; host.Tell(); host.Frames(6); Equal(desk.Checks.Reference!.Words, "no turns, the reference that changes nothing");
+    }
+
+    // P6.24 from the history: the stretch's own two ends go out, once, and a refusal is not told as done.
+    private static void P6SayAStretchBecomesTheReference()
+    {
+        P3Host host = P3Open(P3Brief); TreeHand hand = P3Hand(host); SolveTree tree = host.Tree!; var asked = new List<(long, long)>(); string? why = null; hand.Refers = (first, last) => { asked.Add((first, last)); return why; };
+        tree.Choose("stretch/2"); TreeStretch of = hand.StretchOf("stretch/2")!; hand.Do(TreeHand.Refer); Sequence(asked, new[] { (of.First, of.Last) }); Equal(host.Sent.Count, 0, "the history sends a row of the macros"); string told = P3Said(host); Check(told.Contains("reference word", StringComparison.Ordinal), told);
+        why = "no"; hand.Do(TreeHand.Refer); Equal((asked.Count, host.Said.Count), (2, 0)); tree.Choose(95); Check(hand.Deeds().All(one => one.Id != TreeHand.Refer), "a step alone has the press of a stretch");
+        P6DeskHost desk = P6DeskOpen(); try { desk.Desk.Refer(104, 110, P6Press); } catch (Exception e) when (e.Message.StartsWith("another row", StringComparison.Ordinal)) { } Equal((desk.Sent[^1].Row, desk.Sent[^1].Args), (MacroChecks.KeepRow, """{"word":{"history":{"first":104,"last":110}}}"""));
+        Check(Repo("renderer/shell/project/ShellAdapters.Tree.cs").Contains("Refers = (first, last) => ShellAdapters.Macros.Refer(first, last,", StringComparison.Ordinal), "the program does not join the two");
     }
 
     // The solver names the construction and each value. Nothing stands before the press, and the list is as the engine gave it.

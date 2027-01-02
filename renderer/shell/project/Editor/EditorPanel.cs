@@ -227,7 +227,7 @@ public sealed class EditorPanel : IShellModule
         popup.AddSeparator();
         popup.AddCheckItem("Wrap long lines", 3);
         popup.AddSeparator();
-        popup.AddItem("Save to Library", 4);
+        popup.AddItem("Save to the shelf", 4);
         popup.IdPressed += id => { if (id == 0) OpenLookup(); else if (id == 1) OpenFind(false); else if (id == 2) OpenFind(true); else if (id == 3) ToggleWrap(); else if (id == 4) SaveSelectionToLibrary(); };
         _find = new EditorFindBar();
         upper.AddChild(new EditorHeader(_menu, _find));
@@ -244,7 +244,7 @@ public sealed class EditorPanel : IShellModule
         ScriptMargin.On(_code, line => _places.Any(place => place.Line == line + 1) ? PartStates.Wrong : PartStates.Rest);
         var codeMenu = _code.GetMenu();
         codeMenu.AddSeparator();
-        codeMenu.AddItem("Save to Library", SaveWordMenuId);
+        codeMenu.AddItem("Save to the shelf", SaveWordMenuId);
         codeMenu.IdPressed += id => { if (id == SaveWordMenuId) SaveSelectionToLibrary(); };
         _wrap = new EditorWrapSettings(OverlaySession.ResolveFolder(System.Environment.GetEnvironmentVariable(OverlaySession.FolderVariable), OS.GetUserDataDir()));
         ApplyWrap();
