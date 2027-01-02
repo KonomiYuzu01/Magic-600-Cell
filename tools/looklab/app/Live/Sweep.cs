@@ -210,7 +210,7 @@ internal static class Sweep
     {
         Rect2 window = frame.GetViewport().GetVisibleRect();
         return frame.FindChildren("*", "Control", true, false).OfType<Control>()
-            .Where(c => c.IsVisibleInTree() && c.Size.X >= 2 && c.Size.Y >= 2 && InSight(frame, window, c) && !app.ParameterPanel.IsAncestorOf(c) && !app.Greybox.Canvas.IsAncestorOf(c) && (frame.KeyCaps?.IsAncestorOf(c) ?? false) == keyRow)
+            .Where(c => c.IsVisibleInTree() && c.Size.X >= 2 && c.Size.Y >= 2 && InSight(frame, window, c) && !app.ParameterPanel.IsAncestorOf(c) && (frame.KeyCaps?.IsAncestorOf(c) ?? false) == keyRow)
             .Select(c => c switch { Label l => l.Text, Button b => b.Text, LineEdit e => e.Text.Length == 0 ? e.PlaceholderText : "", _ => "" }).ToArray();
     }
 
@@ -237,7 +237,7 @@ internal static class Sweep
     {
         Rect2 window = frame.GetViewport().GetVisibleRect();
         bool Shown(Button b) => b.GetType() == typeof(Button) && !b.Disabled && b.IsVisibleInTree() && !Skipped.Contains(b.Name.ToString()) && b.Size.X >= 2 && b.Size.Y >= 2
-            && InSight(frame, window, b) && !app.ParameterPanel.IsAncestorOf(b) && !app.Greybox.Canvas.IsAncestorOf(b);
+            && InSight(frame, window, b) && !app.ParameterPanel.IsAncestorOf(b);
         return frame.FindChildren("*", "Button", true, false).OfType<Button>().Where(Shown).ToArray();
     }
 }

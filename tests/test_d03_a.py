@@ -1095,10 +1095,11 @@ class A14SeatKeysAndTextFocus(unittest.TestCase):
             self.assertIn(restored, check)
 
     def test_the_a5_lane_counts_the_used_keys_part(self):
-        # Block 1's follow-up keeps the set of used keys as a view part ("frame.keyuse"), the sixteenth.
+        # Block 1's follow-up keeps the set of used keys as a view part ("frame.keyuse"), the sixteenth; LL took the
+        # greybox's three parts and its pane check out with the page (k2-round/LL.md, LL.3), so thirteen parts, six checks.
         self.assertIn('app.ViewParts["frame.keyuse"]', text(LAB / "app" / "Live" / "LabFrame.cs"))
-        self.assertIn("restart=kept parts=16 checks=7", text(LAB / "lane_a5.py"))
-        self.assertIn("restart=kept parts=16 checks=7", text(LAB / "README.md"))
+        self.assertIn("restart=kept parts=13 checks=6", text(LAB / "lane_a5.py"))
+        self.assertIn("restart=kept parts=13 checks=6", text(LAB / "README.md"))
 
 
 
