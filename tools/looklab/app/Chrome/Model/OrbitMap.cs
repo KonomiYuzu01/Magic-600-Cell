@@ -5,12 +5,12 @@ using System.Linq;
 
 namespace Magic600.Chrome;
 
-// K2 gap package 8a: what the plain map of the 35 orbits says, in the layout Finish, from what the rail knows (IRailSource). The
-// sample and the open solve have the same words. The drawn map takes the same place later. This file draws nothing.
+// K2 gap package 8a: what the map of the 35 orbits says of a cell from what the rail knows (IRailSource), before the solver's own plan is read
+// and in the sample, which has none. PlanMap has the tiles with the plan. This file draws nothing.
 public static class OrbitMap
 {
     // The pane. A layout that has it of its own shows no steps of solving by itself (SolvingSteps.Stand).
-    public const string Pane = "orbits", NotKnown = "not known";
+    public const string Pane = Parts.Map, NotKnown = "not known";
 
     // Whether the numbers are of the state before: then every one of them says so.
     public static bool Stale(IRailSource source) => source.Earlier;

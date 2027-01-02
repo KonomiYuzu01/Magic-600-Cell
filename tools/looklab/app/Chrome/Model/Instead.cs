@@ -112,7 +112,6 @@ public static class Instead
         ["jumble.corrections.check"] = Try,
         // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P3, P5, P6, P9, P12).
         ["solve.goal.begin"] = Place, ["solve.goal.name"] = Place, ["solve.goal.end"] = Place,
-        ["solve.plan.set"] = Orbit, ["solve.plan.take"] = Orbit,
         ["session.branch.open"] = Branch, ["session.branch.take"] = Branch, ["session.branch.name"] = Branch, ["session.branch.drop"] = Branch,
         ["macro.socket.set"] = "open the macro's blocks in the Library, change them and save under a new name",
         ["recording.stretch.set"] = "\"Save the record as a file\" keeps what the solve recorded",
@@ -133,7 +132,7 @@ public static class Instead
         ["jumble.focus.straddlers"] = Try, ["jumble.corrections.mark"] = Try, ["jumble.seat.hold"] = "use \"Name a cap\", then turn with the keys",
     };
 
-    private const string Place = "mark the place with \"Save checkpoint\"", Orbit = "choose the next orbit with \"Switch working orbit\"", Run = "\"Read research record\" shows what the run recorded",
+    private const string Place = "mark the place with \"Save checkpoint\"", Run = "\"Read research record\" shows what the run recorded",
         Branch = "mark the place with \"Save checkpoint\"; \"Restore checkpoint\" goes back to it from any branch";
     private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", LibraryShows = "the Library shows the effect of each macro", Alone = "preview the macro alone from the Library",
         Script = "take turns out with \"Copy history entries as script\"", Keys = "choose a set with \"Key set\"", Grip = "turn with the keys", Cell = "select a sticker: Local shows its cell",

@@ -44,6 +44,9 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
     public string? Request { get; init; }
     public (string Type, string Digest)? Result { get; init; }
     public string? Document { get; init; }
+    // The tool that a take-over of the plan names (solve.plan.take), as JSON text, or null: none was taken. It changes nothing by itself, so
+    // its receipt may say "no effect" and name it all the same.
+    public string? Tool { get; init; }
     // Where the solve stood after the command, which a reading of it is checked against (SolveRequest.Read).
     public SolveMoment? Moment { get; init; }
     // The third history (ADR-D01.14): the changes of the row of steps, of macros, roles and records. No undo opens or closes a lock.
@@ -104,6 +107,7 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
         {
             Epoch = after.GetProperty("epoch").GetRawText(), Opening = Given(r, "opening") ?? "", Command = Given(r, "command"), Request = Given(r, "request"),
             Result = r.TryGetProperty("result", out JsonElement made) && made.ValueKind == JsonValueKind.Object && Given(made, "type") is { } type && Given(made, "digest") is { } digest ? (type, digest) : null,
+            Tool = r.TryGetProperty("result", out JsonElement taken) && taken.ValueKind == JsonValueKind.Object && taken.TryGetProperty("tool", out JsonElement tool) && tool.ValueKind == JsonValueKind.Object ? tool.GetRawText() : null,
             Document = r.TryGetProperty("document", out JsonElement about) && about.ValueKind == JsonValueKind.Object ? about.GetRawText() : null,
             Moment = Tried(() => SolveMoment.Of(Given(r, "opening")!, after)), Desk = history.TryGetProperty("desk", out JsonElement desk) ? Place(desk) : new(null, null, 0, 0, null, null),
         };

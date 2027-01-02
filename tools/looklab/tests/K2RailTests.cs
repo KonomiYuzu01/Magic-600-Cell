@@ -56,7 +56,7 @@ internal static partial class Program
     {
         public readonly JsonNode Counts = K2RailRecorded()["value"]!;
         public readonly SortedSet<int> Locked = new() { 2, 30 };
-        public int? Orbit = 33, Target = 431, A = 115, B = 237;
+        public int? Orbit = 33, Target = 431, A = 115, B = 237, NextOrbit;
         public string Opening = "o1", Mode = "jumble_off";
         public int State, Workspace, Protection, Reads;
         public string? Busy, Fails;
@@ -89,6 +89,7 @@ internal static partial class Program
             {
                 ["orbit"] = Orbit, ["target"] = Target is { } target ? new JsonObject { ["position"] = target, ["occupant"] = target, ["wanted"] = 364, ["wanted_at"] = 364, ["current"] = true } : null,
                 ["buffers"] = new JsonObject { ["a"] = Role(A), ["b"] = Role(B) }, ["certified"] = new JsonArray(2712, 175618, 35778), ["locked"] = JsonSerializer.SerializeToNode(Locked), ["policy"] = "net",
+                ["next"] = NextOrbit is { } next ? new JsonObject { ["position"] = 1, ["orbit"] = next } : null,
             };
             return request.Read(new JsonObject { ["version"] = 1, ["read"] = read, ["request"] = asked.DeepClone(), ["opening"] = Opening, ["revision"] = Revision,
                 ["reading"] = new JsonObject(), ["refused"] = null, ["value"] = value }.ToJsonString(), present);
@@ -215,14 +216,16 @@ internal static partial class Program
         K2RailHost host = K2RailOpen();
         foreach (int orbit in Enumerable.Range(0, 35))
         {
-            bool held = host.Locked.Contains(orbit); host.Rail.Lock(orbit); Equal(host.Sent.Count, 0, "a lock changed without the question"); RailQuestion asked = host.Rail.Question!;
-            Equal((asked.Orbit, asked.Yes), (orbit, held ? "Unlock" : "Lock")); Check(asked.Words.StartsWith((held ? "Unlock " : "Lock ") + OrbitAtlas.Name(orbit) + "?", StringComparison.Ordinal) && !asked.Words.Contains('\n'), asked.Words); host.Rail.Answer(false);
+            // P5.24: closing holds more and asks nothing, and only opening asks.
+            if (!host.Locked.Contains(orbit)) { K2RailHost closed = K2RailOpen(); closed.Rail.Lock(orbit); Equal((closed.Sent.Count, closed.Rail.Question), (1, (RailQuestion?)null), "closing asks"); continue; }
+            host.Rail.Lock(orbit); Equal(host.Sent.Count, 0, "a lock opened without the question"); RailQuestion asked = host.Rail.Question!;
+            Equal((asked.Orbit, asked.Yes, asked.Words), (orbit, "Unlock", $"Unlock {OrbitAtlas.Name(orbit)}? Commits can move it again.")); host.Rail.Answer(false);
         }
-        host.Rail.Lock(7); host.Rail.Answer(true); Sequence(host.Sent, new[] { """protection.orbit.set {"orbits":[2,7,30]}""" }, "the list is not the host's and this orbit"); K2RailFrames(host); Equal(K2RailCell(host, 7).Lock, OrbitLock.Whole);
+        host.Rail.Lock(7); Sequence(host.Sent, new[] { """protection.orbit.set {"orbits":[2,7,30]}""" }, "the list is not the host's and this orbit"); K2RailFrames(host); Equal(K2RailCell(host, 7).Lock, OrbitLock.Whole);
         host.Rail.Lock(30); host.Rail.Answer(true); Equal(host.Sent[^1], """protection.orbit.unlock {"orbit":30,"confirm":true} confirmed"""); Sequence(host.Locked, new[] { 2, 7 });
         // Another press locks O11 between the question and its answer: nothing goes, and O11 stays locked.
-        K2RailFrames(host); host.Rail.Lock(9); int sent = host.Sent.Count; host.OnPrepare = () => { host.Locked.Add(11); host.Protection++; host.Rail.Take(host.Receipt()); };
-        host.Rail.Answer(true); Equal((host.Sent.Count, host.Rail.Question), (sent, (RailQuestion?)null)); Check(host.Locked.Contains(11) && !host.Locked.Contains(9), "a lock went"); Equal(host.Said[^1], "protection.orbit.set: " + SolveRail.Moved);
+        K2RailFrames(host); host.Rail.Lock(2); int sent = host.Sent.Count; host.OnPrepare = () => { host.Locked.Add(11); host.Protection++; host.Rail.Take(host.Receipt()); };
+        host.Rail.Answer(true); Equal((host.Sent.Count, host.Rail.Question), (sent, (RailQuestion?)null)); Check(host.Locked.Contains(11) && host.Locked.Contains(2), "a lock went"); Equal(host.Said[^1], "protection.orbit.unlock: " + SolveRail.Moved);
         // The list of a lock never says "confirm", so the layer itself refuses one that would open another orbit.
         K2RailFrames(host); host.Rail.Lock(9); host.Rail.Answer(true); Sequence(host.Locked, new[] { 2, 7, 9, 11 }); Check(host.Sent.Where(one => one.StartsWith("protection.orbit.set", StringComparison.Ordinal)).All(one => !one.Contains("confirm", StringComparison.Ordinal)), "a lock may open another");
         // The same orbit was locked meanwhile: the question that opens is about what is there.
@@ -235,7 +238,7 @@ internal static partial class Program
     private static void K2RailStayChangesNothing()
     {
         K2RailHost host = K2RailOpen(); int told = 0; string cells = string.Join("|", host.Rail.Cells(false)); host.Rail.Changed += () => told++;
-        foreach (Action ask in new Action[] { () => host.Rail.Press(7), () => host.Rail.Lock(7), () => host.Rail.Lock(30) })
+        foreach (Action ask in new Action[] { () => host.Rail.Press(7), () => host.Rail.Lock(2), () => host.Rail.Lock(30) })
         {
             ask(); Check(host.Rail.Question != null, "no question"); int reads = host.Reads; Equal(host.Rail.Answer(false), null); Equal((host.Rail.Question, host.Reads), ((RailQuestion?)null, reads));
         }
@@ -248,7 +251,7 @@ internal static partial class Program
     // Never 4: a question that outlives its solve or its state, and acts there.
     private static void K2RailAQuestionGoesWithItsState()
     {
-        foreach (Action<K2RailHost> ask in new Action<K2RailHost>[] { one => one.Rail.Press(7), one => one.Rail.Lock(7), one => one.Rail.Lock(30) })
+        foreach (Action<K2RailHost> ask in new Action<K2RailHost>[] { one => one.Rail.Press(7), one => one.Rail.Lock(2), one => one.Rail.Lock(30) })
         {
             K2RailHost host = K2RailOpen(); ask(host); host.Opening = "o2"; host.Rail.Take(host.Receipt()); Equal(host.Rail.Question, null, "the question stands in another solve"); host.Rail.Answer(true); Equal(host.Sent.Count, 0);
             host = K2RailOpen(); ask(host); host.Change(); Equal(host.Rail.Question, null, "the question stands after a turn");
@@ -272,8 +275,8 @@ internal static partial class Program
         Equal(host.Sent.Count, 0, "it locks by itself"); Equal(host.Rail.FinishedWords, "O33 is finished");
         // What moves no piece leaves it.
         host.Change(() => host.A = 5); Equal(host.Rail.Finished, null); K2RailFrames(host); Equal(host.Rail.Finished, 33, "a change of the roles takes the line away");
-        // Its button asks as the lock on the cell does; the locked orbit needs no button.
-        host.Rail.Lock(33); Equal(host.Rail.Question!.Yes, "Lock"); host.Rail.Answer(true); K2RailFrames(host); Equal((host.Rail.Finished, K2RailCell(host, 33).Lock), ((int?)null, OrbitLock.Whole));
+        // Its button closes the lock as the one on the cell does; the locked orbit needs no button.
+        host.Rail.Lock(33); Equal(host.Rail.Question, null); K2RailFrames(host); Equal((host.Rail.Finished, K2RailCell(host, 33).Lock), ((int?)null, OrbitLock.Whole));
         // Taken back, it is not finished; done again, it is.
         host = K2RailOpen(one => one.Home(33, all - 1)); host.Home(33, all); host.Rail.Take(host.Receipt()); K2RailFrames(host); host.Home(33, all - 1); host.Rail.Take(host.Receipt()); Equal(host.Rail.Finished, null, "the line outlives its state"); K2RailFrames(host); Equal(host.Rail.Finished, null);
         host.Home(33, all); host.Rail.Take(host.Receipt()); K2RailFrames(host); Equal(host.Rail.Finished, 33);
@@ -289,7 +292,7 @@ internal static partial class Program
     {
         int own = Atlas.Orbits[33].Pieces, seven = Atlas.Orbits[7].Pieces;
         K2RailHost host = K2RailOpen(one => one.Home(33, own - 1)); host.Change(() => host.Orbit = 7); int drawn = 0; host.Rail.Changed += () => drawn++;
-        host.Rail.Lock(9); Check(!host.Rail.Due && drawn > 1, "the press reads and draws nothing"); host.Rail.Answer(false); K2RailFrames(host);
+        host.Rail.Lock(2); Check(!host.Rail.Due && drawn > 1, "the press reads and draws nothing"); host.Rail.Answer(false); K2RailFrames(host);
         host.Home(7, seven); host.Rail.Take(host.Receipt()); K2RailFrames(host); Equal(host.Rail.Finished, 7, "the orbit that was finished after the press is missed");
         host = K2RailOpen(one => one.Home(33, own - 1)); host.Home(33, own); host.Rail.Take(host.Receipt()); K2RailFrames(host); Equal(host.Rail.Finished, 33);
         host.Change(() => host.Locked.Add(33)); host.Rail.Lock(9); host.Rail.Answer(false); K2RailFrames(host); Equal(host.Rail.Finished, null, "a locked orbit is still said to be finished");
@@ -306,7 +309,7 @@ internal static partial class Program
         // Taken back it is not finished, and done again it is: the host tells of it once.
         Turns(9, nine - 1, false); Is(null, "the line outlives its orbit"); Turns(9, nine, false); Is(9, "it is finished again");
         // The orbit that is worked on comes first, and the other one after it is locked. What was locked is not said again.
-        host = K2RailOpen(one => one.Home(33, own - 1)); Turns(9, nine, true); Turns(33, own, true); Is(33, "two of them"); host.Rail.Lock(33); Equal(host.Rail.Question!.Yes, "Lock"); host.Rail.Answer(true); K2RailFrames(host); Equal(host.Rail.Finished, 9, "the other one is lost");
+        host = K2RailOpen(one => one.Home(33, own - 1)); Turns(9, nine, true); Turns(33, own, true); Is(33, "two of them"); host.Rail.Lock(33); K2RailFrames(host); Equal(host.Rail.Finished, 9, "the other one is lost");
         host.Rail.Lock(9); host.Rail.Answer(true); K2RailFrames(host); Equal(host.Rail.Finished, null); host.Rail.Lock(9); host.Rail.Answer(true); K2RailFrames(host); Equal((host.Rail.Finished, host.Locked.Contains(9)), ((int?)null, false), "an orbit that the solver opened is said again");
         // Out of sight nothing is read, and what was told then is said once the rail is there. So is what a later reading told of.
         host = K2RailOpen(); Turns(9, nine, true); Turns(7, seven, true); int reads = host.Reads; host.Rail.Step(seen: false, waits: false); Equal(host.Reads, reads); Is(7, "the newest of those out of sight");
@@ -331,7 +334,7 @@ internal static partial class Program
         Sequence(host.Asked, new[] { "solve.roles" }, "what it reads"); Equal((rail.Off, rail.Locks, rail.Earlier, rail.Note, rail.BarSummary()), (true, true, false, SolveRail.JumbleOff, null));
         foreach (RailCell cell in rail.Cells(false)) Equal((cell.Level, cell.Solved, cell.Working, cell.Next, cell.Lock), (null, false, false, false, cell.Orbit is 2 or 30 ? OrbitLock.Whole : OrbitLock.None), cell.Id);
         foreach (string row in new[] { SolveRail.LockRow, SolveRail.UnlockRow }) Equal((host.Rail.Why(row, "O07"), host.Rail.Why(row, "O99")), (null, BlockKeys.BadOrbit), row); Equal(host.Rail.Why(SolveRail.SwitchRow, "O07"), SolveRail.JumbleOff);
-        host.Rail.Press(7); Equal((host.Sent.Count, host.Said.Single()), (0, SolveRail.SwitchRow + ": " + SolveRail.JumbleOff)); host.Rail.Lock(7); Equal(host.Rail.Question?.Yes, "Lock"); host.Rail.Answer(true); host.Rail.Lock(30); Equal(host.Rail.Question?.Yes, "Unlock"); host.Rail.Answer(true);
+        host.Rail.Press(7); Equal((host.Sent.Count, host.Said.Single()), (0, SolveRail.SwitchRow + ": " + SolveRail.JumbleOff)); host.Rail.Lock(7); Equal(host.Rail.Question, null); host.Rail.Lock(30); Equal(host.Rail.Question?.Yes, "Unlock"); host.Rail.Answer(true);
         Sequence(host.Sent, new[] { """protection.orbit.set {"orbits":[2,7,30]}""", """protection.orbit.unlock {"orbit":30,"confirm":true} confirmed""" }); K2RailFrames(host); Sequence(rail.Cells(false).Where(cell => cell.Lock == OrbitLock.Whole).Select(cell => cell.Orbit), new[] { 2, 7 });
         Equal((rail.Tip(7, true), rail.Tip(7, false), rail.Tip(8, true)), ("O07 · off while Jumble is on\nPress: unlock O07", "O07 · off while Jumble is on\nlocked · its lock works", "O08 · off while Jumble is on\nPress: lock O08"));
         // The layer's own list of what stays open.
@@ -347,7 +350,7 @@ internal static partial class Program
         K2RailHost host = K2RailOpen(); foreach (string row in new[] { SolveRail.SwitchRow, SolveRail.LockRow, SolveRail.UnlockRow }) Equal((host.Rail.Why(row, "O07"), host.Rail.Why(row, "O99")), (null, BlockKeys.BadOrbit), row);
         host.Rail.Close(); foreach (string row in new[] { SolveRail.SwitchRow, SolveRail.LockRow, SolveRail.UnlockRow }) Equal(host.Rail.Why(row, "O07"), SessionRows.NoSession, row);
         Equal((host.Rail.Note, host.Rail.Tip(7, false)), (SessionRows.NoSession, "O07 · " + SessionRows.NoSession)); host.Rail.Press(7); host.Rail.Lock(7); Equal(host.Sent.Count, 0); Sequence(host.Said, new[] { SolveRail.SwitchRow + ": " + SessionRows.NoSession, SolveRail.LockRow + ": " + SessionRows.NoSession });
-        Check(Repo(K2P4Shell + "ShellAdapters.Rail.cs").Contains("Unavailable(string command, string? argument) => _model is { } model ? model.Why(command, argument) : SessionRows.NoSession;", StringComparison.Ordinal), "the palette and the keys ask somebody else");
+        Check(Repo(K2P4Shell + "ShellAdapters.Rail.cs").Contains("Unavailable(string command, string? argument) => _model is not { } model ? SessionRows.NoSession", StringComparison.Ordinal) && Repo(K2P4Shell + "ShellAdapters.Rail.cs").Contains(": model.Why(command, argument);", StringComparison.Ordinal), "the palette and the keys ask somebody else");
     }
 
     // Never 7: a question to the host in each frame.
@@ -391,11 +394,11 @@ internal static partial class Program
         // Never 1: the live rail cannot read the sample.
         Check(rail.Contains("public SolvingDemo Demo => source.Sample ?? throw ", StringComparison.Ordinal), "a live rail has a sample"); Check(own.Contains("ShellChrome.SampleOn", StringComparison.Ordinal) && !own.Contains("SolvingDemo", StringComparison.Ordinal), "the adapter knows the sample");
         // Never 7: no reading while a turn moves or a key is on its way.
-        Check(own.Contains("_rail?.IsVisibleInTree() == true, D02.ShellTurn.Runs || seat.Waits()", StringComparison.Ordinal), "it reads while a turn moves");
+        Check(own.Contains("var idle = !(D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted", StringComparison.Ordinal) && own.Contains("_model?.Step(seen, !idle);", StringComparison.Ordinal), "it reads while a turn moves");
         // The control in the filter's panel presses the rail and shows the host's orbit; "none" is no orbit of its list.
         Check(!filter.Contains("AddItem(\"none\")", StringComparison.Ordinal), "the panel offers what the layer refuses"); K2P4InOrder(filter, "the choice", "_orbit.AddItem(OrbitAtlas.Name(orbit));", "_orbit.ItemSelected += at =>", "ShellAdapters.Rail.Switch((int)at)", "Refresh();", "_orbit.Select(now?.WorkingOrbit ?? -1);");
         // Never 8, and no measured or watched run: only the solver's start has the rail.
-        K2P4InOrder(own, "the start", "Control? Part(", "if (!D02.ShellJumble.Solving) return null;", "new SolveRail(", "new OrbitRail(_model");
+        K2P4InOrder(own, "the start", "IPartControl? Rail(ChromeFrame frame, CommandRegistry registry)", "if (!D02.ShellJumble.Solving) return null;", "new SolveRail(", "new OrbitRail(_model");
         // Each row of the rail is written once, in the model.
         foreach (string row in new[] { "orbit.switch", "protection.orbit.set", "protection.orbit.unlock" }) Check(Regex.Matches(model, "\"" + Regex.Escape(row) + "\"").Count <= 1 && !own.Contains("\"" + row + "\"", StringComparison.Ordinal), row + " is written twice");
         // The drawn mark is no lock, and says so. The sample's words stay.

@@ -239,7 +239,7 @@ internal sealed class LabSolve
         session.PreviewView.RailOrder = session.History.RailOrder = LibraryView.RailOrder;
         Rail.OrderChanged += session.PreviewView.Refresh; Rail.OrderChanged += session.History.Refresh; session.PreviewView.Refresh(); session.History.Refresh();
         frame.SetSeam(Strip); frame.SetPairHead(Rail); frame.HostKeys["F11"] = Demo.NextState;
-        frame.SetContent(OrbitMap.Pane, new OrbitMapPane(Rail, frame, Rail.Open));
+        frame.SetContent(OrbitMap.Pane, new OrbitMapView(Rail.Source, Rail.Cells, null, null, null, () => frame.Tokens) { Sample = Rail.Open });
         frame.Rebuilt += Attach; frame.Recoloured += () => { Strip.Recolour(); Rail.Recolour(); GlobalBlocks?.Again(); LocalBlocks?.Again(); GlobalArrow?.Again(); LocalArrow?.Again(); };
     }
 
