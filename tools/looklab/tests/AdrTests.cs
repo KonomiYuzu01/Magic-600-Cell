@@ -17,7 +17,7 @@ internal static partial class Program
     {
         var tests = new List<(string Name, Action Run)>();
         AdrP1Tests(tests); AdrP2Tests(tests); AdrP3Tests(tests); AdrP4Tests(tests); AdrP5Tests(tests);
-        AdrP6Tests(tests); AdrP7Tests(tests); AdrP8Tests(tests); AdrP9Tests(tests); AdrP10Tests(tests);
+        AdrP6Tests(tests); AdrP7Tests(tests); AdrP7WindowTests(tests); AdrP8Tests(tests); AdrP9Tests(tests); AdrP10Tests(tests);
         AdrP11Tests(tests); AdrP12Tests(tests); AdrP13Tests(tests);
         return tests;
     }
@@ -29,6 +29,7 @@ internal static partial class Program
     static partial void AdrP5Tests(List<(string Name, Action Run)> tests);
     static partial void AdrP6Tests(List<(string Name, Action Run)> tests);
     static partial void AdrP7Tests(List<(string Name, Action Run)> tests);
+    static partial void AdrP7WindowTests(List<(string Name, Action Run)> tests);
     static partial void AdrP8Tests(List<(string Name, Action Run)> tests);
     static partial void AdrP9Tests(List<(string Name, Action Run)> tests);
     static partial void AdrP10Tests(List<(string Name, Action Run)> tests);

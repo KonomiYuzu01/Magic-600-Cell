@@ -432,6 +432,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
 
         public bool Waits => _seat.Waits();
 
+        public (bool Taken, string Answer, string Why) LookAtBox() => Take("m6h_look_at_box", _library.LookAtBox(_host));
+
         public ulong KeepTexts(bool now) => _library.KeepTexts(_host, now, out var news) == HostLibrary.Ok ? news : 0;
 
         public (bool Taken, string Answer, string Why) Services() => Take("m6h_services", _library.Services(_host));

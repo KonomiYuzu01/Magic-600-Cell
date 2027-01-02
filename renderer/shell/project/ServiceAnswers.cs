@@ -16,7 +16,16 @@ internal sealed record ToldRecording(string Name, long Steps, string? Why);
 /// what could not; Unread: why the last exit's texts were not read so far, or null. Keeping: why the unsaved documents cannot be
 /// written into the solve's folder now, while it is open, or null.</summary>
 internal sealed record ToldInventory(HeldDocument Session, string? Active, IReadOnlyList<HeldDocument> Documents, IReadOnlyList<ToldRecording>? Recordings,
-    IReadOnlyList<string> Back, IReadOnlyList<string> Kept, string? Unread, string? Keeping = null);
+    IReadOnlyList<string> Back, IReadOnlyList<string> Kept, string? Unread, string? Keeping = null)
+{
+    /// <summary>The names of the open documents whose kind this build does not know: they are left out of the list, and nothing else is.</summary>
+    public IReadOnlyList<string> Unknown { get; init; } = Array.Empty<string>();
+    /// <summary>P7: the box of the solve's files, and whether a look at the disk for them is under way.</summary>
+    public IReadOnlyList<BoxFile> Box { get; init; } = Array.Empty<BoxFile>();
+    public bool Looking { get; init; }
+    /// <summary>Whether an open document stays as a tab, by its id.</summary>
+    public IReadOnlyDictionary<string, bool> Pinned { get; init; } = new Dictionary<string, bool>();
+}
 
 /// <summary>What a row's own receipt says of the document that it was about: whether the row made it, and whether a close
 /// dropped an unsaved text.</summary>
@@ -129,7 +138,10 @@ internal static class ServiceAnswers
     public static ToldInventory? Inventory(string answer) => Read(answer, root =>
     {
         var opening = Opening(Checked(root));
-        var documents = root.GetProperty("documents").EnumerateArray().Select(one => Document(one, opening)).ToArray();
+        var listed = root.GetProperty("documents").EnumerateArray().ToArray();
+        // A later version may have a kind of its own. Its documents are left out by name, and every other one stays.
+        var unknown = listed.Where(one => Kind(one) == null && one.GetProperty("document").GetString() != SessionServices.SessionId).ToArray();
+        var documents = listed.Except(unknown).Select(one => Document(one, opening)).ToArray();
         if (documents.Any(one => one.Kind == DocumentKind.Session) || documents.DistinctBy(one => one.Id).Count() < documents.Length || documents.DistinctBy(one => one.Number).Count() < documents.Length)
         {
             return null;
@@ -140,8 +152,24 @@ internal static class ServiceAnswers
         string[] Names(string of) => drafts.GetProperty(of).EnumerateArray().Select(name => name.GetString()!).ToArray();
         var unread = drafts.GetProperty("unread") is { ValueKind: JsonValueKind.Object } why ? Plain(why.GetProperty("message").GetString()) : null;
         return new ToldInventory(Session(opening, root.GetProperty("session_file").GetString()), root.GetProperty("active").GetString(), documents, recordings, Names("back"), Names("kept"), unread,
-            root.TryGetProperty("keeping", out var keeping) && keeping.ValueKind == JsonValueKind.Object ? Plain(keeping.GetProperty("message").GetString()) : null);
+            root.TryGetProperty("keeping", out var keeping) && keeping.ValueKind == JsonValueKind.Object ? Plain(keeping.GetProperty("message").GetString()) : null)
+        {
+            Unknown = unknown.Select(one => one.GetProperty("file").GetString() ?? one.GetProperty("document").GetString()!).ToArray(),
+            Box = root.TryGetProperty("box", out var box) && box.ValueKind == JsonValueKind.Array ? box.EnumerateArray().Select(Boxed).ToArray() : Array.Empty<BoxFile>(),
+            Looking = IsTrue(root, "looking"),
+            Pinned = listed.Where(one => one.TryGetProperty("pinned", out _)).ToDictionary(one => one.GetProperty("document").GetString()!, one => IsTrue(one, "pinned")),
+        };
     });
+
+    // A file of the box. `there` and the pictures are of the last look, and null where none has seen them.
+    private static BoxFile Boxed(JsonElement of)
+    {
+        string? Word(string name) => of.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        bool? there = of.TryGetProperty("there", out var seen) && seen.ValueKind is JsonValueKind.True or JsonValueKind.False ? seen.GetBoolean() : null;
+        var pictures = of.TryGetProperty("pictures", out var rows) && rows.ValueKind == JsonValueKind.Array
+            ? rows.EnumerateArray().Select(one => new BoxPicture(one.GetProperty("cell").GetString()!, one.GetProperty("name").GetString()!, one.GetProperty("bytes").GetInt64())).ToArray() : Array.Empty<BoxPicture>();
+        return new BoxFile(of.GetProperty("file").GetString() ?? throw new FormatException("no file"), Word("shelf"), IsTrue(of, "pinned")) { Kind = Kind(of), Document = Word("document"), There = there, Pictures = pictures };
+    }
 
     /// <summary>The live session's own log, as a call about it names it.</summary>
     public static HeldDocument Session(string opening, string? file) => new(SessionServices.SessionId, DocumentKind.Session, file, null, "", false) { Opening = opening };
@@ -226,12 +254,7 @@ internal static class ServiceAnswers
         {
             return Session(opening, file) with { Digest = Digest(of) ?? "", Dirty = IsTrue(of, "dirty") };
         }
-        var kind = of.GetProperty("kind").GetString() switch
-        {
-            "log" => DocumentKind.Log,
-            "script" => DocumentKind.Script,
-            _ => throw new FormatException("no kind of document"),
-        };
+        var kind = Kind(of) ?? throw new FormatException("no kind of document");
         var place = of.TryGetProperty("place", out var told) && told.ValueKind == JsonValueKind.Object ? told : default(JsonElement?);
         return new HeldDocument(id, kind, file, null, Digest(of) ?? throw new FormatException("no digest"), of.GetProperty("dirty").GetBoolean())
         {
@@ -239,6 +262,15 @@ internal static class ServiceAnswers
             Opening = opening, Number = of.GetProperty("number").GetInt64(), Edit = of.GetProperty("edit").GetInt64(), Unreadable = of.GetProperty("readable").GetBoolean() ? null : NoText,
         };
     }
+
+    // The kind of a document or a file of the box, or null for one that this build does not know.
+    private static DocumentKind? Kind(JsonElement of) => of.GetProperty("kind").GetString() switch
+    {
+        "log" => DocumentKind.Log,
+        "script" => DocumentKind.Script,
+        "notebook" => DocumentKind.Notebook,
+        _ => null,
+    };
 
     // A whole path as a person writes it: without the mark that Windows' own long form begins with.
     private static string? Spoken(string? path) => path == null || !path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path

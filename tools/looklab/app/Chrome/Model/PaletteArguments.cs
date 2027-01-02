@@ -105,7 +105,7 @@ public static class LiveArguments
         SolveStrip.BufferRow => new("the role A or B and a place @O##.C##.abc", "role:@O##.C##.abc", new[] { "A|B", ArgumentReader.ObjectName }) { Parts = new[] { "the role A or B", "a place @O##.C##.abc" } },
         OwnView.PoseTreeRow => new("a piece O##.C##.abc and optionally left or right", "O##.C##.abc", new[] { ArgumentReader.ObjectName }, false),
         SampleArguments.CapRow => SampleArguments.Cap,
-        "file.document.new" => new("log or script", "script", new[] { "log|script" }),
+        "file.document.new" => new("log, script, notebook or note", "notebook", new[] { "log|script|notebook|note" }),
         _ => null,
     };
 }

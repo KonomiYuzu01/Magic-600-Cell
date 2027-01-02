@@ -89,7 +89,7 @@ internal static partial class Program
         host.Change("receipt file.document.save", receipt => receipt["document"]!["left_out"] = 3); int lines = host.Said.Count;
         host.Run("file.document.save", null); Equal((host.Said[^1], host.Said.Count), ("saved Session, without your words on solves and macros (3)", lines + 1), "a save says nothing of the texts it leaves out");
         host.Run("file.document.close", "untitled-1:true"); Equal(host.Sent[^1], """file.document.close {"document":"untitled-1","discard":true}""");
-        Equal(host.Run("file.document.close", null), "the session stays open"); Equal(host.Run("file.document.new", null), "choose log or script"); Equal(host.Run("file.document.disk", "keep"), DiskChoice.LiveNotChanged);
+        Equal(host.Run("file.document.close", null), "the session stays open"); Equal(host.Run("file.document.new", null), "choose log, script or notebook"); Equal(host.Run("file.document.disk", "keep"), DiskChoice.LiveNotChanged);
         ulong jobs = 0;
         foreach (var (typed, format) in new[] { ("b.c600log", "c600log"), ("b.c600.json", "c600"), ("b.c600.json.gz", "c600"), ("b.log", "mpult"), ("b", "c600log") })
         {
@@ -608,12 +608,13 @@ internal static partial class Program
     }
 
     // P3-26: the window keeps what it has until a whole list comes whose texts are those of their digests. One that is none is read again.
+    // A document of a kind that this version does not know is no such fault (P7.1): AdrP7WAnUnknownKindLeavesTheOthers.
     private static void K2P3AListThatIsNoneChangesNothing()
     {
         static JsonNode Twin(JsonNode list, string? name) { JsonNode twin = list["documents"]![0]!.DeepClone(); if (name != null) twin["document"] = name; else twin["number"] = 98; return twin; }
         const string list = "documents", made = "document untitled-1";
         foreach (var (what, call, make) in new (string, string, Action<JsonNode>)[] { ("two of a name", list, one => one["documents"]!.AsArray().Add(Twin(one, null))), ("two of a number", list, one => one["documents"]!.AsArray().Add(Twin(one, "z"))), ("another opening", list, one => one["opening"] = "o9"), ("no opening", list, one => one["opening"] = null),
-            ("another version", list, one => one["version"] = 2), ("another kind", list, one => one["documents"]![0]!["kind"] = "x"), ("no digest", list, one => one["documents"]![0]!["sha256"] = "x"), ("no active document", list, one => one.AsObject().Remove("active")), ("no drafts", list, one => one.AsObject().Remove("drafts")),
+            ("another version", list, one => one["version"] = 2), ("no digest", list, one => one["documents"]![0]!["sha256"] = "x"), ("no active document", list, one => one.AsObject().Remove("active")), ("no drafts", list, one => one.AsObject().Remove("drafts")),
             ("another state than the document's own", list, one => one["documents"]![1]!["edit"] = 99), ("a text of another digest", made, one => one["contents"] = "another's"), ("no text", made, one => one["contents"] = null), ("a document of another opening", made, one => one["opening"] = "o9") })
         {
             var (host, box) = K2P3Script(); host.Change(call, make); host.Elsewhere(K2P3NewScript); Equal((host.Services.Unread, host.Tabs, box.Editable, box.Text), (what == "another opening" ? SessionGate.Changed : ServiceAnswers.Unreadable, "Session, a.6cs", false, "one"), "a list with " + what);
