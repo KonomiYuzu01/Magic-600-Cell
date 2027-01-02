@@ -69,18 +69,20 @@ Joined means: read by somebody who did not write it, merged into `duet/joined`, 
 - The window still needs: an adapter for `IPlanHost` (`Send` with `Expect`, the shared `Unsent`); calls of `Take`, `Step` and `Close`; `Unsaved` in the question before closing; no blank field to write in while `Stored` is null; counts only through `Tile`, `Next` and `SecondsElsewhere`. `K2InsteadNamed` holds `solve.plan.set` and `solve.plan.take` until P4.21. The tool in the receipt of `solve.plan.take` is not read yet (P4.14).
 - For the list of stage 3: typing the old text back during the settling of the keys, or during the reading before a save, loses that step back (shown only with the fake host); a note with half a surrogate pair stays "unsaved".
 
-### Not joined yet
+### `p6-last-buffer`: joined (branch `duet/p6-last-buffer`, 4745ff58)
 
-| Piece | Branch | State |
-| --- | --- | --- |
-| `p6-last-buffer` | `duet/p6-last-buffer` | being finished |
+- Done: P6.26 whole. 452 constructions equal the recorded answers of 0.4. P6.27, its window, is another piece.
+- Ran on its branch: `c600-kernel`, `c600-session` and `c600-command` whole, and after the last repairs the parts `things`, `endgame`, `making`, `kn5`, `build`, `round_rows`; the host's integration tests; three Python scans. Each "never" test of the engine seen red once.
+- Read by a fresh reader, twice: nothing blocks. Minor and open: a forged write of `session.practice.things` may hold values that name nothing (`things.rs`, `reads`); `W4-window.md` line 34 does not list the kind `last_buffer`.
+- The window still needs: the shelf of P6.27 with the readings `endgame.choices`, `endgame.word` and `endgame.values` and the result type `endgame_check`; `Instead.cs` lines 80 to 82 still send the solver elsewhere for these three rows; the kind `last_buffer` in the answer of a practice copy.
 
 ### After the joins
 
 On Linux, each join after the one before, on `claude/k2-round` up to `001744d3`:
 
-- The window tests: 2468 with `p7-notebook`, 2507 with `p3-tree`, 2507 with `small-engine`, 2530 with `p4-plan`; each time 12 failed, the same 12 as in the base. (The base had 2504 because some ran three times.)
+- The window tests: 2468 with `p7-notebook`, 2507 with `p3-tree`, 2507 with `small-engine`, 2530 with `p4-plan`, 2530 with `p6-last-buffer`; each time 12 failed, the same 12 as in the base. (The base had 2504 because some ran three times.)
 - `tests/test_renderer_shell.py`: 2 errors after each join, `D02Launch.test_a_d02_launch_shows_without_activation_and_records_no_private_path` and `K2P2Lifecycle.test_a_solver_s_start_brings_no_session`; the builders of `p7-notebook` saw both without the piece too.
+- `tests/test_language_scans.py`, after all five: 12 of 12.
 - `python tools/ci/renew.py`: up to date. `--answers`, which needs cargo, did not run yet.
 - `c600-shell-editor` whole, with `p7-notebook` and `p3-tree` joined: 1 red, `mixed_answers`, whose kept answer holds how far a computation had come when it was asked (`done` 0 against 379). Run alone it passed three times: it depends on how busy the machine is.
 - The other Rust tests of the changed crates in the joined tree: still to run, after `p6-last-buffer`.
