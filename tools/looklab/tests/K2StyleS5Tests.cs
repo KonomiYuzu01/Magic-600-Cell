@@ -16,7 +16,7 @@ internal static partial class Program
     {
         S5AFailingPlanLeavesTheRoomItsViews, S5AnEdgeIsDraggedThroughAFailure, S5AChangeOfStyleClosesNothing, S5TheWindowWithoutSeatsHandsOverWhatIsOpen, S5WhatTheSolverDoesLaterCounts, S5PlainStandsWhereItStood, S5TheViewsKeepTheirLeast,
         S5WhatStandsTogether, S5TheRailIsAQuietCardWithJumble, S5ThePointsWithoutAChange, S5TheColoursOfTheStylesAreApart, S5AChosenPaletteWins, S5NoFrameOfAMoveChangesTheColours, S5APuzzleBlockHoldsNoColour,
-    }.Select(run => (run.Method.Name, run));
+    }.Select(run => (run.Method.Name, run)).Concat(K2StyleS5dTests());
 
     private static readonly (Room Room, bool Jumble)[] S5Rooms = { (Room.Solve, false), (Room.Solve, true), (Room.Write, false), (Room.Research, false), (Room.Review, false) };
     private static readonly Func<PlanSet, FloorPlan, FloorPlan> S5AsItIs = (_, plan) => plan;

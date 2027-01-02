@@ -32,6 +32,9 @@ public sealed class ShellChrome
     public ChromeFrame Frame { get; }
     /// <summary>The styles of this window: who draws a form registers its maker here, and the chooser asks it for a look.</summary>
     public StyleResolver Styles { get; }
+    // The style that the window has on, with what the person has on besides. A start asks for one by M600_STYLE; the settings ask the same.
+    private readonly StyleOn _style;
+    public bool PutStyle(string id) => _style.Put(id, Frame.Tokens);
     /// <summary>Runs a row as the palette does (unavailable reason, echo, then the row): the D02 script player's command step.</summary>
     public static Action<string, string?>? Run { get; private set; }
     /// <summary>K2 P1: what the session's receipts say. History, the availability of the session's rows, the echo, the line
@@ -171,6 +174,7 @@ public sealed class ShellChrome
         var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions, PlansOf = PlanSet.From(folder, Safe.Report) };
         frame.Overlays.ChildEnteredTree += child => { if (child is ChromeOverlay overlay) overlay.Motions = motions; };
         frame.Name = "ShellChrome";
+        _style = new StyleOn(Styles, line => { Safe.Report(line); frame.Say(line, true); });
         // ADR-D03 D8: with D02 on, the lamp and Problems show a failure's file by its name; the log file keeps its path.
         ChromeErrors.FileNames = ShellJumble.On;
         // C17 (ADR-D03.10): with D02 on a panel's content and its activity are two axes, so a stale panel can be busy.
@@ -491,6 +495,7 @@ public sealed class ShellChrome
             learnPane.Rewards = look.Rewards;
             ShellAdapters.Record.Rewards = look.Marks(Occasions.Whole);
             frame.ApplyTokens(look.Resolve(), rebuild);
+            _style.Follow(frame.Tokens);
             if (history != null && history.Rewards != look.Marks(Occasions.Orbit))
             {
                 history.Rewards = look.Marks(Occasions.Orbit);
@@ -504,6 +509,8 @@ public sealed class ShellChrome
         ShellScene.Load(frame, palettes, StylePalette.Parse(paletteFile), () => (look.Family, look.SceneLook),
             name => appearance.Edit(a => a.SetSceneLook(name), true, true));
         appearance.Changed += (rebuild, scene) => ShellScene.Refresh();
+        var (style, noStyle) = StyleOn.Asked(System.Environment.GetEnvironmentVariable("M600_STYLE"), System.Environment.GetEnvironmentVariable("M600_UNIT"));
+        if (style != null) PutStyle(style); else if (noStyle != null) Safe.Report(noStyle);
         int Dense() => design.Densities.ToList().IndexOf(look.Density);
         int dense = Dense();
         // What a solve brings along as the window opens it, or takes away again, is no change of the solver's.

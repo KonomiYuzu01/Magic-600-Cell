@@ -11,7 +11,8 @@ namespace Magic600.Chrome;
 internal sealed partial class SeatBox : Control
 {
     private readonly PanelContainer ground = new() { Name = "Ground", MouseFilter = MouseFilterEnum.Stop };
-    private readonly HBoxContainer head = new() { Name = "SeatHead" };
+    // The tabs go on in a second line where one is too short: they ask for no width, which would push what stands below them out of the seat.
+    private readonly HFlowContainer head = new() { Name = "SeatHead" };
     private readonly VBoxContainer column = new();
     private readonly Action<string> press; private readonly Action close;
     private string? tabs;
@@ -27,6 +28,9 @@ internal sealed partial class SeatBox : Control
     private readonly List<(string Part, Control Body)> held = new();
     public string? Part { get; private set; }
     public Control? Of(string part) => held.FirstOrDefault(one => one.Part == part).Body;
+    // The pixels that the part is high here, with the grounds round it, so that nothing of it is cut.
+    public int High(string part) => !View && Of(part) is ScrollContainer mount && mount.GetChildren().OfType<Control>().FirstOrDefault() is { } body
+        ? (int)Math.Ceiling(body.GetCombinedMinimumSize().Y + mount.GetThemeStylebox("panel").GetMinimumSize().Y + ground.GetThemeStylebox("panel").GetMinimumSize().Y) : 0;
 
     public SeatBox(string key, bool view, Action<string> press, Action close)
     {
@@ -60,7 +64,7 @@ internal sealed partial class SeatBox : Control
         Position = new Vector2(at.X, at.Y); Size = new Vector2(at.Width, at.Height); ZIndex = 0; Visible = seat.Open && !at.IsEmpty;
         if (View) return;
         // A part with an opening of the core in it, or a view in its hole, leaves that free: the frame's ground lies round it, and its form draws the rest.
-        ground.ThemeTypeVariation = open ? "FrameOpen" : seat.Drawer ? "DockRight" : "";
+        ground.ThemeTypeVariation = open ? "FrameOpen" : seat.Drawer ? "SeatDrawer" : seat.Place.Seat.Id is Seats.Bar or Seats.Keys ? "SeatLine" : "SeatGround"; ClipContents = !seat.Drawer;
         // Parts that stand together are one tab. Alone in a seat they need none: each says its own name.
         var several = seat.Parts.Where(part => !seat.Fronts.Skip(1).Contains(part)).ToArray(); string Words(string part) => part == seat.Fronts.FirstOrDefault() ? string.Join(" · ", seat.Fronts.Select(title)) : title(part);
         string now = several.Length > 1 || seat.Drawer ? seat.Front + "|" + seat.Drawer + "|" + string.Join("|", several.Select(Words)) : "";

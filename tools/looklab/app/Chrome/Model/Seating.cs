@@ -29,6 +29,8 @@ public sealed class Seating
     // Whether a part has something to show, or null: then each has. One that has nothing is in no seat but in its drawer.
     public Func<string, bool>? Filled { get; set; }
     private bool Full(string part) => Filled?.Invoke(part) != false;
+    /// <summary>Whether a part has to be seen for now, whatever tab of its seat the solver has in front: it stands beside that one (SliderPlace). Null: none has.</summary>
+    public Func<string, bool>? InSight { get; set; }
 
     public IReadOnlyList<SeatNow> Now { get; private set; } = Array.Empty<SeatNow>();
     // The seat whose drawer is open, or null. There is one at a time.
@@ -52,14 +54,45 @@ public sealed class Seating
     public bool Shows(string part) => Of(part)?.Shows(part) == true;
 
     // The part comes to the front of its seat; where the seat is a drawer, that one opens and any other goes. False where the window has no
-    // such part, or it is there already.
-    public bool Show(string part)
+    // such part, or it is there already. `act`: the person asked for it; else the window does it by itself.
+    public bool Show(string part, bool act = true)
     {
         if (Of(part) is not { } seat || seat.Shows(part)) return false;
+        if (act) Acted(part, true);
         front[seat.Key] = part; if (seat.Drawer) Drawer = seat.Key; waiting.Remove(part); asked.Remove(part); asked.Insert(0, part);
         Again(); return true;
     }
-    public bool CloseDrawer() { if (Drawer == null) return false; Drawer = null; Again(); return true; }
+    public bool CloseDrawer() { if (Drawer == null) return false; if (Now.FirstOrDefault(seat => seat.Key == Drawer)?.Front is { } part) Acted(part, false); Drawer = null; Again(); return true; }
+
+    // What the person opened and closed since somebody asked, each part once, the last word last. The list of the tools is a way and no part of it.
+    private readonly List<(string Part, bool Open)> acts = new();
+    private void Acted(string part, bool open) { if (part == Parts.Tools) return; acts.RemoveAll(act => act.Part == part); acts.Add((part, open)); }
+    public IReadOnlyList<(string Part, bool Open)> TakeActs() { var done = acts.ToArray(); acts.Clear(); return done; }
+    /// <summary>What the person did in the same room under another style. A part comes to the front of its seat here; in a drawer it waits, unless it is
+    /// `pulled` out there too.</summary>
+    public void Since(IReadOnlyList<(string Part, bool Open)> done, string? pulled)
+    {
+        foreach (var (part, open) in done)
+        {
+            if (Of(part) is not { } seat) continue;
+            waiting.Remove(part); asked.Remove(part);
+            if (!open) { if (seat is { Drawer: true, Open: true } && seat.Front == part) Drawer = null; }
+            else if (!seat.Drawer || part == pulled) { asked.Insert(0, part); if (!seat.Shows(part)) front[seat.Key] = part; if (seat.Drawer) Drawer = seat.Key; }
+            else { asked.Insert(0, part); if (!seat.Shows(part)) waiting.Add(part); }
+            Again();
+        }
+        waiting.RemoveAll(Shows);
+    }
+    // A press on the button of a part. Where the tools themselves lie over the window they go again, since the choice is made.
+    public bool Pick(string part) => part == Parts.Tools ? Shows(part) ? PutToolsAway() : Show(part) : Show(part) | PutToolsAway();
+    public bool PutToolsAway() => Of(Parts.Tools) is { Drawer: true, Open: true } && CloseDrawer();
+    /// <summary>The text that is being written in `part` stays in sight, and with it the keyboard. `plan`: another plan stands now, and whatever it puts
+    /// over the text goes behind it. Else only a drawer opens that is shut: what lies over the text in its own seat is what the solver asked for.</summary>
+    public void Written(string? part, bool plan)
+    {
+        if (part == null || Of(part) is not { } seat || seat.Shows(part) || !plan && seat is not { Drawer: true, Open: false }) return;
+        Show(part, false);
+    }
 
     private static bool Holds(Place place, string part, double text) => Parts.Of(part)?.Least is not { } least || place.At.Width >= Math.Floor(least.Width * text) && place.At.Height >= Math.Floor(least.Height * text);
 
@@ -76,7 +109,7 @@ public sealed class Seating
     public SeatsKept Keep()
     {
         int Rank(string part) => asked.IndexOf(part) is >= 0 and var at ? at : asked.Count;
-        string[] open = Now.Where(seat => seat.Open && !seat.Drawer).SelectMany(seat => seat.Fronts.OrderByDescending(part => part == seat.Front)).Concat(waiting).Distinct().OrderBy(Rank).ToArray();
+        string[] open = Now.Where(seat => seat.Open && !seat.Drawer).SelectMany(seat => seat.Fronts.OrderByDescending(part => part == seat.Front)).Where(part => !FrameOwn.Is(part) || asked.Contains(part)).Concat(waiting).Distinct().OrderBy(Rank).ToArray();
         return new(new Dictionary<string, string>(front, StringComparer.Ordinal), Drawer, open, Now.FirstOrDefault(seat => seat.Drawer && seat.Open)?.Front, waiting.ToArray(), asked.ToArray(), false);
     }
     public void Back(SeatsKept kept)
@@ -133,7 +166,11 @@ public sealed class Seating
             bool open = !seat.Drawer || seat.Key == Drawer;
             var now = new SeatNow(seat.Key, seat.Drawer ? seat.Place with { At = open && shown != null ? stand.DrawerAt(seat.Place.Seat.Id, Parts.Of(shown)?.Wants ?? new PartSize(240, 160)) : default, Z = open ? int.MaxValue : 0 } : seat.Place, seat.Parts, shown, seat.Drawer, open);
             string[] together = shown != null && seat.Place.Together.Contains(shown) ? seat.Parts.Where(seat.Place.Together.Contains).ToArray() : Array.Empty<string>();
-            return together.Length > 1 && Beside(seat.Place.At, together, stand.Text) is { } beside ? now with { Fronts = together, SideBySide = beside } : now;
+            bool? beside = together.Length > 1 ? Beside(seat.Place.At, together, stand.Text) : null; if (beside is { } way) now = now with { Fronts = together, SideBySide = way };
+            string[] kept = shown == null || seat.Drawer || InSight == null ? Array.Empty<string>() : seat.Parts.Where(part => !now.Fronts.Contains(part) && InSight(part)).ToArray();
+            if (kept.Length == 0) return now;
+            string[] all = now.Fronts.Concat(kept).ToArray(), few = new[] { shown! }.Concat(kept).ToArray();
+            return Beside(seat.Place.At, all, stand.Text) is { } holds ? now with { Fronts = all, SideBySide = holds } : Beside(seat.Place.At, few, stand.Text) is { } two ? now with { Fronts = few, SideBySide = two } : now;
         }).ToArray();
     }
 
@@ -146,6 +183,40 @@ public sealed class Seating
     }
 }
 
+/// <summary>The parts that the frame itself is handed. They have no id among the parts, and no plan names them.</summary>
+public static class FrameOwn
+{
+    public const string Top = "frame.top", Documents = "frame.documents", Seam = "frame.seam", Local = "frame.local";
+    public static readonly IReadOnlyList<(string Id, string Seat, string Title)> All = Array.AsReadOnly(new[] { (Top, Seats.Over, "Puzzle"), (Documents, Seats.Over, "Documents"), (Seam, Seats.Aside, "Relations"), (Local, Seats.Aside, "Local's numbers") });
+    public static bool Is(string part) => All.Any(own => own.Id == part);
+    // One that is a line: in a seat that is higher it stands at the top, as high as it is.
+    public static bool Line(string part) => part is Top or Documents;
+}
+
+/// <summary>The ways to a part that is not on the screen: its button among the tools, the one button of the bar where the tools have no room, and a row
+/// that the finder lists and a key can have.</summary>
+public static class SeatWays
+{
+    public const string Row = "workspace.set", Argument = "part:", MenuName = "SeatMenu", MenuWord = "Parts", MenuTip = "The parts of the window";
+    // All but the views and the lines round them, which no plan puts away.
+    public static bool Listed(string part) => part is not (Parts.Global or Parts.Local or Parts.Bar or Parts.Tools or Parts.Keys or Parts.Band or Parts.Further);
+    public static bool Menu(Seating seating) => seating.Of(Parts.Tools) is { Drawer: true };
+    // The sign of a part among the tools. A panel has its own, with which it was brought.
+    private static readonly IReadOnlyDictionary<string, string> Signs = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [Parts.Rail] = "glyph.orbit", [Parts.Map] = "layer.orbit", [Parts.Gauges] = "readout.queue", [Parts.Steps] = "step.forward", [Parts.Commit] = "preview.commit", [Parts.Stops] = "preview.moves",
+        [Parts.Piece] = "library.set.piece", [Parts.Locks] = "lock", [Parts.Shelf] = "panel.library", [Parts.Source] = "glyph.macro", [Parts.Stencil] = "library.template", [Parts.Timeline] = "history.branch",
+        [Parts.Notebook] = "workspace.script", [Parts.Box] = "package", [Parts.Claim] = "workspace.analyse", [Parts.Examples] = "mark.practice", [Parts.Dial] = "glyph.turn", [Parts.Repairs] = "library.tool",
+        [Parts.CapMap] = "panel.capmap", [Parts.Finish] = "workspace.finish-", [Parts.Day] = "history.replay", [Parts.Handover] = "mark.committed", [Parts.Help] = "workspace.reference", [Parts.KeyMap] = "help.keys",
+        [Parts.Console] = "panel.console", [Parts.Settings] = "panel.appearance", [Parts.History] = "panel.history", [Parts.Problems] = "panel.problems", [Parts.Tasks] = "panel.tasks", [Parts.ScriptPanel] = "panel.slot1",
+        [Parts.Functions] = "panel.scripts", [FrameOwn.Top] = "glyph.cell", [FrameOwn.Documents] = "kind.read", [FrameOwn.Seam] = "glyph.seam", [FrameOwn.Local] = "readout.position",
+        [WorkspaceSet.Parts] = "workspace.gallery", ["preview"] = "glyph.preview", ["history.view"] = "history.partial", ["OwnView"] = "mount.view",
+    };
+    public static string Sign(string stored) => Signs.TryGetValue(stored, out string? own) || Parts.OfStored(stored) is { } part && Signs.TryGetValue(part, out own) ? own : "tree.leaf";
+    // The part that a call of the row names, or null where it asks for something else.
+    public static string? Asked(string row, string? argument) => row == Row && argument?.StartsWith(Argument, StringComparison.Ordinal) == true ? argument[Argument.Length..] : null;
+}
+
 /// <summary>What a room had open. `Front` and `Drawer` are of the seats of one style; `Open` (in the order in which they go before each other), the part
 /// `Pulled` out of a drawer, those that are `Waiting` and those that were `Asked` for are parts, which every style has.</summary>
 public sealed record SeatsKept(IReadOnlyDictionary<string, string> Front, string? Drawer, IReadOnlyList<string> Open, string? Pulled, IReadOnlyList<string> Waiting, IReadOnlyList<string> Asked, bool ByPart)
@@ -154,8 +225,8 @@ public sealed record SeatsKept(IReadOnlyDictionary<string, string> Front, string
     public static readonly SeatsKept None = new(new Dictionary<string, string>(), null, Nothing, null, Nothing, Nothing, false);
     // The same for the seats of another style.
     public SeatsKept Turned() => this with { Front = None.Front, Drawer = null, ByPart = true };
-    // These were open before it, in a window that has no seats: they are its first.
-    public SeatsKept After(IEnumerable<string> open) => Turned() with { Open = open.Concat(Open).Distinct().ToArray() };
+    // These were open before it, in a window that has no seats: they are its first. What the frame is handed stands there always, and nobody opened it.
+    public SeatsKept After(IEnumerable<string> open) => Turned() with { Open = open.Where(part => !FrameOwn.Is(part)).Concat(Open).Distinct().ToArray() };
 }
 
 // The forms of the parts, each with what it worked out for the size that the part has: made anew when the size or the style is another one,

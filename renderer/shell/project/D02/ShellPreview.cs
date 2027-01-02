@@ -80,6 +80,8 @@ namespace Magic600.Shell.D02
         // ADR-D03 C11: whether the script's pending overlay is switched on (preview.overlay.script.toggle flips it).
         internal bool ScriptOverlay => preview.Overlay;
         internal static byte[]? Overlay => active?.overlay;
+        /// <summary>The number of the preview that this window holds, or 0.</summary>
+        internal static ulong HeldId => active?.preview?.Facts?.Id ?? 0;
         internal static byte[]? MovingAt(ulong revision) =>
             active is { } current && current.Model.Pending is { Status: PreviewStatus.Ready } pending &&
             (ulong)pending.Head == revision ? current.moved : null;

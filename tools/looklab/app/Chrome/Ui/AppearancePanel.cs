@@ -123,6 +123,7 @@ public sealed partial class AppearancePanel : ScrollContainer
         var reduced = new CheckButton { Name = "ReducedMotion", Text = "Reduced motion", ButtonPressed = Look.ReducedMotion, TooltipText = "Every motion shows its static equivalent at once" };
         reduced.Toggled += on => Edit(a => a.ReducedMotion = on, false, false);
         Place(reduced);
+        Choice(MovementWords.Setting, MovementWords.Each.Select(way => way.ToString()).ToArray(), MovementWords.Each.Select(MovementWords.Of).ToArray(), Look.Movements.ToString(), id => Edit(a => a.Movements = Enum.Parse<Movements>(id), true, false));
         Choice("Names of buttons", ButtonNames.Modes, ButtonNames.ModeLabels, ButtonNames.Word(Look.ButtonNames.Mode), id => Edit(a => a.ButtonNames.SetMode(id), true, false));
         Button showAgain = ChromeWidgets.Tool("Show them again", "Set every button's use count back to zero so its short name shows again");
         showAgain.Name = "ButtonNamesReset"; showAgain.FocusMode = FocusModeEnum.All;

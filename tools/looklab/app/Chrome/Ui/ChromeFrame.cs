@@ -402,18 +402,6 @@ public sealed partial class ChromeFrame : Control
     public MotionTable? Motions { get => motions; set { motions = value; if (IsInsideTree()) Dress(); } }
     private readonly Dictionary<DockSide, string?> openDocks = new();
     private bool lastKey;
-    public (double Seconds, double[] Curve) PanelMotion(bool opening, bool byKeyboard = false) =>
-        Motions?.Resolve(opening ? MotionUses.PanelOpen : MotionUses.PanelClose, Tokens.System, Tokens.ReducedMotion, byKeyboard)
-        ?? (0, Tokens.System.Curves["linear"]);
-    private void FollowDocks()
-    {
-        foreach (DockSide side in Model.Docks.Keys)
-        {
-            string? now = Model.Docks[side].Open;
-            if (openDocks.TryGetValue(side, out string? was) && was != now) PanelMotion(now != null, lastKey);
-            openDocks[side] = now;
-        }
-    }
     private Keymap? keys;
     public Keymap? Keys { get => keys; set { keys = value; dirty = true; } }
     public ChromeOverlay? OpenOverlay => Overlays.GetChildren().OfType<ChromeOverlay>().LastOrDefault(o => o.IsOpen);
@@ -521,7 +509,7 @@ public sealed partial class ChromeFrame : Control
         States.Changed += () => { ShowStates(); LookAtKeys(); };
         Model.Pinned = id => Sizes.Pinned(Workspace, id); Model.Gone = pane => Parts.Gone.ContainsKey(pane) && !panes.ContainsKey(pane);
         // What the keys do changes when something opens over the frame and when it closes, by whatever way.
-        Overlays.ChildEnteredTree += node => { if (node is ChromeOverlay lies) lies.VisibilityChanged += LookAtKeys; };
+        Overlays.ChildEnteredTree += node => { if (node is ChromeOverlay lies) { lies.VisibilityChanged += LookAtKeys; lies.Clock = () => Plays; } };
         Overlays.ChildExitingTree += node => { if (node is ChromeOverlay lies) lies.VisibilityChanged -= LookAtKeys; };
         choice.Changed += ShowChoice;
         // ADR-D03.10: with two axes a change of a panel's activity shows on its tab at once; a frame that waits to be
@@ -1184,10 +1172,10 @@ public sealed partial class ChromeFrame : Control
 
     public override void _Input(InputEvent input)
     {
-        if (input is InputEventMouse mouse) { pointer = GetCanvasTransform().AffineInverse() * mouse.Position; if (input is InputEventMouseButton button) { lastKey = false; if (!button.Pressed) LookAtKeys(); else if (button.ButtonIndex is MouseButton.Left or MouseButton.Right) { BandByKey(false); ClickedBack(button); } } }
+        if (input is InputEventMouse mouse) { pointer = GetCanvasTransform().AffineInverse() * mouse.Position; if (input is InputEventMouseButton button) { lastKey = false; if (!button.Pressed) LookAtKeys(); else if (button.ButtonIndex is MouseButton.Left or MouseButton.Right) { BandByKey(false); ToolsByKey(false); ClickedBack(button); } } }
         else if (input is InputEventKey { Pressed: true } key)
         {
-            lastKey = true; BandByKey(true);
+            lastKey = true; BandByKey(true); ToolsByKey(true);
             // F2 of run 1: the engine spends an Escape on a tooltip that is up. Gone before that, it leaves the key to what is open.
             if (key.Keycode == Key.Escape) TipWatch.Clear(this); if (key.Keycode == Key.Escape) LeftField();
         }
@@ -1214,7 +1202,7 @@ public sealed partial class ChromeFrame : Control
         // K0: while an edge of the window is dragged a floor plan keeps its arrangement, and takes the one that fits when it rests.
         if (sized && Places != null) settles = .25;
         else if (settles > 0 && (settles -= delta) <= 0) dirty = true;
-        if (plans != null && WantsThird() != (third != null)) dirty = true;
+        if (plans != null && (WantsThird() != (third != null) | LinesGrow())) dirty = true;
         // K0: a text in the middle of an input method is not taken out of the window for a layout; that one waits for its end.
         if (dirty && !PartKeep.Composing(GetViewport())) Flush();
         ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());
@@ -1261,6 +1249,7 @@ public sealed partial class ChromeFrame : Control
                 if (root != null) { RemoveChild(root); root.QueueFree(); root = null; }
             }
         if (plans == null) Arranged();
+        if (plans == null) PlainStands();
         TellShown();
         if (PanelStates.TwoAxes) ShowActivity();
         Safe.Raise(Rebuilt);
@@ -1356,7 +1345,7 @@ public sealed partial class ChromeFrame : Control
         if (window.GetNodeOrNull("Drawers") is { } drawers) window.MoveChild(drawers, -1);
         if (Of(Parts.Keys, KeyCaps) is { } caps)
         {
-            column.AddChild(caps); (caps as KeyRowBar)?.Dress();
+            caps.SizeFlagsVertical = SizeFlags.Fill; column.AddChild(caps); (caps as KeyRowBar)?.Dress();
             // Where the window is too low for the least height of every part the row of key hints goes, so that no control is pushed out of it.
             void Room()
             {
@@ -1411,10 +1400,12 @@ public sealed partial class ChromeFrame : Control
         // too long for a line of its own scrolls in it, so that both tracks remain reachable with many saved layouts or a long history count.
         var tracks = (HFlowContainer)Tight(new HFlowContainer { Alignment = FlowContainer.AlignmentMode.End }); bar.AddChild(tracks);
         tracks.AddThemeConstantOverride("h_separation", 0); tracks.AddThemeConstantOverride("v_separation", 0);
-        var clip = new ScrollContainer { Name = "TopBarClip", FollowFocus = true, SizeFlagsHorizontal = SizeFlags.ExpandFill, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        var clip = new ScrollContainer { Name = "TopBarClip", ThemeTypeVariation = "BarTrack", FollowFocus = true, SizeFlagsHorizontal = SizeFlags.ExpandFill, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
         tracks.AddChild(clip);
         var row = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; clip.AddChild(row);
         row.AddChild(new Control { CustomMinimumSize = new Vector2(Tokens.Px("space.3"), 0) });
+        // First in the bar, so that no window is too small for it.
+        if (Menu() is { } parts) row.AddChild(parts);
         row.AddChild(ChromeWidgets.Text("600", "AccentLabel"));
         row.AddChild(new VSeparator());
         foreach (string id in Workspaces.Order)
@@ -1509,7 +1500,7 @@ public sealed partial class ChromeFrame : Control
         Button words = ChromeWidgets.Tool("", Labels ? "The names of buttons are always shown: click to change it" : "Click to always show the names of buttons", true); words.Name = "LabelsToggle";
         ChromeIcons.Named(words, "labels", Tokens, Tokens.Px("icon.small"), "labels", "Names"); words.SetPressedNoSignal(Labels); words.Pressed += () => { Tokens.ButtonNames.Use("labels"); Labels = !Labels; }; row.AddChild(words);
         var tools = new HBoxContainer();
-        var right = new ScrollContainer { Name = "TopBarTools", FollowFocus = true, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        var right = new ScrollContainer { Name = "TopBarTools", ThemeTypeVariation = "BarTrack", FollowFocus = true, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
         tracks.AddChild(right); right.AddChild(tools);
         tools.AddChild(BarTools); if (Health.Text.Length > 0) { tools.AddChild(new VSeparator()); tools.AddChild(Health); }
         tools.AddChild(new Control { CustomMinimumSize = new Vector2(Tokens.Px("space.3"), 0) });
@@ -1799,9 +1790,9 @@ public sealed partial class ChromeFrame : Control
     {
         if (!small && (!beside || Rooms.Of(Workspace) is null or Room.Solve)) return;
         Button move = ChromeWidgets.Tool("", small ? "Bring the main views back to their full size" : "Put the main views in the corner, beside this room's work"); move.Name = PairPlaceButton;
-        ChromeIcons.Apply(move, small ? "pair.maximise" : "pair.restore", Tokens, Tokens.Px("icon.small"));
-        move.Pressed += () => Model.SetPairPlace(small ? "main" : "corner");
-        Global.Slot.AddChild(move); move.SetAnchorsAndOffsetsPreset(LayoutPreset.TopRight, LayoutPresetMode.Minsize, Tokens.Px("space.2"));
+        ChromeIcons.NamedPlace(move, small ? "pair.maximise" : "pair.restore", Tokens, Tokens.Px("icon.small"), small ? "pair.large" : "pair.corner", small ? "Full size" : "Corner");
+        move.Pressed += () => Used(Model.SetPairPlace(small ? "main" : "corner"), "pair.large", "pair.corner");
+        Global.Slot.AddChild(move); move.SetAnchorsAndOffsetsPreset(LayoutPreset.TopRight, LayoutPresetMode.Minsize, Tokens.Px("space.2")); move.GrowHorizontal = GrowDirection.Begin;
     }
 
     private Control Node(PaneNode node)

@@ -66,7 +66,7 @@ internal static partial class Program
     private static void AdrP2ModelTheButtonSaysWhatAPressDoes()
     {
         const string other = "{\"layer\":{\"record\":\"lock/1\",\"version\":3},\"name\":\"Cross\",\"step\":null,\"pieces\":[7],\"more\":0}";
-        PairRow Shadow(ShadowState state) => new(new StepShadow(2, 4, 3, 5, 0, null), state, null, false, "layer 2 is closed");
+        PairRow Shadow(ShadowState state) => new(new StepShadow(2, 4, 3, 5, 0, null), state, null, false, state == ShadowState.Held ? "layer 2 is closed" : null);
         var cases = new (string Name, string Button, bool On, bool Lamp, string? Cancel, Func<AdrP2Host> Of)[]
         {
             ("nothing", "Commit", false, false, null, () => new()),
@@ -137,10 +137,10 @@ internal static partial class Program
         // No word is held back by these, and the turns of a scramble are not told.
         foreach (var (message, code) in new[] { ("The layer Cross is closed and holds the set ring, which cannot change until it is open.", (string?)null), ("no such word", null), (null, null), ("The scramble cannot be applied at this state", "KN2:input.word_blocked_prefix") }) Equal(Of(message, code), null, message ?? "nothing");
         // What a preview's answer said of all the layers stands on when its commit is refused for the first, and when some other row is refused.
-        var held = new HeldPiece(); string answer = AdrP2With(K2P4Real("cut", "result"), "effect", "touched", AdrP2Touched); Check(held.Take(answer, at, at, 4), answer); int all = held.Reasons.Count; Check(all > 1, "one reason");
+        var held = new HeldPiece(); string answer = AdrP2With(K2P4Real("cut", "result"), "effect", "touched", AdrP2Touched); Check(held.Take(answer, at, at, 4, true), answer); int all = held.Reasons.Count; Check(all > 1, "one reason");
         Check(held.Take(AdrP2No("The layer Cross is closed and holds piece 7, which turn 5 would move.", null, PreviewWords.CommitRow), at, 4), "its commit"); Equal(held.Reasons.Count, all, "the other layers are gone"); Equal(held.Take(AdrP2No("a name is missing"), at, 4), false); Equal(held.Reasons.Count, all);
         // A turn that was refused beside it is another word.
-        held.Take(AdrP2No("The layer Cross is closed and holds piece 9, which this would move."), at, 4); Equal((held.Reasons.Single().Things.Single().Id, held.Holds(9)), (9, true));
+        held.Take(AdrP2No("The layer Cross is closed and holds piece 9, which this would move."), at, 4); Equal((held.Reasons.Count, held.Reasons[0].Things.Single().Id, held.Holds(9), held.Holds(7)), (all + 1, 9, true, true));
         Equal(held.Take(AdrP2Host.Told("cut"), at, 4), false, "a row that was done");
     }
 
@@ -148,7 +148,7 @@ internal static partial class Program
     {
         PairStand at = new("o2", 2, 4); PairSight shown = new(PairFlags.After, PairMark.Preview); var free = new HeldPiece();
         var moved = new byte[CorePlaces.Pieces]; foreach (int piece in new[] { 3, 4, 5 }) moved[piece] = 1;
-        HeldPiece Held(string touched) { var held = new HeldPiece(); Check(held.Take(AdrP2With(K2P4Real("cut", "result"), "effect", "touched", touched), at, at, 4), touched); return held; }
+        HeldPiece Held(string touched) { var held = new HeldPiece(); Check(held.Take(AdrP2With(K2P4Real("cut", "result"), "effect", "touched", touched), at, at, 4, true), touched); return held; }
         string Layer(string step, string pieces, int more) => $"[{{\"layer\":{{\"record\":\"lock/1\",\"version\":3}},\"name\":\"Cross\",\"step\":{step},\"pieces\":{pieces},\"more\":{more}}}]";
         // What moves is bright and the rest dimmed, at each stop and when it is out of date.
         foreach (PairSight sight in new[] { shown, new PairSight(PairFlags.Before, PairMark.Preview), new PairSight(PairFlags.After, PairMark.OutOfDate) })
@@ -221,9 +221,9 @@ internal static partial class Program
         Sequence(rows.Select(row => ("Orbit " + row.Orbit, (int)row.Moved)), word.Facts.Effects.Where(one => one.Moved > 0).Select(one => (one.Orbit, one.Moved)), "other orbits than the host's"); Check(rows.Count > 1 && rows.All(row => row.Home == null && !row.Locked), "a count that nobody told");
         // Before and after are the last look's, and an orbit that it does not tell has none.
         var facts = word.Facts with { Effects = new OrbitEffect[] { new("Orbit 6", 11, 0), new("Orbit 0", 1, 0), new("Orbit 9", 2, 0), new("All orbits", 0, 0) } }; rows = EffectRows.Of(word with { Facts = facts }, CommitLook.Read(K2SolvingLook, 7));
-        Sequence(rows.Select(row => (row.Line, row.Home)), new (string, string?)[] { ("O00: 1 piece", "1,200 \u2192 1,192 of 1,200 home"), ("O06, locked: 11 pieces", "720 \u2192 709 of 720 home"), ("O09: 2 pieces", null) }); Equal(EffectRows.Of(null, null).Count, 0);
+        Sequence(rows.Select(row => (row.Line, row.Home)), new (string, string?)[] { ("O06, locked: 11 pieces", "720 \u2192 709 of 720 home"), ("O00: 1 piece", "1,200 \u2192 1,192 of 1,200 home"), ("O09: 2 pieces", null) }); Equal(EffectRows.Of(null, null).Count, 0);
         // The counts that come later leave the choice, and another preview ends it.
-        var effect = new EffectRows(); Equal(effect.Reason(CycleRow.Select, null), EffectRows.NoPreview); effect.Take("o1", 4, rows); Equal(effect.Reason(CycleRow.Select, null), EffectRows.NoOrbit); effect.Pick(1, _ => new[] { 1, 2 }); effect.Take("o1", 4, rows.Select(row => row with { Home = "x" }).ToArray()); Equal(effect.Chosen!.Orbit, 6); effect.Take("o1", 5, rows); Equal(effect.Chosen, null, "a choice of the preview before"); effect.Pick(1, _ => new[] { 1, 2 }); effect.Take("o2", 5, rows); Equal((effect.Chosen, effect.Follows), (null, false), "a choice of the solve before");
+        var effect = new EffectRows(); Equal(effect.Reason(CycleRow.Select, null), EffectRows.NoPreview); effect.Take("o1", 4, rows); Equal(effect.Reason(CycleRow.Select, null), EffectRows.NoOrbit); effect.Pick(0, _ => new[] { 1, 2 }); effect.Take("o1", 4, rows.Select(row => row with { Home = "x" }).ToArray()); Equal(effect.Chosen!.Orbit, 6); effect.Take("o1", 5, rows); Equal(effect.Chosen, null, "a choice of the preview before"); effect.Pick(1, _ => new[] { 1, 2 }); effect.Take("o2", 5, rows); Equal((effect.Chosen, effect.Follows), (null, false), "a choice of the solve before");
         // The stops that the row names. A row that is not what stands in the views has none of its own.
         RowStep Turn(string id) => new(id, RowStepKind.Turn, "+1", "+1", 1); var bracket = new RowStep("b", RowStepKind.Bracket, "", "", 7) { There = new[] { Turn("1"), Turn("2") }, Act = new[] { Turn("3"), Turn("4"), Turn("5") }, Back = new[] { Turn("6"), Turn("7") } };
         var row = new StepsRow(2, 4, new[] { Turn("0"), bracket, Turn("8") }, null); Equal(EffectRows.Bracket(row, 9), (3, 6)); Equal(EffectRows.Bracket(row, 5), null); var slider = new PairSlider(9, 9, true, 9);

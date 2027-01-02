@@ -41,6 +41,10 @@ public sealed partial class LayoutChangeLayer : Control
         {
             if (!IsInstanceValid(over) || !over.IsVisibleInTree()) continue;
             Rect2 rect = over.GetGlobalRect();
+            if (PartStyles.Stands && PartStyles.Now.Form("window.layout") is IDrawnForm form)
+            {
+                DrawSetTransform(rect.Position - GlobalPosition); form.Draw(this, new PartLook(new PartSize((int)rect.Size.X, (int)rect.Size.Y), PartStates.Chosen, Array.Empty<double>(), 0)); DrawSetTransform(Vector2.Zero); continue;
+            }
             DrawRect(new Rect2(rect.Position - GlobalPosition, rect.Size).Grow(-Edge / 2), ink, false, Edge);
         }
     }

@@ -123,7 +123,8 @@ public sealed class StepsModel : IStepsHost
         Stopped = "nothing was made", LooseFirst = "a loose step stands at the end; + keeps it and Esc drops it", Replaced = "another preview stands now, so the loose step is gone", AllOfIt = "the row has no such beginning",
         Unlisted = "the row is too long to change here; make it, or empty it";
     // The turns of one step of a recipe (WORD_CHUNK in layer.rs); how many frames a row waits for its picture before nothing is made.
-    private const int Chunk = 100_000, Patience = 600;
+    private const int Chunk = 100_000;
+    public const int Patience = 600;
 
     private enum Act { Put, Lead, Add, Keep, Make, There, Open, Out, Move, Replace, Last, Back, Forward, Empty }
     private sealed record Press(Act Act, UserEvent Asked, RowStep? Step = null, string? Id = null, int By = 0, double Degrees = 0, int? First = null)

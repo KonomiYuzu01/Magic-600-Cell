@@ -22,11 +22,12 @@ internal static partial class Program
     // language, which the editor's reference lists: a script reads it, and the window still answers no row of that name.
     // The models of the ADR round name the rows of sockets before a control stands for them.
     // P1: the draft line of the samples names the route of the keys and the clean-up, which a solver's row of steps has no use for.
+    // P2: the part `commit` answers four rows of the preview. They leave the list of what is not here with the step that seats the part (P2.37).
     private static readonly string[] K2InsteadNamed =
     {
         "input.destination.set", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit", "keymap.defaults", "macro.metadata.set", "macro.replace", "macro.socket.set", "object.inspect.clear",
         "operation.cleanup.from_prepare", "palette.pin", "radial.edit", "research.claim.edit", "research.claim.make", "session.branch.select", "session.scramble", "structure.compare", "structure.filter.compose", "target.frame.set",
-        "twist.apply", "view.names", "view.residuals", "work.surface.close", "work.surface.show",
+        "twist.apply", "view.cycle.mode", "view.cycle.page", "view.cycle.select", "view.effect.scope", "view.names", "view.residuals", "work.surface.close", "work.surface.show",
     };
 
     // The names of rows that the window's code holds, but for the two lists of what is not answered.

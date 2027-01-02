@@ -64,6 +64,9 @@ public sealed class CommitCheck
         Ask(to == mode ? null : to);
         return to == mode ? mode + " is in force already" : null;
     }
+    /// <summary>Why the row cannot run with this argument, or null.</summary>
+    public string? Reason(string? argument) => Reason(argument, present);
+    public static string? Reason(string? argument, SolveMoment? now) => argument is not (null or "net" or "strict" or SolveDraft.Stays or SolveDraft.Agrees + "net" or SolveDraft.Agrees + "strict") ? NoSuch : now == null ? SessionRows.NoSession : null;
     public static string Name(CheckMode mode) => mode.ToString().ToLowerInvariant();
 
     private void Ask(CheckMode? mode) { if (Asked == mode) return; Asked = mode; Safe.Raise(Changed); }

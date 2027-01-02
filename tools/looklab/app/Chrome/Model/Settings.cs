@@ -71,6 +71,7 @@ public static class SettingsList
         Add("appearance.signs", AppearanceArea, Chrome.EdgeSigns.Setting, AppearancePanel, SignsControl, OnOff(look.EdgeSigns), OnOff(true));
         Add("appearance.checklist", AppearanceArea, CheckListLabel, AppearancePanel, ChoiceControl(CheckListLabel), Chrome.CheckList.Words(look.CheckList), Chrome.CheckList.Words(CheckListOpens.Long));
         Add("motion.reduced", MotionArea, "Reduced motion", AppearancePanel, "ReducedMotion", OnOff(look.ReducedMotion), OnOff(false));
+        Add("motion.movements", MotionArea, MovementWords.Setting, AppearancePanel, ChoiceControl(MovementWords.Setting), MovementWords.Of(look.Movements), MovementWords.Of(Movements.Quiet));
         if (keys != null) all.AddRange(OfKeys(keys));
         foreach (string id in ThemeFamily.KnobIds)
         {
