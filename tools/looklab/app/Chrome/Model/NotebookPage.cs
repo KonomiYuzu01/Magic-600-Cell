@@ -190,8 +190,9 @@ public sealed class NotebookPage : IDisposable
         {
             (int start, int end, string put) = Difference(cell.Text, text);
             why = Make(new { @do = "text", cell = id, start, end, text = put, joins = stay == id });
+            if (why == null) stay = id;
         }
-        if (why != null) held[id] = text; else { held.Remove(id); stay = id; }
+        if (why != null) held[id] = text; else held.Remove(id);
         if (back) Runs.Changed(id); else Runs.Typed(id, at);
         Changed?.Invoke();
         return why;

@@ -17,7 +17,7 @@ internal static partial class Program
         AdrP7EachCellKeepsItsPlace, AdrP7WhatHasNoRoomIsKeptAndShown, AdrP7TheChosenCell, AdrP7OnlyTheSolversEditStartsACell, AdrP7WhatIsNotKnownToReadWaitsForRun,
         AdrP7ThePausePauses, AdrP7ALateResultFindsNoOtherCell, AdrP7AResultIsOldAfterATurnAndAfterAnEdit, AdrP7AFailedRunLeavesTheOldResult, AdrP7RunFromHereIsOneAfterAnother,
         AdrP7WhatEndsTheQueue, AdrP7APressIsNeverLost, AdrP7TheSettingIsKept, AdrP7NoStepChangesTheFileUnseen, AdrP7AReopenedNotebookKnowsItsOldResults, AdrP7ALateWordOfTheCheckerIsNone,
-        AdrP7AChangedImportMakesItsResultsOld, AdrP7ARunBelongsToItsStep, AdrP7AfterStopNothingLands, AdrP7ARefusedEditEndsTheRun, AdrP7AClosedPageTakesNoText,
+        AdrP7AChangedImportMakesItsResultsOld, AdrP7ARunBelongsToItsStep, AdrP7AfterStopNothingLands, AdrP7ARefusedEditEndsTheRun, AdrP7AClosedPageTakesNoText, AdrP7ATextThatWasTakenBackJoinsNoOlderStay,
     }.Select(test => (test.Method.Name, test)));
 
     // ----- what stands in -----
@@ -59,9 +59,11 @@ internal static partial class Program
                 {
                     var (from, to) = what == "back" ? (back, again) : (again, back);
                     if (from.Count == 0) throw new No(null, 1, what == "back" ? "there is no step back" : "there is no step forward");
-                    List<JsonObject> step = from[^1]; from.RemoveAt(from.Count - 1); var other = new List<JsonObject>();
+                    List<JsonObject> step = from[^1]; from.RemoveAt(from.Count - 1); var other = new List<JsonObject>(); try {
                     // What was typed in one stay is one change of its cell, which is told once.
-                    foreach (JsonObject one in step) { changed.Clear(); other.Insert(0, Make(one, changed)); }
+                    foreach (JsonObject one in step) { changed.Clear(); other.Insert(0, Make(one, changed)); } }
+                    // A step that is refused stays where it is.
+                    catch (No) { foreach (JsonObject one in other) Make(one, new JsonArray()); from.Add(step); throw; }
                     to.Add(other); joins = null;
                 }
                 else if (what == "result") Make(of, changed);
@@ -504,5 +506,13 @@ internal static partial class Program
     private static void AdrP7AClosedPageTakesNoText()
     {
         var (page, reader, host, _) = P7Open("a"); page.Dispose(); int edits = reader.Edits; foreach (string text in new[] { "ab", "a" }) Equal(page.Type("s0", text, 0)?.Why, NotebookPage.Closed, "a closed page took a text"); Equal((page.Shown("s0"), page.Held.Count, reader.Edits, host.Starts.Count), ("a", 0, edits, 0), "it keeps a text that nobody saves");
+    }
+
+    private static void AdrP7ATextThatWasTakenBackJoinsNoOlderStay()
+    {
+        var (page, reader, _, _) = P7Open("a", "b"); using var open = page; reader.Room = 6; P7Good(page.Type("s0", "a1", 1)); page.Choose("s1"); page.Choose("s0"); Check(page.Type("s0", "a1 and more", 2) != null, "the test has room"); P7Good(page.Type("s0", "a1", 3)); P7Good(page.Type("s0", "a12", 4));
+        P7Good(page.StepBack()); Equal(page.Shown("s0"), "a1", "one undo takes two stays back"); P7Good(page.StepBack()); Equal(page.Shown("s0"), "a");
+        // A step back that has no room is refused and stays, so the next key is a step of its own.
+        (page, reader, _, _) = P7Open("longer"); using var again = page; P7Good(page.Type("s0", "l", 1)); reader.Room = 3; Check(page.StepBack() != null, "the test has room"); P7Good(page.Type("s0", "lo", 2)); reader.Room = 9; P7Good(page.StepBack()); Equal(page.Shown("s0"), "longer", "the stay was not one");
     }
 }
