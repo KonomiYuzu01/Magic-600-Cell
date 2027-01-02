@@ -19,6 +19,7 @@ internal static partial class Program
         AdrP4ACommitLeavesWhatIsTyped, AdrP4ATextStaysWithItsOrbitAndItsSolve, AdrP4APracticeCopyHasTextsOfItsOwn,
         AdrP4ATextThatWasNotTakenStays, AdrP4ATextWaitsForABusySession, AdrP4WhatIsTypedOnUnderASaveIsKept, AdrP4AWordThatWasNotSeenIsNotWrittenOver, AdrP4ThePlanIsReadAgainAfterAFailure,
         AdrP4TomorrowIsOneLineInBothPlaces, AdrP4ItReadsOnceAfterAChange,
+        AdrP4WhatStandsInTheFieldIsWhatGoes, AdrP4ACancelUnderASaveIsNotUndoneByIt, AdrP4HalfALetterIsTheSignThatIsKept, AdrP4ACopyOfASolveGetsNothingOfIt, AdrP4NothingIsNextOnlyWhereThatMayBe, AdrP4AnOlderAnswerIsNoNewerOne,
     }.Select(test => (test.Method.Name, test)));
 
     private static JsonObject P4Recorded(string name) => JsonNode.Parse(Read("tests/data/plan-answers.json"))![name]!.DeepClone().AsObject();
@@ -367,7 +368,9 @@ internal static partial class Program
         Check(host.Plan.Words(host.Plan.Text(4)!) == "", "the copy shows what was typed in the solve");
         host.Plan.Save(own); Check(host.Sent.Count == 0 && host.Of(4, "note") == null && host.Plan.Words(own) == "of the solve", "the text went to the copy");
         host.Plan.Close(); Check(host.Plan.Text(4) == null && host.Plan.Unsaved.Count == 1, "a close takes the text with it");
-        host.Opens("o3", "solve", "plan/1"); Check(host.Plan.Words(host.Plan.Text(4)!) == "of the solve", "it is not there when the solve is open again");
+        // Nobody can tell the solve that is open again from a copy of it, so the text stays apart, whole and with its name, and the solver takes it over.
+        host.Opens("o3", "solve", "plan/1"); var left = host.Plan.Unsaved.Single(); Check(left is { Name: "Note of O04", Words: "of the solve" } && left.Text == own && host.Plan.Words(host.Plan.Text(4)!) == "", "it is lost, or went into the field by itself");
+        host.Plan.Type(host.Plan.Text(4)!, left.Words); host.Plan.Let(left.Text); host.Plan.Save(host.Plan.Text(4)!); Check((string?)host.Of(4, "note") == "of the solve" && host.Plan.Unsaved.Count == 0, "the solver cannot take it over");
     }
 
     private static void AdrP4ATextThatWasNotTakenStays()
@@ -468,5 +471,98 @@ internal static partial class Program
         // What changed under a reading leaves its answer.
         host.Turn(); host.Meanwhile = host.Turn; host.Plan.Step(true, false); Check(!host.Plan.Now && host.Plan.Tile(4)!.Left == null, "an answer of before the change reads as of now"); host.Frames(); Check(host.Plan.Now, "and is not read again");
         host.Tell("solve.plan.set"); Check(!host.Plan.Now, "an edit of the plan at the same moment was not noticed");
+    }
+
+    // ----- what another reader of this piece found -----
+
+    private static (P4Host Host, PlanText Note) P4Typed(string typed)
+    {
+        P4Host host = P4Open("""[{"set":"note","orbit":4,"to":"kept"}]"""); PlanText note = host.Plan.Text(4)!; host.Plan.Type(note, typed); return (host, note);
+    }
+
+    private static void AdrP4WhatStandsInTheFieldIsWhatGoes()
+    {
+        // A key that was on its way ends before the words go, or under the reading before them.
+        foreach (bool reading in new[] { false, true })
+        {
+            (P4Host Host, PlanText Note) Under(string typed, Action<OrbitPlan, PlanText> key)
+            {
+                var (host, note) = P4Typed(typed); Action now = () => key(host.Plan, note);
+                if (reading) { host.Turn(); host.Meanwhile = now; } else host.OnPrepare = now;
+                host.Plan.Save(note); return (host, note);
+            }
+            string when = reading ? "under the reading: " : "before it: ";
+            var (host, note) = Under("kept?", (plan, note) => plan.Type(note, "kept"));
+            Check(host.Sent.Count == 0 && (string?)host.Of(4, "note") == "kept" && host.Plan.Words(note) == "kept" && host.Plan.Unsaved.Count == 0, when + "words went that the solver had taken back");
+            (host, note) = Under("kept?", (plan, note) => plan.Type(note, "kept!"));
+            Check((string?)host.Of(4, "note") == "kept!" && host.Sent.Count == 1 && host.Plan.Words(note) == "kept!" && host.Plan.Unsaved.Count == 0, when + "other words went than stand in the field");
+            (host, note) = Under("kept?", (plan, note) => plan.Let(note));
+            Check(host.Sent.Count == 0 && (string?)host.Of(4, "note") == "kept" && host.Plan.Words(note) == "kept" && host.Plan.Unsaved.Count == 0, when + "words went that the solver gave up");
+            string many = new('a', 501); (host, note) = Under("kept?", (plan, note) => plan.Type(note, many));
+            Check(host.Sent.Count == 0 && host.Plan.Words(note) == many && host.Plan.Why(note) == "501 characters: at most 500 can be kept" && host.Plan.Unsaved.Count == 1, when + "501 went, or are lost");
+        }
+    }
+
+    private static void AdrP4ACancelUnderASaveIsNotUndoneByIt()
+    {
+        // The words went already. The field shows what it showed before them, and that is not saved.
+        var (host, note) = P4Typed("kept?"); host.OnSend = () => host.Plan.Let(note); host.Plan.Save(note);
+        Check((string?)host.Of(4, "note") == "kept?" && host.Plan.Words(note) == "kept" && host.Plan.Unsaved.Single().Words == "kept", "the words that were given up are kept, and nothing says so");
+        host.Frames(); host.Turn(); host.Frames(); Check(host.Plan.Words(note) == "kept" && host.Plan.Unsaved.Count == 1, "a reading takes the cancel away");
+        host.Plan.Save(note); Check((string?)host.Of(4, "note") == "kept" && host.Plan.Unsaved.Count == 0 && host.Plan.Why(note) == null, "and it does not go");
+        // The host refuses them: then all is as it was.
+        (host, note) = P4Typed("kept?"); host.Refuses = "no"; host.OnSend = () => host.Plan.Let(note); host.Plan.Save(note);
+        Check((string?)host.Of(4, "note") == "kept" && host.Plan.Words(note) == "kept" && host.Plan.Unsaved.Count == 0 && host.Plan.Why(note) == null, "a refused text that was given up is still there");
+        // The words are kept, and the plan is not read again yet: a cancel then gives back what the host has.
+        (host, note) = P4Typed("kept?"); host.OnSend = () => host.Meanwhile = host.Turn; host.Plan.Save(note); host.Plan.Type(note, "kept?!"); host.Plan.Let(note);
+        Check(host.Plan.Words(note) == "kept?" && host.Plan.Unsaved.Count == 0, "a cancel shows an older text than the host has"); host.Plan.Type(note, "new"); host.Plan.Save(note); Check((string?)host.Of(4, "note") == "new" && host.Plan.Why(note) == null, "and what is typed after it does not go");
+        // What is typed back then is no text that the host has, also where the keys on their way cannot end.
+        (host, note) = P4Typed("kept?"); host.OnSend = () => host.Meanwhile = host.Turn; host.Plan.Save(note); host.Plan.Type(note, "kept"); host.NoPrepare = "a turn is not saved"; host.Plan.Save(note);
+        Check(host.Plan.Words(note) == "kept" && host.Plan.Unsaved.Count == 1 && host.Plan.Why(note) != null, "a text that was taken back after its save is lost where the next one does not go");
+    }
+
+    private static void AdrP4HalfALetterIsTheSignThatIsKept()
+    {
+        var (host, note) = P4Typed("kept \uD835"); Check(host.Plan.Words(note) == "kept \uFFFD", "half a letter stands in the field"); host.Plan.Save(note); host.Frames();
+        Check((string?)host.Of(4, "note") == "kept \uFFFD" && host.Plan.Unsaved.Count == 0, "a text with half a letter is never saved");
+        host.Plan.Type(note, "\uDD16\U0001D516\uD835x"); host.Plan.Save(note); Check((string?)host.Of(4, "note") == "\uFFFD\U0001D516\uFFFDx" && host.Plan.Unsaved.Count == 0, "a whole letter was cut");
+        int sent = host.Sent.Count; Check(host.Plan.Set(PlanEdit.Note(5, "\uD835")) && (string?)host.Of(5, "note") == "\uFFFD" && host.Plan.Set(PlanEdit.Note(5, "\uD835")) && host.Sent.Count == sent + 1, "an edit with half a letter never says what the plan says");
+    }
+
+    // A backup that was brought back, or a rescued copy, has the session and the plan of its original. Only its opening is another.
+    private static void AdrP4ACopyOfASolveGetsNothingOfIt()
+    {
+        var (host, note) = P4Typed("of the original"); host.Opens("o2", "solve", "plan/1");
+        Check(host.Plan.Words(host.Plan.Text(4)!) == "kept" && host.Plan.Stored(note) == null, "the copy shows what was typed in the original");
+        host.Plan.Save(note); Check(host.Sent.Count == 0 && (string?)host.Of(4, "note") == "kept" && host.Plan.Words(note) == "of the original" && host.Plan.Why(note) == OrbitPlan.OtherWords && host.Plan.Unsaved.Count == 1, "a note went into the copy, or is lost");
+        // A press, and a text, for a solve that is closed while they wait for the keys.
+        (host, note) = P4Typed("of the original"); host.OnPrepare = () => { host.Opening = "o2"; host.Tell(); };
+        Check(!host.Plan.PutLast(3) && host.Said is [OrbitPlan.OtherSolve] && host.Order.Length == 0 && host.Sent.Count == 0, "an order of the original went into the copy");
+        (host, note) = P4Typed("of the original"); host.OnPrepare = () => { host.Opening = "o2"; host.Tell(); }; host.Plan.Save(note);
+        Check(host.Sent.Count == 0 && (string?)host.Of(4, "note") == "kept" && host.Plan.Unsaved.Count == 1, "a note of the original went into the copy");
+    }
+
+    // Answers as they are given, each after what happens under its reading.
+    private sealed class P4Under(params (string? Answer, Action? Under)[] answers) : ISolveReader
+    {
+        private int next;
+        public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class { var (answer, under) = answers[next++]; under?.Invoke(); return answer == null ? new SolveUntold<T>(new SolveRefusal("", "no")) : new SolveTold<T>(present, (T)(object)answer); }
+    }
+
+    private static void AdrP4AnOlderAnswerIsNoNewerOne()
+    {
+        // Another reading begins and ends under this one, or the host says meanwhile that there is none.
+        var at = new SolveMoment("o", "s", 1, "full", "jumble_off", "e", 0, 0, 0, "d"); SolveOne<string> one = new(new SolveRequest<string>("{}", root => "")); P4Under host = null!; host = new(("older", () => { one.Due(); one.Step(host, at); }), ("newer", null)); one.Step(host, at); Equal((one.Shown, one.Stands), ("newer", true));
+        one = new(new SolveRequest<string>("{}", root => "")); one.Step(new P4Under(("older", () => one.Fail(new SolveRefusal("", "gone")))), at); Equal((one.Shown, one.Untold?.Why), (null, "gone"));
+    }
+
+    private static void AdrP4NothingIsNextOnlyWhereThatMayBe()
+    {
+        // O34 is the first open one of the order, then O01 and O02.
+        bool Reads(Action<JsonObject> change) { JsonObject value = P4Recorded("planned"); change(value); return P4Reads(value) != null; }
+        void Left(JsonObject value, int orbit, int? left) => value["tiles"]![orbit]!["left"] = left;
+        Check(!Reads(value => { Left(value, 34, null); value["next"] = null; }), "nothing is next although O01 is known to be open");
+        Check(!Reads(value => { Left(value, 34, null); Left(value, 1, null); value["next"] = null; }), "nothing is next although O02 is known to be open");
+        Check(Reads(value => { foreach (int orbit in new[] { 34, 1, 2 }) Left(value, orbit, null); value["next"] = null; }) && Reads(value => { Left(value, 34, null); Left(value, 1, 0); Left(value, 2, 0); value["next"] = null; }), "nothing may be next where no orbit of the order is known to be open");
     }
 }

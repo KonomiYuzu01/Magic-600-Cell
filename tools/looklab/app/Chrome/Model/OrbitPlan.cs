@@ -78,7 +78,7 @@ public static class PlanForm
 
     internal static string Text(long number) => number.ToString(CultureInfo.InvariantCulture);
     internal static string Switch(bool on) => on ? "true" : "false";
-    internal static string Words(string? words) => string.IsNullOrEmpty(words) ? "null" : JsonSerializer.Serialize(words);
+    internal static string Words(string? words) => string.IsNullOrEmpty(words) ? "null" : JsonSerializer.Serialize(NotebookPage.Whole(words));
     internal static string Numbers(IReadOnlyList<int> orbits) => orbits.Count == 0 ? "null" : $"[{string.Join(",", orbits.Select(orbit => Text(orbit)))}]";
     // As the host counts them.
     public static int Length(string words) => words.EnumerateRunes().Count();
@@ -107,13 +107,13 @@ public static class PlanForm
     });
 
     // Next is the first one of the order that is neither finished nor put aside. Where it is not known which orbits are finished, the host may
-    // name one that may be it, or none.
+    // name one that may be it, and none only while no orbit of the order is known to be unfinished.
     private static void Follows(PlanReading plan)
     {
         PlanTile[] open = plan.Order.Select(orbit => plan.Tiles[orbit]).Where(tile => !tile.Aside && tile.Left != 0).ToArray();
         int sure = Array.FindIndex(open, tile => tile.Left != null);
         PlanTile[] may = sure < 0 ? open : open[..(sure + 1)];
-        if (plan.Next is not { } next) { if (sure == 0) throw J.Error("next", "an orbit of the order is open, and none is next"); return; }
+        if (plan.Next is not { } next) { if (sure >= 0) throw J.Error("next", "an orbit of the order is open, and none is next"); return; }
         if (may.FirstOrDefault(tile => tile.Orbit == next.Orbit) is not { } own) throw J.Error("next", "it is not the first open one of the order");
         if ((own.Note, own.Tool, own.Buffers) != (next.Note, next.Tool, next.Buffers)) throw J.Error("next", "its tile says something else");
     }
@@ -188,9 +188,10 @@ public interface IPlanHost : ISolveReader
     Unsent Unsent { get; }
 }
 
-// A text of a plan: the note of an orbit, or (Orbit null) the line for tomorrow. It names its session and its solve, so that what is typed in a
-// field goes nowhere else, whatever is open by then.
-public sealed record PlanText(string Session, string Plan, int? Orbit);
+// A text of a plan: the note of an orbit, or (Orbit null) the line for tomorrow. It names the opening of its solve, so that what is typed in a
+// field goes nowhere else, whatever is open by then: a backup that was brought back, or a rescued copy, has the session and the plan of its original.
+// A text that is left when its solve closes stays in Unsaved. Where the solve is opened again, only the solver can say that it is that one and no copy.
+public sealed record PlanText(string Opening, string Session, string Plan, int? Orbit);
 
 // The plan of the open solve, what the solver changes in it, and their texts until the host has them. Every edit is for the plan that the
 // solver saw: the keys on their way come first, then the plan is read again and compared, and after the edit it is read once more.
@@ -207,8 +208,9 @@ public sealed class OrbitPlan(IPlanHost host)
     private readonly Dictionary<PlanText, Draft> drafts = new();
     private readonly SolveOne<PlanReading> plan = new(PlanForm.Request);
     private SolveMoment? present;
-    // The text that is on its way: what is typed back under it is an edit, whatever the host had before.
-    private PlanText? going;
+    // The text that is on its way, and its words from the moment on at which they went. Its draft is not taken out meanwhile: what is typed back
+    // under it is an edit, whatever the host had before.
+    private (PlanText Key, string? Went)? going;
 
     public event Action? Changed;
 
@@ -249,11 +251,19 @@ public sealed class OrbitPlan(IPlanHost host)
     private void Reads(SolveMoment at)
     {
         bool changed = plan.Step(host, at);
-        if (Now && at == present)
-            foreach (var (key, draft) in drafts.Where(one => Of(one.Key)).ToArray())
-                if (draft.Sent || draft.Text == Stored(key)) { drafts.Remove(key); changed = true; }
-                else drafts[key] = draft with { Kept = null };
+        if (at == present) changed |= Tidy();
         if (changed) Safe.Raise(Changed);
+    }
+
+    // Where the plan is read as it stands, what it has is no draft any more. Whether one went.
+    private bool Tidy()
+    {
+        bool went = false;
+        if (Now)
+            foreach (var (key, draft) in drafts.Where(one => Of(one.Key)).ToArray())
+                if (going?.Key != key && (draft.Sent || draft.Text == Stored(key))) went |= drafts.Remove(key);
+                else drafts[key] = draft with { Kept = null };
+        return went;
     }
 
     // ----- the order, and what an orbit has beside its note -----
@@ -280,32 +290,33 @@ public sealed class OrbitPlan(IPlanHost host)
             if (present is { } open) Reads(open);
             return false;
         }
-        string? why = Sends(at.Session, seen.Record, now => edits.All(edit => edit.In(now) == edit.In(seen)), edits, out _, out bool told);
+        bool told = false;
+        string? why = Settled(at.Opening, at.Session, seen.Record);
+        if (why == null && !edits.All(edit => edit.In(Shown!) == edit.To)) why = edits.All(edit => edit.In(Shown!) == edit.In(seen)) ? Sends(edits, out _, out told) : Meanwhile;
         if (why != null && !told) host.Say(PlanForm.SetRow, why);
         return why == null;
     }
 
-    // Why the edits did not go, or null: the plan says what they say. same: whether what the solver saw still stands. told: a receipt says the
-    // reason itself.
-    private string? Sends(string session, string solve, Func<PlanReading, bool> same, PlanEdit[] edits, out bool busy, out bool told)
+    // The keys on their way come first, and then the plan is read as it stands. Null: it is Shown, and is still that of this solve. Or why not.
+    private string? Settled(string opening, string session, string solve)
     {
-        (busy, told) = (false, false);
         if (host.Prepare() is { } not) return not;
-        SolveMoment at;
         // A turn that ends under the reading leaves its answer, and is no change of the plan.
         for (int tries = 0; ; tries++)
         {
-            if (present is not { } open) return SessionRows.NoSession;
-            if ((at = open).Session != session) return OtherSolve;
+            if (present is not { } at) return SessionRows.NoSession;
+            if ((at.Opening, at.Session) != (opening, session)) return OtherSolve;
             if (tries == SolveList.Tries) return SolveRail.Moved;
             Reads(at);
             if (present == at && !plan.Wants) break;
         }
-        if (Shown is not { } now) return plan.Untold?.Why ?? SolveRail.NotRead;
-        if (now.Record != solve) return OtherSolve;
-        if (edits.All(edit => edit.In(now) == edit.To)) return null;
-        if (!same(now)) return Meanwhile;
-        SentCall sent = host.Send(PlanForm.SetRow, PlanForm.Set(edits), Expect.Opening(at.Opening));
+        return Shown is not { } now ? plan.Untold?.Why ?? SolveRail.NotRead : now.Record != solve ? OtherSolve : null;
+    }
+
+    // Why the edits did not go, or null: the plan says what they say. told: a receipt says the reason itself.
+    private string? Sends(PlanEdit[] edits, out bool busy, out bool told)
+    {
+        SentCall sent = host.Send(PlanForm.SetRow, PlanForm.Set(edits), Expect.Opening(present!.Opening));
         string? why = SolveHistory.NotRun(sent);
         (busy, told) = (sent.Busy, why != null && sent.Receipt != null);
         if (why != null) return why;
@@ -317,10 +328,10 @@ public sealed class OrbitPlan(IPlanHost host)
     // ----- the texts -----
 
     // The text of the open solve that a field is for, or null while the plan is not read. A field keeps it for as long as it is typed in.
-    public PlanText? Text(int? orbit) => Shown is { } read && present is { } at ? new PlanText(at.Session, read.Record, orbit) : null;
+    public PlanText? Text(int? orbit) => Shown is { } read && present is { } at ? new PlanText(at.Opening, at.Session, read.Record, orbit) : null;
     public PlanText? Tomorrow => Text(null);
 
-    private bool Of(PlanText key) => Shown?.Record == key.Plan && present?.Session == key.Session;
+    private bool Of(PlanText key) => Shown?.Record == key.Plan && present is { } at && (at.Opening, at.Session) == (key.Opening, key.Session);
     private static PlanEdit Edit(PlanText key, string? words) => key.Orbit is { } orbit ? PlanEdit.Note(orbit, words) : PlanEdit.Tomorrow(words);
 
     // What the host has, or null where it is the text of a solve that is not open.
@@ -338,18 +349,29 @@ public sealed class OrbitPlan(IPlanHost host)
 
     public void Type(PlanText key, string words)
     {
+        // Half a letter, from a broken paste, could only be kept as another text than it is.
+        words = NotebookPage.Whole(words);
         if (words == Words(key)) return;
         host.Unsent.Let(key);
         drafts.TryGetValue(key, out Draft? had);
         string? kept = had?.Kept;
         // Back at what the host has, and not at what it only had when the solver began.
-        if (kept == null && going != key && words == Stored(key)) drafts.Remove(key);
+        if (kept == null && going?.Key != key && words == Stored(key)) drafts.Remove(key);
         else drafts[key] = new Draft(words, kept ?? had?.Was ?? Stored(key) ?? "", kept);
         Safe.Raise(Changed);
     }
 
-    // The solver gives up what they typed.
-    public void Let(PlanText key) { host.Unsent.Let(key); if (drafts.Remove(key)) Safe.Raise(Changed); }
+    // The solver gives up what they typed. Where the words went already, the field shows what it showed before them, and that is to be saved.
+    // Where the host kept some since the plan was read, it shows those.
+    public void Let(PlanText key)
+    {
+        host.Unsent.Let(key);
+        if (!drafts.TryGetValue(key, out Draft? had)) return;
+        if (going is { Went: not null } now && now.Key == key) drafts[key] = new Draft(had.Was, had.Was);
+        else if (had.Kept is { } kept) drafts[key] = new Draft(kept, kept, kept);
+        else drafts.Remove(key);
+        Safe.Raise(Changed);
+    }
 
     // The solver leaves the field. What the host does not take stays in it with the reason.
     public void Save(PlanText key)
@@ -363,19 +385,35 @@ public sealed class OrbitPlan(IPlanHost host)
     private string? Goes(PlanText key)
     {
         if (!drafts.TryGetValue(key, out Draft? typed) || typed.Sent) return null;
-        bool busy = false; string? why; int length = PlanForm.Length(typed.Text);
-        if (length > PlanForm.Most) why = $"{PlanForm.Text(length)} characters: at most {PlanForm.Text(PlanForm.Most)} can be kept";
-        else
+        bool busy = false; string? why, went = null, tried = null;
+        going = (key, null);
+        try
         {
-            going = key;
-            try { why = Sends(key.Session, key.Plan, _ => Stored(key) == typed.Was, [Edit(key, typed.Text)], out busy, out _); }
-            finally { going = null; }
+            why = Settled(key.Opening, key.Session, key.Plan);
+            // What goes is what stands in the field now, whatever it was when the solver left it. It may be nothing any more.
+            if (why == null && drafts.TryGetValue(key, out typed) && typed.Text != Stored(key))
+            {
+                tried = typed.Text;
+                if (PlanForm.Length(tried) is > PlanForm.Most and var length) why = $"{PlanForm.Text(length)} characters: at most {PlanForm.Text(PlanForm.Most)} can be kept";
+                else if (Stored(key) != typed.Was) why = Meanwhile;
+                else
+                {
+                    going = (key, tried);
+                    why = Sends([Edit(key, tried)], out busy, out _);
+                    if (why == null) went = tried;
+                }
+            }
         }
+        finally { going = null; }
         if (why == OtherSolve) why = OtherWords;
-        // The last reading may have taken the draft away, or the solver typed on under the send.
+        // The solver may have typed on under the send, or given it up.
         if (drafts.TryGetValue(key, out Draft? still))
-            drafts[key] = why == null ? still with { Was = typed.Text, Kept = Now && Of(key) ? null : typed.Text, Why = null }
-                : still.Text != typed.Text ? still : still with { Why = RowWords.Plain(why), Was = why == Meanwhile ? Stored(key) ?? still.Was : still.Was };
+        {
+            if (went != null) drafts[key] = still with { Was = went, Kept = went, Why = null };
+            else if (still.Kept == null && still.Text == Stored(key)) drafts.Remove(key);
+            else if (why != null && still.Text == (tried ?? still.Text)) drafts[key] = still with { Why = RowWords.Plain(why), Was = why == Meanwhile ? Stored(key) ?? still.Was : still.Was };
+            Tidy();
+        }
         return busy ? why : null;
     }
 }
