@@ -102,8 +102,8 @@ internal interface IPartAdapter : IShellAdapter
 /// <summary>
 /// One adapter for each later package of K2's wiring round 1. Each is made in the package's own file, beside its
 /// interface: ShellAdapters.Lifecycle.cs (P2), ShellAdapters.Services.cs (P3), ShellAdapters.Research.cs (P8),
-/// ShellAdapters.Overlay.cs (C1, C2), ShellAdapters.Views.cs (V1), ShellAdapters.Filters.cs (P5), ShellAdapters.Observation.cs (P7), ShellAdapters.History.cs and ShellAdapters.Macros.cs (P4). The history comes first: a
-/// row that names one of its entries is its own. The steps come before the rest: a turn is theirs (ShellAdapters.Steps.cs). Only the
+/// ShellAdapters.Overlay.cs (C1, C2), ShellAdapters.Views.cs (V1), ShellAdapters.Filters.cs (P5), ShellAdapters.Observation.cs (P7), ShellAdapters.History.cs and ShellAdapters.Macros.cs (P4). The third view comes first: the past's view
+/// and the services take every other `view.open`. Then the history: a row that names one of its entries is its own. The steps come before the rest: a turn is theirs (ShellAdapters.Steps.cs). Only the
 /// preview comes before them, since they read what it says of theirs (ShellAdapters.Preview.cs).
 /// The live solve's parts have theirs in ShellAdapters.Rail.cs, ShellAdapters.Strip.cs and ShellAdapters.Draft.cs.
 /// </summary>
@@ -112,12 +112,12 @@ internal static partial class ShellAdapters
     public const string NotBuilt = RowWords.NotBuilt;
 
     private static IShellAdapter[]? _all;
-    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Preview, Steps, Draft, Macros, Lifecycle, Sound, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Practice, Find, Solves, Record, Modules, Crossing, Signs, Box, Notebook, Left, CapFacts, Third, Rings, Settings };
+    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { Third, History, Preview, Steps, Draft, Macros, Lifecycle, Sound, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Practice, Find, Solves, Record, Modules, Crossing, Signs, Box, Notebook, Left, CapFacts, Rings, Settings };
 
     /// <summary>The built package that carries out this row, or null: then the shell's own rows answer for it. Sample mode
-    /// keeps its own rows. The third view is asked before the past's view and the services, which take every `view.open`.</summary>
+    /// keeps its own rows.</summary>
     public static IShellAdapter? Owner(string command, string? argument) =>
-        ShellChrome.SampleOn ? null : Third.Handles(command, argument) ? Third : All.FirstOrDefault(adapter => adapter.Missing == null && adapter.Handles(command, argument));
+        ShellChrome.SampleOn ? null : All.FirstOrDefault(adapter => adapter.Missing == null && adapter.Handles(command, argument));
 
     /// <summary>Puts up what the parts of a live solve hand over: in the right column the steps of solving from top to bottom. Where no part hands over a control, the frame is as if it had no such place: no pane, no
     /// gap. Never in sample mode, whose own parts stand there.</summary>
