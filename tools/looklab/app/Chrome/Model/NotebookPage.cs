@@ -79,10 +79,10 @@ public sealed class NotebookPage : IDisposable
     private string? stay;
     private bool closed;
 
-    public NotebookPage(INotebookReader reader, ICellHost host, RerunSetting rerun)
+    public NotebookPage(INotebookReader reader, ICellHost host, RerunSetting rerun, CellSitting? sitting = null)
     {
         this.reader = reader;
-        Runs = new CellRuns(this, host, rerun);
+        Runs = new CellRuns(this, host, rerun, sitting ?? CellSitting.Window);
         Problem = reader.Opened.Refused;
         if (reader.Opened.Says is not { } says) return;
         using JsonDocument answer = JsonDocument.Parse(says);
