@@ -207,6 +207,7 @@ internal static partial class Program
         string parts = Repo(K2P4Shell + "ShellParts.cs"), own = Repo(K2P4Shell + "ShellAdapters.Rail.cs"), steps = Read("app/Chrome/Ui/FrameSteps.cs");
         foreach (string line in new[] { "new(Parts.Rail, chrome => ShellAdapters.Rail.Rail(chrome.Frame, chrome.Registry)", "new(Parts.Map, chrome => ShellAdapters.Rail.Map", "new(Parts.Handover, chrome => ShellAdapters.Rail.HandOver" }) Check(parts.Contains(line, StringComparison.Ordinal), line);
         foreach (string made in new[] { "new OrbitRail(_model", "new OrbitMapView(", "new HandOverView(", "new OrbitPlan(this)", "new HandOver(plan, this)", "_hand?.Finished(one)", "MapFirst.Opens(" }) Check(own.Contains(made, StringComparison.Ordinal), made);
+        Check(Repo(K2P4Shell + "ShellAdapters.Services.cs").Contains("Rail.Plan?.Unsaved", StringComparison.Ordinal), "a close is silent about a note that is not saved");
         var registry = K2KeysRegistry(); registry.Relabel(PlanWords.RowWords); Equal((registry.Commands["solve.plan.set"].Label, registry.Commands["solve.plan.take"].Label), ("Orbit map", "Orbit done")); Check(own.Contains("registry.Relabel(PlanWords.RowWords)", StringComparison.Ordinal), "the finder has the rows under other names");
         foreach (string row in new[] { "solve.plan.set", "solve.plan.take" }) Check(!Instead.Rows.Contains(row), row + " is still not in this build"); Check(steps.Contains("Parts.Handover", StringComparison.Ordinal), "F7 does not reach the sheet");
     }
