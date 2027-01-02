@@ -131,7 +131,7 @@ public sealed partial class ChromeFrame
         Control stands = part.MayLeave ? MayLeave(part, kind) : part.Body;
         if (name != null) SetContent(name, stands);
         else if (SideOf(kind.Seat) is { } side) AddDockPanel(side, name = part.Id, kind.Name, glyph ?? "panel." + part.Id, stands);
-        else AddPane(name = part.Id, kind.Name, stands);
+        else AddPane(name = part.Id, kind.Name, stands, openings: part is IDrawnPart drawn ? drawn.Openings : null, filled: () => part.Filled);
         Keep(name, part); if (part.MayLeave) HandOver(Parts.UnitOf(part.Id)!);
     }
 

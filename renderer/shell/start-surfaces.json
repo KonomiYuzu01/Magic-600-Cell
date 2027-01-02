@@ -161,6 +161,9 @@
   "renderer/shell/project/ShellAdapters.Steps.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the row of steps of the open solve in the column of the steps"}
   ],
+  "renderer/shell/project/ShellAdapters.Third.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the third pane of the open solve in seat third"}
+  ],
   "renderer/shell/project/ShellParts.cs": [
    {"at": "else if (ShellJumble.Solving) Safe.Report(", "verdict": "live", "what": "a part that a package brings and that was not made is told of in the log"}
   ],

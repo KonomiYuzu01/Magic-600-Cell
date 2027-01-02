@@ -20,7 +20,7 @@ internal static partial class Program
         Equal(ViewBinding.At(0, 40).Tip, "Shows the start, before move 1 of 40", "the start of the history");
         Equal(ViewBinding.At(40, 40).Words, "history 40 of 40", "the end of the history");
         var sources = new HashSet<BindingSource>();
-        foreach (ViewBinding binding in new[] { ViewBinding.Committed, ViewBinding.Preview, ViewBinding.Saved, ViewBinding.At(3, 9) })
+        foreach (ViewBinding binding in new[] { ViewBinding.Committed, ViewBinding.Preview, ViewBinding.Saved, ViewBinding.At(3, 9), ViewBinding.Derived("reachability open") })
         {
             sources.Add(binding.Source);
             Check(binding.Words.Split(' ').Length <= 4, binding.Words + ": a chip holds a word or two");

@@ -47,6 +47,7 @@ internal static class ShellParts
         new(Parts.Steps, chrome => ShellAdapters.Steps.Part(chrome.Frame, chrome.Registry), "command.bar"),
         new(Parts.Shelf, chrome => ShellAdapters.Macros.Shelf(chrome.Frame, chrome.Registry), "panel.library"), new(Parts.Source, chrome => ShellAdapters.Macros.Source(chrome.Frame), "glyph.macro"),
         new(Parts.Stops, chrome => ShellPreview.PartsOf(chrome.Frame)?.Stops), new(Parts.Commit, chrome => ShellPreview.PartsOf(chrome.Frame)?.Commit, PreviewWords.CommitRow),
+        new(Parts.Further, chrome => ShellAdapters.Third.Part(chrome.Frame, chrome.Registry), "kind.read"),
     };
 
     /// <summary>The parts of the packages go into the frame, after everything that the shell hands over itself.</summary>

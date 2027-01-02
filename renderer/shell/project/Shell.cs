@@ -856,7 +856,7 @@ public partial class Shell : Control
         // press and Ctrl+right-drag is unbound; the release of a drag, a pan's included, is no click.
         var beforeTurns = _camera.Turns;
         bool furtherBlocked = contextMenuOpen || _contextMenuPress || earlier || let || _chrome?.Frame.OpenOverlay != null;
-        var further = !carried && FollowFurther(@event, furtherBlocked);
+        var further = !carried && (FollowFurther(@event, furtherBlocked) || FollowThirdFurther(@event, furtherBlocked));
         var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));
         turned |= further;
         if (_camera.Turns > beforeTurns)
@@ -970,6 +970,7 @@ public partial class Shell : Control
         D02.ShellLocal.Own.LetGo();
         D02.ShellJumble.Pan.LetGo();
         _further.LetGo();
+        _thirdFurther.LetGo();
         if (_viewDrag.Release() && GetViewport().GuiIsDragging()) GetViewport().GuiCancelDrag();
     }
 
@@ -1022,7 +1023,7 @@ public partial class Shell : Control
         {
             return false;
         }
-        if (_further.Owned) return false;
+        if (_further.Owned || _thirdFurther.Owned) return false;
         if (D02.ShellLocal.Linked)
         {
             return _camera.Follow(input, point => InOpening(point) || InLocal(point));
@@ -1072,7 +1073,7 @@ public partial class Shell : Control
     /// pane, clamped by its pane and its zoom (<see cref="D02.ShellPan"/>).
     /// </summary>
     private bool Pan(InputEvent input) =>
-        !_menuPointer && !_further.Owned && D02.ShellJumble.Pan.Follow(input, ViewAt, PaneSize, D02.ShellJumble.Zoom.Factor);
+        !_menuPointer && !_further.Owned && !_thirdFurther.Owned && D02.ShellJumble.Pan.Follow(input, ViewAt, PaneSize, D02.ShellJumble.Zoom.Factor);
 
     /// <summary>A view's pane in window pixels: Global's opening, or Local's drawn opening.</summary>
     private Vector2 PaneSize(ulong view)
@@ -1575,6 +1576,7 @@ public partial class Shell : Control
                 SendPan(library, view);
             }
             FollowOwnView(library);
+            FollowThirdView(library);
             // ADR-D03 C23: the views' lines say the zoom the wheel asked for, and the limit's where it allows less.
             _chrome?.FollowViewLines();
         }

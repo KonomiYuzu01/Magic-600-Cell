@@ -238,7 +238,7 @@
     "workspace.set@restore": { "icon": "pair.restore", "short": "Restore" },
     "layout.focus.toggle": { "icon": "pair.focus", "short": "Focus" },
     "layout.maximise.toggle": { "icon": "pair.maximise", "short": "Maximise" },
-    "view.open": { "icon": "kind.read", "short": "Look back" },
+    "view.open": { "icon": "kind.read", "short": "Third view" },
     "view.close": { "icon": "pane.close", "short": "Close" },
     "view.pin": { "icon": "palette.pin", "short": "Pin" },
     "job.stop": { "icon": "task.cancel", "short": "Stop" },
