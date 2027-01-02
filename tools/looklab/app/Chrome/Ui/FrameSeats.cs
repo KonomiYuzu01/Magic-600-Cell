@@ -385,10 +385,10 @@ public sealed partial class ChromeFrame
         Vector2 size = Window is { X: > 0, Y: > 0 } real ? real : new Vector2(1280, 720);
         ViewFrame wasGlobal = Global, wasLocal = Local; string? writing = Room == laidRoom ? Written() : null; writing ??= wrote; wrote = null; laidRoom = Room; paneScrolls.Clear(); localLayout = null; pairWant = () => 0;
         // What lies in Local's slot under a picture of the core is a part of its own here (FrameOwn.Local); else the content is the picture itself.
-        TopBar(); Global = View("Global", globalContent); Local = View("Local", LocalApart ? new Control { MouseFilter = MouseFilterEnum.Pass } : localContent); Global.Bare = Local.Bare = true; WireViews(OpenGround, LocalApart);
+        Laps.Step("TopBar"); TopBar(); Laps.Step("views"); Global = View("Global", globalContent); Local = View("Local", LocalApart ? new Control { MouseFilter = MouseFilterEnum.Pass } : localContent); Global.Bare = Local.Bare = true; WireViews(OpenGround, LocalApart);
         if (window.GetNodeOrNull("BandPlace") is { } bandWas) { ChromeWidgets.Detach(band); ChromeWidgets.Detach(bandWas); bandWas.QueueFree(); }
 
-        var standing = Standing().Where(one => needs?.Waits(one.Id) != true).ToList(); var ids = standing.ToDictionary(one => one.Id, StringComparer.Ordinal);
+        Laps.Step("standing, seats"); var standing = Standing().Where(one => needs?.Waits(one.Id) != true).ToList(); var ids = standing.ToDictionary(one => one.Id, StringComparer.Ordinal);
         seatedAs.Clear(); foreach (var one in standing) if (one.Stored != null) seatedAs[one.Stored] = one.Id;
         foreach (string gone in Seating.Now.SelectMany(seat => seat.Parts).Where(part => !ids.ContainsKey(part)).ToArray()) { Seating.Remove(gone); Unmount(gone); }
         Seating.Filled = Filled;
@@ -396,25 +396,25 @@ public sealed partial class ChromeFrame
         // Focus mode, then the pair at full size in a room that is made for something else, or by the key that maximises it.
         bool focused = Model.FocusMode, large = Model.PairMaximised || Room != Room.Solve && Model is { PairPlaced: true, PairPlace: "main" };
         bool look = Store.At?.Style != set.Style; SeatsTurn? turn = Enters(set, focused);
-        Places = planChoice.Lay(set, Room, jumbling, (of, plan) => focused ? of.Focus(plan) : large ? of.Large(plan) : plan, WindowNow(), settles > 0, PartStyles.Now, Safe.Report, third = WantsThird() ? PlanSet.Third : null, Stands, Store.Share); Seating.Take(Places);
-        turn?.Give(Seating); Seating.Written(writing, true); FollowModel(standing); if (!focused) Lessons();
+        Laps.Step("plan"); Places = planChoice.Lay(set, Room, jumbling, (of, plan) => focused ? of.Focus(plan) : large ? of.Large(plan) : plan, WindowNow(), settles > 0, PartStyles.Now, Safe.Report, third = WantsThird() ? PlanSet.Third : null, Stands, Store.Share); Seating.Take(Places);
+        Laps.Step("seating"); turn?.Give(Seating); Seating.Written(writing, true); FollowModel(standing); if (!focused) Lessons();
         bool small = Places.Views.Any(view => view.Seat.Id == Seats.Corner); PlaceButton(small, !focused && !Model.PairMaximised);
         if (comes != null && Seating.Has(comes)) Seating.Show(comes); comes = null;
         // The notice has its slot in the bar that the frame made, while that one is on the screen; else it stands on its card.
         if (Of(Parts.Bar, null) != null || !Seating.Shows(Parts.Bar)) noticeSlot = null;
         // The text that is being written stays in sight and keeps the keyboard, also where a style or a layout opened something by itself.
         Seating.Written(writing, look);
-        ListTools(); MarkTools(); shut.Clear(); foreach (Pane pane in panes.Values) if (pane.Openings != null && seatedAs.TryGetValue(pane.Id, out string? id) && Seating.Of(id) is { Drawer: true }) shut.Add(pane.Id);
+        Laps.Step("tools"); ListTools(); MarkTools(); shut.Clear(); foreach (Pane pane in panes.Values) if (pane.Openings != null && seatedAs.TryGetValue(pane.Id, out string? id) && Seating.Of(id) is { Drawer: true }) shut.Add(pane.Id);
 
         // First each seat that is gone gives its part back, then each part that has another seat goes there; the others are not touched.
         foreach (string key in boxes.Keys.Where(key => Seating.Now.All(seat => seat.Key != key)).ToArray()) { boxes[key].Hold(null, Array.Empty<(string, Control)>()); boxes[key].QueueFree(); seats.RemoveChild(boxes[key]); boxes.Remove(key); }
-        int order = 0, overViews = 0;
+        int order = 0, overViews = 0; Laps.Step("boxes");
         // The band has a control of its own, which takes no press beside its words: an empty box there would keep the views' upper edge from the pointer.
         foreach (SeatNow seat in Seating.Now.Where(seat => seat.Place.Seat.Id != Seats.Band).OrderBy(seat => seat.Place.Z))
         {
             if (!boxes.TryGetValue(seat.Key, out SeatBox? box))
                 seats.AddChild(boxes[seat.Key] = box = new SeatBox(seat.Key, Seats.IsView(seat.Place.Seat.Id) && !seat.Drawer && seat.Place.Seat.Id != Seats.Third, ShowPart, CloseSeat));
-            Pane[] drawn = seat.Fronts.Select(part => ids[part].Stored is { } stored ? panes.GetValueOrDefault(stored) : null).OfType<Pane>().ToArray();
+            using var lap = Laps.In(seat.Key); Pane[] drawn = seat.Fronts.Select(part => ids[part].Stored is { } stored ? panes.GetValueOrDefault(stored) : null).OfType<Pane>().ToArray();
             box.Hold(seat.Front, seat.Open ? seat.Fronts.Select(part => (part, Body: Mounted(part, ids[part].Body(), ids[part].Stored is { } of && panes.GetValueOrDefault(of)?.Openings != null))).Where(one => one.Body != null).Select(one => (one.part, one.Body!)).ToArray() : Array.Empty<(string, Control)>(), seat.SideBySide); box.Lay(seat, seat.Place.At, part => ids[part].Title, OpenGround && !seat.Drawer && (drawn.Any(pane => pane.Openings != null) || Places.Views.Any(view => view.At.Overlaps(seat.Place.At))));
             foreach (string part in seat.Open ? seat.Fronts : Array.Empty<string>()) if (ids[part].Body() is PanelStateBox { Content: INarrow fits }) fits.Narrow(seat.Place.At.Width < FrameFit.SideDockContentLeast(Tokens.Px("dock.width")));
             if (seat.Open) foreach (string part in seat.Fronts) if (ids[part].Stored is { } stored && panes.ContainsKey(stored) && box.Of(part) is ScrollContainer scroll) paneScrolls[stored] = scroll;
@@ -423,11 +423,11 @@ public sealed partial class ChromeFrame
             seats.MoveChild(box, order++); if (Seats.IsView(seat.Place.Seat.Id) && !seat.Drawer && seat.Place.Seat.Id != Seats.Third) overViews = order;
         }
         // What is drawn over the pictures lies above the main views and below all that stands higher.
-        seats.MoveChild(pictures, overViews); PutGrips();
+        Laps.Step("PutGrips"); seats.MoveChild(pictures, overViews); PutGrips(); Laps.Step("band");
         foreach (Control? old in new Control?[] { wasGlobal, wasLocal, wasBar }) Spend(old); FreeSpent();
         AddBand(window, Global, Tokens.Px("status.height")); window.MoveChild(above, -1); KeyCaps?.Dress();
-        BesideViews = Places.Views.SelectMany(view => Beside(view)).ToArray();
-        LayLayers(); FollowSeats(anew, otherRoom, size);
+        Laps.Step("BesideViews"); BesideViews = Places.Views.SelectMany(view => Beside(view)).ToArray();
+        Laps.Step("LayLayers"); LayLayers(); Laps.Step("FollowSeats"); FollowSeats(anew, otherRoom, size);
     }
 
     // The bar and the line of keys have what their text makes them high, which is known once they stand. They only grow while the style, the size of the

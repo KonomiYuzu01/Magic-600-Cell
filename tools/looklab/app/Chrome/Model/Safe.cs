@@ -32,20 +32,20 @@ public static class Safe
     {
         if (handlers == null) return;
         foreach (Action handler in handlers.GetInvocationList())
-            try { handler(); } catch (Exception ex) { Report(ex); }
+            try { using var lap = Laps.Of(handler); handler(); } catch (Exception ex) { Report(ex); }
     }
 
     public static void Raise<T>(Action<T>? handlers, T value)
     {
         if (handlers == null) return;
         foreach (Action<T> handler in handlers.GetInvocationList())
-            try { handler(value); } catch (Exception ex) { Report(ex); }
+            try { using var lap = Laps.Of(handler); handler(value); } catch (Exception ex) { Report(ex); }
     }
 
     public static void Raise<T1, T2>(Action<T1, T2>? handlers, T1 first, T2 second)
     {
         if (handlers == null) return;
         foreach (Action<T1, T2> handler in handlers.GetInvocationList())
-            try { handler(first, second); } catch (Exception ex) { Report(ex); }
+            try { using var lap = Laps.Of(handler); handler(first, second); } catch (Exception ex) { Report(ex); }
     }
 }

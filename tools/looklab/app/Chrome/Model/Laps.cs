@@ -1,0 +1,60 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime;
+using System.Text;
+
+namespace Magic600.Chrome;
+
+// Where the time of a long picture goes (S5e), for a look at JOINT-LOOK.30: with M600_LAPS=<new file> each picture that took longer than Long is
+// written there with its parts, their own time, and how much of it .NET spent on compiling a method for its first call. Off, a part costs one look at a flag.
+public static partial class Laps
+{
+    public const string Variable = "M600_LAPS";
+    private const double Long = 12;
+    private sealed class One { public string Path = ""; public int Depth, Count; public long Ticks, Made; }
+    private sealed class Open { public One Is = null!; public long From, Made; public bool Step; }
+    private static readonly List<One> now = new(); private static readonly Dictionary<string, One> by = new(StringComparer.Ordinal); private static readonly Stack<Open> open = new();
+    private static string? file; private static long began, madeAt, pauseAt; private static int picture;
+    public static bool On { get; private set; }
+
+    private static bool Start(string? path)
+    {
+        if (On || path is not { Length: > 0 } || File.Exists(path)) return false;
+        file = path; On = true; File.WriteAllText(path, ""); began = Stopwatch.GetTimestamp(); Step("input and wait"); return true;
+    }
+
+    public readonly struct Lap(int depth) : IDisposable { public void Dispose() { if (depth > 0) Close(depth - 1); } }
+    // A part until the block ends; and a part until the next one of the same block.
+    public static Lap In(string name) { if (!On) return default; Push(name, false); return new Lap(open.Count); }
+    public static void Step(string name) { if (!On) return; if (open.Count > 0 && open.Peek().Step) Close(open.Count - 1); Push(name, true); }
+    public static Lap Of(Delegate one) => On ? In((one.Method.DeclaringType?.FullName ?? "").Replace("Magic600.", "", StringComparison.Ordinal) + "." + one.Method.Name) : default;
+
+    private static void Push(string name, bool step)
+    {
+        string path = open.Count > 0 ? open.Peek().Is.Path + " / " + name : name;
+        if (!by.TryGetValue(path, out One? one)) { by[path] = one = new One { Path = path, Depth = open.Count }; now.Add(one); }
+        one.Count++; open.Push(new Open { Is = one, Step = step, Made = JitInfo.GetCompilationTime(true).Ticks, From = Stopwatch.GetTimestamp() });
+    }
+    private static void Close(int depth)
+    {
+        long at = Stopwatch.GetTimestamp(), made = JitInfo.GetCompilationTime(true).Ticks;
+        while (open.Count > depth) { Open one = open.Pop(); one.Is.Ticks += at - one.From; one.Is.Made += made - one.Made; }
+    }
+
+    private static void Shown()
+    {
+        Close(0); long at = Stopwatch.GetTimestamp(); double took = (at - began) * 1000.0 / Stopwatch.Frequency;
+        if (took > Long)
+        {
+            long made = JitInfo.GetCompilationTime(false).Ticks, pause = GC.GetTotalPauseDuration().Ticks; var text = new StringBuilder(); string F(double ms) => ms.ToString("0.00", CultureInfo.InvariantCulture).PadLeft(8);
+            text.Append(CultureInfo.InvariantCulture, $"picture {picture} {F(took)} ms, compiled {F((made - madeAt) / 1e4)} on all threads, collected {F((pause - pauseAt) / 1e4)}\n"); (madeAt, pauseAt) = (made, pause);
+            foreach (One one in now) text.Append(F(one.Ticks * 1000.0 / Stopwatch.Frequency)).Append(F(one.Made / 1e4)).Append(one.Count.ToString(CultureInfo.InvariantCulture).PadLeft(6)).Append("  ").Append(' ', one.Depth * 2).Append(one.Path.Split(" / ").Last()).Append('\n');
+            File.AppendAllText(file!, text.ToString());
+        }
+        now.Clear(); by.Clear(); picture++; began = Stopwatch.GetTimestamp(); Step("input and wait");
+    }
+}

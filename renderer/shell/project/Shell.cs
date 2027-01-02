@@ -158,6 +158,7 @@ public partial class Shell : Control
         }
         GetViewport().TransparentBg = true;
         InitUnit();
+        Magic600.Chrome.Laps.Begin(GetTree());
         if (string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("M600_UNIT"))) Magic600.Chrome.ControlWatch.Begin(this, System.Environment.GetEnvironmentVariable);
         WindowIcon.Show();
         // K2 gap package 14: a practice copy's window has its title before its solve opens.
@@ -1435,6 +1436,7 @@ public partial class Shell : Control
 
     public override void _Process(double delta)
     {
+        using var lap = Magic600.Chrome.Laps.In("the shell");
         _evidence?.Evidence(1, _received = _dragged = 0);
         Note(Mark.Shell);
         _chrome?.FrameBegan();

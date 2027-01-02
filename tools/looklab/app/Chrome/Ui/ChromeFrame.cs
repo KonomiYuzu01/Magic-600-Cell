@@ -1119,7 +1119,7 @@ public sealed partial class ChromeFrame : Control
     public void Invalidate() => dirty = true;
     // Whether the frame stands as it was last told to: its next picture shows the layout in use.
     public bool Built => !dirty;
-    public void Flush() { if (dirty) Build(); }
+    public void Flush() { if (dirty) { using var lap = Laps.In("Flush"); Build(); } }
 
     // The most of the window's width one side dock's panel takes (owner, 26 November 2026: the pair always fits).
     public const float DockShare = .16f;
@@ -1196,6 +1196,7 @@ public sealed partial class ChromeFrame : Control
 
     public override void _Process(double delta)
     {
+        using var lap = Laps.In("the frame");
         // A new window size lays the frame out again, so the docks follow it.
         bool sized = GetViewportRect().Size != builtFor;
         if (GetViewportRect().Size != builtFor) { builtFor = GetViewportRect().Size; dirty = true; }
@@ -1225,38 +1226,39 @@ public sealed partial class ChromeFrame : Control
 
     private void Build()
     {
+        Laps.Step("PartKeep");
         // K0: what the parts would lose on their way out of the tree and back: the keyboard, a selection, their place in a scroll.
         var keep = new PartKeep(IsInsideTree() ? GetViewport() : null, Bodies(), this); bool stays = plans != null && seats != null; if (plans == null) LeaveSeats();
         dirty = false; builtFor = Window; badgeLabels.Clear(); dockTabs.Clear(); paneGroups.Clear(); layoutCells.Clear(); this.rails.Clear();
         // C21: what changed since the frame was last laid out, before the bar that says it is made.
-        changes?.See(LayoutFacts());
+        Laps.Step("changes.See"); changes?.See(LayoutFacts()); Laps.Step("detach");
         ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health);
         if (!stays) { DetachParts(); FreeSpent(); }
         rings.Clear(); drawer = null;
         if (root != null && !stays) { RemoveChild(root); root.QueueFree(); }
-        Theme = ChromeTheme.Build(Tokens);
+        Laps.Step("theme made"); Theme made = ChromeTheme.Build(Tokens); Laps.Step("theme put"); Theme = made; Laps.Step("notice");
         // Feedback in place: the notice has the quiet slot of the top bar, or stands on a card below it, so it never moves the layout.
         Control? wasBar = topBar; ClearNotice();
         Notice = ChromeWidgets.Text(noticeLeft > 0 ? message ?? Model.Refusal ?? "" : "", "DimLabel", true); Notice.Name = "FrameNotice";
         Notice.AddThemeColorOverride("font_color", NoticeInk);
         Notice.HorizontalAlignment = HorizontalAlignment.Right;
         if (plans is { } set)
-            try { Planned(set, wasBar); }
+            try { Laps.Step("Planned"); using var lap = Laps.In(""); Planned(set, wasBar); }
             catch (Exception error)
             {
                 // A style is never a reason for a window without its parts.
                 PutPlansAway(error); LeaveSeats(); DetachParts(); FreeSpent();
                 if (root != null) { RemoveChild(root); root.QueueFree(); root = null; }
             }
-        if (plans == null) Arranged();
+        if (plans == null) { Laps.Step("Arranged"); Arranged(); }
         if (plans == null) PlainStands();
-        TellShown();
+        Laps.Step("TellShown"); TellShown();
         if (PanelStates.TwoAxes) ShowActivity();
-        Safe.Raise(Rebuilt);
-        ShowLayoutMarks();
+        Laps.Step("Rebuilt"); Safe.Raise(Rebuilt);
+        Laps.Step("marks, notice"); ShowLayoutMarks();
         SeatNotice();
-        keep.Back(this); CameHome(); Lead();
-        LookAtKeys();
+        Laps.Step("keep.Back"); keep.Back(this); CameHome(); Lead();
+        Laps.Step("LookAtKeys"); LookAtKeys();
     }
 
     private void DetachParts()
