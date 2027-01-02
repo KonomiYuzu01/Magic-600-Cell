@@ -32,6 +32,7 @@ internal static partial class Program
         (nameof(K2RecordIsReadWhenItMust), K2RecordIsReadWhenItMust),
         (nameof(K2RecordStandsInTheWindow), K2RecordStandsInTheWindow),
         (nameof(K2RecordSavedLineSaysWhatWasSaved), K2RecordSavedLineSaysWhatWasSaved),
+        (nameof(K2RecordSaysWhereItIsFinished), K2RecordSaysWhereItIsFinished),
     };
 
     private const string K2RecShell = "renderer/shell/project/", K2RecSentence = "A true milestone in human capabilities, congratulations";
@@ -73,7 +74,7 @@ internal static partial class Program
             object value = record ? new
             {
                 solve = Number, puzzle = Of("puzzle", "jumble-off"), start = Value["start"], practice = Value["practice"], first = none, last = Of("last", none), complete = Value["complete"], entry = 30, finished = Value["finished"], unfinished = none,
-                words = Value["words"], elsewhere = Value["elsewhere"], file = Of("file", "600-cell-solve-2026-12-24.json"), days = Of("days", 3), turns = Of("turns", 1234), commits = 9, macros = Of("macros", new object[] { new { name = "a", times = 5 }, new { name = "b", times = 2 }, new { name = "c", times = 2 }, new { name = "d", times = 1 } }),
+                words = Value["words"], elsewhere = Value["elsewhere"], file = Of("file", "600-cell-solve-2026-12-24.json"), days = Of("days", 3), turns = Of("turns", 1234), commits = 9, finished_on = Of("finished_on", none), tried = Of("tried", 0), macros = Of("macros", new object[] { new { name = "a", times = 5 }, new { name = "b", times = 2 }, new { name = "c", times = 2 }, new { name = "d", times = 1 } }),
             } : new { facts = none, solve = new { entry = Number, start = "mixed", practice = false }, moments = Array.Empty<object>(), pieces = Array.Empty<int>(), next = none };
             return request.Read(JsonSerializer.Serialize(new
             {
@@ -329,6 +330,20 @@ internal static partial class Program
     }
 
     // Must never happen: saving a solve record file says only "Saved <name>" without saying where, how much, words, or unknown parts.
+    // P3.28 and P3.29: a solve that is finished on another line is finished, and the turns of the other lines stand beside the count.
+    private static void K2RecordSaysWhereItIsFinished()
+    {
+        var host = new K2RecHost(); host.Value["finished_on"] = new { line = 118, name = "other corner", entry = 164, utc = "2026-12-30T09:00:00Z" }; host.Value["tried"] = 140; host.Value["turns"] = 312;
+        void Laid() { host.Lay(false, "mixed", [K2RecStep(20, "2026-12-20T09:00:00Z", 7)]); host.Solve.Did("session.undo"); host.Step(); }
+        Laid(); Equal(host.Model.Shown!.FinishedOn, new RecordLine(118, "other corner", 164, "2026-12-30T09:00:00Z")); Equal(host.Model.Head, "Finished on the line \u201cother corner\u201d"); Equal(host.Model.Refusal, host.Model.Head, "it is shown as not solved");
+        Check(RecordText.Counts(host.Model.Shown).EndsWith("312 turns. 140 more were tried on other lines.", StringComparison.Ordinal), RecordText.Counts(host.Model.Shown));
+        // Without a name it is the step at which the line leaves the other one, where the tree is read.
+        host.Value["finished_on"] = new { line = 118, name = (string?)null, entry = 164, utc = (string?)null }; host.Value["tried"] = 1; Laid(); Equal(host.Model.Head, "Finished on another line"); host.Model.Leaves = line => line == 118 ? 96 : null; Equal(host.Model.Head, "Finished on a line from step 96");
+        Check(RecordText.Counts(host.Model.Shown!).EndsWith("1 more was tried on other lines.", StringComparison.Ordinal), "one turn is said as many");
+        host.Value["finished_on"] = null; host.Value["tried"] = 0; Laid(); Check(host.Model.Head.EndsWith("orbits finished", StringComparison.Ordinal) && !RecordText.Counts(host.Model.Shown!).Contains("tried", StringComparison.Ordinal), host.Model.Head);
+        Equal(host.Model.Refusal, RecordText.NotWhole);
+    }
+
     private static void K2RecordSavedLineSaysWhatWasSaved()
     {
         var host = new K2RecHost(); RecordModel model = host.Model;

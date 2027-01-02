@@ -133,7 +133,8 @@ public sealed class PastView
         _entries.Clear(); _generation++;
         (FilmOpen, _solve, SeekedPos, SeekedEntry, Drawn, _status, _calculated, _dirtyFilm, _searchFor, _resolvedFor, _sampled) = (false, null, null, null, null, "", 0, false, null, null, false);
     }
-    private void EnsureAndSeek(IPastHost host, UserEvent? asked) { if (!FilmOpen) StartFilm(host, asked); if (FilmOpen && Wanted is long target && _status == "ready" && _resolvedFor != target && Error == null) SeekStep(target, host, asked); }
+    // A record that has stopped is no open one: whoever opens or picks again gets a new one (P3.24).
+    private void EnsureAndSeek(IPastHost host, UserEvent? asked) { if (FilmOpen && _status == "stopped") DropFilm(host, true, asked); if (!FilmOpen) StartFilm(host, asked); if (FilmOpen && Wanted is long target && _status == "ready" && _resolvedFor != target && Error == null) SeekStep(target, host, asked); }
 
     private void StartFilm(IPastHost host, UserEvent? asked)
     {

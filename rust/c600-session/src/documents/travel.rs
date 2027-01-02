@@ -1,9 +1,10 @@
-//! The notebooks of the solve on their way in a log (ADR-D01.80): out with every log that goes to a file of the solver's, and
-//! in with an import. The form is [`c600_log::notebooks`]'s.
+//! The notebooks of the solve on their way in a log (ADR-D01.80): out with the file that the solve is saved as, and with an
+//! export where the solver ticks them, and in with an import. The form is [`c600_log::notebooks`]'s. The notes of the plan go
+//! the same way, but only with an export and only where they are ticked ([`Along`]; owner, 1 January 2027, answer 11).
 //!
 //! - **Which ones.** Every open notebook, with the text that the solver sees, saved or not, and every other one of the box
 //!   with the text that its file has. The box is what the journal says of it, so an export needs nothing from the window.
-//! - **Which logs.** An export, unless the solver wants it without them, and the file that the live solve is saved as, at each
+//! - **Which logs.** An export that the solver ticks them for, and the file that the live solve is saved as, at each
 //!   save and at the exit. The session's own log and its recovery checkpoints have none: they stay on this computer, and
 //!   what is unsaved comes back from `documents` there. A log for the solver has no notebook in `documents`, so that none is
 //!   in it twice or unasked.
@@ -136,20 +137,32 @@ fn left_json(stay: &[Left]) -> Value {
     Value::Array(stay.iter().map(one).collect())
 }
 
-/// The bytes of a log of the live solve that goes to the solver's own file, and what its answer says. `with` is whether the
-/// solver wants the notebooks in it. Where the solve has none, the log is as it was made.
+/// The bytes of a log of the live solve that goes to the solver's own file, and what its answer says. `with` is what the
+/// solver wants in it. Where the solve has nothing of that, the log is as it was made. What becomes of the notes is told by
+/// [`notes_told`].
 pub(super) fn pack(
     files: &dyn Files,
     own: &dyn Files,
     written: &Written,
-    with: bool,
+    with: Along,
 ) -> Result<(Vec<u8>, Vec<(&'static str, Value)>), Error> {
-    if written.books.is_empty() {
-        return Ok((written.bytes.clone(), written.says.clone()));
+    let noted = with.plan_notes && written.notes.count > 0;
+    if written.books.is_empty() && !noted {
+        return Ok((written.bytes.clone()?, written.says.clone()));
     }
-    let mut log = c600_log::read(&written.bytes).map_err(from_problem)?;
-    log.documents.retain(|one| DocumentKind::named(&one.kind) != Some(DocumentKind::Notebook));
-    let went = if with {
+    let mut log = written.log.clone();
+    let mut says = written.says.clone();
+    if noted {
+        // Before the notebooks, which take the room that is left.
+        log.solve.plans.clone_from(&written.notes.plans);
+        log.workspace = fewer(&log.workspace, written.notes.count);
+        says.retain(|(what, _)| *what != LEFT_OUT);
+        says.extend(log.workspace.get(LEFT_OUT).map(|left| (LEFT_OUT, left.clone())));
+    }
+    if written.books.is_empty() {
+        return Ok((c600_log::write(&log).map_err(from_problem)?, says));
+    }
+    let went = if with.notebooks {
         // While the room is measured the log counts as many as it can lack, so that the number only gets shorter.
         let workspace = log.workspace.clone();
         log.workspace = lacking(&workspace, written.books.len());
@@ -160,8 +173,57 @@ pub(super) fn pack(
         Went::none(&written.books, "this log is written without notebooks")
     };
     log.workspace = lacking(&log.workspace, went.lacks());
-    let says = written.says.iter().cloned().chain(went.told()).collect();
+    says.extend(went.told());
     Ok((c600_log::write(&log).map_err(from_problem)?, says))
+}
+
+/// The `workspace` of a log that leaves out `n` of the solver's texts fewer than it says.
+fn fewer(workspace: &Value, n: usize) -> Value {
+    let mut says = workspace.as_object().cloned().unwrap_or_default();
+    let left = says.get(LEFT_OUT).and_then(Value::as_i64).unwrap_or(0) - n as i64;
+    if left > 0 {
+        says.insert(LEFT_OUT.to_owned(), Value::Int(left));
+    } else {
+        says.remove(LEFT_OUT);
+    }
+    if says.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(says)
+    }
+}
+
+/// What the answer to an export says of the notes of the plan, which went along where `with` says so: `plan_notes` and
+/// `plan_notes_left`, how many went and how many stayed, and the sentence for the solver. Those that stayed are among the
+/// texts that `left_out` counts. Nothing where the plan has none.
+pub(super) fn notes_told(written: &Written, with: bool) -> Vec<(&'static str, Value)> {
+    let went = if with { written.notes.count } else { 0 };
+    let left = written.notes.all - went;
+    let of = |n: usize| format!("{n} {} of the plan", if n == 1 { "note" } else { "notes" });
+    let verb = if left == 1 { "stays" } else { "stay" };
+    let said: Vec<String> = (went > 0)
+        .then(|| format!("The log carries {}.", of(went)))
+        .into_iter()
+        .chain((left > 0).then(|| format!("{} {verb} behind.", of(left))))
+        .collect();
+    if said.is_empty() {
+        return Vec::new();
+    }
+    vec![("plan_notes", number(went)), ("plan_notes_left", number(left)), ("message", text(&said.join(" ")))]
+}
+
+/// `says` with `more`. The sentence for the solver has both.
+pub(super) fn said(says: Vec<(&'static str, Value)>, more: Vec<(&'static str, Value)>) -> Vec<(&'static str, Value)> {
+    let mut says = says;
+    for (name, value) in more {
+        match says.iter_mut().find(|(of, _)| *of == name) {
+            Some((_, Value::String(first))) => {
+                *first = [first.as_str(), value.as_str().unwrap_or_default()].join(" ").trim().to_owned();
+            }
+            _ => says.push((name, value)),
+        }
+    }
+    says
 }
 
 /// What the answer to an export in another form says of the notebooks, which it has no place for.

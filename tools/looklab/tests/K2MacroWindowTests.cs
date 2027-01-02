@@ -71,8 +71,8 @@ internal static partial class Program
         }
         // The pattern is drawn, and in words the lit triangles and the number of the colour stand beside the name.
         Equal((MacroTiles.Cells.Count, MacroTiles.Cells.Select(cell => cell.Name).Distinct().Count()), (4, 4)); Equal(Enumerable.Range(0, 16).SelectMany(lit => Enumerable.Range(0, 4).Select(colour => MacroTiles.Words(new(lit, colour)))).Distinct().Count(), 64, "two tiles have the same words");
-        string drawn = Repo(K2MwTile), panel = Repo(K2MacFiles[1]); Check(drawn.Contains("MacroTiles.Words(", StringComparison.Ordinal) && drawn.Contains("DrawPolyline(", StringComparison.Ordinal) && !Regex.IsMatch(drawn, @"new Color\(|Colors\."), "a tile has no words, no outline, or a colour beside the tokens");
-        Check(panel.Contains("SolveMacroWords.Number(colour + 1)", StringComparison.Ordinal), "a colour is offered by its colour alone");
+        string drawn = Repo(K2MwTile), pages = Repo(K2MacFiles[4]); Check(drawn.Contains("MacroTiles.Words(", StringComparison.Ordinal) && drawn.Contains("DrawPolyline(", StringComparison.Ordinal) && !Regex.IsMatch(drawn, @"new Color\(|Colors\."), "a tile has no words, no outline, or a colour beside the tokens");
+        Check(Regex.IsMatch(pages, @"SolveMacroWords\.Number\(\w+ \+ 1\)"), "a colour is offered by its colour alone");
         // The four triangles fill the outline, each once: no pattern looks like another one.
         double Area((float X, float Y)[] c) => Math.Abs((c[1].X - c[0].X) * (c[2].Y - c[0].Y) - (c[2].X - c[0].X) * (c[1].Y - c[0].Y)) / 2; double all = MacroTiles.Cells.Sum(cell => Area(cell.Corners)); Near(all, (21.5 - 2.5) * (20 - 3.5) / 2, 1.5);
     }
@@ -101,9 +101,9 @@ internal static partial class Program
         Equal(SolveMacroWords.Effect(macros.Rows[4]), "Moves pieces of 2 of the 35 orbits and 2 centres; no certificate"); Equal(SolveMacroWords.Effect(macros.Rows[3]), "What it moves is still worked out"); Equal(SolveMacroWords.Effect(macros.Rows[4] with { Effect = null }), "What it moves is not known");
         int[] order = Enumerable.Range(0, 35).Reverse().ToArray(); EffectSignature signature = EffectSignature.Told(moved, order); Check(EffectSignature.Told(null, order).Slots.All(slot => slot.Mark == SignatureMark.Unknown), "an effect that nobody knows is drawn"); Sequence(signature.Slots.Select(slot => slot.Orbit), order); Sequence(signature.Slots.Where(slot => slot.Mark == SignatureMark.Moved).Select(slot => slot.Orbit), new[] { 33, 0 }); Check(signature.Slots.All(slot => slot.Mark != SignatureMark.Unknown), "an orbit that stays is not told");
         // The panel lays it out in the order of the rail that is on the screen, and draws it again when the solver changes that order.
-        string panel = Repo(K2MacFiles[1]), adapter = Repo(K2MacFiles[2]), rail = Repo("renderer/shell/project/ShellAdapters.Rail.cs");
-        Check(panel.Contains("new SignatureMarks(EffectSignature.Told(", StringComparison.Ordinal) && adapter.Contains("RailOrder = () => ShellAdapters.Rail.Order", StringComparison.Ordinal) && rail.Contains("_rail?.Cells().Select(cell => cell.Orbit).ToArray()", StringComparison.Ordinal), "the slots have another order than the rail");
-        Check(rail.Contains("OrderChanged += ShellAdapters.Macros.Redraw", StringComparison.Ordinal), "the slots stay in the order of before"); Check(!panel.Contains("SignatureText", StringComparison.Ordinal), "an effect of the open solve is called a sample");
+        string tiles = Repo(K2MacFiles[3]), adapter = Repo(K2MacFiles[2]), rail = Repo("renderer/shell/project/ShellAdapters.Rail.cs");
+        Check(tiles.Contains("EffectSignature.Told(SolveMacroWords.Moved(macro), order)", StringComparison.Ordinal) && adapter.Contains("window.Shelf.Tiles.Order = order;", StringComparison.Ordinal) && rail.Contains("_rail?.Cells().Select(cell => cell.Orbit).ToArray()", StringComparison.Ordinal), "the slots have another order than the rail");
+        Check(rail.Contains("OrderChanged += ShellAdapters.Macros.Redraw", StringComparison.Ordinal), "the slots stay in the order of before"); Check(!tiles.Contains("SignatureText", StringComparison.Ordinal), "an effect of the open solve is called a sample");
     }
 
     private static void K2MwAPreviewIsOfThisMacroAlone()
@@ -143,9 +143,10 @@ internal static partial class Program
         host.Fails = "the store is busy"; macros.Take(host.Writes(() => { })); Out(3); reads = host.Reads; macros.Macro("macro/m29"); Out(); Equal(host.Reads, reads, "a reading that failed is asked for each frame");
         // A question that nobody sees is not one that the solver looked at.
         host = K2MacHolds(("m00", 1, 1), ("m29", 1, 1)); host.Draft["Core"].Add((null, 0, new[] { 3 })); macros = K2MacNaming(host); macros.Take(host.Writes(() => { })); macros.Macro("macro/m29"); K2MacFrames(macros, host); macros.Press(LibraryModel.SaveRow, macros.Asked!.Argument("m00")); macros.List.Due(); Out(2); Equal(macros.Asked!.Drawn, false, "a question out of sight counts as seen");
-        string history = Repo("tools/looklab/app/Chrome/Ui/SolveHistoryPanel.cs"), line = Repo("tools/looklab/app/Chrome/Ui/DraftLine.cs"), panel = Repo(K2MacFiles[1]);
-        foreach ((string of, string text) in new[] { ("history", history), ("draft line", line), ("Library dock", panel) }) Check(text.Contains("MacroTile.Before(", StringComparison.Ordinal), "the " + of + " names a macro without its tile");
-        foreach (string adapter in new[] { "History" }) Check(Repo($"renderer/shell/project/ShellAdapters.{adapter}.cs").Contains("MacroOf = record => ShellAdapters.Macros.Macro(record)", StringComparison.Ordinal), "the " + adapter + " has no tiles");
+        string history = Repo("tools/looklab/app/Chrome/Ui/SolveHistoryPanel.cs"), line = Repo("tools/looklab/app/Chrome/Ui/DraftLine.cs");
+        foreach ((string of, string text) in new[] { ("history", history), ("list of the history", Repo("tools/looklab/app/Chrome/Ui/HistoryList.cs")), ("draft line", line) }) Check(text.Contains("MacroTile.Before(", StringComparison.Ordinal), "the " + of + " names a macro without its tile");
+        Check(Repo(K2MacFiles[3]).Contains("MacroTile.Paint(this, macro.Tile,", StringComparison.Ordinal), "the shelf names a macro without its tile");
+        foreach (string adapter in new[] { "History" }) Check(Repo("renderer/shell/project/ShellAdapters.Tree.cs").Contains("MacroOf = record => ShellAdapters.Macros.Macro(record)", StringComparison.Ordinal), "the " + adapter + " has no tiles");
         // The draft tells which macros it names, each once, and the history the macro of an entry.
         Sequence(SolveMacroWords.Names(new SolvePhase("Core", "solving/draft/core", new SolvePart[] { new(null, "macro/a", 1), new(new[] { 3 }, null, null), new(null, "macro/b", 1), new(null, "macro/a", 1) }, 4, null, null, null)), new[] { "macro/a", "macro/b" });
     }
@@ -302,7 +303,7 @@ internal static partial class Program
         K2MwSession at = K2MwCopy(Enumerable.Range(1, MacroBlocks.Most).ToArray()); Equal((at.Macros.Blocks.Blocks.Count, at.Macros.Blocks.Blocks[^1].Turn.Letter), (2000, 2000)); Equal(K2MwDo(at, "move:1999:0"), null); Equal(at.Word()[0], 2000);
         K2MacHost host = K2MacHolds(("long", 2, MacroBlocks.Most + 1), ("menu", 2, 3)); host.Library["menu"] = (2, 3, "menu", null); SolveMacros macros = K2MacOpen(host); K2MacNotSent(macros.Press(MacroBlocks.CopyRow, "macro:2:long"), MacroBlocks.TooLong, "a macro too long to compare"); K2MacNotSent(macros.Press(MacroBlocks.CopyRow, "macro:2:menu"), MacroBlocks.NotHere, "turns of the other puzzle");
         string view = Repo(K2MwView); Check(view.Contains("VirtualRows.Range(", StringComparison.Ordinal) && view.Contains("VirtualRows.Into(", StringComparison.Ordinal), "every block is built, or a key leaves the view behind");
-        foreach (string key in new[] { "Key.Left", "Key.Right", "Key.Up", "Key.Down", "Key.Delete", "Key.M", "CtrlPressed", "_DropData(" }) Check(view.Contains(key, StringComparison.Ordinal), "the blocks have no " + key);
+        foreach (string key in new[] { "Key.Left", "Key.Right", "Key.Up", "Key.Down", "Key.Delete", "Key.Space", "CtrlPressed", "_DropData(" }) Check(view.Contains(key, StringComparison.Ordinal), "the blocks have no " + key);
         foreach (string what in new[] { "out:", "mute:", "move:" }) Check(view.Contains("\"" + what, StringComparison.Ordinal) || view.Contains("$\"" + what, StringComparison.Ordinal), "no control for " + what);
         Check(view.Contains("macros.Change", StringComparison.Ordinal) == false, "the view changes a block beside the rows");
     }

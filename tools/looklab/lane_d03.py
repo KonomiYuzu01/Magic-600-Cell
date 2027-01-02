@@ -14,10 +14,18 @@ CHECKS = (
     ("k0-over", r"LOOKLAB_K0_OVER_PASS scenes=(?:[89]\d|[1-9]\d{2}) over=[1-9]\d{3}"),
     # K0: the ends of a part's life in the window that no package has to think of (app/Live/K0LifeUi.cs).
     ("k0-life", r"LOOKLAB_K0_LIFE_PASS looked=(?:[89]\d|[1-9]\d{2})"),
+    # P4: nothing is ordered, ticked or taken over but by the solver, in the map and the sheet as they stand in the window (app/Live/P4PlanUi.cs).
+    ("p4-plan", r"LOOKLAB_P4_PLAN_PASS looked=[3-9]\d states=\d+"),
+    # W4: the sheet before a practice copy, its line, its list and its band, by keys and by a pointer (app/Live/W4CopyUi.cs).
+    ("w4-copy", r"LOOKLAB_W4_COPY_PASS looked=[3-9]\d"),
     # P5: no press and no key opens a lock unasked, in the part as it stands in its seat (app/Live/P5LocksUi.cs).
     ("p5-locks", r"LOOKLAB_P5_LOCKS_PASS looked=[3-9]\d"),
     # P2: what holds a turn back is said where the hand was, in its view and never under it (app/Live/P2HeldUi.cs).
     ("p2-held", r"LOOKLAB_P2_HELD_PASS looked=[1-9]\d{2}"),
+    # P3: the time line and the list of the history, by pointer and by keys, at two sizes (app/Live/P3TreeUi.cs).
+    ("p3-tree", r"LOOKLAB_P3_PASS looked=[1-9]\d{2}"),
+    # P6: the shelf of the macros and its pages, by a pointer and by keys; nothing is chosen before a press (app/Live/P6MacrosUi.cs).
+    ("p6-macros", r"LOOKLAB_P6_MACROS_PASS looked=[1-9]\d{2}"),
     # P1: the steps stand in the tab that the layouts open, and the ring takes its turns by Enter (app/Live/AdrP1Ui.cs).
     ("p1-steps", r"LOOKLAB_P1_STEPS_PASS looked=[1-9]\d"),
 )
@@ -53,8 +61,11 @@ FAULTS = (
     ("k0-seats", "k0-seats-away"),
     ("k0-over", "k0-over-box"),
     ("k0-life", "k0-life-keys"),
+    ("p4-plan", "p4-plan-unasked"),
+    ("w4-copy", "w4-copy-remembered"),
     ("p5-locks", "p5-locks-unasked"),
     ("p2-held", "p2-held-over"),
+    ("p6-macros", "p6-macros-unasked"),
     ("p1-steps", "p1-steps-drawer"),
 )
 

@@ -3,8 +3,8 @@
   "version": 1,
   "icons": {
     "panel.history": "History",
-    "panel.library": "Library",
-    "library.template": "Template",
+    "panel.library": "Shelf",
+    "library.template": "With sockets",
     "library.set.query": "Query",
     "library.set.piece": "Pieces",
     "library.set.position": "Positions",

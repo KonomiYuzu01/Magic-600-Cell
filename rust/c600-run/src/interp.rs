@@ -1547,6 +1547,13 @@ fn receipt_field(field: ReceiptField) -> &'static str {
 
 impl<'a> Machine<'a> {
     fn charge(&mut self, node: Option<NodeId>, op: &str, kernel: u128, memory: u128, output: u128) -> Result<(), Stop> {
+        self.charge_by(node, op, |_| [kernel, memory, output])
+    }
+
+    /// [`Machine::charge`] for an operation whose kernel cost, memory and output follow from the meter. They are asked
+    /// for again when the run got a share at this very step, so that the operation costs what it costs under the limits
+    /// that it then runs under.
+    fn charge_by(&mut self, node: Option<NodeId>, op: &str, cost: impl Fn(&Meter) -> [u128; 3]) -> Result<(), Stop> {
         // A stepped run stops at the boundary before the operation (EV2.12): the gate sees the position the meter has
         // reached and may end the run there with an interruption, as a pending cancellation does.
         if self.gate.is_some() {
@@ -1561,9 +1568,10 @@ impl<'a> Machine<'a> {
             let (at, source) = locate(loaded, frames, sources, node, op);
             return Err(self.meter.interrupted(why, &at, source.as_ref()));
         }
+        let [kernel, memory, output] = cost(&self.meter);
         let ended = self.meter.charge_at(|| locate(loaded, frames, sources, node, op), kernel, memory, output);
         match ended {
-            Err(stop) if stop.is_out_of_steps() => self.stand(stop, node, op, kernel, memory, output),
+            Err(stop) if stop.is_out_of_steps() => self.stand(stop, node, op, cost),
             ended => ended,
         }
     }
@@ -1576,15 +1584,14 @@ impl<'a> Machine<'a> {
         stop: Stop,
         node: Option<NodeId>,
         op: &str,
-        kernel: u128,
-        memory: u128,
-        output: u128,
+        cost: impl Fn(&Meter) -> [u128; 3],
     ) -> Result<(), Stop> {
         let given = self.meter.shares();
         if self.share == 0 || !(given < self.shares || self.host.more(Limit::Steps, given)) {
             return Err(stop);
         }
         self.meter.share(self.share);
+        let [kernel, memory, output] = cost(&self.meter);
         let (loaded, frames, sources) = (self.loaded, &self.frames, self.sources);
         self.meter.charge_at(|| locate(loaded, frames, sources, node, op), kernel, memory, output)
     }
@@ -3467,12 +3474,13 @@ impl<'a> Machine<'a> {
             self.settle(4, Value::tag("running"));
             return Ok(());
         }
-        let limit = self.meter.innermost().limits.steps;
-        let reserve = integer_size(bits(limit));
-        self.charge(Some(n), "accounting", 0, reserve, 0)?;
-        let used = self.meter.innermost().used.steps;
+        // The step itself may bring a share, so the limit is read after it, and its size is reserved as it is then.
+        let reserve = |meter: &Meter| integer_size(bits(meter.innermost().limits.steps));
+        self.charge_by(Some(n), "accounting", |meter| [0, reserve(meter), 0])?;
+        let scope = self.meter.innermost();
+        let (limit, used) = (scope.limits.steps, scope.used.steps);
         let v = if a == Accounting::UsedSteps { used } else { limit - used };
-        self.settle(reserve, Value::int(v));
+        self.settle(reserve(&self.meter), Value::int(v));
         Ok(())
     }
 

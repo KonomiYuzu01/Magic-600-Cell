@@ -20,7 +20,7 @@ public sealed record ShelfTile(string Row, SolveMacro Macro, string Others, doub
 // Orbit is null for the rows behind the orbits: a macro whose effect is still worked out or not known, and one that moves no orbit.
 public sealed record ShelfRow(string Head, int? Orbit, IReadOnlyList<ShelfTile> Tiles);
 
-public enum ShelfKind { Blocks, Sets, States, Tools }
+public enum ShelfKind { Blocks, Sets, States, Tools, OwnTools, LastBuffer }
 // One thing on a further shelf, and such a shelf. Why: what stands there cannot be read.
 public sealed record ShelfThing(string Key, string Name, string Tip = "");
 public sealed record ShelfPart(ShelfKind Kind, string Head, IReadOnlyList<ShelfThing> Things, string? Why);
@@ -32,7 +32,7 @@ public sealed class Shelf
     private const int Named = 3;
     // The longest macro that can be laid by hand has the whole length of a tile.
     private const double Longest = 150_000;
-    private static readonly IReadOnlyDictionary<ShelfKind, string> Heads = new Dictionary<ShelfKind, string> { [ShelfKind.Blocks] = "Blocks", [ShelfKind.Sets] = "Sets", [ShelfKind.States] = "Saved states", [ShelfKind.Tools] = "Shipped tools" };
+    private static readonly IReadOnlyDictionary<ShelfKind, string> Heads = new Dictionary<ShelfKind, string> { [ShelfKind.Blocks] = "Blocks", [ShelfKind.Sets] = "Sets", [ShelfKind.States] = "Saved states", [ShelfKind.Tools] = "Shipped tools", [ShelfKind.OwnTools] = "Own tools", [ShelfKind.LastBuffer] = "Last buffer" };
 
     private readonly Dictionary<ShelfKind, (IReadOnlyList<ShelfThing> Things, string? Why)> further = new();
     private readonly Dictionary<(string Record, long Version, string? Effect), IReadOnlyList<int>?> moved = new();
@@ -49,8 +49,8 @@ public sealed class Shelf
     // The further shelves in their fixed order. One with nothing on it is not there.
     public IReadOnlyList<ShelfPart> Parts { get; private set; } = Array.Empty<ShelfPart>();
     public string Filter { get; private set; } = "";
-    // The shelf comes with the first macro, or with the first thing on another shelf.
-    public bool Any => library?.Macros.Count > 0 || further.Values.Any(one => one.Things.Count > 0);
+    // The shelf comes with the first macro, or with the first thing on another shelf. The constructions of the last buffer are always there and bring none.
+    public bool Any => library?.Macros.Count > 0 || further.Any(one => one.Key != ShelfKind.LastBuffer && one.Value.Things.Count > 0);
     // The tile that the solver chose.
     public ShelfTile? At => chosen is { } at ? Tiles.FirstOrDefault(tile => tile.Row == at.Row && tile.Macro.Record == at.Record) : null;
     private IEnumerable<ShelfTile> Tiles => Rows.SelectMany(row => row.Tiles);
@@ -83,7 +83,7 @@ public sealed class Shelf
     // What stands on a further shelf, in the order in which it is given.
     public void Put(ShelfKind kind, IReadOnlyList<ShelfThing> things, string? why = null) { further[kind] = (things, why); Build(false); }
 
-    // The field on the shelf: a part of a name, or the name of an orbit for its row. It hides, and moves nothing.
+    // The field on the shelf: a part of a name or of a note, or the name of an orbit, as far as it is typed, for its row. It hides, and moves nothing.
     public void Find(string text)
     {
         if (text.Trim() == Filter) return;
@@ -121,12 +121,13 @@ public sealed class Shelf
         {
             IReadOnlyList<int>? all = Known(macro);
             int[] orbits = rail.Where(orbit => all?.Contains(orbit) == true).ToArray();
-            bool named = Has(macro.Name);
+            bool named = Has(macro.Name) || Has(macro.Note);
             string[] keys = all == null ? [macro.Pending ? PendingHead : UnknownHead] : orbits.Length > 0 ? orbits.Select(OrbitAtlas.Name).ToArray() : [all.Count > 0 ? CentresHead : StillHead];
             string? tip = null;
             foreach (string key in keys)
             {
-                if (!named && !string.Equals(key, Filter, StringComparison.OrdinalIgnoreCase)) continue;
+                // One letter begins every orbit, so it is a name's or a note's alone.
+                if (!named && !(Filter.Length > 1 && key.StartsWith(Filter, StringComparison.OrdinalIgnoreCase))) continue;
                 if (!rows.TryGetValue(key, out List<ShelfTile>? row)) rows[key] = row = new();
                 row.Add(new(key, macro, Others(keys, key), Share(macro.Word?.Length ?? 0), macro.Word is { } word ? SolveHistory.Counted(word.Length, "turn") : "no turns", tip ??= Tip(macro, orbits)));
             }

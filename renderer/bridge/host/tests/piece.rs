@@ -1087,6 +1087,37 @@ fn a_place_that_is_not_known_is_told_as_none() {
     run.agrees(&walk, "opened again");
 }
 
+// ----- what one step moved
+
+/// `history.moved` through the C interface: the pieces that one turn carried, also once it was taken back and after another
+/// opening. Its content is in `src/readings/tests/moved.rs`.
+#[test]
+fn what_a_step_moved_is_read_from_the_open_solve() {
+    let run = Run::new("moved");
+    let request = |entry: u64| json::object([("read", text("history.moved")), ("entry", int(entry))]);
+    let answer = |entry: u64| {
+        let ready = || Some(run.value(&request(entry))).filter(|value| value.get("pending").is_none());
+        let mut value = run.until("what a step moved", ready);
+        // Where the pieces are now changes with the state, and nothing else does.
+        let Value::Object(fields) = &mut value else { panic!("no object") };
+        assert!(fields.remove("stands").is_some_and(|stands| stands.as_str().is_some()));
+        value
+    };
+    run.press("KeyJ");
+    let entry = run.newest();
+    let all: Vec<u32> = (0..PIECES as u32).collect();
+    let (home, now) = (stands(&kernel().solved(), &all), stands(&run.state(), &all));
+    let moved = home.iter().zip(&now).filter(|(home, now)| home != now).count();
+    let first = answer(entry);
+    assert!(moved > 0);
+    assert_eq!((at(&first, "entry"), at(&first, "count")), (&int(entry), &int(moved)));
+    run.step("undo");
+    assert_eq!(answer(entry), first);
+    run.close();
+    run.lifecycle("session.resume", &[]);
+    assert_eq!(answer(entry), first);
+}
+
 // ----- the form of a request
 
 /// A request of another form is refused and has no value.

@@ -90,7 +90,7 @@ internal static partial class Program
         feed.Jobs.Changed += () => order.Add("job"); gate.Send("session.undo", "{}", UserEvent.Click("undo")); gate.Send("session.undo", "{}", UserEvent.Click("undo"), null); Equal((string.Join(" ", order), gate.Calls), ("kept kept", 4L), "a row comes before the arrangement is kept");
         string results = Repo("renderer/shell/project/Shell.Results.cs"), shell = Repo("renderer/shell/project/Shell.cs"); const string keeps = "ShellAdapters.Overlay.Session.KeepArrangement";
         int begins = shell.IndexOf("private void BeginClose()", StringComparison.Ordinal), kept = shell.IndexOf(keeps + "();", begins, StringComparison.Ordinal), then = shell.IndexOf("if (ClosesThen()) return;", StringComparison.Ordinal);
-        Check(results.Contains("this) { First = " + keeps + " };", StringComparison.Ordinal) && begins > 0 && kept > begins && then > kept, "the gate or the end does not ask for it");
+        Check(results.Contains("this) { First = " + keeps + ", Refuses = ", StringComparison.Ordinal) && begins > 0 && kept > begins && then > kept, "the gate or the end does not ask for it");
     }
 
     // A part that is not seen costs a press nothing, and is never old once it is seen.
@@ -107,7 +107,7 @@ internal static partial class Program
         quiet.Picture(); Equal(string.Join(" ", order), "other", "one in a picture"); quiet.Act(); quiet.Picture(); Equal(order.Count, 1, "a press does not stop it");
         for (int n = 0; n < Quiet.Rest + 3; n++) quiet.Picture(); Equal((string.Join(" ", order), shown, part.Due), ("other third", 7, false), "all of them, once");
         // The parts of the window that did not ask whether they are seen, and who tells the window of a press.
-        string ui = "tools/looklab/app/Chrome/Ui/"; Check(Repo(ui + "InspectorPanels.cs").Contains("model.Changed += this.WhenSeen(Follow).Told;", StringComparison.Ordinal), "the Console"); Check(Repo(ui + "OrbitMapPane.cs").Contains("var later = this.WhenSeen(Refresh); rail.Source.Changed += later.Told;", StringComparison.Ordinal), "the map of the orbits");
+        string ui = "tools/looklab/app/Chrome/Ui/"; Check(Repo(ui + "InspectorPanels.cs").Contains("model.Changed += this.WhenSeen(Follow).Told;", StringComparison.Ordinal), "the Console"); Check(Repo(ui + "OrbitMapView.cs").Contains("due = true; if (on || map.Plan == null) Refresh();", StringComparison.Ordinal), "the map of the orbits");
         string frame = Repo(ui + "ChromeFrame.cs"); Check(frame.Contains("Quiet.Window.Act();", StringComparison.Ordinal) && frame.Contains("else Quiet.Window.Picture();", StringComparison.Ordinal), "nobody tells of a press or of a quiet picture");
     }
 

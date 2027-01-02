@@ -99,7 +99,8 @@ internal static partial class ShellAdapters
 
     /// <summary>What the solver typed or records and the session does not have: a close loses it, and so does another solve.</summary>
     public static IReadOnlyList<Loss> Typed() =>
-        Draft.Unentered.Concat(Record.Unsaved).Concat(Filters.Unentered).Select(one => new Loss(one.Name, Of: one.Of)).Concat(Macros.Recording is { } recording ? new[] { new Loss(recording.Name, Of: recording.Of) } : Array.Empty<Loss>()).ToArray();
+        Draft.Unentered.Concat(Record.Unsaved).Concat(Filters.Unentered).Select(one => new Loss(one.Name, Of: one.Of)).Concat(Macros.Recording is { } recording ? new[] { new Loss(recording.Name, Of: recording.Of) } : Array.Empty<Loss>())
+            .Concat((Rail.Plan?.Unsaved ?? []).Select(one => new Loss(one.Name, Of: $"{one.Name}: {one.Words}"))).ToArray();
 }
 
 /// <summary>
@@ -153,10 +154,12 @@ internal sealed class ServicesAdapter : IServicesAdapter
         var services = _services = new SessionServices(Set, seat.Feed, new ServiceHost(library, seat, _gate!), Question, ShellAdapters.Unsent);
         services.Gather = ShellAdapters.Surfaces.Settle;
         services.ExportTargets = ShellAdapters.Macros.ExportTargets;
+        services.Certified = ShellAdapters.Macros.Certified;
         services.KnownMacros = ShellAdapters.Macros.KnownNames;
         services.Macros.Changed += () => ShowMacroSheet(services, seat);
         services.Field.Edited += ShellAdapters.Lifecycle.ScriptEdited;
         services.Exits = ShellAdapters.Lifecycle.Exits;
+        services.Copy = () => ShellAdapters.Lifecycle.Open is { Copy: true } copy ? copy.Folder : null;
         services.Drops = () => AtStake(false);
         Solve = new SolveTexts(services);
         Edits(_code);

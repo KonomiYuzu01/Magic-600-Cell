@@ -79,10 +79,10 @@ public sealed class NotebookPage : IDisposable
     private string? stay;
     private bool closed;
 
-    public NotebookPage(INotebookReader reader, ICellHost host, RerunSetting rerun)
+    public NotebookPage(INotebookReader reader, ICellHost host, RerunSetting rerun, CellSitting? sitting = null)
     {
         this.reader = reader;
-        Runs = new CellRuns(this, host, rerun);
+        Runs = new CellRuns(this, host, rerun, sitting ?? CellSitting.Window);
         Problem = reader.Opened.Refused;
         if (reader.Opened.Says is not { } says) return;
         using JsonDocument answer = JsonDocument.Parse(says);
@@ -160,7 +160,7 @@ public sealed class NotebookPage : IDisposable
     }
 
     // Half a character alone has no place in a file: it becomes the sign for one that is not known.
-    private static string Whole(string text)
+    internal static string Whole(string text)
     {
         char[]? whole = null;
         for (int i = 0; i < text.Length; i++)
@@ -179,6 +179,8 @@ public sealed class NotebookPage : IDisposable
     public NotebookProblem? Type(string id, string text, double at, bool back = false)
     {
         if (Problem != null) return Problem;
+        // Nobody saves what a closed page would hold.
+        if (closed) return new NotebookProblem(null, 1, Closed);
         if (Find(id) is not { HasText: true } cell) return Gone();
         text = Whole(text);
         bool again = held.ContainsKey(id);
@@ -188,8 +190,9 @@ public sealed class NotebookPage : IDisposable
         {
             (int start, int end, string put) = Difference(cell.Text, text);
             why = Make(new { @do = "text", cell = id, start, end, text = put, joins = stay == id });
+            if (why == null) stay = id;
         }
-        if (why != null) held[id] = text; else { held.Remove(id); if (!closed) stay = id; }
+        if (why != null) held[id] = text; else held.Remove(id);
         if (back) Runs.Changed(id); else Runs.Typed(id, at);
         Changed?.Invoke();
         return why;

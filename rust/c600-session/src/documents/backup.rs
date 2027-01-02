@@ -50,12 +50,20 @@ pub struct Capture {
 }
 
 impl DocumentStore {
-    /// The open documents in the order of their openings, each with the id that it has among the saved texts.
+    /// The open documents in the order of their openings, each with the id that it has among the saved texts
+    /// ([`links::Owners`]).
     pub(super) fn keyed(&self) -> Vec<(String, &String, &Doc)> {
-        let mut ids = BTreeSet::new();
         let mut ordered: Vec<_> = self.documents.iter().collect();
         ordered.sort_by_key(|(_, doc)| doc.number);
-        ordered.into_iter().map(|(key, doc)| (inventory::key(key, &mut ids), key, doc)).collect()
+        let (mut ids, mut owners) = (BTreeSet::new(), self.owners.borrow_mut());
+        let named = ordered.into_iter().map(|(key, doc)| {
+            let named = doc.file.is_some() || doc.detached.is_some();
+            let base = doc.tab.as_deref().filter(|_| named).or_else(|| inventory::leaf(key)).unwrap_or("document");
+            let id = owners.id(base, named, self.path(doc), &ids);
+            ids.insert(id.clone());
+            (id, key, doc)
+        });
+        named.collect()
     }
 
     pub(super) fn snapshot(&self) -> Result<Snapshot, Error> {

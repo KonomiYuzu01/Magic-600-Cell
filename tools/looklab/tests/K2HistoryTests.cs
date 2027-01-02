@@ -267,7 +267,7 @@ internal static partial class Program
         history.Step(host, false); Equal(drawn, 0, "a page that is not the whole of what the solver looks at is drawn"); history.Step(host, false); history.Step(host, false); Equal((drawn, history.Moves.Stands), (1, true), "the list that was read again");
         history.Press("session.redo", "history:3", host); drawn = 0; history.Take(K2HistReceipt("history first")); Equal((drawn, history.Refused), (1, null), "a refusal that is over");
         string adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
-        Check(adapter.Contains("bool seen = _panel?.IsVisibleInTree() == true, waits = D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;\n        _history.Step(this, !seen || waits);", StringComparison.Ordinal), "a page is read under a turn, a key or a dock that is out of sight");
+        Check(adapter.Contains("bool seen = Sees(_list), waits = D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;\n        _history.Watch(seen);\n        _history.Step(this, !seen || waits);", StringComparison.Ordinal), "a page is read under a turn, a key or a dock that is out of sight");
         Equal(Regex.Matches(adapter, @"_history\.(Step|Press)\(").Count, 2, "another place reads the host");
     }
 
@@ -357,7 +357,7 @@ internal static partial class Program
     {
         var feed = new SessionFeed(LabRegistry()); var session = new K2P1Session(); feed.Take(session.Open()); feed.Take(session.Twist(3, 5)); feed.Take(session.Undo()); feed.End(); Check(feed.Moves == null, "the program has a list of its own");
         string chrome = Repo("renderer/shell/project/ShellChrome.cs"), adapters = Repo("renderer/shell/project/ShellAdapters.cs"), adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
-        Check(Regex.IsMatch(chrome, @"new SessionFeed\(registry, SampleOn \? [^;]* : null\);") && chrome.Contains("history ?? ShellAdapters.History.Dock(frame, registry)", StringComparison.Ordinal), "the program's dock is not the host's history");
+        Check(Regex.IsMatch(chrome, @"new SessionFeed\(registry, SampleOn \? [^;]* : null\);") && chrome.Contains("history ?? ChromeBody.PaneState(", StringComparison.Ordinal) && Repo("renderer/shell/project/ShellParts.cs").Contains("new(Parts.History, chrome => ShellAdapters.History.List(", StringComparison.Ordinal), "the program's dock is not the host's history");
         Check(adapters.Contains("All => _all ??= new IShellAdapter[] { History, ", StringComparison.Ordinal), "a row for an entry goes to another package first");
         Check(Regex.IsMatch(adapter, @"library\.SolveRead\(seat\.Host, request, present\);\s*return seat\.Follow\(\) \? request\.Failed\(SessionRows\.OtherSession\) : answer;"), "the window uses an answer before it follows the host");
         Check(Repo("renderer/shell/project/Shell.Results.cs").Contains("Follow = FollowSolve };", StringComparison.Ordinal), "the packages follow by another way");
@@ -518,7 +518,7 @@ internal static partial class Program
         Check(SolveHistory.Handles(row, null) && !Instead.Rows.Contains(row), "nothing answers the row"); Equal((history.Why(row, null), new SolveHistory().Why(row, null)), ((string?)null, (string?)null), "it is refused");
         string adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
         K2P4InOrder(adapter[adapter.IndexOf("public void Execute(", StringComparison.Ordinal)..], "the row", "if (command == SolveHistory.OpenRow)", "Open(seat);", "seat.Prepare()");
-        K2P4InOrder(adapter[adapter.IndexOf("private void Open(AdapterSeat seat)", StringComparison.Ordinal)..], "the panel", "_panel?.IsVisibleInTree() == true", "seat.Frame.Say(SolveHistoryWords.Stands)", "ShellAdapters.Reveal(seat, SolveHistory.OpenRow, () => _panel, OpenPanel, () => { });", "OpenPanel(ChromeFrame frame) => frame.Reveal(DockSide.Right, \"history\")");
+        K2P4InOrder(adapter[adapter.IndexOf("private void Open(AdapterSeat seat)", StringComparison.Ordinal)..], "the list", "if (Sees(_list)) { _list!.Keys.GrabFocus(); return; }", "ShellAdapters.Reveal(seat, SolveHistory.OpenRow, () => _list, OpenList, () =>", "OpenList(ChromeFrame frame) => frame.ShowPart(Parts.History);");
     }
 
     private static void K2HistTheShellSendsWhatTheSolverAgreedTo()

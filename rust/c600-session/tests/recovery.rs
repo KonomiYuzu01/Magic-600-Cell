@@ -1693,6 +1693,29 @@ fn places_that_cannot_be_written_hold_no_text_back() {
     assert_eq!(stands(&desk.start().0, "a.6cs"), stand("three", None, true, Some("unknown")));
 }
 
+/// The selection does not read, and the solver opens another file of the same name before the texts are recovered. The places
+/// beside them are those of the texts: what was opened does not get the file that one of these had.
+#[test]
+fn a_document_that_was_open_at_a_recovery_gets_no_file_of_a_recovered_one() {
+    let desk = Desk::new();
+    desk.left("two");
+    let other = desk.tmp.0.join("secret-place/other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("a.6cs"), b"one").unwrap();
+    fs::write(desk.tmp.saves().join("recovery.json"), b"cut").unwrap();
+    let (mut docs, folders) = docs(&desk.tmp.solve(), desk.layer.store());
+    assert!(docs.restore().is_err());
+    let grant = folders.grant(&other).unwrap();
+    docs.open(&format!("{grant}/a.6cs")).unwrap();
+    docs.recover().unwrap();
+    assert_eq!(texts(&docs).len(), 2);
+    drop((docs, folders));
+    let (docs, _) = desk.start();
+    let ids: Vec<_> = docs.with(|s| s.open_documents().into_iter().map(str::to_owned).collect());
+    let shown: Vec<_> = ids.iter().map(|id| stands(&docs, id)).collect();
+    assert!(shown.contains(&stand("one", None, true, Some("unknown"))), "{shown:?}");
+}
+
 #[test]
 fn a_file_that_another_solve_has_open_stays_there() {
     let desk = Desk::new();

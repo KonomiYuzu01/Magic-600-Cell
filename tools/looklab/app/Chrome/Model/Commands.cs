@@ -751,7 +751,7 @@ public sealed class PaletteModel
         if (reason == LiveSeatHold.NoCap || reason.Contains("no cap is named", StringComparison.OrdinalIgnoreCase))
             return Make("Name a cap first", SampleArguments.CapRow);
         if (reason == SolveMacros.NeedsMacro)
-            return Make("Open Library first", SolveMacros.OpenRow);
+            return Make("Open the shelf first", SolveMacros.OpenRow);
         return null;
     }
 

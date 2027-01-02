@@ -203,12 +203,10 @@ public sealed class ShellChrome
         // ADR-D03 B9 (ADR-D03.35): with D02 on, a completion stands only while its step is applied, its mark sits on the
         // History entry that earned it, and rewards off hides only the mark's drawing.
         if (history != null) history.EarnedMarks = ShellJumble.On;
-        frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));
+        frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ChromeBody.PaneState("notdrawn", "History: " + Stands));
         foreach (var panel in ShellParts.Panels.Where(panel => ShellParts.Here(panel.Id)))
         {
-            // K2 P4: the Library is the open solve's own. The sample window puts its library there itself.
-            frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)
-                : ChromeBody.PaneState("notdrawn", panel.Title + ": " + Stands), draws: panel.Id is "slot.1" or "slot.2");
+            frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, ChromeBody.PaneState("notdrawn", panel.Title + ": " + Stands), draws: panel.Id is "slot.1" or "slot.2");
         }
         var appearance = new AppearancePanel(look);
         frame.AddDockPanel(DockSide.Right, "appearance", "Appearance", "panel.appearance", appearance);
@@ -444,7 +442,7 @@ public sealed class ShellChrome
         // help; its List button opens the list, and the key sets are the keymaps folder's presets.
         if (sample == null)
         {
-            keyMap = new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys, Refuses = (row, argument) => gated(row, argument) is { } why && why != HostPreview.KeysFirst ? why : null, SeatsTurn = () => ShellJumble.Host?.Naming.Named != null };
+            keyMap = new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys, Refuses = (row, argument) => gated(row, argument) is { } why && why != HostPreview.KeysFirst ? why : null, SeatsTurn = () => ShellJumble.Host?.Naming.Named != null, Copy = () => ShellAdapters.Overlay.Copy };
             keyMap.List += sheet.Open;
             frame.Overlays.AddChild(keyMap);
             keySets = KeySets.Load(Path.Combine(folder, "keymaps"), registry, keymap);

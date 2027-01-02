@@ -273,7 +273,8 @@ fn the_roles_are_those_of_the_open_solve() {
     of_o33(&run);
     run.done("protection.orbit.set", r#"{"orbits":[2,5,30]}"#);
     run.done("protection.orbit.unlock", r#"{"orbit":5,"confirm":true}"#);
-    let told = r#"[33,{"current":true,"occupant":431,"position":431,"wanted":364,"wanted_at":364},"#.to_owned()
+    let told = r#"[33,{"current":true,"frame":null,"occupant":431,"position":431,"wanted":364,"wanted_at":364},"#
+        .to_owned()
         + r#"{"a":{"occupant":115,"position":115},"b":{"occupant":237,"position":237}},[2712,175618,35778],[2,30],"net"]"#;
     assert_eq!(list(&run.named()), told);
     let asked = run.answered(r#"{"read":"solve.roles"}"#);
@@ -309,7 +310,10 @@ fn the_last_look_names_what_the_solver_named() {
     run.done("protection.orbit.unlock", r#"{"orbit":6,"confirm":true}"#);
     let preview = run.preview(word);
     let id = preview.as_i64().unwrap() as u64;
-    assert_eq!((look(id + 1, 364), look(id, -1).get("goes").and_then(Value::as_array).unwrap().len()), (Value::Null, 3));
+    assert_eq!(
+        (look(id + 1, 364), look(id, -1).get("goes").and_then(Value::as_array).unwrap().len()),
+        (Value::Null, 3)
+    );
     // How many the solver chose is told on its own, so that a window can say that some of them are not known.
     assert_eq!([at(&look(id, -1), "named"), at(&look(id, 512), "named")], [&Value::Int(3), &Value::Int(4)]);
     let (told, before) = (look(id, 512), run.read(r#"{"read":"solve.completion","limit":1,"after":null,"at":null}"#));
@@ -321,14 +325,19 @@ fn the_last_look_names_what_the_solver_named() {
     assert_eq!((at(&goes[0], "piece"), at(&goes[0], "from")), (&Value::Int(364), &Value::Int(364)));
     assert_eq!(at(&goes[0], "to"), at(&roles, "target/wanted_at"));
     let home = |progress: &Value| {
-        let rows = at(progress, "facts/orbits").as_array().unwrap().iter().filter(|row| at(row, "orbit") != &Value::Int(-1));
-        rows.map(|row| [at(row, "orbit").clone(), at(row, "pieces").clone(), at(row, "home").clone()]).collect::<Vec<_>>()
+        let rows =
+            at(progress, "facts/orbits").as_array().unwrap().iter().filter(|row| at(row, "orbit") != &Value::Int(-1));
+        rows.map(|row| [at(row, "orbit").clone(), at(row, "pieces").clone(), at(row, "home").clone()])
+            .collect::<Vec<_>>()
     };
     let homes = at(&told, "homes").as_array().unwrap();
     assert!(!homes.is_empty());
     for (was, is) in home(&before).into_iter().zip(home(&after)) {
         match homes.iter().find(|row| at(row, "orbit") == &was[0]) {
-            Some(row) => assert_eq!(["pieces", "before", "after"].map(|key| at(row, key).clone()), [is[1].clone(), was[2].clone(), is[2].clone()]),
+            Some(row) => assert_eq!(
+                ["pieces", "before", "after"].map(|key| at(row, key).clone()),
+                [is[1].clone(), was[2].clone(), is[2].clone()]
+            ),
             None => assert_eq!(was, is),
         }
     }
@@ -451,5 +460,54 @@ fn the_unfinished_positions_come_in_pages() {
         })
         .collect();
     println!("solve.roles, a page of 1000 and one of 20 in O05, middle of 21: {after:?}");
+    run.close();
+}
+
+/// Never: the window reads a frame that the solver did not set, a page of a block without the version that its row takes, or
+/// a block that goes on over a change. A solve that was closed and opened again has both as they were.
+#[test]
+fn the_frame_and_the_blocks_are_read_as_they_were_set() {
+    let folder = Temp::new("frame");
+    let run = Run::new();
+    run.open("session.new", &folder.0.join("solve"));
+    let first = r#"{"read":"solve.block","block":"home","limit":2,"after":null,"at":null}"#;
+    let empty = r#"{"block":null,"count":0,"members":[],"next":null,"reference":null,"right":false}"#;
+    assert_eq!(run.read(first).canonical(), empty);
+    run.done("orbit.switch", r#"{"orbit":33}"#);
+    run.done("target.current.set", r#"{"piece":431,"destination":431}"#);
+    assert_eq!(at(&run.roles(), "target/frame"), &Value::Null);
+    run.done("target.frame.set", r#"{"position":431,"frame":"home"}"#);
+    run.done("block.add_home", r#"{"positions":[431,115,364],"mode":"exact"}"#);
+    let answer = run.answered(first);
+    let member =
+        |place: i64| format!(r#"{{"at":{place},"mode":"exact","piece":{place},"place":{place},"right":true}}"#);
+    let told = format!(
+        r#"{{"block":{{"record":"block/home","version":1}},"count":3,"members":[{},{}],"next":364,"reference":null,"right":true}}"#,
+        member(115),
+        member(364)
+    );
+    assert_eq!(at(&answer, "value").canonical(), told);
+    let more = |answer: &Value| {
+        let reading = at(answer, "reading").canonical();
+        format!(r#"{{"read":"solve.block","block":"home","limit":2,"after":364,"at":{reading}}}"#)
+    };
+    assert_eq!(at(&run.read(&more(&answer)), "members").canonical(), format!("[{}]", member(431)));
+    let block = at(&answer, "value/block").canonical();
+    let word = r#"{"recipe":[{"kind":"word","moves":[5,-7]}]}"#;
+    let args = format!(r#"{{"block":{block},"reference":{word}}}"#);
+    run.done("block.reference.set", &args);
+    let stale = run.answered(&more(&answer));
+    assert_eq!(at(&stale, "refused/code"), &text("KN5:stale.revision_changed"));
+    let carried = run.read(first);
+    let of = ["block/version", "count", "right", "reference"].map(|key| at(&carried, key).canonical());
+    assert_eq!(of, ["2", "3", "false", r#"{"letters":[5,-7],"turns":2}"#]);
+
+    let set = r#"{"frame":"home","stands":true,"state":0}"#;
+    assert_eq!(at(&run.roles(), "target/frame").canonical(), set);
+    let told = |run: &Run| (at(&run.roles(), "target").clone(), run.read(first));
+    let before = told(&run);
+    run.close();
+    run.open("session.resume", &folder.0.join("solve"));
+    assert_eq!(told(&run), before, "opened again");
     run.close();
 }

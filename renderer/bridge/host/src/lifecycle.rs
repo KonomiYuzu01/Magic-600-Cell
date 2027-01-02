@@ -9,6 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use c600_command::layer::frame::{self, Frame};
 use c600_command::layer::roles::Roles;
 use c600_command::layer::{next, plan};
 use c600_command::solving::{self, CarriedDraft};
@@ -21,7 +22,7 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{ProtectedSet, ProtectionMode, Snapshot};
 use c600_overlay::{Overlay as File, Record};
-use c600_session::command_store::{PendingOpen, Reading, SessionDisk};
+use c600_session::command_store::{PendingOpen, Reading, SessionDisk, Whole};
 use c600_session::fresh::{self, barrier, step, Built, Own};
 use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, HANDED, NOTES};
 
@@ -44,8 +45,8 @@ pub(crate) use import::Imports;
 use openings::Ground;
 pub(crate) use openings::Openings;
 pub use openings::{OpeningStep, Watch};
-pub(crate) use rescue::told;
 use rescue::Rescue;
+pub(crate) use rescue::{looked, told, Stamp};
 
 const INVENTORY: &str = "workspace.json";
 const PREVIOUS: &str = "previous";
@@ -126,6 +127,9 @@ pub struct Lifecycle {
     /// The texts of the practice copy that is being taken over, until its session begins.
     texts: Option<Record>,
     notice: Option<(PathBuf, String)>,
+    /// The unsaved texts that the solver agreed to lose with the switch that is asked for now, as an exit expects them. They
+    /// go in [`install`], behind every write that can still refuse the switch, and with no other call than this one.
+    gives_up: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -438,6 +442,11 @@ pub fn opened(_state: &mut Lifecycle, _folder: &Path, _puzzle: Puzzle) -> Result
     Ok(())
 }
 
+/// The folder of the open solve, where it has one.
+pub(crate) fn folder(state: &Lifecycle) -> Option<&Path> {
+    state.active.as_ref().map(|place| place.folder.as_path())
+}
+
 pub fn closing(state: &mut Lifecycle) -> Result<(), Refusal> {
     state.active = None;
     state.suspended = None;
@@ -548,7 +557,7 @@ fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
             fresh.file(&inner(file), &bytes).map_err(storage)?;
         }
     }
-    intact(&fresh.view(name), false).map(drop)
+    intact(&fresh.view(name), None, false).map(drop)
 }
 
 /// Copies the objects of the solve `source` whose bytes are what their names say into the new folder `objects`.
@@ -574,13 +583,18 @@ fn copied_objects(source: &Path, fresh: &Fresh, objects: &str) -> Result<(), Fai
 }
 
 /// The solve that `disk` holds, read once; a journal whose end is torn only where `torn` allows it. A damaged one is refused
-/// with the steps that are whole.
-fn intact(disk: &SessionDisk, torn: bool) -> Result<Reading, Failure> {
+/// with the steps that are whole, and where the solve `at` was to be opened, the window's next look at it has them from here.
+fn intact(disk: &SessionDisk, at: Option<&Path>, torn: bool) -> Result<Reading, Failure> {
+    let stamp = at.and_then(Stamp::of);
     let read = disk.read_once(torn).map_err(store_error)?;
     if let Some(e) = read.damaged() {
-        let whole = read.whole().map_err(store_error)?.map_or_else(String::new, |whole| format!(". {}", whole.says()));
+        let whole = read.whole().map_err(store_error)?;
+        looked(stamp, whole.as_ref());
+        let whole = whole.map_or_else(String::new, |whole| format!(". {}", whole.says()));
         return Err(fail(format!("{}: {}{whole}", e.code, e.detail)));
     }
+    // A damage that only the replay finds leaves no whole steps to ask about.
+    looked(stamp, None);
     if read.genesis().profile != Profile::Solving {
         return Err(fail("the session profile is not solving"));
     }
@@ -752,7 +766,7 @@ fn prepare(
     allow_torn: bool,
 ) -> Result<Box<Ready>, Failure> {
     let seen = seen(folder, menu);
-    let read = intact(&disk, allow_torn)?;
+    let read = intact(&disk, Some(folder), allow_torn)?;
     let recorded = Recorded::of(&read);
     if recorded.session.is_empty() {
         return Err(fail("missing session identity"));
@@ -832,12 +846,18 @@ fn drafts(shell: &mut ShellHost) -> Value {
 }
 
 fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
+    // Nothing can refuse the switch any more.
+    let agreed = shell.lifecycle.gives_up.take();
+    if let (Some(agreed), Some(turns)) = (agreed, shell.turns.as_mut()) {
+        turns.services().give_up(&shell.opening, &agreed);
+    }
     if shell.turns.is_some() {
         if row != "session.new" {
             pause(shell);
         }
         shell.finish_retirement();
         let _ = shell.sync_preview();
+        crate::solves::note(shell);
     }
     overlay::practice::enter(shell, ready.theirs);
     (shell.lifecycle.active, shell.lifecycle.texts) = (Some(ready.place), ready.texts);
@@ -965,6 +985,9 @@ struct Present {
     layers: Vec<CarriedLayer>,
     /// The working orbit, the Target with its wanted piece and the buffers.
     roles: Roles,
+    /// The frame that the solver set for the Target, where the copy can have it: how the piece stands at home, or how it
+    /// stands at its destination now. Another captured one is of a state that the copy does not pass, and stays behind.
+    frame: Option<Frame>,
     draft: CarriedDraft,
     /// The solver's plan as the edits that make it.
     plan: Vec<Value>,
@@ -1015,10 +1038,12 @@ fn present(shell: &mut ShellHost, args: &Value) -> Result<Option<Present>, Failu
     let mut roles = layer.roles().map_err(store_error)?;
     // Without a turn there is no earlier state that the copy could name an old Target at, and a fresh one it is not.
     roles.target = roles.target.filter(|target| target.current || !way.letters.is_empty());
+    let frame = layer.target_frame().map_err(store_error)?.filter(|_| roles.target.is_some());
+    let frame = frame.filter(|set| set.frame == Frame::Home || set.stands == Some(true)).map(|set| set.frame);
     let (policy, layers) = (layer.policy(), layer.carried_layers().map_err(store_error)?);
     let (plan, next) = (layer.plan_edits(), next_in(layer).map_err(store_error)?);
     let (draft, things) = (layer.carried_draft(), things::Present::of(layer, kinds, carried, scripts));
-    Ok(Some(Present { way, digest, orbits, policy, layers, roles, draft, plan, next, things }))
+    Ok(Some(Present { way, digest, orbits, policy, layers, roles, frame, draft, plan, next, things }))
 }
 
 /// One step of the making of a copy.
@@ -1109,6 +1134,10 @@ fn repeat(
     presses.extend(present.things.locking(&present.layers, layer));
     if !old {
         presses.extend(naming(&present.roles));
+    }
+    if let Some((target, frame)) = present.roles.target.as_ref().zip(present.frame) {
+        let args = [("position", Value::Int(target.place.position)), ("frame", text(frame.name()))];
+        presses.push(Making::Row(frame::SET, json::object(args)));
     }
     presses.extend(draft(!early));
     let planned = |edits: &[Value]| json::object([("plan", Value::Array(edits.to_vec()))]);
@@ -1449,7 +1478,7 @@ fn fill(
         ground.part(0, parts.1);
         let checked_fixture = prepare(ground, &directory, menu, disk, false)?;
         ground.part(steps, parts.1);
-        let history = intact(&checked_fixture.place.disk, false)?;
+        let history = intact(&checked_fixture.place.disk, None, false)?;
         if checked_fixture.turns.puzzle() != fixture.puzzle
             || checked_fixture.head.digest() != fixture.digest
             || !history.genesis().orbits.is_empty()
@@ -1543,7 +1572,7 @@ fn fill(
     }
     let (digest, kept) = (head_digest(&layer), layer.things(things::ALL));
     drop(layer);
-    intact(&fresh.view(""), false)?;
+    intact(&fresh.view(""), None, false)?;
     Ok(Filled { receipt, puzzle, digest, kept, own, things: things.map(things::Told::answer) })
 }
 
@@ -1811,8 +1840,14 @@ fn unsaved(shell: &mut ShellHost) -> Option<String> {
     (count > 0).then(|| format!("this session has unsaved documents ({count}): save or close them first"))
 }
 
-/// Refuses to end the open session, by its close or for another one, over its unsaved documents.
+/// Refuses to end the open session, by its close or for another one, over its unsaved documents. Those that the solver agreed
+/// to lose with the switch that is asked for stand in no way, and are all there as long as anything can still refuse it.
 pub(super) fn nothing_unsaved(shell: &mut ShellHost) -> Result<(), Failure> {
+    if let (Some(agreed), Some(turns)) = (&shell.lifecycle.gives_up, shell.turns.as_mut()) {
+        if turns.services().unsaved_but(&shell.opening, agreed) == 0 {
+            return Ok(());
+        }
+    }
     unsaved(shell).map_or(Ok(()), |why| Err(fail(format!("KN5:input.confirmation_required: {why}"))))
 }
 
@@ -2335,6 +2370,7 @@ fn ended(shell: &mut ShellHost) -> Result<Value, Failure> {
     if actual != expected || place.workspace != replay.place.workspace {
         return Err(fail("the durable solve differs from the open solve"));
     }
+    crate::solves::note(shell);
     gone(shell)?;
     Ok(json::object([
         ("control", text(crate::turns::CONTROL)),
@@ -2367,8 +2403,28 @@ fn inspect(folder: &Path) -> Result<Value, Failure> {
         ("initial", text(&genesis.digest)),
         ("records", Value::Array(records)),
         ("damage", read.damaged().map_or(Value::Null, |e| text(&store_error(e.clone()).1))),
-        ("whole", read.whole().map_err(store_error)?.as_ref().map_or(Value::Null, told)),
+        ("whole", worth(read.whole().map_err(store_error)?.as_ref())),
     ]))
+}
+
+/// What stays of a damaged solve, for a question about it. As in the list of the solves: where no step of the solver's own is
+/// whole there is nothing to ask about.
+fn worth(whole: Option<&Whole>) -> Value {
+    whole.filter(|whole| whole.worth()).map_or(Value::Null, told)
+}
+
+/// What stays of the solve in `folder`, without what its journal says. The list, an opening or a rescue that found the damage
+/// has read it, and so has an earlier look: a window asks on the frame's thread, right before each question. This reads the
+/// journal once where it is another one since.
+fn whole_of(folder: &Path) -> Result<Value, Failure> {
+    let stamp = Stamp::of(folder);
+    if let Some(told) = stamp.as_ref().and_then(rescue::told_before) {
+        return Ok(told);
+    }
+    let Value::Object(mut all) = inspect(folder)? else { unreachable!("an inspection is an object") };
+    let told = all.remove("whole").unwrap_or(Value::Null);
+    rescue::keep(stamp, told.clone());
+    Ok(told)
 }
 
 /// The row, its arguments and the files of a request `{row?, args?, files?}`.
@@ -2406,9 +2462,32 @@ fn respond(shell: &mut ShellHost, files: Option<&Value>, outcome: Option<RouteOu
     Ok(())
 }
 
-/// UTF-8 JSON `{row, args, files?}`, `{inspect: folder}` for a read-only journal prefix,
-/// or `{files?}` for the open solve. Read the response with `m6h_answer`. Its `copy` says whether the open solve is a
+/// What a request other than an inspection asks for.
+fn asked_for(shell: &mut ShellHost, value: &Value) -> Result<(), Failure> {
+    if let Some(job) = value.get("take") {
+        let job = job.as_i64().and_then(|job| u64::try_from(job).ok());
+        let job = job.filter(|_| value.as_object().is_some_and(|object| object.len() == 1));
+        return shell.take_opening(job.ok_or_else(|| invalid("expected only the number of an opening to take over"))?);
+    }
+    let (asked, files) = parts(value)?;
+    let outcome = match asked {
+        Some((row, args)) => Some(route_with_outcome(shell, row, args)?),
+        None => {
+            shell.drain_keys()?;
+            None
+        }
+    };
+    respond(shell, files, outcome)
+}
+
+/// UTF-8 JSON `{row, args, files?, gives_up?}`, `{take: job, gives_up?}`, which is [`m6h_lifecycle_take`],
+/// `{inspect: folder}` for a read-only journal prefix, or `{files?}` for the open solve. Read the response with `m6h_answer`. Its `copy` says whether the open solve is a
 /// practice copy, also one that was opened by itself; `practice` names the solve to go back to while one waits.
+///
+/// A row that leaves the open solve, and a taking over, is refused over its unsaved documents. `gives_up` says which of them
+/// the solver agreed to lose with it, as an exit expects them: `{"opening", "unsaved": [{"document", "number", "edit"}, ...]}`.
+/// They stand in no way then, as long as each is as it was shown; one that was saved or closed since may be named. They are
+/// open until nothing can refuse the switch any more, so a request that fails leaves the open solve with all of them.
 ///
 /// `session.practice` `{session, menu?, fixture?, open?, things?, confirm}` makes a practice copy in the new folder
 /// `session`: of the fixture file `fixture`, or, without one, of the open solve as it is at the call, by the solver's own
@@ -2457,27 +2536,36 @@ fn respond(shell: &mut ShellHost, files: Option<&Value>, outcome: Option<RouteOu
 pub unsafe extern "C" fn m6h_lifecycle(handle: *mut ShellHost, request: *const u8, len: usize) -> i32 {
     unsafe {
         with_host(handle, |shell| {
-            let value = json::parse(utf8(request, len, "session request")?.as_bytes())
+            let mut value = json::parse(utf8(request, len, "session request")?.as_bytes())
                 .ok()
                 .filter(|v| v.as_object().is_some())
                 .ok_or_else(|| invalid("expected a session request"))?;
             let object = value.as_object().ok_or_else(|| invalid("expected a session request"))?;
             if object.contains_key("inspect") {
+                let short = object.get("whole") == Some(&Value::Bool(true));
                 let folder = field(&value, "inspect")
-                    .filter(|_| object.len() == 1)
+                    .filter(|_| object.len() == 1 + usize::from(short))
                     .ok_or_else(|| invalid("expected only a session folder to inspect"))?;
-                answer(shell, inspect(Path::new(folder))?, None);
+                let folder = Path::new(folder);
+                answer(
+                    shell,
+                    if short { json::object([("whole", whole_of(folder)?)]) } else { inspect(folder)? },
+                    None,
+                );
                 return Ok(());
             }
-            let (asked, files) = parts(&value)?;
-            let outcome = match asked {
-                Some((row, args)) => Some(route_with_outcome(shell, row, args)?),
-                None => {
-                    shell.drain_keys()?;
-                    None
-                }
+            let gives = match &mut value {
+                Value::Object(object) => object.remove("gives_up"),
+                _ => None,
             };
-            respond(shell, files, outcome)
+            if gives.is_some() && value.get("row").is_none() && value.get("take").is_none() {
+                return Err(invalid("gives_up requires a row or an opening to take over"));
+            }
+            shell.lifecycle.gives_up = gives.as_ref().map(crate::services::gives_up).transpose()?;
+            let done = asked_for(shell, &value);
+            // The yes is to this request and to no later one.
+            shell.lifecycle.gives_up = None;
+            done
         })
     }
 }

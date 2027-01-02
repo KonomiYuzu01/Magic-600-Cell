@@ -563,8 +563,10 @@ internal static partial class Program
         // K2 gap package 17: a checked log comes into the solve.
         tests.AddRange(K2LogImportTests());
         tests.AddRange(K2PracticeTests());
+        tests.AddRange(K2ComesAlongTests());
         // K2 gap package 18: the list of the user's solves.
         tests.AddRange(K2SolvesTests());
+        tests.AddRange(K2RescueTests());
         // K2 gap package 9a: one of four surfaces in a second window.
         tests.AddRange(K2SurfacesTests());
         tests.AddRange(K2LastTests());

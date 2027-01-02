@@ -996,6 +996,14 @@ fn a_record_names_the_other_line_on_which_the_solve_stands_finished() {
     f.done("session.branch.name", json::object([("line", number(trial)), ("name", text("other corner"))]));
     let read = f.read(begun);
     assert_eq!(read.get("finished_on").unwrap().get("name"), Some(&text("other corner")));
+    // What the list of the solves is told of it: finished, and where.
+    let stands = json::object([
+        ("finished", Value::Bool(true)),
+        ("line", number(trial)),
+        ("name", text("other corner")),
+        ("after", number(first)),
+    ]);
+    assert_eq!(f.layer.stands_finished(), Some(stands));
     // More turns on the line that counts change nothing of it, and a further finished line is not the one that is named.
     let other = f.turn(&[9]);
     assert_eq!(named(&f), Some((trial, last)));

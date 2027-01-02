@@ -135,7 +135,7 @@ internal sealed class SessionServices
     private const string New = "file.document.new", Open = "file.document.open", Save = "file.document.save",
         SaveAs = "file.document.save_as", Compile = "file.document.compile", Close = "file.document.close",
         Export = "file.log.export", Check = "file.log.check", Import = LogImport.Row,
-        MacroExport = MacroFiles.ExportRow, MacroCheck = MacroFiles.CheckRow, MacroImport = MacroFiles.ImportRow,
+        MacroExport = MacroFiles.ExportRow, MacroCheck = MacroFiles.CheckRow, MacroImport = MacroFiles.ImportRow, Certificate = MacroChecks.CertificateRow,
         Start = RecordingCall.Start, Stop = RecordingCall.Stop, Play = RecordingCall.Play, Convert = RecordingCall.Convert,
         OpenView = "view.open", CloseView = "view.close", Exit = "app.exit";
     private const string Discard = "discard";
@@ -146,7 +146,7 @@ internal sealed class SessionServices
     public const string NoPath = "give a path", NoName = "give the recording a name", NoTarget = "choose draft or source",
         NoStep = "a step is a whole number, counted from 0", BusyWords = Unsent.Busy,
         OtherNow = "nothing was done: the file was chosen for another solve or a closed document";
-    private const string LogEnd = ".c600log", ScriptEnd = ".6cs", MacroEnd = MacroFiles.Extension;
+    private const string LogEnd = ".c600log", ScriptEnd = ".6cs", MacroEnd = MacroFiles.Extension, CertificateEnd = ".json";
 
     /// <summary>The store and the compiler of the window's document set outside sample mode. The host reads, writes and
     /// compiles, so nothing is read here, and a write or a compile that came here would be a mistake.</summary>
@@ -242,7 +242,18 @@ internal sealed class SessionServices
     public LogImport Question { get; }
 
     public MacroFiles Macros { get; } = new();
+    /// <summary>W4.12: the folder of the open solve where it is a practice copy, or null.</summary>
+    public Func<string?>? Copy { get; set; }
+
+    /// <summary>The folders in which a practice copy has files of its own, by their names: those in its `files`, and none where that does not read.</summary>
+    internal static string[] CopyFolders(string? copy)
+    {
+        try { return copy != null && Path.Combine(copy, "files") is var own && Directory.Exists(own) ? Directory.GetDirectories(own).Select(folder => Path.GetFileName(folder)).Order(StringComparer.Ordinal).ToArray() : []; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
     public Func<(IReadOnlyList<SolveMacro> Macros, string? Why)>? ExportTargets { get; set; }
+    public Func<(SolveMacro? Macro, string? Why)>? Certified { get; set; }
+    private SolveMacro? _certified;
     public Func<IEnumerable<string>>? KnownMacros { get; set; }
     private bool JumbleOn => _feed.Last?.Moment is { Mode: not "jumble_off" };
 
@@ -349,7 +360,7 @@ internal sealed class SessionServices
     }
 
     public static bool Handles(string command) =>
-        DocumentSet.Handles(command) || command is Export or Check or Import or MacroExport or MacroCheck or MacroImport or Start or Stop or Play or Convert or OpenView or CloseView;
+        DocumentSet.Handles(command) || command is Export or Check or Import or MacroExport or MacroCheck or MacroImport or Certificate or Start or Stop or Play or Convert or OpenView or CloseView;
 
     /// <summary>Why a row cannot run now, or null. It reads nothing of the host.</summary>
     public string? Reason(string command, string? argument)
@@ -394,7 +405,7 @@ internal sealed class SessionServices
     // Whether the solver ran a row of files and named none: the file dialog asks for it (Choose).
     private bool Unnamed(string command, string? argument) => command switch
     {
-        Open or Export or MacroExport or MacroCheck => string.IsNullOrWhiteSpace(argument),
+        Open or Export or MacroExport or MacroCheck or Certificate => string.IsNullOrWhiteSpace(argument),
         SaveAs => string.IsNullOrWhiteSpace(Target(command, argument).Argument),
         // With a log shown the row is about that one.
         Import => LogImport.Word(argument) == null && Set.Active.Kind != DocumentKind.Log,
@@ -415,10 +426,13 @@ internal sealed class SessionServices
             return null;
         }
         var of = command == SaveAs ? Target(command, argument).Document : null;
+        // The certificate is of the macro that was chosen when the solver asked for it, whatever they choose while the dialog stands.
+        var certified = command == Certificate ? Certified?.Invoke().Macro : null;
         var (opening, held) = (_opening, of?.Held);
         var kind = command is MacroExport or MacroCheck or MacroImport ? new FileKind("Macro sets", MacroEnd)
+            : command == Certificate ? new FileKind("Certificates of macros", CertificateEnd)
             : of?.Kind == DocumentKind.Script ? new FileKind("Scripts", ScriptEnd) : new FileKind("Logs", LogEnd);
-        var name = command == MacroExport ? "macros" + MacroEnd : of == null || of.Kind == DocumentKind.Session ? SessionId : of.Name;
+        var name = command == MacroExport ? "macros" + MacroEnd : command == Certificate ? certified?.Name + " certificate" + CertificateEnd : of == null || of.Kind == DocumentKind.Session ? SessionId : of.Name;
         name = name.EndsWith(kind.Endings[0], StringComparison.OrdinalIgnoreCase) ? name : name + kind.Endings[0];
         FileQuestion question = command switch
         {
@@ -436,7 +450,9 @@ internal sealed class SessionServices
                 return;
             }
             var asked = UserEvent.Click("file dialog");
+            _certified = certified;
             Report(command, command is Import or MacroImport ? Imports(command, path, asked) : Act(command, of == null ? path : of.Id + ":" + path, asked, dialogAsked?.Invoke() == true));
+            _certified = null;
         });
     }
 
@@ -463,6 +479,8 @@ internal sealed class SessionServices
                         : _awaited.Exists(job => job.For is { } log && log.Is(Set.Active.Held)) ? LogImport.Checking : null);
             case MacroExport:
                 return JumbleOn ? MacroFiles.JumbleOn : ExportTargets?.Invoke() is { Why: { } why } ? why : ExportTargets == null || ExportTargets().Macros.Count == 0 ? SolveMacros.NeedsMacro : null;
+            case Certificate:
+                return JumbleOn ? MacroFiles.JumbleOn : Certified?.Invoke() is not { } certified ? SolveMacros.NeedsMacro : certified.Macro == null && _certified == null ? certified.Why ?? SolveMacros.NeedsMacro : null;
             case MacroCheck:
                 return JumbleOn ? MacroFiles.JumbleOn : Macros.Checking ? MacroFiles.CheckingWords : null;
             case MacroImport:
@@ -856,9 +874,9 @@ internal sealed class SessionServices
             {
                 _awaited.Remove(awaited);
                 // The file came to be there after the export was admitted.
-                if (awaited is { Row: Export or MacroExport, File: { } file } && Meets(receipt))
+                if (awaited is { Row: Export or MacroExport or Certificate, File: { } file } && Meets(receipt))
                 {
-                    Asking(awaited.Row == MacroExport ? new Replacing(MacroExport, _session, file, null, Payload: awaited.Format) : new Replacing(Export, _session, file, awaited.Format));
+                    Asking(awaited.Row != Export ? new Replacing(awaited.Row, _session, file, null, Payload: awaited.Format) : new Replacing(Export, _session, file, awaited.Format));
                 }
                 if (awaited.Row == MacroCheck) Macros.EndCheck(job);
             }
@@ -1043,6 +1061,7 @@ internal sealed class SessionServices
             held.Add(read);
         }
         _unread = false;
+        Set.CopyFolders = CopyFolders(Copy?.Invoke());
         Set.Hold(held);
         (_session, _recordings, Back, Kept) = (told.Session, told.Recordings, told.Back, told.Kept);
         if (_first && told.Active is { } active)
@@ -1159,6 +1178,12 @@ internal sealed class SessionServices
                 if (exportWhy != null || targets.Count == 0) return new Did(exportWhy ?? SolveMacros.NeedsMacro);
                 var (mDest, mWhy) = FileOf(rest!);
                 return mDest == null ? new Did(mWhy) : Write(new Replacing(command, _session, mDest, null, Payload: JsonSerializer.Serialize(targets.Select(m => new { record = m.Record, version = m.Version }))), asked, replace);
+            case Certificate:
+                var (macro, notWhy) = _certified is { } kept ? (kept, null) : Certified?.Invoke() ?? (null, SolveMacros.NeedsMacro);
+                _certified = null;
+                if (macro == null) return new Did(notWhy ?? SolveMacros.NeedsMacro);
+                var (place, noPlace) = FileOf(rest!);
+                return place == null ? new Did(noPlace) : Write(new Replacing(command, _session, place, null, Payload: macro.Reference), asked, replace);
             case MacroCheck:
                 var (mFile, chkWhy) = FileOf(rest!);
                 if (mFile == null) return new Did(chkWhy);
@@ -1269,18 +1294,20 @@ internal sealed class SessionServices
             Question.Drop(told.File, told.Digest);
             return did;
         }
-        Tell(Import, LogImport.DoneLine(log, LogImport.Kept(did.Call!.Answer)));
+        Tell(Import, LogImport.DoneLine(log, LogImport.Kept(did.Call!.Answer)) + (TreeWords.LeftOut(did.Call!.Answer) is { } left ? ". " + left : ""));
         return did;
     }
 
     // A check of a file ended. One that passed stands for an import of these bytes; an import that waits for it asks, where its log
     // is still the document shown at these bytes.
-    private void Checked(Awaited job, ToldFinding found)
+    private void Checked(Awaited job, ToldFinding found, string answer)
     {
         var passes = found is { State: not null, Problems.Count: 0 } && found.Gates.All(gate => gate.Passed);
         if (passes)
         {
             Question.Pass(found.Of, found.Digest);
+            // What the moves alone leave behind stays in the file: the engine's own sentence, before the yes and after it (P3.23).
+            if (TreeWords.LeftOut(answer) is { } left) Question.Says(found.Of, found.Digest, left);
         }
         if (job.For is not { } asked || Find(asked.Id) is not { } log || !asked.Is(log.Held) || log.Held!.Edit != asked.Edit)
         {
@@ -1328,6 +1355,8 @@ internal sealed class SessionServices
             ? Await(Export, new { history = SessionId, format = file.Format, destination = file.File, notebooks = false }, asked, null, file.File, file.Format, false, Expect.Opening(file.Of.Opening, replace))
             : file.Row == MacroExport
                 ? Await(MacroExport, new { macros = JsonDocument.Parse(file.Payload!).RootElement, destination = file.File }, asked, null, file.File, file.Payload, false, Expect.Opening(file.Of.Opening, replace))
+            : file.Row == Certificate
+                ? Await(Certificate, new { macro = JsonDocument.Parse(file.Payload!).RootElement, destination = file.File }, asked, null, file.File, file.Payload, false, Expect.Opening(file.Of.Opening, replace))
                 : Saved(file.Of, Send(SaveAs, new { document = file.Of.Id, destination = file.File }, asked, Expect.Document(file.Of, replace)), SaveAs, file.File);
         // The call itself says so, or the job that it started and that was over before it returned: the file came in between.
         if (did.Said && (ServiceAnswers.IsThere(did.Call?.Answer) || did.Call is { Job: not null, Receipt: { } end } && Meets(end)))
@@ -1442,15 +1471,15 @@ internal sealed class SessionServices
     // One answer: whether it is of what was asked for. Where the document or the folder is another one by now, it says nothing.
     private bool Take(Awaited job, JsonElement value)
     {
-        if (job.Row is Export or MacroExport)
+        if (job.Row is Export or MacroExport or Certificate)
         {
-            if (ServiceAnswers.Exported(value) != (job.Row == MacroExport ? "c600-macro-set" : job.Format!, job.File!))
+            if (ServiceAnswers.Exported(value) != (job.Row == MacroExport ? "c600-macro-set" : job.Row == Certificate ? "c600-macro-certificate" : job.Format!, job.File!))
             {
                 return false;
             }
             if (SameFolder(job.Folder, FolderOf(job.File)))
             {
-                Tell(job.Row, "saved " + Path.GetFileName(job.File) + ServiceAnswers.Without(value));
+                Tell(job.Row, "saved " + Path.GetFileName(job.File) + ServiceAnswers.Without(value) + (job.Row == MacroExport ? "; " + MacroFiles.NoSockets.TrimEnd('.') : ""));
             }
             return true;
         }
@@ -1465,7 +1494,7 @@ internal sealed class SessionServices
         }
         if (job.Of is not { } asked)
         {
-            Checked(job, found);
+            Checked(job, found, value.GetRawText());
             if (job.For == null && SameFolder(job.Folder, FolderOf(job.File)))
             {
                 // The file may have changed since its check read it, so the message names the bytes.

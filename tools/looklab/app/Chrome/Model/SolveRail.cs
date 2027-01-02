@@ -46,6 +46,8 @@ public interface IRailSource
     string? BarSummary() => null;
     // Raised where a press of the rail switched the orbit, by a rail that sends the switch itself.
     event Action? Switched { add { } remove { } }
+    // Raised where a press was on a lock that holds only a part of its orbit: the layers that hold it are the locks' own.
+    event Action? Layers { add { } remove { } }
 }
 
 // The demo session behind the rail, with the question that it always had (OrbitGate).
@@ -84,8 +86,9 @@ public sealed class SampleRail : IRailSource
 public sealed record OrbitCount(int Pieces, int Home, bool Solved);
 public sealed record SolveCounts(IReadOnlyList<OrbitCount>? Orbits);
 
-// The orbit that is worked on, which of its roles are named, and the locked orbits (solve.roles).
-public sealed record SolveRoles(int? Orbit, bool Target, bool BufferA, bool BufferB, IReadOnlyList<int> Locked)
+// The orbit that is worked on, which of its roles are named, the locked orbits, and the orbit of the piece that the solver keeps for
+// afterwards, Next (solve.roles).
+public sealed record SolveRoles(int? Orbit, bool Target, bool BufferA, bool BufferB, IReadOnlyList<int> Locked, int? Next = null)
 {
     // What a switch to another orbit lets go, in the words that the host has for it after the switch (filters.rs), or null.
     public string? LetGo()
@@ -117,7 +120,8 @@ public static class SolveRailRequests
         JsonElement value = root.GetProperty("value"), buffers = value.GetProperty("buffers"), orbit = value.GetProperty("orbit");
         static bool Named(JsonElement of, string role) => of.GetProperty(role).ValueKind != JsonValueKind.Null;
         static int Orbit(JsonElement of) => of.GetInt32() is >= 0 and < OrbitAtlas.Count and int id ? id : throw J.Error("orbit", "no orbit has this number");
-        return new SolveRoles(orbit.ValueKind == JsonValueKind.Null ? null : Orbit(orbit), Named(value, "target"), Named(buffers, "a"), Named(buffers, "b"), value.GetProperty("locked").EnumerateArray().Select(Orbit).ToArray());
+        return new SolveRoles(orbit.ValueKind == JsonValueKind.Null ? null : Orbit(orbit), Named(value, "target"), Named(buffers, "a"), Named(buffers, "b"), value.GetProperty("locked").EnumerateArray().Select(Orbit).ToArray(),
+            value.TryGetProperty("next", out JsonElement next) && next.ValueKind != JsonValueKind.Null ? Orbit(next.GetProperty("orbit")) : null);
     });
 }
 
@@ -134,7 +138,7 @@ public interface IRailHost : ISolveReader
 
 // The rail of the open solve. Its numbers are the host's of one moment. After a change they are shown as the earlier state's
 // until the next reading; another solve, or a reading that failed, leaves nothing of them. The order is the setting's alone,
-// no cell is marked as the next one, and nothing is sent without a press.
+// Next is the solver's own, and nothing is sent without a press.
 public sealed class SolveRail : IRailSource
 {
     public const string SwitchRow = "orbit.switch", LockRow = BlockKeys.OrbitSetRow, UnlockRow = BlockKeys.OrbitUnlockRow;
@@ -161,7 +165,9 @@ public sealed class SolveRail : IRailSource
 
     public SolveRail(OrbitAtlas atlas, IRailHost host) => (Atlas, this.host) = (atlas, host);
 
-    public event Action? Changed, Switched;
+    public event Action? Changed, Switched, Layers;
+    // Whether layers hold a part of this orbit, by the plan's tiles (OrbitPlan.Tile). The host's list of locked orbits has the whole ones only.
+    public Func<int, bool>? Partly { get; set; }
     public OrbitAtlas Atlas { get; }
     public bool Locks => true;
     public int? Finished => Due ? null : finished;
@@ -252,8 +258,9 @@ public sealed class SolveRail : IRailSource
         return OrbitRailModel.Order(Atlas, byId).Select(orbit =>
         {
             OrbitCount? count = known?[orbit]; ProtectionKinds held = now?.Locked.Contains(orbit) == true ? ProtectionKinds.Orbit : ProtectionKinds.None;
+            OrbitLock stands = now != null && held == ProtectionKinds.None && Partly?.Invoke(orbit) == true ? OrbitLock.Partial : Protections.Lock(held);
             return new RailCell(orbit, OrbitAtlas.Name(orbit), Atlas.Orbits[orbit].Orientation, count == null ? null : (double)(count.Pieces - count.Home) / count.Pieces, count?.Solved == true,
-                Protections.Lock(held), !Off && now?.Orbit == orbit, false, count == null ? "unknown_frame" : count.Solved ? "solved" : "open", held);
+                stands, !Off && now?.Orbit == orbit, !Off && now?.Next == orbit, count == null ? "unknown_frame" : count.Solved ? "solved" : "open", held);
         }).ToArray();
     }
 
@@ -263,10 +270,10 @@ public sealed class SolveRail : IRailSource
         string name = OrbitAtlas.Name(orbit); SolveRoles? now = roles.Shown; OrbitCount? count = Known?[orbit]; bool held = now?.Locked.Contains(orbit) == true;
         static string N(int number) => number.ToString("N0", CultureInfo.InvariantCulture);
         string far = Off ? JumbleOff : count == null ? Missing ?? NotKnown : count.Solved ? $"finished, {N(count.Pieces)} home" : $"{N(count.Home)} of {N(count.Pieces)} home";
-        bool here = !Off && now?.Orbit == orbit;
-        string[] stands = new[] { here ? "you work here" : null, held ? "locked" : null, here ? "press: what is left" : Off ? "its lock works" : null }.OfType<string>().ToArray();
+        bool here = !Off && now?.Orbit == orbit, partly = now != null && !held && Partly?.Invoke(orbit) == true;
+        string[] stands = new[] { here ? "you work here" : null, held ? "locked" : partly ? "part locked" : null, !Off && now?.Next == orbit ? "your Next is here" : null, here ? "press: what is left" : Off ? "its lock works" : null }.OfType<string>().ToArray();
         string line = $"{name} · {far}{(Earlier ? " · " + EarlierState : "")}";
-        return now == null ? line : line + "\n" + (mark ? $"Press: {(held ? "unlock" : "lock")} {name}" : stands.Length > 0 ? string.Join(" · ", stands) : "Press: work here");
+        return now == null ? line : line + "\n" + (mark ? partly ? "Press: the locks that hold a part of it" : $"Press: {(held ? "unlock" : "lock")} {name}" : stands.Length > 0 ? string.Join(" · ", stands) : "Press: work here");
     }
 
     public string? Words(RailCell cell) => Tip(cell.Orbit, false)!.Replace("\n", " · ", StringComparison.Ordinal);
@@ -280,7 +287,7 @@ public sealed class SolveRail : IRailSource
     }
 
     public RailQuestion? Question => asked is not var (orbit, row, words) ? null
-        : row == SwitchRow ? new(orbit, words, "Switch", "Stay", "Keep the working orbit") : new(orbit, words, row == LockRow ? "Lock" : "Unlock", "Cancel", "Leave the lock as it is");
+        : row == SwitchRow ? new(orbit, words, "Switch", "Stay", "Keep the working orbit") : new(orbit, words, "Unlock", "Cancel", "Leave the lock as it is");
 
     // A press on a cell. What a switch lets go is asked first; the working orbit itself sends nothing.
     public RailPress Press(int orbit)
@@ -292,14 +299,20 @@ public sealed class SolveRail : IRailSource
         return RailPress.Done;
     }
 
-    // A press on the lock of a cell, which asks for the other of what is there now; or a row that says which one it wants.
+    // A press on the lock of a cell, which does the other of what is there now, or a row that says which one it wants. It closes at once; only what
+    // opens is asked first. Where layers hold a part of the orbit, the press leads to them.
     public void Lock(int orbit) => Lock(orbit, null);
     public void Lock(int orbit, bool? closes)
     {
         if (Settled(closes == false ? UnlockRow : LockRow) is not { } now) return;
         string name = OrbitAtlas.Name(orbit); bool held = now.Locked.Contains(orbit);
         if (closes == held) { Ask(null); host.Say(held ? LockRow : UnlockRow, name + (held ? " is already locked" : " is not locked")); }
-        else Ask(held ? (orbit, UnlockRow, $"Unlock {name}? Commits can move it again.") : (orbit, LockRow, $"Lock {name}? No commit moves it then."));
+        else if (held) Ask((orbit, UnlockRow, $"Unlock {name}? Commits can move it again."));
+        else
+        {
+            Ask(null);
+            if (closes == null && Partly?.Invoke(orbit) == true) Safe.Raise(Layers); else Send(LockRow, orbit, now);
+        }
     }
 
     // The answer is to what was asked: a solve that changed meanwhile took the question away, and then nothing is sent.

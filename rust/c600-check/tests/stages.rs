@@ -442,3 +442,134 @@ fn admission_names_an_exported_entry_of_the_stage_kind() {
     let want = vec![violation("scale", "entry"), violation("scale", "entry"), violation("scale", "entry")];
     assert_eq!(admission_codes(&p, "lens", "scale", &limits()), want);
 }
+
+/// Helpers `h0` to `h<n>`, each of which calls the next one twice, the last of them with `last` as its body, under an entry
+/// that calls the first inside a loop.
+fn doubling(n: usize, last: Expr) -> Program {
+    let helper_of = |i: usize| {
+        let next = |v: Expr| call(&format!("h{}", i + 1), vec![v]);
+        let body = if i == n { last.clone() } else { next(next(var("v"))) };
+        helper(&format!("h{i}"), vec![param("v", f32())], f32(), body)
+    };
+    let mut module = vertex(repeat(nat(2), var("x"), "b", f32(), call("h0", vec![var("b")])));
+    module.functions.extend((0..=n).map(helper_of));
+    program(vec![module])
+}
+
+/// A short text of helpers that call each other inside a loop stands for more calls than anybody can count one by one. The
+/// check of it ends at once, with the count and the refusals that a count one by one would give.
+#[test]
+fn helpers_that_call_each_other_in_a_loop_are_counted_once() {
+    let (say, hear) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let wide = StageLimits { max_ops: u64::MAX, ..limits() };
+        let declared = |mut p: Program, ops: u64| {
+            if let ModuleKind::Stage(d) = &mut p.modules[0].kind {
+                d.ops = ops;
+            }
+            p
+        };
+        let add_one = || add(var("v"), var("v"));
+        // 2 turns of the loop, each with 2^n calls of the last helper.
+        for n in [3, 50, 62] {
+            let admission = admit_stage(&declared(doubling(n, add_one()), 1 << (n + 1)), "v", "main", &wide).unwrap();
+            assert_eq!(admission.stage.expect("admitted").counted_ops(), 1 << (n + 1), "{n}");
+        }
+        let most = admit_stage(&declared(doubling(200, add_one()), u64::MAX), "v", "main", &wide).unwrap();
+        assert_eq!(most.stage.expect("admitted").counted_ops(), u64::MAX, "a count ends at the largest number");
+        // A loop in the last helper lies inside two, once it is called under the entry's loop.
+        let looped = || repeat(nat(2), var("v"), "a", f32(), add(var("a"), var("v")));
+        let p = declared(doubling(200, looped()), u64::MAX);
+        assert_eq!(admission_codes(&p, "v", "main", &wide), vec![]);
+        let flat = StageLimits { max_loop_depth: 1, ..wide };
+        assert_eq!(admission_codes(&p, "v", "main", &flat), vec![violation("h200", "root")]);
+        say.send(()).unwrap();
+    });
+    hear.recv_timeout(std::time::Duration::from_secs(20)).expect("the check ends, and as it should");
+}
+
+/// A helper that is called at several depths is refused wherever one of them is too deep, whichever call comes first.
+#[test]
+fn a_helper_is_refused_at_the_depth_of_any_of_its_calls() {
+    let inner = || helper("inner", vec![param("v", f32())], f32(), repeat(nat(2), var("v"), "a", f32(), var("a")));
+    let called = |v: Expr| call("inner", vec![v]);
+    let inside = || repeat(nat(2), var("x"), "b", f32(), called(var("b")));
+    let twice = || repeat(nat(2), var("x"), "c", f32(), repeat(nat(2), var("c"), "d", f32(), called(var("d"))));
+    for (body, first) in [
+        (add(called(var("x")), twice()), 1),
+        (add(twice(), inside()), 3),
+        (add(inside(), add(called(var("x")), twice())), 2),
+    ] {
+        let mut module = vertex(body);
+        module.functions.push(inner());
+        let p = program(vec![module]);
+        assert_eq!(admission_codes(&p, "v", "main", &limits()), vec![violation("inner", "root")]);
+        // The refusal says how deep the first call lies that is too deep, not where the count stopped telling them apart.
+        let none = StageLimits { max_loop_depth: 0, ..limits() };
+        let notes = admit_stage(&p, "v", "main", &none).unwrap().diagnostics;
+        let inner = notes.iter().find(|d| d.function == "inner").expect("refused");
+        assert!(inner.note.contains(&format!("loops nest {first} deep")), "{}", inner.note);
+        let three = StageLimits { max_loop_depth: 3, ..limits() };
+        assert_eq!(admission_codes(&p, "v", "main", &three), vec![]);
+    }
+}
+
+/// A stage of many lines is checked on a small stack, and so is one of many helpers in a row under a loop: neither the lines
+/// of a body nor the helpers that call one another go down it.
+#[test]
+fn a_long_stage_is_checked_on_a_small_stack() {
+    const LONG: usize = 2_000;
+    let long = || {
+        let lines = (0..LONG).fold(var("x"), |body, _| let_("x", add(var("x"), var("x")), body));
+        let lines = program(vec![vertex(lines)]);
+        assert_eq!(findings(&lines), vec![]);
+        // The lines are counted too. A stage that is refused is not copied, which would go down the stack.
+        let refused = admit_stage(&lines, "v", "main", &limits()).unwrap();
+        assert!(refused.diagnostics[0].note.contains("count 2000 "), "{:?}", refused.diagnostics);
+        // The text itself is taken apart by the native stack, which is not what is tested here.
+        std::mem::forget(lines);
+
+        let helper_of = |i: usize| {
+            let body =
+                if i + 1 == LONG { add(var("x"), var("x")) } else { call(&format!("h{}", i + 1), vec![var("x")]) };
+            helper(&format!("h{i}"), vec![param("x", f32())], f32(), body)
+        };
+        let mut row = vertex(repeat(nat(2), var("x"), "b", f32(), call("h0", vec![var("b")])));
+        row.functions.extend((0..LONG).map(helper_of));
+        let admission = admit_stage(&program(vec![row]), "v", "main", &limits()).unwrap();
+        assert_eq!(admission.stage.expect("admitted").counted_ops(), 2);
+    };
+    std::thread::Builder::new().stack_size(1 << 20).spawn(long).expect("a thread").join().expect("no overflow");
+}
+
+/// A few dozen short lines may make a type that no memory holds, since each can build on the one before it, and a few
+/// thousand one that no stack goes down. Both are refused in words, as the ordinary checker refuses them, and a large type
+/// that can be held is none of them.
+#[test]
+fn a_stage_type_that_grows_without_measure_is_refused_in_words() {
+    let lines = |n: usize, line: fn(Expr) -> Expr| {
+        (1..n).rev().fold(var("x"), |body, at| let_(&format!("a{at}"), line(var(&format!("a{}", at - 1))), body))
+    };
+    let doubled: fn(Expr) -> Expr = |a| record(vec![("a", a.clone()), ("b", a)]);
+    let deeper: fn(Expr) -> Expr = |a| record(vec![("a", a)]);
+    let of = |n: usize, line| program(vec![vertex(let_("a0", var("x"), lines(n, line)))]);
+    // A long name is copied with every copy of its type, so few types can be as large as many.
+    let long_name = |n: usize| {
+        let first = record(vec![("n".repeat(20_000).as_str(), var("x"))]);
+        program(vec![vertex(let_("a0", first, lines(n, doubled)))])
+    };
+    for (what, p) in [
+        ("twice as many fields", of(24, doubled)),
+        ("one deeper", of(400, deeper)),
+        ("a long name, doubled", long_name(12)),
+    ] {
+        let error = check(&p).expect_err(what).to_string();
+        assert!(error.contains("too large a type"), "{what}: {error}");
+        let error = admit_stage(&p, "v", "main", &limits()).expect_err(what).to_string();
+        assert!(error.contains("v.main") && error.contains("too large a type"), "{what}: {error}");
+    }
+    for p in [of(12, doubled), of(200, deeper), long_name(4)] {
+        assert_eq!(findings(&p), vec![]);
+        assert_eq!(admission_codes(&p, "v", "main", &limits()), vec![]);
+    }
+}

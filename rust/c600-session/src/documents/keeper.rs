@@ -16,8 +16,9 @@
 //!    and never for the disk, and what is written is compared first with what stands.
 //! 3. It touches a file of the solver's, or changes what the window shows: the marks, the question of the close, an undo. It
 //!    writes in the solve's folder alone and changes no document.
-//! 4. A text that is over comes back: thrown away, closed, saved, saved under another name, or given up for its file's. None
-//!    of these acts tells the keeper: it compares what is selected with what is open, and so misses none. Where the program
+//! 4. A text that is over comes back: thrown away, closed, saved, saved under another name, or given up for its file's. Or a
+//!    document that went to another file comes back with the one before, and the next save writes over that. None of these
+//!    acts tells the keeper: it compares what is selected with what is open, and so misses none. Where the program
 //!    ends between a save and this writing, the older text does not stand over the newer file: the next opening finds other
 //!    bytes there than the text rests on, and the solver chooses ([`links`]).
 //! 5. An older writing follows a newer one or the exit's, or a text comes into another solve. A writing has the session's turn,
@@ -66,12 +67,28 @@ pub enum Kept {
     Later,
 }
 
-/// What stands in the solve's folder, as far as this opening knows.
+/// What stands in the solve's folder, as far as this opening knows. Where the documents' files are stands beside the texts,
+/// and the store knows what is written of it ([`links::stand`]).
 pub struct Keeping {
-    /// The store's count of changes that this is of.
+    /// The store's count of changes that the texts are of.
     inventory: u64,
     /// The documents that stand there, and the selection that has them. Another selection is another one's writing.
     stands: Option<(Head, Tabs)>,
+    /// Why the places of the files are not written, while that failed. The texts are kept without them.
+    unplaced: Option<Error>,
+}
+
+fn unknown() -> Error {
+    busy("the places of the documents' files are not written")
+}
+
+/// What may have to be written.
+struct Waits {
+    /// The store's count of changes, and whether the texts are written that it had at it.
+    inventory: u64,
+    written: bool,
+    /// Whether a text is over or went to another file, which is written at once.
+    over: bool,
 }
 
 impl Keeping {
@@ -80,15 +97,26 @@ impl Keeping {
         docs.with(|s| {
             let tabs = Input::take(s.0).ok().flatten().map(|input| input.snapshot);
             let stands = s.0.drafts.opening.ready().ok().cloned().zip(tabs);
-            Keeping { inventory: s.0.inventory, stands }
+            Keeping { inventory: s.0.inventory, stands, unplaced: None }
         })
     }
 
-    /// The store's count of changes, and whether a text is over, while something may have changed that is not written.
-    fn waits(&mut self, docs: &SharedDocuments) -> Option<(u64, bool)> {
+    /// Why the last look could not write where the documents' files are. Their texts are kept then all the same, and come back
+    /// without a file where no place is known for them.
+    pub fn unplaced(&self) -> Option<&Error> {
+        self.unplaced.as_ref()
+    }
+
+    /// What waits, while something may have changed that is not written.
+    fn waits(&mut self, docs: &SharedDocuments) -> Option<Waits> {
         docs.with(|s| {
             self.adopt(s.0);
-            (s.0.inventory != self.inventory).then(|| (s.0.inventory, ended(s.0)))
+            if links::stand(s.0) {
+                // Whoever wrote them.
+                self.unplaced = None;
+            }
+            let (inventory, written) = (s.0.inventory, s.0.inventory == self.inventory);
+            (!written || self.unplaced.is_some()).then(|| Waits { inventory, written, over: !written && ended(s.0) })
         })
     }
 
@@ -97,7 +125,11 @@ impl Keeping {
         let Ok(head) = s.drafts.opening.ready() else { return };
         if s.inventory != self.inventory && s.drafts.saved_inventory == s.inventory {
             if let Ok(Some(input)) = Input::take(s) {
-                (self.inventory, self.stands) = (s.inventory, Some((head.clone(), input.snapshot)));
+                self.stands = Some((head.clone(), input.snapshot));
+                // It goes on without the places where they take nothing, so these are still looked at.
+                if links::stand(s) {
+                    self.inventory = s.inventory;
+                }
             }
         }
     }
@@ -128,17 +160,38 @@ impl Keeping {
             true => generation::restore(held, None, &stop, false),
             false => Ok(()),
         };
-        if self.same(held)? {
+        let all = Held::with(held, |s| {
+            self.adopt(s);
+            let Some(now) = Input::take(s)? else { return Ok(true) };
+            let all = links::stand(s) && self.same(s, &now.snapshot);
+            if all {
+                (self.inventory, self.unplaced) = (s.inventory, None);
+            }
+            Ok(all)
+        })?;
+        if all {
             return Ok(Kept::Same);
         }
         again(held)?;
         generation::require(held, false)?;
         go()?;
-        let (input, ids) = Held::with(held, |s| {
+        // The places are written first and then the texts, as at an exit, and neither waits for the other ([`links`]).
+        self.unplaced = match Held::with(held, |s| Ok(links::stand(s)))? {
+            true => None,
+            false => links::keep_alone(held).err(),
+        };
+        let (input, ids, same) = Held::with(held, |s| {
             let ids: BTreeMap<_, _> = s.keyed().into_iter().map(|(key, id, _)| (key, id.clone())).collect();
-            Ok((Input::take(s)?, ids))
+            let Some(input) = Input::take(s)? else { return Ok((None, ids, true)) };
+            let same = self.same(s, &input.snapshot);
+            if same && (self.unplaced.is_some() || links::stand(s)) {
+                self.inventory = s.inventory;
+            } else if same && self.inventory == s.inventory {
+                self.unplaced = Some(unknown());
+            }
+            Ok((Some(input), ids, same))
         })?;
-        let Some(input) = input else { return Ok(Kept::Same) };
+        let Some(input) = input.filter(|_| !same) else { return Ok(Kept::Same) };
         let (inventory, tabs) = (input.inventory, input.snapshot.clone());
         // Where the folder cannot confirm that a file lasts, nobody is told: this is no save that the solver asked for.
         let notice = Notice::default();
@@ -151,29 +204,26 @@ impl Keeping {
         let head = Held::with(held, |s| s.drafts.opening.ready().cloned())?;
         let before = self.stands.replace((head, tabs.clone())).map(|(_, before)| before.tabs).unwrap_or_default();
         self.inventory = inventory;
+        // Where they are not known any more, they are tried again like places that were not written.
+        let lost = Held::with(held, |s| Ok(s.inventory == inventory && !links::stand(s)))?;
+        if lost && self.unplaced.is_none() {
+            self.unplaced = Some(unknown());
+        }
         let new = |tab: &Tab| tab.dirty && !before.iter().any(|old| old.id == tab.id && old.contents == tab.contents);
         let told = |tab: Tab| (ids.get(&tab.id).cloned().unwrap_or(tab.id), tab.kind, tab.contents);
         Ok(Kept::Written(tabs.tabs.into_iter().filter(new).map(told).collect()))
     }
 
-    /// Whether the open documents are what stands there.
-    fn same(&mut self, held: &mut SharedDocuments) -> Result<bool, Error> {
-        Held::with(held, |s| {
-            self.adopt(s);
-            let Some(now) = Input::take(s)? else { return Ok(true) };
-            let head = s.drafts.opening.ready().ok();
-            let same = self.stands.as_ref().is_some_and(|(at, tabs)| Some(at) == head && *tabs == now.snapshot);
-            if same {
-                self.inventory = s.inventory;
-            }
-            Ok(same)
-        })
+    /// Whether the selection that stands there has the documents `now`.
+    fn same(&self, s: &DocumentStore, now: &Tabs) -> bool {
+        let head = s.drafts.opening.ready().ok();
+        self.stands.as_ref().is_some_and(|(at, tabs)| Some(at) == head && tabs == now)
     }
 }
 
 /// Whether a text that is selected in the solve's folder is over: its document is closed, no longer unsaved, or rests on
 /// another text of its file than it did. This is the one place that says so, for every act that ends a text and every kind
-/// of document.
+/// of document. One that went to another file has another id there.
 fn ended(s: &DocumentStore) -> bool {
     let Some((_, selected)) = &s.drafts.selected_tabs else { return false };
     let open: BTreeMap<_, _> = s.keyed().into_iter().map(|(id, _, doc)| (id, doc)).collect();
@@ -313,7 +363,8 @@ fn work(
     pace: Pace,
     digest: fn(&[u8]) -> Option<String>,
 ) {
-    // The first and the last change that wait, since when it fails, when it is tried again, and when trouble was told.
+    // The first and the last change that wait, since when it fails, when it is tried again, and when trouble was told. Where
+    // the places fail alone, the texts go on at their own pace.
     let (mut first, mut last) = (None::<Instant>, (0, Instant::now()));
     let (mut failing, mut again, mut said) = (None::<Instant>, None::<Instant>, None::<Instant>);
     let mut gave_way = false;
@@ -333,8 +384,12 @@ fn work(
             shared.rung.notify_all();
         };
         let Some(docs) = store.upgrade().map(SharedDocuments) else { return };
-        let Some((inventory, ended)) = keeping.waits(&docs) else {
-            first = None;
+        let Some(Waits { inventory, written, over }) = keeping.waits(&docs) else {
+            // Another one's writing ended the trouble too.
+            (first, failing, again) = (None, None, None);
+            let mut told = shared.told();
+            told.news += u64::from(told.trouble.take().is_some());
+            drop(told);
             answer();
             continue;
         };
@@ -342,10 +397,13 @@ fn work(
         if first.is_none() || last.0 != inventory {
             last = (inventory, now);
         }
-        let since = *first.get_or_insert(now);
+        let rested = !written && {
+            let since = *first.get_or_insert(now);
+            over || now >= last.1 + pace.quiet || now >= since + pace.longest
+        };
         let due = match again {
-            Some(again) => now >= again,
-            None => ended || now >= last.1 + pace.quiet || now >= since + pace.longest,
+            Some(again) => now >= again || rested && keeping.unplaced().is_some(),
+            None => rested,
         };
         if !(pressed || due) {
             continue;
@@ -367,7 +425,7 @@ fn work(
         drop(docs);
         let mut told = shared.told();
         told.news += u64::from(read);
-        match kept {
+        let failed = match kept {
             Ok(Kept::Later) => {
                 gave_way = true;
                 continue;
@@ -375,10 +433,17 @@ fn work(
             Ok(kept) => {
                 told.writings += u64::from(matches!(kept, Kept::Written(_)));
                 told.kept.extend(scripts);
-                told.news += u64::from(told.trouble.take().is_some());
-                (first, failing, again) = (None, None, None);
+                first = None;
+                keeping.unplaced().cloned()
             }
-            Err(error) => {
+            Err(error) => Some(error),
+        };
+        match failed {
+            None => {
+                told.news += u64::from(told.trouble.take().is_some());
+                (failing, again) = (None, None);
+            }
+            Some(error) => {
                 let now = Instant::now();
                 let begun = *failing.get_or_insert(now);
                 let second = now >= begun + pace.quiet;

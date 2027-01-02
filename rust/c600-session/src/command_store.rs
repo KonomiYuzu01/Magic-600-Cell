@@ -657,6 +657,9 @@ impl Inner {
             held.prefix.notes_revision = self.held.prefix.notes_revision;
             held.prefix.handed = self.held.prefix.handed;
             held.prefix.pending_note = self.held.prefix.pending_note.filter(|&n| n == held.transactions.len() as u64);
+            // The time that runs is not in the journal, so it goes over, unless a stop is what landed.
+            let stopped = held.transactions.last().is_some_and(|action| action.row == c600_command::layer::timer::STOP);
+            held.timer = std::mem::take(&mut self.held.timer).read_again(held.timer.elapsed, stopped);
             self.held = held;
             self.unsettled = false;
         }

@@ -22,6 +22,9 @@ public sealed class PaneNode
     public List<string> Tabs { get; } = new();
     public int Active { get; set; }
 
+    // The map of the orbits was a grid of its own before the round of the ADR changes, and stored arrangements still name that one.
+    public const string OldMap = "orbits";
+    public static string Now(string pane) => pane == OldMap ? Parts.Map : pane;
     public static PaneNode Group(params string[] panes) { var n = new PaneNode(); n.Tabs.AddRange(panes); return n; }
     public static PaneNode Split(bool horizontal, double ratio, PaneNode a, PaneNode b) => new() { Horizontal = horizontal, Ratio = ratio, A = a, B = b };
     // K2: the least width of this part of the centre, for a free pane's and the pair's, with `edge` between two parts side by side.
@@ -450,7 +453,7 @@ public sealed class FrameModel
         JsonValueKind.Object => a.EnumerateObject().Count() == b.EnumerateObject().Count() && a.EnumerateObject().All(one => b.TryGetProperty(one.Name, out JsonElement other) && Same(one.Value, other)),
         JsonValueKind.Array => a.GetArrayLength() == b.GetArrayLength() && a.EnumerateArray().Zip(b.EnumerateArray()).All(pair => Same(pair.First, pair.Second)),
         JsonValueKind.Number => a.GetDouble().Equals(b.GetDouble()),
-        JsonValueKind.String => a.GetString() == b.GetString(),
+        JsonValueKind.String => PaneNode.Now(a.GetString()!) == PaneNode.Now(b.GetString()!),
         _ => true,
     };
     // The arrangement that is shown, whoever made it.
@@ -563,7 +566,7 @@ public sealed class FrameModel
             return PaneNode.Split(kind == "horizontal", ratio, Read(value.GetProperty("a")), Read(value.GetProperty("b")));
         }
         J.Keys(value, "tabs", "tabs", "active");
-        PaneNode node = PaneNode.Group(J.Strings(value.GetProperty("tabs"), "tabs"));
+        PaneNode node = PaneNode.Group(J.Strings(value.GetProperty("tabs"), "tabs").Select(PaneNode.Now).ToArray());
         if (!value.GetProperty("active").TryGetInt32(out int active) || active < 0 || active >= node.Tabs.Count) throw J.Error("active", "not a tab of its group");
         node.Active = active;
         return node;
@@ -643,7 +646,8 @@ public sealed class WorkspaceSet
     public WorkspaceSet Without(string id) => new(Order.Where(one => one != id).ToList(), Stored.Where(one => one.Key != id).ToDictionary(one => one.Key, one => one.Value, StringComparer.Ordinal),
         Names.Where(one => one.Key != id).ToDictionary(one => one.Key, one => one.Value, StringComparer.Ordinal), unlisted.Where(one => one != id).ToHashSet(StringComparer.Ordinal));
     // Whether a stored arrangement has this pane. It holds no text but the names of panes and panels.
-    public static bool Holds(string? arrangement, string pane) => arrangement?.Contains('"' + pane + '"', StringComparison.Ordinal) == true;
+    public static bool Holds(string? arrangement, string pane) => arrangement?.Contains('"' + pane + '"', StringComparison.Ordinal) == true
+        || pane == Chrome.Parts.Map && arrangement?.Contains('"' + PaneNode.OldMap + '"', StringComparison.Ordinal) == true;
 
     public static WorkspaceSet Load(string path) => Parse(File.ReadAllText(path));
     public static WorkspaceSet Parse(string text)

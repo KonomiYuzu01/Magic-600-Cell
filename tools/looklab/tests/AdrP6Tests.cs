@@ -13,7 +13,7 @@ using Magic600.Chrome;
 // renderer/bridge/host/src/readings/places.rs does; P6TheHostSpeaksAsTheEngine holds its sentences and limits against that file.
 internal static partial class Program
 {
-    static partial void AdrP6Tests(List<(string Name, Action Run)> tests) => tests.AddRange(AdrP6All().Concat(AdrP6DeskAll()));
+    static partial void AdrP6Tests(List<(string Name, Action Run)> tests) => tests.AddRange(AdrP6All().Concat(AdrP6DeskAll()).Concat(AdrP6WindowAll()).Concat(AdrP6SayAll()));
 
     private static IEnumerable<(string Name, Action Run)> AdrP6All() => new (string, Action)[]
     {
@@ -545,7 +545,7 @@ internal static partial class Program
         // A rail that leaves an orbit out hides no macro.
         shelf.Order([7]); Equal(P6Shown(shelf).Split(" | ")[0], "O07: turned"); Check(P6Shown(shelf).Contains("O04: pending x", StringComparison.Ordinal), P6Shown(shelf));
         // Not all is read yet, and the rest cannot be read.
-        SolveLibraryPage part = P6Page(all) with { Next = "macro/x" }; shelf.Take("o1", part); Equal(shelf.Note, Shelf.NotAll); shelf.Find("nothing"); Equal((shelf.Rows.Count, shelf.Note), (0, (string?)SolveMacroWords.NoMatchSoFar)); shelf.Take("o1", part, new("x", "it is away")); Equal(shelf.Note, "The rest of the library cannot be read: it is away"); shelf.Take("o1", P6Page(all)); Equal(shelf.Note, SolveMacroWords.NoMatch);
+        SolveLibraryPage part = P6Page(all) with { Next = "macro/x" }; shelf.Take("o1", part); Equal(shelf.Note, Shelf.NotAll); shelf.Find("nothing"); Equal((shelf.Rows.Count, shelf.Note), (0, (string?)SolveMacroWords.NoMatchSoFar)); shelf.Take("o1", part, new("x", "it is away")); Equal(shelf.Note, "The rest of the shelf cannot be read: it is away"); shelf.Take("o1", P6Page(all)); Equal(shelf.Note, SolveMacroWords.NoMatch);
         // The filter: a part of a name, or an orbit for its row. It moves nothing.
         shelf.Order(Enumerable.Range(0, 35).ToArray()); shelf.Find(" EN "); Equal(P6Shown(shelf), $"O04: pending | {Shelf.CentresHead}: centres | {Shelf.UnknownHead}: menu"); shelf.Find("o04"); Equal(P6Shown(shelf), "O04: pending x"); shelf.Find(""); Equal(shelf.Rows.Sum(row => row.Tiles.Count), 6);
         // Who made it, on the tip and before its source.
@@ -586,7 +586,7 @@ internal static partial class Program
         var sockets = new Sockets(_ => null); Equal((sockets.Rows.Count, sockets.Told), (0, false)); sockets.Open(P6Of("one", 5, 6)); Equal((sockets.Rows.Count, sockets.Told, sockets.Free.Count), (0, true, 4), "a macro without sockets");
         sockets.Open(P6Socketed("one", P6FourRoles)); Equal(P6Stands(sockets), "target: not known yet | buffer_a: not known yet | buffer_b: not known yet | target_frame: not given"); sockets.Take(null, "it is away"); Check(P6Stands(sockets).StartsWith("target: it is away", StringComparison.Ordinal), P6Stands(sockets));
         sockets.Take(P6Roles); string target = PlaceNames.Place(1005), a = PlaceNames.Place(1044); Equal(P6Stands(sockets), $"target: {target} | buffer_a: {a} | buffer_b: {SolveStrip.NotNamed} | target_frame: not given"); Check(sockets.Rows.All(row => row.ByRole), "it is not the role that stands there");
-        Sequence(sockets.Rows.Select(row => row.Mark), new[] { "mark.target", "mark.buffer_a", "mark.buffer_b", "ink.sign" }); Equal((sockets.Place(SocketKind.Target), sockets.Place(SocketKind.BufferB), sockets.Place(SocketKind.Frame), sockets.Free.Count), ((int?)1005, (int?)null, (int?)null, 0));
+        Sequence(sockets.Rows.Select(row => row.Mark), new[] { "macro.socket.target", "macro.socket.buffer_a", "macro.socket.buffer_b", "macro.socket.target_frame" }); Equal((sockets.Place(SocketKind.Target), sockets.Place(SocketKind.BufferB), sockets.Place(SocketKind.Frame), sockets.Free.Count), ((int?)1005, (int?)null, (int?)null, 0));
         // A role changes, and with it what stands in its socket.
         sockets.Take(P6Roles with { B = new(1050, 3), Target = P6Roles.Target! with { Current = false } }); Equal(sockets.Rows[2].Stands, PlaceNames.Place(1050)); Equal(sockets.Rows[0].Stands, target + ", named in an earlier state");
         // A name that is no place stays in the field with the reason, and the role's place stays in the socket.
@@ -668,7 +668,7 @@ internal static partial class Program
         sockets.Follow(macro with { Version = 2 }); Equal(sockets.Gone, "one is at version 2 now, not 1. Open it again."); Check(!sockets.Enter("k") && !sockets.Plug("target", 1012), "it is plugged into a macro that is gone"); Equal((sockets.Rows[1].Typed, sockets.Rows[1].Why), ("7", sockets.Gone)); Check(!sockets.TakeCheck(sockets.Edition, "x"), "a macro that is gone is checked");
         Equal(sockets.Add(SocketKind.BufferA, P6Enter), null, "the list of a macro that is gone goes out"); Equal(sockets.Why, sockets.Gone);
         sockets.Open(macro with { Version = 2, Reference = "{\"record\":\"macro/one\",\"version\":2}" }); Equal((sockets.Gone, sockets.Rows[1].Typed), ((string?)null, "7"), "what was typed is lost with the version"); Check(sockets.Enter("k") && sockets.Remove("target", P6Enter)!.Args.Contains("\"version\":2", StringComparison.Ordinal), "it goes to the old version");
-        sockets.Follow(null); Equal(sockets.Gone, "one is not in the library any more."); sockets.Open(P6Socketed("two", List)); Equal((sockets.Gone, sockets.Rows[1].Typed), ((string?)null, (string?)null));
+        sockets.Follow(null); Equal(sockets.Gone, "one is not on the shelf any more."); sockets.Open(P6Socketed("two", List)); Equal((sockets.Gone, sockets.Rows[1].Typed), ((string?)null, (string?)null));
     }
 
     // A macro that is saved again keeps its sockets, a file carries none, and the window says both where it speaks of the macro.

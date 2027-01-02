@@ -141,12 +141,12 @@ internal static partial class Program
 
     private static void K2RoomTheNarrowLibraryIsWhole()
     {
-        string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), panel = Read("app/Chrome/Ui/SolveMacrosPanel.cs");
+        string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), tiles = Read("app/Chrome/Ui/ShelfTiles.cs"), rows = Read("app/Chrome/Ui/PageRows.cs"), shelf = Read("app/Chrome/Ui/ShelfView.cs");
         K2P4InOrder(frame, "the dock tells the panel", "if (open.Content.Content is INarrow fits) fits.Narrow(width - 2 * FrameFit.RingWidth(Tokens.Px(\"focus.width\")) < FrameFit.SideDockContentLeast(");
         // The part that any line of it may take is less than the least dock by hand has at the reference window.
         int dock = 230, least = FrameFit.SideDockWidth(dock, 1280, 720, .16); Check(.38 * dock <= least, $"a line of {.38 * dock} in a dock of {least}");
-        K2P4InOrder(panel, "a name that is cut has no tooltip", "TooltipText = name + \"\\n\" + detail", "holder.TooltipText += \"\\n\" + SolveMacroWords.Effect(macro);", "(name.TooltipText, name.MouseFilter) = ");
-        K2P4InOrder(panel, "a saved recording pushes the phases out of sight", "\"MicroLabel\", narrow); recLine.AddChild(told);", "if (narrow) told.CustomMinimumSize = new Vector2(Most, 0);", "place: narrow ? null : \"draft\", textSize: !narrow);");
-        K2P4InOrder(panel, "the narrow list has one row", "scroll.CustomMinimumSize = new Vector2(0, tall);", "if (narrow) scroll.CustomMinimumSize = new Vector2(0, 2 * tall);"); Equal(Regex.Matches(panel, @"Fit\((naming, below|recTools, recLine|copy)\);").Count, 3, "a part does not fit the narrow dock");
+        // The shelf takes the width that it has: its tiles go to the next line, its buttons and words wrap, and what is cut is whole under the pointer.
+        K2P4InOrder(tiles, "a tile is wider than the shelf", "least = Math.Min(width,", "if (x > 0 && x + wide > width + .5f) { x = 0; top += high + gap; }"); K2P4InOrder(tiles, "a name that is cut has no tooltip", "public override string _GetTooltip(Vector2 atPosition)", "items[i].Tile?.Tip");
+        K2P4InOrder(shelf, "the head of the shelf does not wrap", "private readonly HFlowContainer head"); K2P4InOrder(rows, "the words of a page do not wrap", "label.CustomMinimumSize = new Vector2(1, 0);", "var line = new HFlowContainer");
     }
 }

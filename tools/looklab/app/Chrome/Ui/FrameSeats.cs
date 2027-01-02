@@ -464,7 +464,7 @@ public sealed partial class ChromeFrame
         Laps.Step("PutGrips"); seats.MoveChild(pictures, overViews); PutGrips(); Laps.Step("band");
         foreach (Control? old in stand ? new[] { wasBar } : new Control?[] { wasGlobal, wasLocal, wasBar }) Spend(old); FreeSpent();
         // The band lies over the views and follows their edges, so it stays with them.
-        if (stand && window.HasNode("BandPlace")) PlaceBandAgain(); else AddBand(window, Global, Tokens.Px("status.height"));
+        if (stand && window.HasNode("BandPlace")) { if (bandInLine != (BandLine != null)) ShowStates(); PlaceBandAgain(); } else AddBand(window, Global, Tokens.Px("status.height"));
         window.MoveChild(above, -1); KeyCaps?.Dress();
         Laps.Step("BesideViews"); BesideViews = Places.Views.SelectMany(view => Beside(view)).ToArray();
         Laps.Step("LayLayers"); LayLayers(); Laps.Step("FollowSeats"); FollowSeats(anew, otherRoom, size); BarSeated();
@@ -621,7 +621,7 @@ public sealed partial class ChromeFrame
         if (Away(one.Id)) surfaces!.Front(Parts.UnitOf(one.Id)!.Id);
         if (plans != null) { if (Drawing(one.Stored) ? picked && Seating.PutToolsAway() : picked ? Seating.Pick(one.Id) : Seating.Show(one.Id)) dirty = true; return; }
         if (one.Stored is not { } stored) return;
-        if (dockPanels.FirstOrDefault(panel => panel.Id == stored) is { } dock) Reveal(dock.Side, stored); else Model.Bring(stored);
+        if (dockPanels.FirstOrDefault(panel => panel.Id == stored) is { } dock) Reveal(dock.Side, stored); else if (!OpenSheet(one.Id, stored)) Model.Bring(stored);
     }
     private void CloseSeat() { if (Seating.CloseDrawer()) dirty = true; }
     // The part of a panel or a pane by its stored name, in a style with plans. False: it is there already, or there are no plans.

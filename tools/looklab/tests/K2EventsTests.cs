@@ -404,7 +404,7 @@ internal static partial class Program
     private static void SM02EveryKindNamesItsSource()
     {
         // K0 of the ADR round: seven kinds that parts and styles are built for before anything raises them. They stand at the end, so that no kind from before has another number.
-        string[] later = { "shadow.shown", "shadow.kept", "goal.named", "branch.opened", "branch.taken", "branch.dropped", "layer.touched" }, still = later.Except(new[] { "layer.touched", "shadow.shown", "shadow.kept" }).ToArray(); Equal((int)SolveKind.JobDone, 18); Equal(Enum.GetValues<SolveKind>().Length, 26);
+        string[] later = { "shadow.shown", "shadow.kept", "goal.named", "branch.opened", "branch.taken", "branch.dropped", "layer.touched" }, still = Array.Empty<string>(); Equal((int)SolveKind.JobDone, 18); Equal(Enum.GetValues<SolveKind>().Length, 26);
         Sequence(SolveEvents.Sources.Select(one => one.Kind), Enum.GetValues<SolveKind>().OrderBy(kind => Array.IndexOf(SolveEvents.Sources.Select(one => one.Kind).ToArray(), kind)), "a kind is in no list, or in it twice"); Check(SolveEvents.Sources.All(one => one.From.Length > 0), "a kind says nothing of its source");
         Sequence(SolveEvents.Sources.Where(one => one.From == SolveEvents.NoneYet).Select(one => one.Name), still);
         Sequence(SolveEvents.Sources.Where(one => !one.Durable).Select(one => one.Name), new[] { "route.switched", "preview.shown", "preview.dropped", "preview.stale", "command.refused", "job.done" }.Concat(later.Except(new[] { "branch.taken" })));
@@ -416,6 +416,11 @@ internal static partial class Program
         Is("LockSet@17", () => host.Did("protection.orbit.set")); Is("LockReleased@18", () => host.Did("protection.orbit.unlock")); foreach (string row in new[] { "orbit.switch", "buffer.assign", "target.current.set" }) Is("StripChanged@" + (host.Order + 1), () => host.Did(row));
         Is("Refused@21", () => host.Did("twist.apply", "refused")); Is("", () => host.Did("twist.apply", "no_effect")); Is("", () => host.Did("protection.orbit.set", "cancelled")); Is("", () => host.Did("jumble.on")); Is("JobDone@22", () => host.Did("operation.preview", "cancelled", 4)); Equal(window.All[^1].Job, new SolveJobEnd("session", 4, "operation.preview", TaskState.Cancelled));
         Is("JobDone@23 Committed@23", () => host.Turn(row: "recording.play", source: "job", job: 5));
+        // P3: a goal that is named, and a line that is opened, taken or hidden. One that is shown again is not told of, and neither is the end of a goal.
+        foreach (var (row, kind, sent) in new (string, string, object?)[] { ("solve.goal.begin", "GoalNamed", new { name = "ring" }), ("solve.goal.name", "GoalNamed", null), ("session.branch.open", "BranchOpened", null), ("session.branch.take", "BranchTaken", null), ("session.branch.drop", "BranchDropped", new { line = 3, on = true }), ("session.branch.drop", "", new { line = 3, on = false }), ("solve.goal.end", "", null) })
+        {
+            (K2EvHost lines, K2EvWindow seen) = K2EvOpen(); lines.Did(row, args: sent); seen.Frame(); Equal(seen.Told().Split('@')[0], kind, row);
+        }
         SessionJob view = new("view", 9, "c", "r", "filter.preview", true); window.Events.Jobs(Array.Empty<SessionJob>(), _ => TaskState.Ok); window.Events.Jobs(new[] { view }, _ => TaskState.Ok); Equal(window.Told(), ""); window.Events.Jobs(Array.Empty<SessionJob>(), _ => TaskState.Failed); Equal(window.Told(), "JobDone@23"); Equal(window.All[^1].Job, new SolveJobEnd("view", 9, "filter.preview", TaskState.Failed));
         // A preview that is committed is no dropped one, and neither is told of one that no frame showed.
         window.Events.Preview(K2EvPreview(3)); window.Events.Preview(K2EvPreview(null, ended: 3, how: "dropped")); Equal(window.Told(), ""); window.Events.Preview(K2EvPreview(4, true)); window.Events.Preview(K2EvPreview(4, true)); window.Events.Preview(K2EvPreview(6)); window.Events.Preview(K2EvPreview(6, true)); Equal(window.Told(), "PreviewShown@23 PreviewDropped@23 PreviewShown@23");

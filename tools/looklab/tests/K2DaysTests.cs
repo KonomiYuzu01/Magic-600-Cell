@@ -418,7 +418,7 @@ internal static partial class Program
         foreach (int n in new[] { 1, 2 }) Directory.Delete(desk.Copy(n), true); Equal(Again(), new SolveCall(SolveEnd.Refused, PracticeWindow.Gone)); Equal(Back(), null, "a way to nothing");
         // The window has it as a second button by the same row, and the question that asked before is gone.
         string adapter = Repo("renderer/shell/project/ShellAdapters.Practice.cs"), life = Repo("renderer/shell/project/SessionLifecycle.cs") + Repo("renderer/shell/project/ShellAdapters.Lifecycle.cs");
-        Check(adapter.Contains("_seat?.Run(SessionLifecycle.Practice, argument, UserEvent.Click(\"practice line\"))", StringComparison.Ordinal) && adapter.Contains("AgainName, SessionLifecycle.AgainArgument", StringComparison.Ordinal), "no second button");
+        Check(adapter.Contains("_seat?.Run(SessionLifecycle.Practice, argument, UserEvent.Click(\"practice line\"))", StringComparison.Ordinal) && adapter.Contains("Runs(SessionLifecycle.AgainArgument)", StringComparison.Ordinal), "no second button");
         foreach (string gone in new[] { "SolveAsks.Copy", "AgainWord", "AnotherWord" }) Check(!life.Contains(gone, StringComparison.Ordinal), gone + " is still there");
     }
 

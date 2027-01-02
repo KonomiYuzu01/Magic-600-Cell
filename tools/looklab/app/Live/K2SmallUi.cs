@@ -101,7 +101,7 @@ internal static class K2SmallUi
         foreach (string key in new[] { "Enter", "Kp Enter", "Space", "Tab" }) Check(frame.Claims(key, None), key + " on a role goes to the session"); role.QueueFree(); await Frames(1);
 
         // The name for a macro: another question leaves what was typed; let go, it is gone.
-        var macros = new SolveMacros(clock: () => 0); macros.Take(Receipt()); var library = new SolveMacrosPanel(macros, () => frame.Tokens) { Size = new Vector2(500, 500) }; frame.AddChild(library); await Frames(3);
+        var solve = new P6Solve(StripPlaces.Load(Path.Combine(root, "assets"))); var shelves = solve.Shelves(() => frame.Tokens); SolveMacros macros = shelves.Desk.Macros; macros.Take(Receipt()); ShelfView library = shelves.Shelf; library.Size = new Vector2(500, 500); frame.AddChild(library); var step = new P5LocksUi.Each(() => { if (GodotObject.IsInstanceValid(library)) library.Step(); }); frame.AddChild(step); await Frames(3);
         Check(macros.NameWord("word[+1]") == null, "the fixture: no question"); await Frames(3); Check(library.NameField.Text == "" && library.NameField.HasFocus(), "the first question has a name, or no keyboard"); library.NameField.Text = "my swap";
         macros.NameWord("word[+8]"); await Frames(3); Check(library.NameField.Text == "my swap", $"another question leaves \"{library.NameField.Text}\" of a typed name");
         Check(library.FindChildren("*", nameof(Label), true, false).OfType<Label>().Any(line => line.Text.Contains("word[+8]", StringComparison.Ordinal)), "the question is still the first one's");
@@ -109,7 +109,7 @@ internal static class K2SmallUi
         // A question about entries goes by itself after a turn, and what was typed waits for the next one. In another solve nothing of it is left.
         macros.Name("""{"word":{"history":{"first":1,"last":2}}}""", 2); await Frames(3); library.NameField.Text = "two turns"; macros.Take(Receipt(revision: Revision.Replace("e0", "e1", StringComparison.Ordinal))); await Frames(3);
         Check(macros.Asked == null && macros.Refused != null, "the fixture: a turn leaves the question"); macros.NameWord("word[+1]"); await Frames(3); Check(library.NameField.Text == "two turns", $"a question that went took the typed name along: \"{library.NameField.Text}\"");
-        library.Visible = false; macros.Take(Receipt("o2")); macros.NameWord("word[+1]"); library.Visible = true; await Frames(3); Check(library.NameField.Text == "", $"a name of the solve before stands in this one: \"{library.NameField.Text}\""); library.QueueFree(); await Frames(1);
+        library.Visible = false; macros.Take(Receipt("o2")); macros.NameWord("word[+1]"); library.Visible = true; await Frames(3); Check(library.NameField.Text == "", $"a name of the solve before stands in this one: \"{library.NameField.Text}\""); step.QueueFree(); library.QueueFree(); shelves.Source.Free(); await Frames(1);
 
         // What lies over the rail or the band has the press, whatever is beneath it.
         void Point(Vector2 at) => port.PushInput(new InputEventMouseMotion { Position = at, GlobalPosition = at });

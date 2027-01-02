@@ -207,6 +207,8 @@ public sealed class LockLayers(IRailHost host)
     public string Title => "Locks";
     // Whether there is something to show: the part comes with the first lock.
     public bool Filled => List.Shown is { Layers.Count: > 0 };
+    // The layers as they were read last, for another part that names what they hold.
+    public LockList? Known => List.Shown;
     public CheckMode? Policy => Due ? null : List.Shown?.Policy;
     public PressQuestion? Question => asked?.Question;
     // The layer whose members the solver looks at.
@@ -266,6 +268,10 @@ public sealed class LockLayers(IRailHost host)
         // The locks as they stand now do not have it either: it was another refusal.
         else if (!Due) sentence = null;
     }
+
+    // The way to another step of the solve was not gone for these (P3.8): they light up as for a refused act, until the solve changes or the
+    // solver looks at another step.
+    public void Holds(IReadOnlyList<LockTouch> way) { if ((refused?.Count ?? 0) == way.Count && (refused ?? []).SequenceEqual(way)) return; refused = way.Count == 0 ? null : way; Told(); }
 
     private void Forget() { (present, asked, used, before, previewed, refused, Opened) = (null, null, null, null, null, null, null); (told, sentence, then) = (null, null, null); layers.Forget(); orbits.Forget(); details.Clear(); }
 
