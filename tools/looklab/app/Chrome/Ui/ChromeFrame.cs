@@ -629,6 +629,7 @@ public sealed partial class ChromeFrame : Control
     // tokens listens by OnLook and makes nothing anew for a room, a drawer or a tab. Who comes hears the next layout.
     public event Action? Redressed;
     public void OnLook(Action draw) { Redressed += draw; Recoloured += draw; newcomer = true; dirty = true; }
+    public void OffLook(Action draw) { Redressed -= draw; Recoloured -= draw; }
     private bool newcomer;
     // A theme that is put tells every control of the window that it changed, and each measures its words again. So it is put for another look alone.
     private readonly MadeFor themed = new();

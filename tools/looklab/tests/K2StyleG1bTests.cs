@@ -97,6 +97,8 @@ internal static partial class Program
 
     private static void G1bTheFieldSaysTheTipOfItsKey()
     {
+        // The bar stays while the host writes its signs again (ChromeFrame.OnLook), so it hears of both looks that the host hears of: else the field has the key's own sign and name over its words.
+        string laid = Read("app/Chrome/Ui/Style/Forms/graphite/Bar.cs"); foreach (string hears in new[] { "Recoloured", "Redressed" }) Check(laid.Contains($"bar.Frame.{hears} += Queue;", StringComparison.Ordinal) && laid.Contains($"bar.Frame.{hears} -= Queue;", StringComparison.Ordinal), "the bar does not hear of it: " + hears);
         Equal(BarSays.Field("Find a command (Ctrl+K)"), ("Find a command", "Ctrl K")); Equal(BarSays.Field("Find a command (Space, Ctrl+K)"), ("Find a command", "Ctrl K")); Equal(BarSays.Field("Find a command"), ("Find a command", "")); Equal(BarSays.Field("Find a command ()"), ("Find a command", "")); Equal(BarSays.Field(""), ("", ""));
     }
 }

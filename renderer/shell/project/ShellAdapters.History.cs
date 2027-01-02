@@ -96,13 +96,11 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
             panel.Command -= Press;
             seat.Feed.Received -= Take;
             seat.Feed.Closed -= CloseAll;
-            seat.Frame.Rebuilt -= panel.Refresh;
-            seat.Frame.Recoloured -= panel.Refresh;
+            seat.Frame.OffLook(panel.Refresh);
             _next.Changed -= SayNext;
             if (_steps is { } steps)
             {
-                seat.Frame.Rebuilt -= steps.Dress;
-                seat.Frame.Recoloured -= steps.Dress;
+                seat.Frame.OffLook(steps.Dress);
                 if (GodotObject.IsInstanceValid(steps)) steps.QueueFree();
             }
         }
