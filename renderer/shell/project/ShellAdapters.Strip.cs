@@ -248,6 +248,7 @@ internal sealed partial class StripMarks : Control
 
     public override void _Draw()
     {
+        using var lap = Laps.In("strip, drawn");
         var t = _tokens();
         float size = t.Px("icon.small") * 1.2f;
         foreach (var (slot, at, stressed) in _marks)

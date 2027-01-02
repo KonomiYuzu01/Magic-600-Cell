@@ -112,6 +112,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
 
     private void Follow()
     {
+        using var lap = Laps.In("history, rows");
         if (!IsInstanceValid(this) || !IsVisibleInTree()) return;
         (int first, int count) = InView(0);
         if (first < built.First || first + count > built.First + built.Count) Refresh(); else More();
@@ -130,6 +131,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
 
     public void Refresh()
     {
+        using var lap = Laps.In("history, all");
         if (!IsInstanceValid(this)) return;
         stale = !IsVisibleInTree();
         if (stale) return;

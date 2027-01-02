@@ -151,7 +151,7 @@ public sealed partial class OverlaySession
     private int _rests;
 
     /// <summary>What was arranged by hand and is not kept yet is kept now: the session is about to be asked something else, or to end.</summary>
-    public void KeepArrangement() { if (_pending.Count > 0 && !_busy!() && !_dragging!()) { _rests = 0; Within(FlushLayout); } }
+    public void KeepArrangement() { if (_pending.Count > 0 && !_busy!() && !_dragging!()) { using var lap = Laps.In("the arrangement is kept"); _rests = 0; Within(FlushLayout); } }
 
     private void Pends(LayoutStep step, long by, bool hand, bool back)
     {

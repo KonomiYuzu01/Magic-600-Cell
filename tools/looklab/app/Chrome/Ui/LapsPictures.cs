@@ -8,6 +8,6 @@ public static partial class Laps
     public static void Begin(SceneTree tree)
     {
         if (!Start(System.Environment.GetEnvironmentVariable(Variable))) return;
-        tree.ProcessFrame += () => Step("process: others"); RenderingServer.FramePreDraw += () => Step("draw"); RenderingServer.FramePostDraw += Shown;
+        tree.ProcessFrame += () => { Step("process: others"); }; RenderingServer.FramePreDraw += () => Step("draw"); RenderingServer.FramePostDraw += Shown;
     }
 }

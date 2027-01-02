@@ -343,7 +343,7 @@ public sealed partial class BakedBox : StyleBox
     // much of it is seen.
     public bool Show(Rid to, Rect2 rect, CanvasItem? on, float cover = 1)
     {
-        bool good = true, waiting = false;
+        bool good = true, waiting = false; using var lap = Laps.In("baked ground");
         foreach (var form in forms)
         {
             var (wish, grown) = form(rect.Size.X, rect.Size.Y); if (wish.Width <= 0 || wish.Height <= 0) continue;
@@ -360,6 +360,7 @@ public sealed partial class BakedBox : StyleBox
 
     public override Rect2 _GetDrawRect(Rect2 rect)
     {
+        using var lap = Laps.In("its rect");
         foreach (var form in forms) { BakeEdges grown = form(rect.Size.X, rect.Size.Y).Out; rect = rect.Merge(rect.GrowIndividual(grown.Left, grown.Top, grown.Right, grown.Bottom)); }
         return rect;
     }

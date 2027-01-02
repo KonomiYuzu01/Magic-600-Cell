@@ -1586,7 +1586,9 @@ public partial class Shell : Control
         Note(Mark.Apply);
         _submittedThisFrame = null;
         var submitted = EventLog.Now();
+        var drawing = Magic600.Chrome.Laps.In("the core");
         var code = library.Frame(_host, out var frame);
+        drawing.Dispose();
         var returned = EventLog.Now();
         if (_log is { } tintLog && _tintAdoptedAt is long adoptedAt)
         {

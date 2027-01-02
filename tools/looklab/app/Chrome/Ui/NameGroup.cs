@@ -215,6 +215,7 @@ public sealed partial class NameGroup : Node
 
     private void Dress()
     {
+        using var lap = Laps.In("names, dress");
         queued = false;
         if (!IsInsideTree() || marks.Count == 0 || names == null) return;
         Fitted++; if (frame != Engine.GetProcessFrames()) (frame, tries) = (Engine.GetProcessFrames(), 0);

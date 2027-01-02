@@ -383,6 +383,7 @@ internal sealed partial class RailCells : Control, ITipPart
 
     public override void _Draw()
     {
+        using var lap = Laps.In("rail, drawn");
         TokenSet t = tokens(); var all = rail.Cells(); float step = Step, h = Size.Y; OrbitAtlas atlas = rail.Source.Atlas;
         Font font = GetThemeFont("font", "MicroLabel"); int fontSize = FontSize;
         // What is of the state before a change is drawn as that until the next reading.

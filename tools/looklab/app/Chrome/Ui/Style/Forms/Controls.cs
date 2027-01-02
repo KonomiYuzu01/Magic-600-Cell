@@ -209,7 +209,7 @@ public sealed partial class ControlBox : StyleBox
 
     public override void _Draw(Rid toCanvasItem, Rect2 rect)
     {
-        if (Slot < 0 || Slot >= ControlSlots.All.Count) return;
+        if (Slot < 0 || Slot >= ControlSlots.All.Count) return; using var lap = Laps.In("control box");
         ControlSlot slot = ControlSlots.All[Slot]; CanvasItem? on = GetCurrentItemDrawn();
         try
         {
