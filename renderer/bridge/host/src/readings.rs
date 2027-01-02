@@ -9,6 +9,7 @@
 //! | Request | `value` of the answer |
 //! |---|---|
 //! | `{"read": "history.page", "history", "limit", "before", "at"}` | [`CommandLayer::history_page`]'s page |
+//! | `{"read": "history.moved", "entry"}` | which pieces one action moved: `readings/moved.rs` |
 //! | `{"read": "layout.hand"}` | [`CommandLayer::hand_layouts`]: the arrangement made by hand, and a window on the layout history |
 //! | `{"read": "history.action", "history", "at", "entry", "action"[, "move"][, "from"]}` | [`CommandLayer::history_action`]'s answer |
 //! | `{"read": "macro.library", "limit", "after", "at"}` | `{"macros": [macro, ...], "next"}` |
@@ -113,6 +114,7 @@ pub(crate) mod effects;
 pub(crate) mod fourth;
 mod goals;
 mod locks;
+pub(crate) mod moved;
 pub(crate) mod piece;
 pub(crate) mod places;
 mod plan;
@@ -154,9 +156,10 @@ pub(crate) struct Beside {
     pub fourth: fourth::Fourth,
     pub names: crate::find::Names,
     pub pieces: piece::Pieces,
+    pub moved: moved::Moved,
     /// How many documents are open, and how many of them no file holds for certain.
     pub documents: [usize; 2],
-    /// Where the page of a piece reads; a session without a journal has none.
+    /// Where the page of a piece and the reading of what a step moved read; a session without a journal has none.
     pub source: Option<piece::Source>,
     pub route: Route,
 }
@@ -166,9 +169,10 @@ impl Beside {
         let services = turns.services();
         let (setups, effects, names) = (services.setups.clone(), services.effects.clone(), services.names.clone());
         let (pieces, laying, fourth) = (services.pieces.clone(), services.laying.clone(), services.fourth.clone());
+        let moved = services.moved.clone();
         let documents = [services.open(), services.unsaved()];
         let (source, route) = (turns.piece_source(), turns.route());
-        Self { setups, effects, laying, fourth, names, pieces, documents, source, route }
+        Self { setups, effects, laying, fourth, names, pieces, moved, documents, source, route }
     }
 }
 
@@ -183,6 +187,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
     let asked = Value::Object(fields);
     let value = match read.as_str() {
         "history.page" => layer.history_page(&asked),
+        "history.moved" => moved::read(&beside.moved, beside.source.as_ref(), layer, &asked),
         "layout.hand" if bare => Ok(layer.hand_layouts()),
         "history.action" => layer.history_action(&asked),
         "macro.library" => library(layer, &beside.effects, &asked),

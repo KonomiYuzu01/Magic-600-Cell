@@ -63,7 +63,7 @@ const TRIES: u32 = 3;
 /// After how many questions for another piece, whose lists were not ready, nobody asks for a piece any more.
 const OFTEN: usize = 3;
 /// After how many letters the thread looks whether the page is still wanted.
-const LOOK: usize = 4_096;
+pub(super) const LOOK: usize = 4_096;
 
 /// Where the thread reads.
 #[derive(Clone)]
@@ -413,7 +413,7 @@ impl Held {
 // ----- the thread
 
 /// Nothing came of a job: what it is of is gone, or it does not agree with the session.
-struct Failed;
+pub(super) struct Failed;
 
 /// Where an action that made a state is in the journal, and the action whose state was there before.
 struct Node {
@@ -423,7 +423,7 @@ struct Node {
 
 /// What one step does.
 #[derive(Clone)]
-enum Turned {
+pub(super) enum Turned {
     Letters(Arc<[i32]>),
     Twists(Arc<[Twist]>),
 }
@@ -434,9 +434,9 @@ type Word = Option<Arc<[i32]>>;
 /// How one piece stood after each action of a line.
 type Carried = Vec<(u64, Pose)>;
 
-/// The thread's own: what it has read of the journal and of the library.
-struct Reader {
-    source: Source,
+/// The thread's own: what it has read of the journal and of the library. The thread of `moved.rs` has one too.
+pub(super) struct Reader {
+    pub(super) source: Source,
     /// How many actions were read, the state after them, and each that made one.
     read: usize,
     head: u64,
@@ -452,7 +452,7 @@ struct Reader {
 }
 
 impl Reader {
-    fn new(source: Source) -> Reader {
+    pub(super) fn new(source: Source) -> Reader {
         Reader {
             source,
             read: 0,
@@ -545,8 +545,13 @@ impl Reader {
         Ok(line)
     }
 
+    /// The action whose state was there before the action `node`, which made one.
+    pub(super) fn before(&self, node: u64) -> Option<u64> {
+        self.nodes.get(&node).map(|node| node.before)
+    }
+
     /// Reads what the journal has beyond what was read.
-    fn read_on(&mut self, goes_on: &dyn Fn() -> bool) -> Result<(), Failed> {
+    pub(super) fn read_on(&mut self, goes_on: &dyn Fn() -> bool) -> Result<(), Failed> {
         let Reader { source, read, head, nodes, .. } = self;
         loop {
             if !goes_on() {
@@ -622,7 +627,7 @@ impl Reader {
     }
 
     /// What the action `node` turns, from the journal unless it is kept.
-    fn turned(&mut self, node: u64, goes_on: &dyn Fn() -> bool) -> Result<Turned, Failed> {
+    pub(super) fn turned(&mut self, node: u64, goes_on: &dyn Fn() -> bool) -> Result<Turned, Failed> {
         if let Some(turned) = self.turned.get(&node) {
             return Ok(turned.clone());
         }
@@ -686,7 +691,7 @@ impl Reader {
     }
 
     /// Reads something of the action at `place` while the journal is held.
-    fn look<T>(&self, place: usize, read: impl FnOnce(&Transaction) -> Option<T>) -> Result<T, Failed> {
+    pub(super) fn look<T>(&self, place: usize, read: impl FnOnce(&Transaction) -> Option<T>) -> Result<T, Failed> {
         let found = self.source.journal.read_transactions(|actions| read(actions.get(place)?));
         found.ok().flatten().ok_or(Failed)
     }
