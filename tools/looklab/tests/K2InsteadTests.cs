@@ -24,7 +24,7 @@ internal static partial class Program
     // P11: the models of the keys, of the log's file, of the backup and of the day send file.* to the host. Their sentences go with the step that seats the window's parts.
     private static readonly string[] K2InsteadNamed =
     {
-        "file.keymap.check", "file.keymap.export", "file.log.summary", "file.session.backup", "input.destination.set", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit",
+        "file.keymap.check", "file.keymap.export", "file.log.summary", "file.session.backup", "input.destination.set", "intent.set", "jumble.scramble", "jumble.word.commit",
         "keymap.defaults", "macro.replace", "object.inspect.clear", "operation.cleanup.from_prepare", "palette.pin", "radial.edit",
         "research.claim.edit", "research.claim.make", "session.scramble",
         "structure.compare", "structure.filter.compose", "target.frame.set", "twist.apply", "view.names", "view.residuals",

@@ -74,7 +74,8 @@ public sealed class JumbleTable
     public TwistDial Dial { get; }
     public JumbleTrend Line { get; } = new();
     public RepairCompare Compare { get; } = new();
-    public CapFactsModel Facts { get; } = new();
+    /// <summary>The facts of the named cap: the one record of the window, which the card and the heads read too (W5).</summary>
+    public CapFactsModel Facts { get; }
     public JumbleGauges Gauges { get; } = new();
     // Live 45-coordinate ν row at N = 0 (exact LatticeFlag) when the orbit rail is shown; null otherwise.
     public IReadOnlyList<int>? NuRow { get; private set; }
@@ -85,8 +86,9 @@ public sealed class JumbleTable
     // The live ν row for the rail's band changed.
     public event Action? NuChanged;
 
-    public JumbleTable(SeatKeys? keys)
+    public JumbleTable(SeatKeys? keys, CapFactsModel? facts = null)
     {
+        Facts = facts ?? new();
         Dial = new TwistDial(keys);
         Line.Changed += () => measure = true; Compare.Changed += () => measure = true; Facts.Changed += () => { SyncCrossing(); fact = true; };
     }

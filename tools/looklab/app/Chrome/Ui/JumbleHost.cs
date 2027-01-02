@@ -153,6 +153,10 @@ public sealed partial class JumbleHost
     public bool RailVisible => rail != null && GodotObject.IsInstanceValid(rail) && rail.IsVisibleInTree();
     private IReadOnlyList<int>? liveNu;
     public void SetLiveNu(IReadOnlyList<int>? row) { if (Samples) return; liveNu = row; BandNu(); }
+    // K2 W5.4: listed straddler pieces for the named blocked cap while the Straddlers head has "Show these in both views" active.
+    public Func<int, IReadOnlyCollection<int>?>? LiveStraddlers { get; set; }
+    private bool liveStraddlersDimmed;
+    private int liveStraddlersVersion;
 
     public JumbleHost(ChromeFrame frame, IJumbleSource source, IReadOnlyDictionary<string, string> names, string emptySentence, string emptyBody,
         string unit = "seams", string above = "above 6", bool samples = true)
@@ -303,6 +307,9 @@ public sealed partial class JumbleHost
             {
                 PredicateLayer next = layer.Id switch
                 {
+                    JumbleFocus.Straddlers when !Samples => named is int liveCap && map.Class(liveCap) == CapClass.Blocked && LiveStraddlers?.Invoke(liveCap) is { Count: > 0 } livePieces
+                        ? new PredicateLayer(JumbleFocus.Straddlers, "Straddlers", Numeral.Of(livePieces.Count), true)
+                        : new PredicateLayer(JumbleFocus.Straddlers, "Straddlers", Numeral.Of(0), false),
                     JumbleFocus.Straddlers => JumbleFocus.StraddlersOf(named, named is int n && RecordSource != null ? RecordSource(n) : null),
                     JumbleFocus.Domain when Style is { } style && style.DomainIndex(domainShown) is int d => JumbleFocus.DomainOf(style, d),
                     JumbleFocus.Height when Style != null && heightShown is int k => JumbleFocus.HeightOf(Style, k),
@@ -311,6 +318,38 @@ public sealed partial class JumbleHost
                 };
                 layers.AddPredicate(next);
             }
+    }
+
+    // K2 W5.4: marks the listed straddlers and dims the rest in Global and Local only (never touching the cap map).
+    public void SyncLiveStraddlers(int? cap, IReadOnlyCollection<int>? pieces)
+    {
+        if (Samples) return;
+        bool active = Source.State.Mode && cap is int c && Naming.Named == c && map.Class(c) == CapClass.Blocked && pieces is { Count: > 0 };
+        liveStraddlersVersion++;
+        if (active)
+        {
+            var layer = new PredicateLayer(JumbleFocus.Straddlers, "Straddlers", Numeral.Of(pieces!.Count), true);
+            foreach (FocusLayers layers in Layers)
+            {
+                layers.AddPredicate(layer);
+                if (layers.Focused != JumbleFocus.Straddlers) layers.Focus(JumbleFocus.Straddlers);
+                if (layers.Inactive == InactiveMode.Normal) { layers.Cycle(); liveStraddlersDimmed = true; }
+            }
+        }
+        else
+        {
+            foreach (FocusLayers layers in Layers)
+            {
+                if (layers.Focused == JumbleFocus.Straddlers && liveStraddlersDimmed && layers.Inactive == InactiveMode.Dimmed)
+                {
+                    layers.Cycle();
+                    layers.Cycle();
+                }
+                layers.RemovePredicate(JumbleFocus.Straddlers);
+            }
+            liveStraddlersDimmed = false;
+        }
+        Reoverlay();
     }
 
     // The solver picked a repair row (a digit, Enter, or its preview button), with the event that did it. Only a pick

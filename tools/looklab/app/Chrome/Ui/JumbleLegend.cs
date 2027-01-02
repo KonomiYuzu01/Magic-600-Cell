@@ -114,7 +114,19 @@ public sealed partial class JumbleHost
             _ => null,
         };
         if (rows != null) return piece => rows[poses[piece]];
-        if (id == JumbleFocus.Straddlers && PieceMask(Naming.Named, "straddlers") is { } set) return piece => set[piece];
+        if (id == JumbleFocus.Straddlers)
+        {
+            if (!Samples)
+            {
+                if (Naming.Named is int liveCap && map.Class(liveCap) == CapClass.Blocked && LiveStraddlers?.Invoke(liveCap) is { Count: > 0 } listed)
+                {
+                    var liveSet = listed as IReadOnlySet<int> ?? new HashSet<int>(listed);
+                    return piece => liveSet.Contains(piece);
+                }
+                return null;
+            }
+            if (PieceMask(Naming.Named, "straddlers") is { } set) return piece => set[piece];
+        }
         return null;
     }
 

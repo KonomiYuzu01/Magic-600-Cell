@@ -91,6 +91,7 @@ public static class ShellJumble
     public static ShellPan Pan { get; } = new();
     private static JumbleHost? _host;
     private static JumbleTable? _table;
+    internal static bool HasTable => _table != null;
     private static IJumbleSeam? _seam;
     private static InspectorModel? _pickInspector;
     internal static string PickInspectLine => _pickInspector?.Piece?.Line ?? "";
@@ -314,7 +315,7 @@ public static class ShellJumble
                 value.NotKnown = () => Live.Why;
                 value.FactsLine = () => Live.Line;
                 value.ExitLine = () => Exit.Line(Live, (ulong)Math.Max(0, Feed.State.Revision));
-                var table = _table = new JumbleTable(SeatKeys ?? ReadSeatKeys()) { Steps = ShellAdapters.Steps.Host };
+                var table = _table = new JumbleTable(SeatKeys ?? ReadSeatKeys(), ShellAdapters.CapFacts.Model) { Steps = ShellAdapters.Steps.Host };
                 table.NuChanged += () => _host?.SetLiveNu(table.NuRow);
                 value.Sit(table);
             }

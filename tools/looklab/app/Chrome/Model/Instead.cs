@@ -45,8 +45,6 @@ public static class Instead
         ["jumble.observe"] = "the cap map and the two views show the facts",
         ["jumble.twist.append"] = "use \"Name a cap\", then turn with the keys",
         ["jumble.release.check"] = Try,
-        ["jumble.certificate.inspect"] = Try,
-        ["jumble.straddlers"] = "try the turn: its check in Local names the pieces in the way",
     };
 
     private const string Try = "try the turn: its check opens in Local";
@@ -90,10 +88,6 @@ public static class Instead
         ["work.surface.close"] = Surface,
         ["panel.mount"] = Slot,
         ["panel.unmount"] = Slot,
-        ["jumble.covers"] = Try,
-        ["jumble.nu"] = "\"Focus: one alignment domain\" shows the pieces of a domain",
-        ["jumble.correction.lookup"] = Try,
-        ["jumble.corrections.check"] = Try,
         // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P5, P9, P12).
         ["research.claim.make"] = Run, ["research.claim.edit"] = Run,
         ["file.log.summary"] = "open the log with \"Open document\"",
@@ -109,7 +103,7 @@ public static class Instead
         [ArmedJump.Row] = "use \"Switch working orbit\"",
         [LocalPlans.DefaultRow] = Cell, [FreeViews.ReturnRow] = "use \"Close a view\"",
         [ResearchRows.RunView] = "\"Read research record\" shows what the run recorded", [ResearchRows.Trace] = "\"Run independent check\" checks the whole record",
-        ["jumble.focus.straddlers"] = Try, ["jumble.corrections.mark"] = Try, ["jumble.seat.hold"] = "use \"Name a cap\", then turn with the keys",
+        ["jumble.seat.hold"] = "use \"Name a cap\", then turn with the keys",
     };
 
     private const string Run = "\"Read research record\" shows what the run recorded";

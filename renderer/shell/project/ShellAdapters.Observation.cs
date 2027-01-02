@@ -5,7 +5,7 @@ namespace Magic600.Shell;
 
 internal static partial class ShellAdapters
 {
-    public static IShellAdapter Observation { get; } = new ObservationAdapter();
+    public static ObservationAdapter Observation { get; } = new();
 }
 
 /// <summary>P8 seam extending <see cref="ILiveHost"/> with non-waiting preview and piece-cell lookups for <see cref="D02.ShellJumble"/>.</summary>
@@ -27,6 +27,9 @@ internal sealed class ObservationAdapter : IShellAdapter
     private Asked? _host;
 
     public string? Missing => null;
+
+    /// <summary>W5.8: the window's single call site into <c>m6h_jumble_observe</c>, shared with <see cref="CapFactsAdapter"/>.</summary>
+    public string? Detail(string request) => _host?.Detail(request);
 
     public void Attach(AdapterSeat seat)
     {
@@ -57,11 +60,15 @@ internal sealed class ObservationAdapter : IShellAdapter
         D02.ShellJumble.ForgetHost();
     }
 
-    private sealed class Asked(AdapterSeat seat, HostLibrary library, IntPtr host) : IJumbleSeam
+    private sealed class Asked(AdapterSeat seat, HostLibrary library, IntPtr host) : IJumbleSeam, ICapDetailHost
     {
         public bool Waits => seat.Waits();
 
         public string? Opening => seat.Feed.Last?.Moment?.Opening;
+
+        public CapFactsModel? Facts => ShellAdapters.CapFacts.Model;
+
+        public CapStraddlerFlight? Flight => ShellAdapters.CapFacts.Flight;
 
         public ulong? Ask(ulong known) => library.Observation(host, known, out var number) == HostLibrary.Ok ? number : null;
 
