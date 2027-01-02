@@ -11,3 +11,6 @@ S5.10	afe2f47dd	K2SkeletonTests read the six files
 S5.11	afe2f47dd	a plan that throws or breaks a rule gives the room to plain, one log line
 S5.12	afe2f47dd	window tests; lanes k0-seats and k0-life on the joined branch
 S5.15	afe2f47dd	six palettes, the distances of their colours; no style uses one yet
+P2.1	7d6e3f551	the rest of a row is what is left, in every phase; the marks of a program stay through edits, "Last row" and a reopening; read twice
+P2.2	8755a2070	a way around the rest opens again after a restart
+P2.3	415b341f4	the row that stays has its Commit again; AdrP2ABeginningOfTheRowThatWasLetGo
