@@ -12,7 +12,7 @@ namespace Magic600.Chrome;
 //     "states": { "hover": {"tone": "ground.raised", "thickness": 4}, "chosen": {"mark": {"bottom": 3, "bottom_ink": "accent.line"}}, "disabled": {"words": "ink.off"} } }
 //   - A material is its numbers, and the file `shader` of styles/materials (its own name, where it does not say). `with` lies over the material,
 //     and the states that hold lie over that, one after the other. Lengths are pixels at text size 1, a text is an ink, {"ink": .., "cover": 0.5} a thin one.
-//   - Names with a meaning of their own: shader, seed, tiled, edges (of the nine-slice); room (the margins of the words, the same in every state);
+//   - Names with a meaning of their own: shader, seed, tiled, edges (of the nine-slice); out (how far its picture stands out over its place, for a slot or a light); spot (a lamp: material, size, left or right, top); room (the margins of the words, the same in every state);
 //     shade (the shadow: a rise, or rise, strength, corner, ink); words (the ink of the words); mark (below); wide, high, fill and grip (the pieces
 //     of a slider, a bar or a switch, each with a material and numbers of its own). Every other name is a number of the shader.
 //   - Every state is told apart without colour, so each has a mark: hover a thin line, pressed a strong one, chosen a bar at the left, disabled a broken line,
@@ -38,7 +38,7 @@ public static class ControlSlots
     private static IEnumerable<ControlSlot> Made()
     {
         const PartStates Hover = PartStates.Hover, Pressed = PartStates.Pressed, Chosen = PartStates.Chosen, Disabled = PartStates.Disabled, Focus = PartStates.Focus;
-        foreach ((string type, string element) in new[] { ("Button", "el.button"), (MainButton, "el.button.main"), ("ToolButton", "el.button.sign"), ("OptionButton", "el.choice"), ("MenuButton", "el.choice"), (MainTool, "el.button.main"), ("FieldValue", "el.number"), ("RadialButton", "el.radial") })
+        foreach ((string type, string element) in new[] { ("Button", "el.button"), (MainButton, "el.button.main"), ("ToolButton", "el.button.sign"), ("OptionButton", "el.choice"), ("MenuButton", "el.choice"), (MainTool, "el.button.main"), ("FieldValue", "el.number"), ("RadialButton", "el.radial"), ("TabButton", "bar.rooms") })
         {
             foreach ((string name, PartStates states) in new[] { ("normal", PartStates.Rest), ("hover", Hover), ("pressed", Pressed), ("hover_pressed", Pressed | Hover), ("disabled", Disabled) }) yield return new(type, name, element, ControlPiece.Body, states);
             yield return new(type, "focus", element, ControlPiece.Ring, Focus);
@@ -70,7 +70,7 @@ public static class ControlSlots
             foreach ((string name, PartStates states) in new[] { ("selected", Chosen), ("selected_focus", Chosen | Focus), ("hovered", Hover), ("hovered_selected", Chosen | Hover), ("hovered_selected_focus", Chosen | Hover | Focus) }) yield return new(type, name, "el.row", ControlPiece.Body, states);
         }
         foreach ((string type, string element, PartStates states) in new[] { ("Chip", "el.chip", PartStates.Rest), ("Row", "el.row", PartStates.Rest), ("RowSelected", "el.row", Chosen), ("OverlayBox", "el.sheet", PartStates.Rest), ("EmptyState", "el.empty", PartStates.Rest),
-            ("PopupMenu", "el.menu", PartStates.Rest), ("PopupPanel", "el.menu", PartStates.Rest), ("TooltipPanel", "el.tip", PartStates.Rest), ("ScrollContainer", "el.form", PartStates.Rest) })
+            ("PopupMenu", "el.menu", PartStates.Rest), ("PopupPanel", "el.menu", PartStates.Rest), ("TooltipPanel", "el.tip", PartStates.Rest), ("ScrollContainer", "el.form", PartStates.Rest), ("SeatDrawer", "window.drawer", PartStates.Rest) })
             yield return new(type, "panel", element, ControlPiece.Body, states);
         yield return new("PopupMenu", "hover", "el.row", ControlPiece.Body, Chosen | Hover);
     }
@@ -85,6 +85,8 @@ public sealed record ControlMark(double Line, double Gap, double Dash, string In
 {
     public static readonly string[] SideNames = { "left", "top", "right", "bottom" };
     public static readonly ControlMark None = new(0, 0, 0, "ink.primary", new double[4], new[] { "mark.selected", "mark.selected", "severity.error", "mark.selected" }, 0, "state.lamp");
+    // How far round the control its line stands, on the ground beside it. 0: in it.
+    public double Outside { get; init; }
     public bool Empty => Line <= 0 && Signs == 0 && Sides.All(side => side <= 0);
 }
 
@@ -92,7 +94,7 @@ public sealed record ControlMark(double Line, double Gap, double Dash, string In
 public sealed class ControlRecipe
 {
     private const string Shared = "edge", Marks = "state";
-    private static readonly string[] Own = { "shader", "seed", "tiled", "edges", "room", "shade", "words", "mark", "wide", "high", "fill", "grip" };
+    private static readonly string[] Own = { "shader", "seed", "tiled", "edges", "out", "room", "shade", "words", "mark", "wide", "high", "fill", "grip", "spot" };
     // The order in which the states lie over each other.
     private static readonly PartStates[] Order = { PartStates.Chosen, PartStates.Hover, PartStates.Pressed, PartStates.Waiting, PartStates.Locked, PartStates.Busy, PartStates.Focus, PartStates.Wrong, PartStates.Disabled };
     public static IReadOnlyList<PartStates> Each { get; } = Array.AsReadOnly(Order);
@@ -225,7 +227,7 @@ public sealed class ControlRecipe
             mark = name switch
             {
                 "line" => mark with { Line = Math.Max(0, Number(value, name)) }, "gap" => mark with { Gap = Math.Max(0, Number(value, name)) }, "dash" => mark with { Dash = Math.Max(0, Number(value, name)) }, "ink" => mark with { Ink = Text(value, name) },
-                "signs" => mark with { Signs = (int)Number(value, name) & 7 }, "sign_ink" => mark with { SignInk = Text(value, name) }, _ => throw No($"the mark of {Word(state)} has no {name}, but line, gap, dash, ink, {string.Join(", ", ControlMark.SideNames)}, signs and sign_ink"),
+                "outside" => mark with { Outside = Math.Clamp(Number(value, name), 0, 16) }, "signs" => mark with { Signs = (int)Number(value, name) & 7 }, "sign_ink" => mark with { SignInk = Text(value, name) }, _ => throw No($"the mark of {Word(state)} has no {name}, but line, gap, outside, dash, ink, {string.Join(", ", ControlMark.SideNames)}, signs and sign_ink"),
             };
         }
         return mark with { Sides = sides, SideInks = inks };
@@ -299,8 +301,8 @@ public sealed class ControlRecipe
     // An ink that is not seen on the tone of the control tells nobody the state: another one of the style's takes its place. The thin lines may be faint, the others not.
     private ControlMark Seen(ControlMark mark, Rgb tone, PartStates on)
     {
-        string seen(string role, double least) => Oklch.Contrast(look.Ink(role), tone) >= least ? role : Strong.OrderByDescending(one => Oklch.Contrast(look.Ink(one), tone)).First();
-        return mark.Empty ? mark : mark with { Ink = mark.Line > 0 ? seen(mark.Ink, (on & (PartStates.Pressed | PartStates.Focus)) != 0 ? Clear : Faint) : mark.Ink, SideInks = mark.SideInks.Select((role, i) => mark.Sides[i] > 0 ? seen(role, Clear) : role).ToArray(), SignInk = mark.Signs != 0 ? seen(mark.SignInk, Clear) : mark.SignInk };
+        string visible(Rgb low, string role, double least) => Oklch.Contrast(look.Ink(role), low) >= least ? role : Strong.OrderByDescending(one => Oklch.Contrast(look.Ink(one), low)).First(); string seen(string role, double least) => visible(tone, role, least);
+        return mark.Empty ? mark : mark with { Ink = mark.Line > 0 ? visible(mark.Outside > 0 ? look.Ink("ground.body") : tone, mark.Ink, (on & (PartStates.Pressed | PartStates.Focus)) != 0 ? Clear : Faint) : mark.Ink, SideInks = mark.SideInks.Select((role, i) => mark.Sides[i] > 0 ? seen(role, Clear) : role).ToArray(), SignInk = mark.Signs != 0 ? seen(mark.SignInk, Clear) : mark.SignInk };
     }
     public const double Faint = 1.5, Clear = 3, Legible = 4.5;
     private static readonly string[] Strong = { "ink.primary", "accent.text", "ground.body" };
@@ -317,6 +319,13 @@ public sealed class ControlRecipe
         {
             if (Shade(says, on) is { } shade) all.Add(shade);
             bool full = Full(piece, on); all.Add(Body(full ? ControlPiece.Fill : piece, full ? Of(ControlPiece.Fill, on).Numbers : says, on));
+        }
+        if (piece == ControlPiece.Body && says.TryGetValue("spot", out JsonElement spot) && spot.ValueKind != JsonValueKind.False) all.Add(Spot(Map(spot, "spot"), on));
+        if (mark is { Outside: > 0, Line: > 0 })
+        {
+            // Its own picture, which is larger than the control on each side.
+            int far = BakeEdges.Up(mark.Outside * Scale); var (by, kind) = Corner(says); Func<double, double, BakeForm> round = Marked(ControlMark.None with { Line = mark.Line, Dash = mark.Dash, Ink = mark.Ink }, (by + mark.Outside, kind));
+            all.Add((width, height) => round(width + 2 * far, height + 2 * far) with { Out = new BakeEdges(far, far, far, far) }); mark = mark with { Line = 0 };
         }
         if (!mark.Empty) all.Add(Marked(mark, Corner(says)));
         return all;
@@ -363,7 +372,18 @@ public sealed class ControlRecipe
             if (!says.ContainsKey("edges")) { int edge = BakeEdges.Up(Math.Max(Math.Max(corner, rim), numbers.TryGetValue("line", out double[]? line) ? line[0] : 0) + 2); edges = new BakeEdges(edge, edge, edge, edge); }
         }
         int seed = (int)Number(says, "seed", 0); bool tiled = Yes(says, "tiled"); PartStates shown = shared ? on & PartStates.Pressed : on & ~PartStates.Focus | (FocusInBody ? on & PartStates.Focus : 0);
-        return (width, height) => new BakeForm(new BakeWish(shader, width, height) { Scale = Scale, State = shown, Seed = seed, Nine = edges, Tiled = tiled, Flat = tone, FlatCover = cover, Numbers = numbers }, default);
+        // What stands round the body, as its slot or its light, is in the same picture: that is larger by `out` on each side, and its material leaves the body that much room.
+        int far = BakeEdges.Up(Math.Clamp(Number(says, "out", 0), 0, 64) * Scale);
+        return (width, height) => new BakeForm(new BakeWish(shader, width + 2 * far, height + 2 * far) { Scale = Scale, State = shown, Seed = seed, Nine = edges, Tiled = tiled, Flat = tone, FlatCover = far > 0 ? 0 : cover, Numbers = numbers }, new BakeEdges(far, far, far, far));
+    }
+
+    // Something small of one size at one place of the control, which is never drawn out with it: a lamp. `left` or `right` is where its middle is, and so is `top`, without which it is half way down.
+    private Func<double, double, BakeForm> Spot(Dictionary<string, JsonElement> says, PartStates on)
+    {
+        if (says.Keys.FirstOrDefault(name => name is not ("material" or "size" or "left" or "right" or "top")) is { } other) throw No($"the spot has no {other}, but material, size, left, right and top");
+        int size = BakeEdges.Up(Math.Clamp(Number(says, "size", 16), 1, 64) * Scale); bool left = says.ContainsKey("left"), top = says.ContainsKey("top"); double across = Number(says, left ? "left" : "right", 8) * Scale, down = Number(says, "top", 0) * Scale;
+        BakeForm one = Body(ControlPiece.Body, Base(says.TryGetValue("material", out JsonElement of) ? Text(of, "spot") : null), on)(size, size); BakeWish wish = one.Wish with { Nine = default, FlatCover = 0 };
+        return (width, height) => { int x = (int)Math.Round((left ? across : width - across) - size / 2.0), y = (int)Math.Round((top ? down : height / 2) - size / 2.0); return new BakeForm(wish, new BakeEdges(-x, -y, x + size - (int)width, y + size - (int)height)); };
     }
 
     private Func<double, double, BakeForm> Marked(ControlMark mark, (double By, int Kind) corner)

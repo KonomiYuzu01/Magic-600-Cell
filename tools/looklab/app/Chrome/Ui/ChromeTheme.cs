@@ -35,6 +35,8 @@ public static class ChromeTheme
     {
         public bool Lines => Look?.Lines ?? Tokens.Lines;
         public bool HighContrast => Tokens.HighContrast;
+        // The style draws the ground of the window itself: what lies on it has no ground of its own.
+        public bool Ground => Look is { Below.Count: > 0 };
         // "cut" and "square" have no flat box that is cut: a style that draws it has a form.
         public bool Square => Look != null ? Look.Corner == "square" : Tokens.Lines;
         public Color C(string token, float alpha = 1)
@@ -101,12 +103,25 @@ public static class ChromeTheme
         theme.SetTypeVariation("StripGround", "PanelContainer"); theme.SetStylebox("panel", "StripGround", Box(t, "strip.ground", "panel.border", "radius.panel", 0, t.Px("border.width")));
         theme.SetTypeVariation("RailGround", "PanelContainer"); theme.SetStylebox("panel", "RailGround", Box(t, "rail.ground", "panel.border", "radius.panel", 0, t.Px("border.width")));
         theme.SetTypeVariation("FrameOpen", "PanelContainer"); theme.SetStylebox("panel", "FrameOpen", new StyleBoxEmpty());
+        // A seat of a plan, one that is a single line (the bar, the keys), and one that is open over others.
+        foreach (string name in new[] { "SeatGround", "SeatLine" }) { theme.SetTypeVariation(name, "PanelContainer"); theme.SetStylebox("panel", name, Box(t, "panel.background", null, "radius.panel", 0)); }
+        theme.SetTypeVariation("SeatDrawer", "PanelContainer"); theme.SetStylebox("panel", "SeatDrawer", Edge(t, "panel.background", "panel.border", Side.Left));
         foreach ((string open, string edge) in new[] { ("ViewFrameOpen", "panel.border"), ("ViewFrameOpenFocus", "control.focus") })
         {
             StyleBoxFlat box = Box(t, "window.background", edge, "radius.panel", 0, t.Px("border.width")); box.DrawCenter = false;
             theme.SetTypeVariation(open, "PanelContainer"); theme.SetStylebox("panel", open, box);
         }
         theme.SetTypeVariation("ViewFrameFocus", "PanelContainer"); theme.SetStylebox("panel", "ViewFrameFocus", Box(t, "window.background", "control.focus", "radius.panel", 0));
+        // On the style's own ground each of them leaves what stands in it where it is, and a part keeps a little of the ground round itself.
+        if (t.Ground)
+        {
+            foreach (string name in new[] { "SeatGround", "SeatLine", "BarTop", "BarBottom", "RailGround", "StripGround", "ViewFrame", "ViewFrameFocus", "ViewFrameOpen", "ViewFrameOpenFocus" })
+            {
+                var clear = new StyleBoxEmpty(); foreach (Side side in new[] { Side.Left, Side.Top, Side.Right, Side.Bottom }) clear.SetContentMargin(side, theme.GetStylebox("panel", name).GetContentMargin(side)); theme.SetStylebox("panel", name, clear);
+            }
+            int beside = (int)t.Look!.Size("gap"); StyleBox seat = theme.GetStylebox("panel", "SeatGround"), low = theme.GetStylebox("panel", "SeatLine");
+            seat.ContentMarginLeft = seat.ContentMarginRight = low.ContentMarginLeft = low.ContentMarginRight = beside; seat.ContentMarginTop = seat.ContentMarginBottom = beside * 2 / 3;
+        }
         // ADR-D01.77: each surface the design system's layers name has a style of its own, so the art line repaints it alone.
         // They draw as their parts drew before: the key map's body as an overlay, the others on their parents' ground.
         theme.SetTypeVariation("KeyMapBody", "PanelContainer"); theme.SetStylebox("panel", "KeyMapBody", Box(t, "popup.background", "popup.border", "radius.control", s3));

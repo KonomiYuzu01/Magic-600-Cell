@@ -1356,7 +1356,7 @@ public sealed partial class ChromeFrame : Control
         if (window.GetNodeOrNull("Drawers") is { } drawers) window.MoveChild(drawers, -1);
         if (Of(Parts.Keys, KeyCaps) is { } caps)
         {
-            column.AddChild(caps); (caps as KeyRowBar)?.Dress();
+            caps.SizeFlagsVertical = SizeFlags.Fill; column.AddChild(caps); (caps as KeyRowBar)?.Dress();
             // Where the window is too low for the least height of every part the row of key hints goes, so that no control is pushed out of it.
             void Room()
             {

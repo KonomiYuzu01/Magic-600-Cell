@@ -16,7 +16,7 @@ namespace Magic600.Chrome;
 //   6. In `plain` none of this stands in the theme: its boxes are the flat ones of ChromeTheme, and no picture is baked.
 public static class Controls
 {
-    public static void Into(StyleResolver styles) { ControlWear.Wake(); styles.Makers["nine"] = Make; }
+    public static void Into(StyleResolver styles) { ControlWear.Wake(); styles.Makers["nine"] = Make; GraphiteMounts.Into(styles); }
     public static IPartForm Make(string part, StyleForm form, StyleLook look) => new ControlForm(part, ControlRecipe.Read(part, form, look), (int)look.Size("inset"));
 }
 
@@ -188,6 +188,8 @@ public static class ControlStates
     // Whose form a box takes: that of its slot, and for a sheet that of the sheet's own kind, by who holds it.
     internal static string Element(CanvasItem? on, ControlSlot slot)
     {
+        // A tool whose name begins at the left and takes a whole line is a row of a list, and no key.
+        if (slot.Element == "el.button.sign") return on is Button { Alignment: HorizontalAlignment.Left } line && ((line.SizeFlagsHorizontal & Control.SizeFlags.Expand) != 0 || line.GetParent() is VBoxContainer) ? "el.row" : slot.Element;
         if (slot.Element != "el.sheet" || on is not Node node) return slot.Element;
         if (node.Name == NoticeCard.Name) return "el.notice";
         return node.GetParent() switch { CommandPalette => "el.finder", ContextMenuOverlay => "el.menu", ShortcutSheet => "el.shortcuts", ChromeOverlay sheet when sheet.GetType().Name.Contains("Question", StringComparison.Ordinal) => "el.question", _ => slot.Element };
