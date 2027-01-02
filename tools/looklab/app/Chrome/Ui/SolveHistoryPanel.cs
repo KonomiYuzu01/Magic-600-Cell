@@ -82,6 +82,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
 
     public override void _Input(InputEvent input)
     {
+        if (!IsVisibleInTree()) return;
         // Let the button finish its click. Scrolling can rebuild the same line.
         if (input is InputEventKey { Pressed: true, Echo: false } or InputEventMouseButton { Pressed: false }
             or InputEventMouseButton { ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown }) LeaveRefusal();

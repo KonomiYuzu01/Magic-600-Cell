@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.Tracing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -18,13 +19,13 @@ public static partial class Laps
     private sealed class One { public string Path = ""; public int Depth, Count; public long Ticks, Made, Bytes; }
     private sealed class Open { public One Is = null!; public long From, Made, Bytes; public bool Step; }
     private static readonly List<One> now = new(); private static readonly Dictionary<string, One> by = new(StringComparer.Ordinal); private static readonly Stack<Open> open = new();
-    private static string? file; private static long began, madeAt, pauseAt, bytes; private static int picture; private static readonly int[] swept = new int[3];
+    private static string? file; private static long began, madeAt, pauseAt, bytes; private static int picture, swept1; private static readonly int[] swept = new int[3];
     public static bool On { get; private set; }
 
     private static bool Start(string? path)
     {
         if (On || path is not { Length: > 0 } || File.Exists(path)) return false;
-        file = path; On = true; File.WriteAllText(path, ""); began = Stopwatch.GetTimestamp(); Step("input and wait"); return true;
+        file = path; On = true; File.WriteAllText(path, ""); kinds = new Kinds(); began = Stopwatch.GetTimestamp(); Step("input and wait"); return true;
     }
 
     public readonly struct Lap(int depth) : IDisposable { public void Dispose() { if (depth > 0) Close(depth - 1); } }
@@ -45,6 +46,22 @@ public static partial class Laps
         while (open.Count > depth) { Open one = open.Pop(); one.Is.Ticks += at - one.From; one.Is.Made += made - one.Made; one.Is.Bytes += held - one.Bytes; }
     }
 
+    // What the memory is made of, by the runtime's own count: one call for each 100 KB, with the kind of object that it met.
+    private static Kinds? kinds;
+    private sealed class Kinds : EventListener
+    {
+        private readonly Dictionary<string, int> met = new(StringComparer.Ordinal);
+        protected override void OnEventSourceCreated(EventSource source) { if (source.Name == "Microsoft-Windows-DotNETRuntime") EnableEvents(source, EventLevel.Verbose, (EventKeywords)1); }
+        protected override void OnEventWritten(EventWrittenEventArgs of)
+        {
+            if (of.EventName?.StartsWith("GCAllocationTick", StringComparison.Ordinal) != true) return;
+            int at = of.PayloadNames?.IndexOf("TypeName") ?? -1; if (at < 0) return;
+            string name = (of.Payload![at] as string ?? "") + " on " + of.OSThreadId.ToString(CultureInfo.InvariantCulture); lock (met) met[name] = met.GetValueOrDefault(name) + 1;
+        }
+        public string Said() { lock (met) { string said = string.Join("; ", met.OrderByDescending(one => one.Value).Take(14).Select(one => one.Value.ToString(CultureInfo.InvariantCulture) + " " + one.Key)); met.Clear(); return said; } }
+    }
+    private static readonly Dictionary<string, long> since = new(StringComparer.Ordinal);
+
     private static void Shown()
     {
         Close(0); long at = Stopwatch.GetTimestamp(); double took = (at - began) * 1000.0 / Stopwatch.Frequency;
@@ -54,6 +71,16 @@ public static partial class Laps
             text.Append(CultureInfo.InvariantCulture, $"picture {picture} {F(took)} ms, compiled {F((made - madeAt) / 1e4)} on all threads, collected {F((pause - pauseAt) / 1e4)} (0: {GC.CollectionCount(0) - swept[0]}, 1: {GC.CollectionCount(1) - swept[1]}, 2: {GC.CollectionCount(2) - swept[2]}), made {(GC.GetTotalAllocatedBytes() - bytes) / 1024} KB since the last one here\n"); bytes = GC.GetTotalAllocatedBytes(); for (int i = 0; i < 3; i++) swept[i] = GC.CollectionCount(i); (madeAt, pauseAt) = (made, pause);
             foreach (One one in now) text.Append(F(one.Ticks * 1000.0 / Stopwatch.Frequency)).Append(F(one.Made / 1e4)).Append((one.Bytes / 1024).ToString(CultureInfo.InvariantCulture).PadLeft(7)).Append('K').Append(one.Count.ToString(CultureInfo.InvariantCulture).PadLeft(5)).Append("  ").Append(' ', one.Depth * 2).Append(one.Path.Split(" / ").Last()).Append('\n');
             File.AppendAllText(file!, text.ToString());
+        }
+        foreach (One one in now) since[one.Path] = since.GetValueOrDefault(one.Path) + one.Bytes;
+        if (picture % 500 == 250)
+        {
+            File.AppendAllText(file!, "since the last one here: " + string.Join("; ", since.OrderByDescending(one => one.Value).Take(16).Select(one => (one.Value / 1024).ToString(CultureInfo.InvariantCulture) + "K " + one.Key)) + "\nkinds: " + kinds?.Said() + "\n"); since.Clear();
+        }
+        if (GC.CollectionCount(1) != swept1)
+        {
+            swept1 = GC.CollectionCount(1); GCMemoryInfo of = GC.GetGCMemoryInfo(GCKind.Any);
+            File.AppendAllText(file!, FormattableString.Invariant($"collected in picture {picture}: generation {of.Generation}, {string.Join("+", of.PauseDurations.ToArray().Select(one => one.TotalMilliseconds.ToString("0.0", CultureInfo.InvariantCulture)))} ms, kept {of.PromotedBytes / 1024}K of {of.HeapSizeBytes / 1024}K, pinned {of.PinnedObjectsCount}, to finish {of.FinalizationPendingCount}\n"));
         }
         now.Clear(); by.Clear(); picture++; began = Stopwatch.GetTimestamp(); Step("input and wait");
     }

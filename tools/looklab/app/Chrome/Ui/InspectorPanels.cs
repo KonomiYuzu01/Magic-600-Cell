@@ -430,7 +430,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
     }
 
     // Nothing moves under the pointer or under the keyboard: the record goes to its newest row once both are elsewhere.
-    private bool Read => Registry != null && IsInsideTree() && (scroll.GetGlobalRect().HasPoint(scroll.GetGlobalMousePosition()) || GetViewport().GuiGetFocusOwner() is { } focus && List.IsAncestorOf(focus));
+    private bool Read => Registry != null && IsVisibleInTree() && (scroll.GetGlobalRect().HasPoint(scroll.GetGlobalMousePosition()) || GetViewport().GuiGetFocusOwner() is { } focus && List.IsAncestorOf(focus));
 
     // The newest line stays in view, and what went is said.
     private void Newest()

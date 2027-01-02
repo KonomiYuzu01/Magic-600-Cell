@@ -629,12 +629,14 @@ public sealed partial class ChromeFrame : Control
     public void OnLook(Action draw) { Redressed += draw; Recoloured += draw; newcomer = true; dirty = true; }
     private bool newcomer;
     // A theme that is put tells every control of the window that it changed, and each measures its words again. So it is put for another look alone.
-    private (TokenSet Tokens, IPartStyle? Style)? themed;
+    private readonly MadeFor themed = new();
     private bool Themed()
     {
         IPartStyle? style = PartStyles.Stands ? PartStyles.Now : null;
-        if (themed is { } was && ReferenceEquals(was.Tokens, Tokens) && ReferenceEquals(was.Style, style)) return false;
-        Theme = ChromeTheme.Build(Tokens); themed = (Tokens, style); return true;
+        if (themed.Stays(Tokens, style)) return false;
+        // With another theme each text is shaped again: what nobody sees leaves the window first, and comes back when it is asked for.
+        EmptySeats();
+        Theme = ChromeTheme.Build(Tokens); return true;
     }
 
     // ADR-D03 C19 (ADR-D03.4, .5): what a layout keeps, for a host that gives the frame a LayoutKeeps (the shell with
@@ -1249,7 +1251,7 @@ public sealed partial class ChromeFrame : Control
         if (!stays) { DetachParts(); FreeSpent(); }
         rings.Clear(); drawer = null;
         if (root != null && !stays) { RemoveChild(root); root.QueueFree(); }
-        Laps.Step("theme"); bool redressed = Themed() | newcomer; newcomer = false; Laps.Step("notice");
+        Laps.Step("theme"); bool redressed = Themed() | newcomer; newcomer = false; if (redressed) viewsFor.Goes(); Laps.Step("notice");
         // Feedback in place: the notice has the quiet slot of the top bar, or stands on a card below it, so it never moves the layout.
         Control? wasBar = topBar; ClearNotice();
         Notice = ChromeWidgets.Text(noticeLeft > 0 ? message ?? Model.Refusal ?? "" : "", "DimLabel", true); Notice.Name = "FrameNotice";
@@ -1373,19 +1375,19 @@ public sealed partial class ChromeFrame : Control
     }
 
     // What the frame hears of the two main views, which it has just made, and what it says of them.
-    private void WireViews(bool globalOpen, bool localDrawn)
+    private void WireViews(bool globalOpen, bool localDrawn, bool stand = false)
     {
-        Global.MarksChanged += QueuePaneMarks;
+        if (!stand) Global.MarksChanged += QueuePaneMarks;
         // C24: the main views are made again at every rebuild, so the frame keeps which marks take a click.
-        foreach (ViewFrame view in new[] { Global, Local })
+        if (!stand) foreach (ViewFrame view in new[] { Global, Local })
         {
             string name = view.ViewName;
             view.Presses = PressMarks.Contains; view.MarkPressed += mark => Safe.Raise(MarkPressed, name, mark);
         }
         layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Global] = Global; layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Local] = Local;
         Global.Hovered = Local.Hovered = () => HoverName?.Invoke(); PutRound();
-        if (globalOpen) { Global.Open = true; Global.SetFocused(false); }
-        if (localDrawn) { Local.Open = true; Local.SetFocused(false); }
+        if (globalOpen && !stand) { Global.Open = true; Global.SetFocused(false); }
+        if (localDrawn && !stand) { Local.Open = true; Local.SetFocused(false); }
         ShowChoice();
     }
 

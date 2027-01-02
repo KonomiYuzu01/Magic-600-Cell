@@ -1,0 +1,72 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Magic600.Chrome;
+
+// What a change of a room makes and moves (S5e). A part that comes into the window again has each of its texts shaped again, so a room that was seen
+// once is only shown again. K2StyleS5Tests registers the list.
+internal static partial class Program
+{
+    private static IEnumerable<(string Name, Action Run)> K2StyleS5eTests() => new Action[] { S5eARoomThatWasSeenIsOnlyShownAgain, S5eAnEmptiedSeatHasNothingBehind, S5eWhatStaysWasMadeForTheSame, S5eTheFrameAsksWhatStays }.Select(run => (run.Method.Name, run));
+
+    private sealed class S5ePart { public string Id = "", At = ""; public bool Shows = true; }
+
+    // The seats as the frame lays them (ChromeFrame.Planned): a seat that the room does not have rests, and every part goes where the real plans say.
+    private sealed class S5eWindow
+    {
+        private readonly Dictionary<string, S5ePart> parts = S5dStands.ToDictionary(one => one.Id, one => new S5ePart { Id = one.Id }); private readonly Dictionary<string, SeatStand<S5ePart>> seats = new(StringComparer.Ordinal); public readonly Seating Seating = S5dSeating(); public readonly List<string> Came = new();
+        private SeatStand<S5ePart> Seat(string key) => seats.TryGetValue(key, out var seat) ? seat : seats[key] = new SeatStand<S5ePart>(one => one.At == key, one => one.Id is not (Parts.Global or Parts.Local), (one, on) => one.Shows = on, one => { one.At = key; Came.Add(one.Id); }, one => one.At = "");
+        // The answer: what came into a seat, and what should have: each part in front that stood elsewhere before.
+        public (string[] Came, string[] Should) Lay(Places places, string where)
+        {
+            Seating.Take(places); Came.Clear(); var now = Seating.Now.Where(seat => seat.Place.Seat.Id != Magic600.Chrome.Seats.Band).ToArray(); string[] Fronts(SeatNow seat) => seat.Open ? seat.Fronts.ToArray() : Array.Empty<string>();
+            string[] should = now.SelectMany(seat => Fronts(seat).Where(part => parts[part].At != seat.Key)).ToArray();
+            foreach (string gone in seats.Keys.Where(key => now.All(seat => seat.Key != key)).ToArray()) seats[gone].Take(Array.Empty<S5ePart>());
+            foreach (SeatNow seat in now) Seat(seat.Key).Take(Fronts(seat).Select(part => parts[part]).ToArray());
+            string[] front = now.SelectMany(Fronts).ToArray();
+            foreach (S5ePart part in parts.Values) Check(front.Contains(part.Id) ? part.At.Length > 0 && part.Shows : part.At.Length == 0 || !part.Shows, $"{where}: {part.Id} is {(part.Shows ? "shown" : "hidden")} in \"{part.At}\" and {(front.Contains(part.Id) ? "in front" : "behind")}");
+            foreach (SeatNow seat in now) Sequence(Seat(seat.Key).Front.Select(part => part.Id), Fronts(seat), where + ", " + seat.Key);
+            return (Came.ToArray(), should);
+        }
+        public int Behind => seats.Values.Sum(seat => seat.Behind.Count(part => part.At.Length > 0));
+        public void Empty() { foreach (var seat in seats.Values) seat.Clear(); foreach (S5ePart part in parts.Values) Check(part.At.Length > 0 || part.Shows, part.Id + " leaves the window hidden, and would come back so"); }
+    }
+
+    private static void S5eARoomThatWasSeenIsOnlyShownAgain()
+    {
+        foreach (var (style, set) in S5dLooks())
+        {
+            var window = new S5eWindow(); int first = 0, again = 0, moved = 0;
+            for (int round = 0; round < 3; round++) foreach (Room room in Rooms.All)
+            {
+                string where = $"{style}, {room}, the visit {round + 1}"; var (came, should) = window.Lay(S5dPlaces(set, room, false, (1920, 1080, 1)), where); Sequence(came, should, where + ": what comes into a seat is what stood elsewhere");
+                if (round == 0) first += came.Length; if (round == 2) { again += came.Length; moved += should.Length; }
+            }
+            // Only what has another seat in another room moves still. The views and the bar stay through them all.
+            Check(again < first / 2, $"{style}: {again} parts come in again, of {first} the first time");
+        }
+    }
+
+    private static void S5eAnEmptiedSeatHasNothingBehind()
+    {
+        var (_, set) = S5dLooks().Last(); var window = new S5eWindow(); foreach (Room room in Rooms.All) window.Lay(S5dPlaces(set, room, false, (1920, 1080, 1)), room.ToString());
+        Check(window.Behind > 0, "no part stays behind, so this says nothing"); window.Empty(); Equal(window.Behind, 0);
+        foreach (Room room in Rooms.All) window.Lay(S5dPlaces(set, room, false, (1920, 1080, 1)), room + " after another look");
+    }
+
+    private static void S5eWhatStaysWasMadeForTheSame()
+    {
+        object tokens = new(), other = new(); var made = new MadeFor(); Check(!made.Stays(tokens, true, "a", null), "the first time nothing stands"); Check(made.Stays(tokens, true, "a", null) && made.Stays(tokens, true, new string('a', 1), null), "the same is made twice"); Equal(made.Times, 1);
+        foreach (object?[] now in new[] { new[] { other, true, "a", null }, new[] { other, false, "a", null }, new[] { other, false, "b", null }, new[] { other, false, "b", tokens }, new object?[] { other, false, "b" } }) Check(!made.Stays(now) && made.Stays(now), "another thing does not make it anew");
+        Equal(made.Times, 6); made.Goes(); Check(!made.Stays(other, false, "b"), "what goes is not made anew"); Equal(made.Times, 7);
+    }
+
+    private static void S5eTheFrameAsksWhatStays()
+    {
+        string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), seats = Read("app/Chrome/Ui/FrameSeats.cs");
+        Equal(System.Text.RegularExpressions.Regex.Matches(frame, @"(?<![\w.])Theme = ").Count, 1, "a layout puts a theme without asking whether it is another one");
+        Check(frame.Contains("bool redressed = Themed() | newcomer; newcomer = false; if (redressed) viewsFor.Goes();", StringComparison.Ordinal) && frame.Contains("if (redressed) { Laps.Step(\"Redressed\"); Safe.Raise(Redressed); }", StringComparison.Ordinal), "who draws in the tokens does not hear of another look");
+        Check(frame.Contains("public void OnLook(Action draw) { Redressed += draw; Recoloured += draw; newcomer = true; dirty = true; }", StringComparison.Ordinal), "who comes late is not dressed");
+        Check(seats.Contains("viewsFor.Stays(Tokens, Labels, OpenGround, LocalApart, globalContent, localContent)", StringComparison.Ordinal), "a view stays that was made for something else");
+    }
+}

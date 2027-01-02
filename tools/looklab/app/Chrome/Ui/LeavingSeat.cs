@@ -28,7 +28,7 @@ public sealed partial class LeavingSeat : VBoxContainer, ISurfaceBody
     {
         (Held, this.part, this.tells) = (held, part, tells);
         Name = "Leaving_" + held.Name; SizeFlagsHorizontal = SizeFlagsVertical = SizeFlags.ExpandFill;
-        TreeEntered += Scrolls;
+        TreeEntered += Scrolls; VisibilityChanged += Scrolls;
         VisibilityChanged += () => { if (away.Visible && away.GetChildCount() > 0) Say(words()); };
         away.AddChild(ChromeBody.PaneState("notdrawn", Surfaces.IsAway(words())));
         Button brings = ChromeWidgets.Tool("Bring it back", "Closes the second window. Its text comes along."); brings.Name = BackButton; brings.SizeFlagsHorizontal = SizeFlags.ShrinkCenter; brings.Pressed += back; away.AddChild(brings);
@@ -65,7 +65,7 @@ public sealed partial class LeavingSeat : VBoxContainer, ISurfaceBody
     // The scroll round this place is the frame's, and may be out of the tree now.
     private void Scrolls()
     {
-        if (scrolled == Vector2I.Zero || !IsHome || !IsInsideTree() || PartKeep.Round(this, null) is not { } outer) return;
+        if (scrolled == Vector2I.Zero || !IsHome || !IsVisibleInTree() || PartKeep.Round(this, null) is not { } outer) return;
         PartKeep.Reach(outer, scrolled); scrolled = Vector2I.Zero;
     }
 
