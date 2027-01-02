@@ -12,7 +12,7 @@ Built, with the window that shows it where the number has one. None of them was 
 - **P2.21, P2.22, P2.26, P2.27, P2.29:** what the stickers say.
 - **P3.1 to P3.33:** the time line, the history, the record and the list of solves.
 - **P4.1 to P4.7, P4.9, P4.11, P4.13 to P4.17, P4.20, P4.21:** the map of the orbits, the page of an orbit and the plan.
-- **P6.1 to P6.27:** the desk of macros: the shelf, the sockets, the macro in hand over the views, the source, a copy kept, combining, comparing, checking, a reference (also from a stretch of the history), the certificate, the last buffer.
+- **P6.1 to P6.28:** the desk of macros: the shelf, the sockets, the macro in hand over the views, the source, a copy kept, combining, comparing, checking, a reference (also from a stretch of the history), the certificate, the last buffer.
 - **P7.1 to P7.31, P7.33 to P7.49:** the notebook, the box of files, the small editor, the library of modules, the scripts of other authors with the consent sheet.
 - **W4.1 to W4.14:** the window of the practice copy; for W4.9 and W4.10 see "Half".
 - **W12.1 to W12.3:** the rescue of a damaged solve, from the list, from the start and from an opening that fails; its question stands on the sheet that the program has.
