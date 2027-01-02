@@ -649,6 +649,7 @@
   "SolveListPanel": "shown",
   "SolveRecordings": "starts",
   "SolveTime": "lastNow",
+  "SoundSet": "_frequentTimes _hasTurned _lastCommit _lastPreview _lastRewardEnd _lastRewardStart _lastVariant _lineState",
   "SolvesAdapter": "_seat",
   "SolvingSteps": "Owed _closed _had _in _previewed _share",
   "SoundChoice": "Muted cues level",

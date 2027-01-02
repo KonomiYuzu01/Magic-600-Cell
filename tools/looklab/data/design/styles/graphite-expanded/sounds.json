@@ -1,0 +1,483 @@
+{
+  "format": "magic600-style-sounds",
+  "version": 1,
+  "style": "graphite-expanded",
+  "sounds": {
+    "check-ok": {
+      "variants": 1,
+      "files": [
+        {
+          "file": "sounds/check-ok-0.ogg",
+          "sha256": "f93f2b314831f009360aad51879ff2c5ee4bf5f07377051e5f15bdc8a51c8fc5",
+          "ms": 1424,
+          "peak": 0.230342
+        }
+      ]
+    },
+    "commit": {
+      "variants": 2,
+      "files": [
+        {
+          "file": "sounds/commit-0.ogg",
+          "sha256": "d42558badf0d6042268dcf39bdf8299f6d3b29a81a1f96ed09627087869c488c",
+          "ms": 1544,
+          "peak": 0.329056
+        },
+        {
+          "file": "sounds/commit-1.ogg",
+          "sha256": "56e86ff1d219d9bff55624385fb54450d54ee26a73df3ebc0d8cef589ac29940",
+          "ms": 1533,
+          "peak": 0.446618
+        }
+      ]
+    },
+    "done": {
+      "variants": 1,
+      "files": [
+        {
+          "file": "sounds/done-0.ogg",
+          "sha256": "7f94b6a889c9bccefdb495cf82859817d24a52acab6aef83b05dabf08e465757",
+          "ms": 2191,
+          "peak": 0.2691
+        }
+      ]
+    },
+    "drop": {
+      "variants": 2,
+      "files": [
+        {
+          "file": "sounds/drop-0.ogg",
+          "sha256": "b4c5fa9f14788e7f7fd11cecf0e8bf3ceb79dbfb700f8c4b20e2437a735de052",
+          "ms": 618,
+          "peak": 0.124026
+        },
+        {
+          "file": "sounds/drop-1.ogg",
+          "sha256": "53a1ab620ce462d0f7e9e6d8fdd7dfea8d21a197fde379a3c9f1fa2928efc64a",
+          "ms": 635,
+          "peak": 0.118051
+        }
+      ]
+    },
+    "fault": {
+      "variants": 1,
+      "files": [
+        {
+          "file": "sounds/fault-0.ogg",
+          "sha256": "a6f7edc00e8ff04fa3d19474eca6beb86f92e891061e440fe04ec9bfc8a92c06",
+          "ms": 1243,
+          "peak": 0.190539
+        }
+      ]
+    },
+    "filter": {
+      "variants": 2,
+      "files": [
+        {
+          "file": "sounds/filter-0.ogg",
+          "sha256": "679fa500d5ebf7827c3fe0ca6c080db6b46e3ea3d2ca69e4fbcd1d719a1eb563",
+          "ms": 849,
+          "peak": 0.146124
+        },
+        {
+          "file": "sounds/filter-1.ogg",
+          "sha256": "da3222719358adf1fb9a50717380799a388c49536c815b8b16c55f16c03c5741",
+          "ms": 842,
+          "peak": 0.086427
+        }
+      ]
+    },
+    "find": {
+      "variants": 2,
+      "files": [
+        {
+          "file": "sounds/find-0.ogg",
+          "sha256": "79c402eb0d2af28dd77a80bab3f80d1c99291e64dbf3ad6853798f05862b1c73",
+          "ms": 892,
+          "peak": 0.116065
+        },
+        {
+          "file": "sounds/find-1.ogg",
+          "sha256": "33b7765f7f51f043f12e9aecdc8c5cfef30bf73f77cd385eb206bd862096c419",
+          "ms": 890,
+          "peak": 0.113586
+        }
+      ]
+    },
+    "grow": {
+      "variants": 6,
+      "files": [
+        {
+          "file": "sounds/grow-0.ogg",
+          "sha256": "738fa09629060577917ef4254919bf97be66c497dceba4ae49018865a1d9d4d6",
+          "ms": 282,
+          "peak": 0.093931
+        },
+        {
+          "file": "sounds/grow-1.ogg",
+          "sha256": "9c18432d933743c3f59429f2132401be5054f867102964ee2d071a05bfa24b5c",
+          "ms": 272,
+          "peak": 0.09667
+        },
+        {
+          "file": "sounds/grow-2.ogg",
+          "sha256": "d8a2cc079f68eae675478c51bd30f1673ebfff774eeee52b929b66f07c8dd96d",
+          "ms": 280,
+          "peak": 0.111048
+        },
+        {
+          "file": "sounds/grow-3.ogg",
+          "sha256": "a46d63ca1af844e632f35035ed064489a7721f95cdf7ddeabecc8496c60a464a",
+          "ms": 275,
+          "peak": 0.100992
+        },
+        {
+          "file": "sounds/grow-4.ogg",
+          "sha256": "3309737cfd8903d1d95126890e30f36504a9356d455f21a7f46c73f3fee8f400",
+          "ms": 271,
+          "peak": 0.091237
+        },
+        {
+          "file": "sounds/grow-5.ogg",
+          "sha256": "29c0f2c3d031e4b9b21e9ede0e2c195e35c6c8f15369a275d2e0f0560322c009",
+          "ms": 282,
+          "peak": 0.08614
+        }
+      ]
+    },
+    "lock": {
+      "variants": 1,
+      "files": [
+        {
+          "file": "sounds/lock-0.ogg",
+          "sha256": "f0e872a0a68e8776df3b082c302d8580727c9c297a1ad311dca7bbbac8ecf96a",
+          "ms": 901,
+          "peak": 0.328021
+        }
+      ]
+    },
+    "preview": {
+      "variants": 2,
+      "files": [
+        {
+          "file": "sounds/preview-0.ogg",
+          "sha256": "05769a7d4620252f79571593d7d20995f2cf3564963e954e52313592b33fd414",
+          "ms": 1135,
+          "peak": 0.102507
+        },
+        {
+          "file": "sounds/preview-1.ogg",
+          "sha256": "01275e191ce8310619db1e096cbae2dee2101bc40564635ea3a4d26527f129f6",
+          "ms": 1124,
+          "peak": 0.157503
+        }
+      ]
+    },
+    "redo": {
+      "variants": 2,
+      "files": [
+        {
+          "file": "sounds/redo-0.ogg",
+          "sha256": "acbf910d0edc38e1c66308ca2e096baaac2d1ee7cd83a201f076d1df3deda39a",
+          "ms": 674,
+          "peak": 0.120409
+        },
+        {
+          "file": "sounds/redo-1.ogg",
+          "sha256": "188e28fa682922227708f80df02914668454fb8882eda32b606352f7d58cd512",
+          "ms": 674,
+          "peak": 0.106273
+        }
+      ]
+    },
+    "refuse": {
+      "variants": 2,
+      "files": [
+        {
+          "file": "sounds/refuse-0.ogg",
+          "sha256": "cd2cba718706529fb316f47c019a61da10086473722e3c75dacc26fb91bd3d98",
+          "ms": 440,
+          "peak": 0.223621
+        },
+        {
+          "file": "sounds/refuse-1.ogg",
+          "sha256": "bd0dc8cb477749ed4d1fb99ed3f4826ba358e2aa22cdda84b162373b9898d521",
+          "ms": 434,
+          "peak": 0.205249
+        }
+      ]
+    },
+    "reward": {
+      "variants": 1,
+      "files": [
+        {
+          "file": "sounds/reward-0.ogg",
+          "sha256": "e6064ddbad7de019238a8f49e94f8197696caf5476d68826e74788f6cdee95ec",
+          "ms": 8883,
+          "peak": 0.358548
+        }
+      ]
+    },
+    "room": {
+      "variants": 2,
+      "files": [
+        {
+          "file": "sounds/room-0.ogg",
+          "sha256": "ad3739cc85630754358cac786f808c3cb3feca83e6cbc20f2212d4dbcea3997c",
+          "ms": 1066,
+          "peak": 0.100285
+        },
+        {
+          "file": "sounds/room-1.ogg",
+          "sha256": "5a5ea1015b3dc68d2b182a831db695853755d3c920ecb40c5afb11fef567224c",
+          "ms": 1070,
+          "peak": 0.093534
+        }
+      ]
+    },
+    "run": {
+      "variants": 1,
+      "files": [
+        {
+          "file": "sounds/run-0.ogg",
+          "sha256": "8607d11e512f5a8dbf8d3be18646caaf3a28a066c47cd1cc28873b85a558dd20",
+          "ms": 1606,
+          "peak": 0.191618
+        }
+      ]
+    },
+    "settle": {
+      "variants": 3,
+      "files": [
+        {
+          "file": "sounds/settle-0.ogg",
+          "sha256": "8d71c9cd13659a6822d502935557c7cc1b458c784e880fac72c0978afdda50c3",
+          "ms": 494,
+          "peak": 0.082659
+        },
+        {
+          "file": "sounds/settle-1.ogg",
+          "sha256": "a7436e8fa7acfec68af8c6fde452b43c4f0c1976a7f20a7e46bc278ebc4c20b7",
+          "ms": 516,
+          "peak": 0.117267
+        },
+        {
+          "file": "sounds/settle-2.ogg",
+          "sha256": "8b48ea9b68b3b26f6b1ae1fd6e36c24e7d3e7eb0cbce87fe76d6b52be9a7cf21",
+          "ms": 502,
+          "peak": 0.111317
+        }
+      ]
+    },
+    "small-reward": {
+      "variants": 1,
+      "files": [
+        {
+          "file": "sounds/small-reward-0.ogg",
+          "sha256": "998937e97b65f9d819266f27699656ce4d9994e1bb02941c60a893ce15e2ffa1",
+          "ms": 4378,
+          "peak": 0.253937
+        }
+      ]
+    },
+    "stop": {
+      "variants": 3,
+      "files": [
+        {
+          "file": "sounds/stop-0.ogg",
+          "sha256": "f6974b8f595bee3558da066258a11097a6aaf3805733f1f91bb4234b18e5e71a",
+          "ms": 289,
+          "peak": 0.313496
+        },
+        {
+          "file": "sounds/stop-1.ogg",
+          "sha256": "f7d48807d4d2d571ef432699eb3536c714517314613597df750ebd474c580178",
+          "ms": 295,
+          "peak": 0.354488
+        },
+        {
+          "file": "sounds/stop-2.ogg",
+          "sha256": "d168d8430ab9fbb786fa48307949c762ae02ee02c8516b582a18f1de900ab4cc",
+          "ms": 278,
+          "peak": 0.345806
+        }
+      ]
+    },
+    "take": {
+      "variants": 4,
+      "files": [
+        {
+          "file": "sounds/take-0.ogg",
+          "sha256": "7d9103c348409a0d470bb51236b7d7c0dc97d11b69daa4a48672b8e1809b7c9f",
+          "ms": 259,
+          "peak": 0.192459
+        },
+        {
+          "file": "sounds/take-1.ogg",
+          "sha256": "10223a19415516198a0476339f22a93ba083bf385c47e1c9544dc6716105c298",
+          "ms": 264,
+          "peak": 0.206285
+        },
+        {
+          "file": "sounds/take-2.ogg",
+          "sha256": "fd4096abf7fb6861bd90484e2d1e9f983eebccef740c5bfb834b1ac4ce38f802",
+          "ms": 262,
+          "peak": 0.240679
+        },
+        {
+          "file": "sounds/take-3.ogg",
+          "sha256": "fb1d4d403eedebfe11ed9bff99dc7e6e3f5a9be1a58f34d204ab98bd1e191c8d",
+          "ms": 266,
+          "peak": 0.22575
+        }
+      ]
+    },
+    "turn": {
+      "variants": 9,
+      "files": [
+        {
+          "file": "sounds/turn-0.ogg",
+          "sha256": "b8e46cc41f31bf1faaa3fc94225e590c658159287c94eba9d21937c78bdef47f",
+          "ms": 369,
+          "peak": 0.395829
+        },
+        {
+          "file": "sounds/turn-1.ogg",
+          "sha256": "df38f5ff239be0e7316e607ede582388991a60cec0396fb9f31f343182db1d27",
+          "ms": 369,
+          "peak": 0.40039
+        },
+        {
+          "file": "sounds/turn-2.ogg",
+          "sha256": "f152a4a74b8784bb0adbd1619273fa6f225538e476fd8c5cbdfb051675d32c67",
+          "ms": 371,
+          "peak": 0.405849
+        },
+        {
+          "file": "sounds/turn-3.ogg",
+          "sha256": "0915d5405a2ba1532aca3793342d96a6a77cdb7aeafac1a6658790b4bb6f9585",
+          "ms": 372,
+          "peak": 0.404539
+        },
+        {
+          "file": "sounds/turn-4.ogg",
+          "sha256": "fa3dcf06f206357c3bf344ceacc5effa9f1681454dcf7d0c66fb05b08fa91f99",
+          "ms": 370,
+          "peak": 0.388932
+        },
+        {
+          "file": "sounds/turn-5.ogg",
+          "sha256": "a8da5b8f1e7e8d312b280b6f080afc5d8872fa7dc43c6bf21359be7231422f62",
+          "ms": 351,
+          "peak": 0.341777
+        },
+        {
+          "file": "sounds/turn-6.ogg",
+          "sha256": "e61a96077946cc19fbc00a4716558104e939f4c308ccd904ef125116408fcd75",
+          "ms": 361,
+          "peak": 0.403472
+        },
+        {
+          "file": "sounds/turn-7.ogg",
+          "sha256": "79de22ef7816a3d52f6240948e4250cddd506987596e49699d5826d93f2874c4",
+          "ms": 348,
+          "peak": 0.366907
+        },
+        {
+          "file": "sounds/turn-8.ogg",
+          "sha256": "703d5867f2f83ec4499361c6cf7a744871d36cd4286952447bb3dd9501324251",
+          "ms": 358,
+          "peak": 0.352648
+        }
+      ]
+    },
+    "undo": {
+      "variants": 2,
+      "files": [
+        {
+          "file": "sounds/undo-0.ogg",
+          "sha256": "c23946000c2cf6d468e9f9ae970f046066a72a9090b73daceb77b3689665c89d",
+          "ms": 636,
+          "peak": 0.21381
+        },
+        {
+          "file": "sounds/undo-1.ogg",
+          "sha256": "68f491a37cea41849467c8971484665ec79ced5cbc8fc23aac9ada791cea6d1b",
+          "ms": 645,
+          "peak": 0.196642
+        }
+      ]
+    },
+    "unlock": {
+      "variants": 1,
+      "files": [
+        {
+          "file": "sounds/unlock-0.ogg",
+          "sha256": "a359c7988d4007c472a9766903e294f2e3bdac8bddd948867d479d968bee1bc2",
+          "ms": 1014,
+          "peak": 0.153261
+        }
+      ]
+    }
+  },
+  "lines": {
+    "grow": [
+      2,
+      0,
+      2,
+      3,
+      4,
+      3,
+      1,
+      3,
+      1,
+      2,
+      1,
+      5
+    ],
+    "take": [
+      1,
+      2,
+      1,
+      3,
+      0,
+      3,
+      2,
+      3
+    ],
+    "turn": [
+      2,
+      5,
+      7,
+      5,
+      0,
+      7,
+      5,
+      7,
+      3,
+      5,
+      8,
+      5,
+      4,
+      8,
+      5,
+      8,
+      3,
+      6,
+      8,
+      6,
+      1,
+      8,
+      6,
+      8,
+      2,
+      6,
+      7,
+      6,
+      1,
+      7,
+      6,
+      7
+    ]
+  }
+}
