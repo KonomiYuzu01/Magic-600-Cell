@@ -43,7 +43,7 @@ internal static partial class Program
                 foreach (PartStates state in ControlRecipe.Each.Prepend(PartStates.Rest))
                 {
                     bool off = state == PartStates.Disabled; Rgb ground = bare && state != PartStates.Chosen ? look.Ink("ground.icon") : key && off ? look.Ink("ground.body") : recipe.Tone(ControlPiece.Body, state), words = recipe.Words(state, look.Ink("ink.primary")) ?? look.Ink("ink.primary");
-                    if (Oklch.Contrast(words, ground) is var ratio && ratio < (off ? 3 : 4.5)) found.Add(FormattableString.Invariant($"{element}, {state}: {ratio:0.00}"));
+                    if (Oklch.Contrast(words, ground) is var ratio && ratio < (off && !high ? 3 : 4.5)) found.Add(FormattableString.Invariant($"{element}, {state}, {(high ? "high" : "usual")}: {ratio:0.00}"));
                 }
             }
         }

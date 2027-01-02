@@ -58,7 +58,7 @@ vec4 key(vec2 at, vec2 size)
         sum = over(sum, vec3(0.78, 0.79, 0.81), band(d, px(1.4), px(1.0)) * 0.45 * smoothstep(0.0, 0.8, -way) * (glow.a > 0.0 ? 0.3 : 1.0));
     }
     sum = over(sum, vec3(0.045, 0.048, 0.052), band(d, 0.0, px(1.4)) * (off ? 0.55 : 1.0));
-    if (off) { return over(sum, vec3(1.0), band(d, px(1.4), px(1.0)) * 0.13 * smoothstep(0.0, 0.8, -way)); }
+    if (off) { return over(sum, vec3(1.0), band(d, px(1.4), px(1.0)) * (0.09 + 0.13 * smoothstep(0.0, 0.8, -way))); }
     vec3 face = tone.rgb + lift + 0.030 * (0.5 - at.y / size.y); if (state(HOVER)) { face += sunk ? 0.035 : 0.05; }
     // Held down, it lies in the shadow of its slot.
     if (sunk) { face -= 0.10 * clamp(1.0 + d / px(3.0), 0.0, 1.0) * max(way, 0.0); }

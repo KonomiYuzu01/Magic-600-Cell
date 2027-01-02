@@ -248,7 +248,10 @@ public sealed class ControlRecipe
     // The ink of the words where today's cannot stay: the style has another one, or today's is not read on the tone that the style gives the control.
     public Rgb? Words(PartStates on, Rgb today)
     {
-        if (Words(on) is { } own) return look.Ink(own); Rgb tone = Tone(ControlPiece.Body, on); if (Oklch.Contrast(today, tone) >= ((on & PartStates.Disabled) != 0 ? Faint : Legible)) return null;
+        Rgb tone = Tone(ControlPiece.Body, on);
+        // Words that are off may be soft, but in high contrast they are read as any others: then the table has its own ink for them.
+        if (Words(on) is { } own) return look.Ink((on & PartStates.Disabled) != 0 && look.Tokens.HighContrast && Oklch.Contrast(look.Ink(own), tone) < Legible ? "ink.off" : own);
+        if (Oklch.Contrast(today, tone) >= ((on & PartStates.Disabled) != 0 ? Faint : Legible)) return null;
         return look.Ink(Strong.OrderByDescending(one => Oklch.Contrast(look.Ink(one), tone)).First());
     }
     // The style gives the body something else with the focus, beside the line over it.

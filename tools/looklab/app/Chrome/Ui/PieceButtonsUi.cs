@@ -71,7 +71,7 @@ public sealed partial class PieceButtonsUi : HBoxContainer
     // A button whose row cannot run now is shown off and stays there; its tip says why, and so does a press.
     public void Refresh()
     {
-        if (model.For is not { } piece) return; Color off = PartStyles.Stands ? ChromeBody.Engine(PartStyles.Now.Ink("el.button", "ink.off")) : tokens().C("text.off");
+        if (model.For is not { } piece) return; Color off = PartStyles.Stands && !PartStyles.IsPlain(PartStyles.Now) ? GetThemeColor("font_disabled_color", "ToolButton") : tokens().C("text.off");
         foreach (var (id, _, _, words) in PieceButtons.All)
         {
             string? not = why(id, piece.Piece); Button button = buttons[id];

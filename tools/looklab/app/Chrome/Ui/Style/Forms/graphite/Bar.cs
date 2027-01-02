@@ -41,7 +41,7 @@ public sealed class GraphiteBar : IBarForm
         {
             (this.by, this.bar, tokens, tools) = (by, bar, bar.Frame.Tokens, bar.Frame.BarTools); scale = (float)tokens.DisplayScale; high = MathF.Round((float)by.says.High * scale);
             var was = (tools.SizeFlagsVertical, tools.CustomMinimumSize); back[tools] = () => { (tools.SizeFlagsVertical, tools.CustomMinimumSize) = was; tools.RemoveThemeConstantOverride("separation"); };
-            (tools.SizeFlagsVertical, tools.CustomMinimumSize) = (Control.SizeFlags.ShrinkCenter, new Vector2(0, high)); tools.AddThemeConstantOverride("separation", tokens.Px("space.3")); bar.Tracks.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter; bar.Row.SizeFlagsVertical = bar.Right.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
+            (tools.SizeFlagsVertical, tools.CustomMinimumSize) = (Control.SizeFlags.ShrinkCenter, new Vector2(0, high)); tools.AddThemeConstantOverride("separation", tokens.Px("space.4")); bar.Tracks.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter; bar.Row.SizeFlagsVertical = bar.Right.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
             rooms = bar.Row.GetChildren().OfType<Button>().Where(tab => tab.HasMeta("workspace")).ToArray<Control>(); name = bar.Row.GetChildren().OfType<Label>().FirstOrDefault(); if (name != null) name.ThemeTypeVariation = "TitleLabel";
             foreach (Control one in bar.Row.GetChildren().OfType<Control>())
             {
