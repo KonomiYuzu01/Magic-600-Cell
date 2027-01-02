@@ -71,7 +71,13 @@ public sealed class DayPage(IDayHost host)
     // As many characters as the engine keeps.
     public const int Most = 500;
     // The typed line: when it was typed, which line stood there then, why it was not kept, and whether the engine took it and only the reading of it is still to come.
-    private sealed record Typed(string Text, SolveMoment At, string? Over, string? Why = null, bool Sent = false);
+    private sealed record Typed(string Text, SolveMoment At, string? Over, string? Why = null, bool Sent = false)
+    {
+        // The solver is to read Why first and leave the field once more: no closing of the page is that yes.
+        public bool Waits { get; init; }
+        // Nobody knows whether the engine took it, until the plan is read again.
+        public bool Unknown { get; init; }
+    }
     private SolveMoment? present; private SolveDay? day; private DateTimeOffset from; private SolveRefusal? untold; private bool due;
     // Each typed line by the solve that it is for: the session and the name of its plan, which is empty where the plan could not be read then. None goes to
     // another solve, and one that was not kept is there again when its solve is.
@@ -86,9 +92,18 @@ public sealed class DayPage(IDayHost host)
     public void Open(UserEvent asked) { ArgumentNullException.ThrowIfNull(asked); (IsOpen, due) = (true, true); Safe.Raise(Changed); }
     /// <summary>The page goes, and the line that was typed goes to the solve. Nothing is asked and nothing waits, also when the program closes. What was not kept is
     /// said by Unkept, and stands in the field again when the page is opened.</summary>
-    public void Close(UserEvent asked) { Save(asked); IsOpen = false; Safe.Raise(Changed); }
+    public void Close(UserEvent asked) { Keep(asked, closes: true); IsOpen = false; Safe.Raise(Changed); }
     /// <summary>The lines for tomorrow that no solve has, in the solver's own words, for the one who closes the page or the program; or null.</summary>
-    public string? Unkept => lines.Values.Where(line => !line.Sent).Select(line => $"\u201c{line.Text.Trim()}\u201d").ToArray() is { Length: > 0 } left ? "Not kept for tomorrow: " + string.Join(", ", left) : null;
+    public string? Unkept
+    {
+        get
+        {
+            string Said(Typed line) => line.Text.Trim() is { Length: > 0 } text ? $"\u201c{text}\u201d" : $"that \u201c{line.Over}\u201d goes";
+            string[] not = lines.Values.Where(line => line is { Sent: false, Unknown: false }).Select(Said).ToArray(), open = lines.Values.Where(line => line.Unknown).Select(Said).ToArray();
+            string said = string.Join(". ", new[] { not.Length > 0 ? "Not kept for tomorrow: " + string.Join(", ", not) : "", open.Length > 0 ? "It is not known whether this was kept for tomorrow: " + string.Join(", ", open) : "" }.Where(part => part.Length > 0));
+            return said.Length > 0 ? said : null;
+        }
+    }
 
     private DateTimeOffset Since => SolveDay.Midnight(host.Now, host.Zone);
     /// <summary>What was done today, or null while that is not read. A reading of yesterday is not today's, whatever the clock did since.</summary>
@@ -122,7 +137,9 @@ public sealed class DayPage(IDayHost host)
         (due, from, day, untold) = (false, since, (told as SolveTold<SolveDay>)?.Value, (told as SolveUntold<SolveDay>)?.Reason);
         Ask(at);
         // What the engine has now is typed no more. What it has not stays in the field.
-        if (day != null && Here is { } here && typed is { Sent: true }) lines.Remove(here);
+        if (Here is { } here && typed is { } line && (day != null && line.Sent || planNow && here.Item2.Length > 0 && (line.Sent || line.Why != null) && Stands(line))) lines.Remove(here);
+        // The plan was read since, and has it not.
+        else if (planNow && Here is { } place && typed is { Unknown: true } open) lines[place] = open with { Unknown = false, Why = "the solve does not have it" };
         Safe.Raise(Changed);
     }
 
@@ -161,45 +178,60 @@ public sealed class DayPage(IDayHost host)
 
     /// <summary>The line as it stands in the field: the solver's own words until the engine has them.</summary>
     public string Tomorrow => typed?.Text ?? (planNow ? plan?.Said : null) ?? Shown?.Tomorrow ?? day?.Tomorrow ?? "";
+    // Whether the plan, as it was read, has this line already: there is nothing to keep then.
+    private bool Stands(Typed line) => line.Text.Trim() == (plan?.Said ?? "");
     /// <summary>How the line stands, or null where nothing was typed.</summary>
-    public string? TomorrowNote => typed == null ? null : typed.Sent ? Kept : typed.Why is { } why ? $"{NotKept}: {why}" : NotKept;
+    public string? TomorrowNote => typed == null ? null : typed.Sent ? Kept : typed.Unknown ? "it is not known whether it was kept" : typed.Why is { } why ? $"{NotKept}: {why}" : NotKept;
 
     public void Type(string text)
     {
         if (present is not { } at || text == Tomorrow) return;
-        // Which solve it is for is known before it is typed, or asked when it is kept.
+        // Which solve it is for is known before it is typed, or asked when it is kept. A line of a solve that may not be this one any more stays as it is.
         bool known = Ask(at) == null; if (at != present) return;
-        Typed? was = typed; if (Here is { } here) lines.Remove(here);
-        lines[(at.Session, known ? plan!.Plan : "")] = new Typed(text, at, was is { Sent: false } ? was.Over : known ? plan!.Said : null);
+        Typed? was = typed is { Sent: false } unsent ? unsent : null; bool blind = was != null && Here?.Item2.Length == 0;
+        if ((known || blind) && Here is { } here) lines.Remove(here);
+        // What was begun while nobody knew for which solve stays so until the field is left.
+        lines[(at.Session, known && !blind ? plan!.Plan : "")] = new Typed(text, blind ? was!.At : at, was != null ? was.Over : known ? plan!.Said : null);
         Safe.Raise(Changed);
     }
 
     /// <summary>The field is left. A line that the engine does not take stays there with the reason, and goes again when it is left again.</summary>
-    public void Save(UserEvent asked)
+    public void Save(UserEvent asked) => Keep(asked, closes: false);
+
+    private void Keep(UserEvent asked, bool closes)
     {
         ArgumentNullException.ThrowIfNull(asked);
         if (present is not { } at || typed is not { Sent: false }) return;
         string? why = Ask(at); if (at != present) return;
         // The plan may have shown that another solve stands here: then the line stays with its own.
-        if (Here is not { } here || typed is not { Sent: false } line) { Safe.Raise(Changed); return; }
-        string text = line.Text.Trim(); int length = text.EnumerateRunes().Count(); string? stands = why == null ? plan!.Said : null;
-        if (why == null && here.Item2.Length == 0)
+        if (Here is not { } here || typed is not { Sent: false } line || closes && line.Waits) { Safe.Raise(Changed); return; }
+        string text = line.Text.Trim(); int length = text.EnumerateRunes().Count(); bool waits = false;
+        if (why == null)
         {
-            lines.Remove(here); here = (at.Session, plan!.Plan);
-            if (line.At != at) { why = "the solve went on since it was typed. Leave the field once more to keep it here"; line = line with { Over = stands }; }
-            else line = line with { Over = stands };
+            string? stands = plan!.Said;
+            // Typed before the plan could be read, or in an earlier opening: it may be meant for another solve, also for one with the same names, as a backup that came back.
+            bool moved = line.At.Opening != at.Opening || here.Item2.Length == 0 && line.At != at, over = stands != null && stands != line.Over && stands != text;
+            lines.Remove(here); here = (at.Session, plan.Plan);
+            if (Stands(line)) { Safe.Raise(Changed); return; }
+            if (moved || over)
+            {
+                why = (moved ? "it was typed before this solve stood here" : "") + (moved && stands != null ? ", and " : "") + (stands != null && (over || moved) ? $"another line stands here by now: \u201c{stands}\u201d" : "") + ". Leave the field once more to keep yours";
+                (line, waits) = (line with { At = at, Over = stands }, true);
+            }
         }
-        else if (why == null && stands != null && stands != line.Over && stands != text) { why = $"another line stands here by now: \u201c{stands}\u201d. Leave the field once more to write over it"; line = line with { Over = stands }; }
-        if (why == null && length > Most) why = $"{RecordText.Number(length)} characters, and at most {Most} can be kept";
-        lines[here] = line;
+        if (!waits && why == null && length > Most) why = $"{RecordText.Number(length)} characters, and at most {Most} can be kept";
+        lines[here] = line; bool unknown = false;
         if (why == null)
         {
             SentCall call = host.Send(PlanRow, PlanArgs(text), Expect.Opening(at.Opening), asked);
-            why = call is { State: SentState.Ended, Receipt.Outcome: CommandOutcome.Committed or CommandOutcome.NoEffect } ? null : RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.OutcomeUnknown;
-            if (why == null && plan?.Plan == here.Item2) plan = plan with { Said = text.Length == 0 ? null : text };
+            bool kept = call is { State: SentState.Ended, Receipt.Outcome: CommandOutcome.Committed or CommandOutcome.NoEffect };
+            why = kept ? null : RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.OutcomeUnknown; unknown = why == SessionFeed.OutcomeUnknown;
+            // What is not known is read again, and the line goes or stays by what the plan has.
+            if (unknown) (planNow, due) = (false, true);
+            else if (kept && plan?.Plan == here.Item2) plan = plan with { Said = text.Length == 0 ? null : text };
         }
         // The send itself may have brought another solve.
-        if (lines.GetValueOrDefault(here) == line) lines[here] = line with { Why = why, Sent = why == null };
+        if (lines.GetValueOrDefault(here) == line) lines[here] = line with { Why = why, Sent = why == null, Waits = waits, Unknown = unknown };
         if (why == null) due = true;
         Safe.Raise(Changed);
     }

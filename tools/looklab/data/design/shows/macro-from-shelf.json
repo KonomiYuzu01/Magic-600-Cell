@@ -38,7 +38,8 @@
       "at": "commit",
       "press": "press \"Preview\"",
       "says": "The preview works out anew what it does here.",
-      "again": true
+      "again": true,
+      "needs": "macro"
     }
   ],
   "then": "operation.execute"

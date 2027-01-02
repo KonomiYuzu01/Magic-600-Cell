@@ -49,7 +49,8 @@ public sealed record LogCheck(string File, string Sha256, bool Passed, IReadOnly
 
 public interface IFinishHost : ISolveReader
 {
-    // A row of the window's services with its argument, as a document's own buttons run it (SessionServices.Run). Null: it ran, asks, or is on its way.
+    // A row of the window's services with its argument, as a document's own buttons run it (SessionServices.Run). Null: it ran, asks, or is on its way, and the end of a
+    // check comes to FinishPage.Ended. What the services say by themselves when a send is refused (SessionServices.Said) is a reason here, or the page waits for ever.
     string? Run(string row, string? argument, UserEvent asked);
     // The id of the document in front (DocumentSet.Active): the services ask about an import of that one, and of no other.
     string? Front { get; }
@@ -67,7 +68,7 @@ public sealed class FinishPage(IFinishHost host, RecordModel record, LogImport q
     public const string OldSolve = "A solve of version 0.4 comes in by the session menu", StaysUnread = "what stays in the file is not read yet", InFront = "bring this log to the front first";
     // Before an export: what the services send (SessionServices.Write: notebooks = false) and what a log has of a solve (rust/c600-session/src/documents/parts.rs).
     // How many of the solver's own words stay here is the engine's count, which comes with the file.
-    public const string GoesAlong = "Every step goes along, with the goals, the plan and the locks, but without the words that you wrote on them. Notebooks stay here: a backup has them, and everything else.";
+    public const string GoesAlong = "Every step goes along, with the goals, the plan and the locks, but without the words that you wrote on them. Notebooks stay here. A backup has every step and the texts of the open documents.";
     private readonly Dictionary<ulong, (string File, string Digest)> reads = new();
     private readonly EarlyEnds<(string Row, ulong Job, string? File, string? Value, string? Why)> early = new();
     private Document? log; private (string File, string Digest)? key; private LogSummary? says; private LogCheck? found; private string? unread; private bool due = true, checking;
@@ -128,7 +129,7 @@ public sealed class FinishPage(IFinishHost host, RecordModel record, LogImport q
         {
             LogCheck? check = LogCheck.Read(value);
             // The services hold the check; the sentence on what stays in the file goes with it.
-            if (check is { Passed: true }) question.Says(check.File, check.Sha256, check.Stays);
+            if (check is { Passed: true }) question.Says(check.File, check.Sha256, check.Stays, check.NoImport);
             if (key is not { } at || (check?.File ?? file) != at.File) return;
             // Without an answer, or of other bytes, it ends the check that this page waits for and says nothing of the log.
             bool other = check != null && check.Sha256 != at.Digest;
@@ -137,7 +138,9 @@ public sealed class FinishPage(IFinishHost host, RecordModel record, LogImport q
             Say(other ? LogImport.OtherFile : check == null ? RowWords.Plain(why) ?? SessionFeed.Unreadable : null);
             return;
         }
-        if (row != LogSummary.Row || !reads.Remove(job, out var of) || of != key) return;
+        // A number of a job may come again in another opening: the end is of the file that was asked for, or of nothing here.
+        if (row != LogSummary.Row || !reads.TryGetValue(job, out var of) || file != null && file != of.File) return;
+        reads.Remove(job); if (of != key) return;
         LogSummary? read = LogSummary.Read(value);
         says = read?.Sha256 == of.Digest ? read : null;
         unread = says != null ? null : read != null ? LogImport.OtherFile : RowWords.Plain(why) ?? SessionFeed.Unreadable;
@@ -187,14 +190,14 @@ public sealed class FinishPage(IFinishHost host, RecordModel record, LogImport q
         {
             string? file = log == null ? NeedsLog : question.LiveReason(log, null) ?? (key == null ? LogImport.OtherFile : null);
             return new[] { new FinishButton(LogCheck.Row, "Check", log == null ? NeedsLog : key == null ? file : checking ? LogImport.Checking : null), new(ExportRow, "Export", present == null ? SessionRows.NoSession : null),
-                new(LogImport.Row, "Import", present == null ? SessionRows.NoSession : present.Mode == "jumble_on" ? LogImport.JumbleOn : file ?? found?.NoImport ?? (log!.Id != host.Front ? InFront : null)) };
+                new(LogImport.Row, "Import", present == null ? SessionRows.NoSession : present.Mode == "jumble_on" ? LogImport.JumbleOn : file ?? question.Not(log!) ?? (log!.Id != host.Front ? InFront : null)) };
         }
     }
 
     /// <summary>The question before an import, with what stays in the file, or null while nothing is asked of this log.</summary>
     public string? Question => log != null && question.AskingOf(log) ? question.Line : null;
     /// <summary>Why the import's yes cannot be pressed, or null: nobody says yes before they could read what stays in the file.</summary>
-    public string? Waits => Question == null ? LogImport.NotAsked : question.Told(log!) ? found?.NoImport : StaysUnread;
+    public string? Waits => Question == null ? LogImport.NotAsked : question.Told(log!) ? question.Not(log!) : StaysUnread;
 
     // ---- what the solver presses -------------------------------------------------------------------------------------------------------------------
 
@@ -209,8 +212,12 @@ public sealed class FinishPage(IFinishHost host, RecordModel record, LogImport q
     // The check may be over before the services return: what it said stands then.
     private void Begin(Func<string?> run)
     {
+        var was = (checking, found);
         (checking, found, Line) = (true, null, null);
-        if (run() is { } why) { checking = false; Say(why); } else Draw();
+        // A press that the services refuse leaves a check that runs as it is.
+        if (run() is not { } why) { Draw(); return; }
+        if (checking && found == null) (checking, found) = was;
+        Say(why);
     }
 
     /// <summary>"Import": the services check the file, and then its bar asks. A check whose sentence is not known here is made again first.</summary>
@@ -259,6 +266,8 @@ public interface IBackupHost
     // Why this window cannot bring a solve back, or null where it can.
     string? NoWayBack { get; }
     TimeZoneInfo Zone { get; }
+    // The opening of the solve that is open now, or null. A backup, and the question about its texts, are of that one.
+    string? Opening { get; }
     // m6h_backup_start, m6h_backup_look and m6h_backup_restore with their request.
     SentCall Start(string request, UserEvent asked);
     string? Look(string request);
@@ -274,8 +283,8 @@ public sealed class SolveBackups(IBackupHost host)
     public const string Writing = "Writing the backup\u2026", Bringing = "Bringing the solve back\u2026", NotKnownWritten = "It is not known whether the backup was written. Look at the folder before you rely on it",
         NotKnownBack = "It is not known whether the solve came back. The list of solves has it if it did";
     // Each has its own folder: the backup on its way, the look, what a look found, and the question about the texts of an earlier backup. None stands for another.
-    private (ulong Job, string Folder)? saving; private ulong? coming; private (int Number, string Folder)? looks; private (string Folder, BackupLook Look)? found; private string? texts;
-    private int look; private string opening = "";
+    private (ulong Job, string Folder, string? Opening)? saving; private ulong? coming; private (int Number, string Folder)? looks; private (string Folder, BackupLook Look)? found; private (string Folder, string? Opening)? texts;
+    private int look;
     private readonly EarlyEnds<(CommandReceipt Receipt, string? Result)> early = new();
 
     public event Action? Changed;
@@ -292,15 +301,17 @@ public sealed class SolveBackups(IBackupHost host)
     private bool Waits() { if (Busy) Say(saving != null ? Writing : Bringing); return Busy; }
     private void Clear() => (looks, found, texts) = (null, null, null);
 
-    public void Save(string to, UserEvent asked) { if (Waits()) return; Clear(); Send(to, false, asked); }
+    public void Save(string to, UserEvent asked) { Switched(); if (Waits()) return; Clear(); Send(to, false, asked); }
     /// <summary>The answer about the texts, for the folder that the question is about and for no other.</summary>
-    public void AnswerTexts(bool go, UserEvent asked) { if (texts is not { } of || Waits()) return; Clear(); if (go) Send(of, true, asked); else Say("No backup was written. The earlier one is there still"); }
+    public void AnswerTexts(bool go, UserEvent asked) { Switched(); if (texts is not { } of || Waits()) return; Clear(); if (go) Send(of.Folder, true, asked); else Say("No backup was written. The earlier one is there still"); }
     private void Send(string folder, bool replace, UserEvent asked)
     {
+        string? opening = host.Opening;
         SentCall call = early.Around(() => host.Start(Request(folder, replace), asked), out var ends);
-        if (EarlyEnds<int>.Job(call) is { } job) { saving = (job, folder); Say(Writing); Early(call, ends); return; }
+        if (EarlyEnds<int>.Job(call) is { } job) { saving = (job, folder, opening); Say(Writing); Early(call, ends); return; }
         string? why = SolveHistory.NotRun(call);
         Say(why is null or SessionFeed.OutcomeUnknown ? NotKnownWritten : "No backup was written: " + RowWords.Plain(why));
+        foreach (var end in ends) Take(end.Receipt, end.Result);
     }
     // What came of the job before its call returned. A refusal needs no result, so the call's own receipt says it too.
     private void Early(SentCall call, IReadOnlyList<(CommandReceipt Receipt, string? Result)> ends)
@@ -351,6 +362,15 @@ public sealed class SolveBackups(IBackupHost host)
         if (EarlyEnds<int>.Job(call) is { } job) { coming = job; Say(Bringing); Early(call, ends); return; }
         string? why = SolveHistory.NotRun(call);
         Say(why is null or SessionFeed.OutcomeUnknown ? NotKnownBack : "Nothing was brought back: " + RowWords.Plain(why));
+        foreach (var end in ends) Take(end.Receipt, end.Result);
+    }
+
+    // Another solve is open now: of the one before no end comes any more, and no question of it stands.
+    private void Switched()
+    {
+        string? now = host.Opening;
+        if (saving is { } save && save.Opening != now) { saving = null; Say(NotKnownWritten); }
+        if (texts is { } of && of.Opening != now) { texts = null; Say(null); }
     }
 
     /// <summary>Every receipt of the session, and the end of the job with its result where it has one. The way back ends once the solve has its place in the
@@ -358,12 +378,9 @@ public sealed class SolveBackups(IBackupHost host)
     public void Take(CommandReceipt receipt, string? result = null)
     {
         if (receipt.Job != null && early.Keep((receipt, result))) return;
-        if (receipt.Opening.Length > 0 && receipt.Opening != opening && receipt.Row != RestoreRow)
-        {
-            bool another = opening.Length > 0; opening = receipt.Opening;
-            if (another && saving != null) { saving = null; Say(NotKnownWritten); }
-            if (another && texts != null) { texts = null; Say(null); }
-        }
+        // The end of the backup itself counts, also where another solve is open by the time that it is read.
+        bool own = saving is { } mine && receipt.Row == BackupRow && receipt.Job == mine.Job && (mine.Opening == null || receipt.Opening == mine.Opening);
+        if (!own) Switched();
         if (receipt.Job is not { } job) return;
         string why = RowWords.Plain(receipt.Message) ?? SolveAction.NotNow; bool unknown = receipt.Outcome == CommandOutcome.Unknown;
         if (receipt.Row == RestoreRow && job == coming)
@@ -371,10 +388,10 @@ public sealed class SolveBackups(IBackupHost host)
             coming = null;
             Say(Done(receipt) ? $"The solve is back as one of its own: open it from the list of solves. {Apart}" : unknown ? NotKnownBack : "Nothing was brought back: " + why);
         }
-        else if (receipt.Row == BackupRow && saving is { } save && job == save.Job)
+        else if (own && saving is { } save)
         {
             saving = null;
-            if (receipt.Code == HoldsTexts) { texts = save.Folder; Say(RowWords.Plain(receipt.Message) ?? "The backup there has texts that this solve has not any more. Write over it?"); return; }
+            if (receipt.Code == HoldsTexts) { texts = (save.Folder, save.Opening); Say(RowWords.Plain(receipt.Message) ?? "The backup there has texts that this solve has not any more. Write over it?"); Switched(); return; }
             // A backup that has its name but that the folder did not confirm is not one that is simply there.
             Say(!Done(receipt) ? unknown ? NotKnownWritten : "No backup was written: " + why : Unsure(result) is { } unsure ? "The backup is written, but " + unsure : "The backup is written" + Lacks(result));
         }

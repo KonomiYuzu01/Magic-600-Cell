@@ -76,7 +76,8 @@ public interface IShowCopy
     string? View { get; }
     // The solver's key for a turn of the chosen cell by its item, as the live session has it now, or null.
     string? TurnKey(int item);
-    // Does a step as the solver's own key for it would, on the copy. The press confirms nothing: where the row asks, the copy's own question waits for the solver. Null: it is done. Else why not.
+    // Does a step as the solver's own key for it would, on the copy. The press confirms nothing: where the row asks, the copy's own question waits for the solver,
+    // and where it needs a choice that nobody made yet (a macro, a goal, a frame), it is refused and not chosen. Null: it is done. Else why not.
     string? Do(ShowStep step, UserEvent asked);
 }
 

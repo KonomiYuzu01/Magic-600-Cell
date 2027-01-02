@@ -101,7 +101,7 @@ internal static partial class Program
         public string? Refuses;
         public Action? Meanwhile;
         public bool Has(string need) => !Lacks.Contains(need);
-        public string? TurnKey(int item) => "Shift+" + item;
+        public string? Turn; public string? TurnKey(int item) => Turn ?? "Shift+" + item;
         public string? Do(ShowStep step, UserEvent asked) { Meanwhile?.Invoke(); if (Refuses != null) return Refuses; Check(!asked.Confirms, "a show said yes"); Did.Add(step); return null; }
     }
 
@@ -190,10 +190,10 @@ internal static partial class Program
     private static void AdrP11WhatTheCopyLacks()
     {
         Show shelf = P11Shows.First(show => show.Id == "macro-from-shelf"), hand = P11Shows.First(show => show.Id == "macro-by-hand"); var copy = new P11Copy(); copy.Lacks.Add("macro"); var player = new ShowMe(copy, P11Rows.Value);
-        player.Start(shelf); Equal((player.State, copy.Did.Count), (ShowState.Lacks, 0)); Equal(player.Line, "This copy has no macro yet. Begin without those 2 steps?"); Equal(player.Press(ShowMe.GoKey, P11Press), new ShowPress(true, false)); Equal((player.State, player.At, copy.Did.Count), (ShowState.Plays, -1, 0), "the yes does a step already");
-        for (int n = 0; n < player.Count; n++) player.Go(P11Press); Sequence(copy.Did.Select(step => step.Row), new[] { "macro.base.open", "operation.preview" }, "a step ran that the copy cannot do");
+        player.Start(shelf); Equal((player.State, copy.Did.Count), (ShowState.Lacks, 0)); Equal(player.Line, "This copy has no macro yet. Begin without those 3 steps?"); Equal(player.Press(ShowMe.GoKey, P11Press), new ShowPress(true, false)); Equal((player.State, player.At, copy.Did.Count), (ShowState.Plays, -1, 0), "the yes does a step already");
+        for (int n = 0; n < player.Count; n++) player.Go(P11Press); Sequence(copy.Did.Select(step => step.Row), new[] { "macro.base.open" }, "a step ran that the copy cannot do");
         // Without it there is nothing to show, and that is the first line.
-        player.Start(hand); Equal((player.State, player.Line), (ShowState.Over, "This copy has no macro yet.")); player.Go(P11Press); Equal(copy.Did.Count, 2);
+        player.Start(hand); Equal((player.State, player.Line), (ShowState.Over, "This copy has no macro yet.")); player.Go(P11Press); Equal(copy.Did.Count, 1);
         // A step that the copy refuses is said, and the show stays.
         copy.Lacks.Clear(); copy.Refuses = ServiceAnswers.Plain("KN2:workspace.no_step: the row has no step"); player.Start(shelf); player.Go(P11Press); Check(player.State == ShowState.Plays && player.NotDone!.StartsWith("This is not shown here: ", StringComparison.Ordinal), "a refused step: " + player.NotDone); P11Plain(player.NotDone);
     }
@@ -232,7 +232,7 @@ internal static partial class Program
         // How often the keys changed: each is a step of the layout's history.
         public int Steps;
         // What the engine says beside the window's own count, what it alone refuses.
-        public int Miscounts; public bool Busy; public readonly List<(string Key, string Why)> More = new();
+        public int Miscounts; public Action? Meanwhile; public bool Busy; public readonly List<(string Key, string Why)> More = new();
         private readonly List<(ulong Job, string Row, JsonElement Args, string? Expect, byte[]? Bytes)> jobs = new(); private ulong job; public ulong Job => job;
         private (string File, string Sha256)? judged; private KeySetFile? set;
         public readonly KeyBoardMap Page;
@@ -250,7 +250,7 @@ internal static partial class Program
         public SentCall Send(string row, string args, UserEvent? asked, string? expect = null)
         {
             Sent.Add((row, args, asked, expect)); JsonElement given = JsonDocument.Parse(args).RootElement;
-            if (Busy) return new SentCall(SentState.NotSent, Why: "the solve is busy") { Busy = true };
+            if (Meanwhile is { } comes) { Meanwhile = null; comes(); } if (Busy) return new SentCall(SentState.NotSent, Why: "the solve is busy") { Busy = true };
             Check(row is KeySetFile.CheckRow or KeySetFile.ExportRow, "the page sent " + row); jobs.Add((++job, row, given, expect, row == KeySetFile.CheckRow ? Files[given.GetProperty("file").GetString()!] : null));
             return new SentCall(SentState.Running, job);
         }
@@ -626,7 +626,7 @@ internal static partial class Program
         public readonly List<string> Read_ = new(); public readonly List<(string Row, string Args, string Expect)> Sent = new();
         public string? Refuses; public bool Fails; public string? Since; public DayPage Page = null!; private ulong seen;
         // The solve that stands: its plan has its number, and its own line.
-        public long Number = 7; public readonly List<UserEvent> Presses = new();
+        public long Number = 7; public readonly List<UserEvent> Presses = new(); public bool Unknown;
         public P11Today() { Page = new DayPage(this); Solve.Open("s1", 3); Take(); }
         public void Take() { foreach (CommandReceipt receipt in CommandReceipt.Read(Solve.Since(seen))) { seen = (ulong)receipt.Sequence; Solve_ = receipt; Page.Take(receipt); } }
         public CommandReceipt? Solve_;
@@ -636,7 +636,7 @@ internal static partial class Program
             JsonObject value = plan ? JsonSerializer.SerializeToNode(new { plan = new { record = "plan/" + Number, version = 1 }, tomorrow = Value["tomorrow"] })!.AsObject() : JsonSerializer.SerializeToNode(Value)!.AsObject(); if (!plan) value["since"] = Since ?? (string)asked["since"]!;
             return request.Read(JsonSerializer.Serialize(new { version = 1, read = (string)asked["read"]!, request = asked, opening = present.Opening, reading = new { order = 1 }, refused = (object?)null, value, revision = new { session = present.Session, epoch = present.Epoch, identity = present.Identity, mode = present.Mode, head = present.Head, state = present.State, workspace = present.Workspace, protection = present.Protection, digest = present.Digest } }), present);
         }
-        public SentCall Send(string row, string args, string expect, UserEvent asked) { Sent.Add((row, args, expect)); Presses.Add(asked); if (Refuses != null) return new SentCall(SentState.NotSent, Why: Refuses); Value["tomorrow"] = (string?)JsonNode.Parse(args)!["plan"]![0]!["to"]; return new SentCall(SentState.Ended) { Receipt = P11Receipt(row) }; }
+        public SentCall Send(string row, string args, string expect, UserEvent asked) { Sent.Add((row, args, expect)); Presses.Add(asked); if (Refuses != null) return new SentCall(SentState.NotSent, Why: Refuses); if (Unknown) return new SentCall(SentState.Ended); Value["tomorrow"] = (string?)JsonNode.Parse(args)!["plan"]![0]!["to"]; return new SentCall(SentState.Ended) { Receipt = P11Receipt(row) }; }
         public string Said(string name) => Page.Lines.Concat(Page.Keeps).First(one => one.Name == name).Said;
     }
 
@@ -721,8 +721,8 @@ internal static partial class Program
             revision = new { session = present.Session, epoch = present.Epoch, identity = present.Identity, mode = present.Mode, head = present.Head, state = present.State, workspace = present.Workspace, protection = present.Protection, digest = present.Digest },
         }), present) : Solve.Read(request, present);
         // Every job is over before its call returns.
-        public bool AtOnce;
-        public string? Run(string row, string? argument, UserEvent asked) { Ran.Add(argument == null ? row : row + " " + argument); string? why = row == FinishPage.ExportRow ? null : Window.Run(row, argument, asked); if (AtOnce) Checks(); return why; }
+        public bool AtOnce; public string? Refuses;
+        public string? Run(string row, string? argument, UserEvent asked) { if (Refuses != null) return Refuses; Ran.Add(argument == null ? row : row + " " + argument); string? why = row == FinishPage.ExportRow ? null : Window.Run(row, argument, asked); if (AtOnce) Checks(); return why; }
         public SentCall Send(string row, string args, string expect)
         {
             Equal(row, LogSummary.Row, "the page sent"); if (Busy) return new SentCall(SentState.NotSent, Why: "busy") { Busy = true };
@@ -805,7 +805,7 @@ internal static partial class Program
         if (review.Page.Question != null) Equal(review.Page.Waits, FinishPage.StaysUnread, "a yes before what stays is read"); review.Checks(); Equal(review.Window.Checks, checks + 1); Check(review.Page.Question!.EndsWith(P11Left_, StringComparison.Ordinal), review.Page.Question);
         // The services ask about the document in front, so the page sends nothing of another one. A sound log that cannot come in says why, and no yes is taken.
         review = new P11Review(); Document a = review.Shows("logs/a.c600log"); review.Window.Shows("logs/b.c600log", K2LogText("[2, 1]")); review.Checks(); int ran = review.Ran.Count; review.Page.Import(P11Press); Equal((review.Ran.Count, review.Page.Line), (ran, FinishPage.InFront), "an import of another log than the one that is shown");
-        review = new P11Review(); review.Closed["logs/a.c600log"] = "the way leads through Jumble"; review.Shows("logs/a.c600log"); review.Page.Check(P11Press); review.Checks(); Equal((review.Page.Checked, review.Page.Buttons.First(one => one.Word == "Import").Why), (FinishPage.Passed, "the way leads through Jumble"));
+        review = new P11Review(); review.Closed["logs/a.c600log"] = "the way leads through Jumble"; review.Shows("logs/a.c600log"); review.Page.Check(P11Press); review.Checks(); Equal((review.Page.Checked, review.Page.Buttons.First(one => one.Word == "Import").Why), (FinishPage.Passed, "the way leads through Jumble")); Document jumbled = review.Window.Set.Active; review.Page.Show(null); review.Page.Show(jumbled); Equal(review.Page.Buttons.First(one => one.Word == "Import").Why, "the way leads through Jumble", "it is forgotten once another thing was shown");
         review = new P11Review(); review.Closed["logs/a.c600log"] = "the way leads through Jumble"; review.Shows("logs/a.c600log"); review.Page.Import(P11Press); review.Checks(); if (review.Page.Question != null) Equal(review.Page.Waits, "the way leads through Jumble"); review.Page.Confirm(bar); Equal(review.Window.Imports.Length, 0, "a log that cannot come in was sent");
         review = new P11Review(); review.Page.Import(P11Press); Equal(review.Page.Line, FinishPage.NeedsLog);
         // Another log on the screen closes the question; a log of another puzzle mode is not asked for.
@@ -817,7 +817,7 @@ internal static partial class Program
         // A log goes out by the services, in the log's own format; what goes along is said before, and no number that nobody knows.
         var review = new P11Review(); review.Page.Export("logs/out.c600log", P11Press); Equal(review.Ran[^1], "file.log.export c600log:logs/out.c600log"); Check(!FinishPage.GoesAlong.Any(char.IsAsciiDigit), FinishPage.GoesAlong);
         // What is said is what the services send and what a log has of a solve.
-        Check(Repo("renderer/shell/project/SessionServices.cs").Contains("format = file.Format, destination = file.File, notebooks = false }", StringComparison.Ordinal) && FinishPage.GoesAlong.Contains("Notebooks stay here", StringComparison.Ordinal), FinishPage.GoesAlong); Check(Repo("rust/c600-session/src/documents/parts.rs").Contains("They stand there without the solver's words.", StringComparison.Ordinal) && FinishPage.GoesAlong.Contains("without the words that you wrote", StringComparison.Ordinal), FinishPage.GoesAlong);
+        Check(Repo("renderer/shell/project/SessionServices.cs").Contains("format = file.Format, destination = file.File, notebooks = false }", StringComparison.Ordinal) && FinishPage.GoesAlong.Contains("Notebooks stay here", StringComparison.Ordinal) && FinishPage.GoesAlong.EndsWith("the texts of the open documents.", StringComparison.Ordinal), FinishPage.GoesAlong); Check(Repo("rust/c600-session/src/documents/parts.rs").Contains("They stand there without the solver's words.", StringComparison.Ordinal) && FinishPage.GoesAlong.Contains("without the words that you wrote", StringComparison.Ordinal), FinishPage.GoesAlong);
         // The record: the file that is there stays until the yes, and the yes is for the words that were chosen then.
         K2RecHost host = review.Solve; RecordModel model = host.Model; model.Type("Mine"); model.Save(); host.Step(); model.WithWords = true; RecordFile file = model.File()!; host.There = true; model.Write(file, "f/a.json"); Equal((host.Asked.Count, host.Said.Count(line => line.Contains("saved", StringComparison.Ordinal))), (1, 0), "no question"); Check(!host.Sent[^1].Expect.Contains("replace", StringComparison.Ordinal), "it was written over at once");
         model.WithWords = false; model.Choose(host.Of(20)); host.There = false; model.Write(host.Asked[0].File, host.Asked[0].Destination, replace: true); Equal(host.Sent[^1], (SolveRecord.Export, file.Args("f/a.json"), Expect.Opening(file.Opening, true))); Check(host.Sent[^1].Args.EndsWith("\"words\":true}", StringComparison.Ordinal), "the words went with the question: " + host.Sent[^1].Args);
@@ -825,6 +825,7 @@ internal static partial class Program
 
     private sealed class P11Backups : IBackupHost
     {
+        public string? Opening { get; set; } = "o1";
         public string? NoWayBack { get; set; } public TimeZoneInfo Zone => TimeZoneInfo.Utc; public readonly List<(string Call, string Request, bool Yes)> Sent = new(); public string Answer = ""; public string? Refuses; private ulong job;
         private SentCall Call(string call, string request, UserEvent asked) { Sent.Add((call, request, asked.Confirms)); return Refuses != null ? new SentCall(SentState.NotSent, Why: Refuses) : new SentCall(SentState.Running, ++job); }
         public SentCall Start(string request, UserEvent asked) => Call("start", request, asked); public SentCall Restore(string request, UserEvent asked) => Call("restore", request, asked); public string? Look(string request) { Sent.Add(("look", request, false)); return Answer; }
@@ -837,7 +838,7 @@ internal static partial class Program
         var host = new P11Backups(); var page = new SolveBackups(host); page.Save("D", P11Press); Equal(host.Sent[^1].Request, "{\"folder\":\"D\"}"); page.Save("E", P11Press); Equal(host.Sent.Count, 1, "two at once"); page.Take(P11End(SolveBackups.BackupRow, 99)); Check(page.Busy, "another job ended it");
         page.Take(P11End(SolveBackups.BackupRow, host.Job, "refused", SolveBackups.HoldsTexts, "the backup there has a text that is gone here: notes")); Check(page is { AsksTexts: true, Busy: false } && host.Sent.Count == 1, "the texts went without a question"); page.AnswerTexts(false, P11Press); Equal(host.Sent.Count, 1, "a no wrote it"); page.AnswerTexts(true, P11Press); Equal(host.Sent.Count, 1, "a yes to no question");
         page.Save("D", P11Press); page.Take(P11End(SolveBackups.BackupRow, host.Job, "refused", SolveBackups.HoldsTexts, "x")); page.AnswerTexts(true, P11Press); Equal(host.Sent[^1].Request, "{\"folder\":\"D\",\"replace\":true}"); page.Take(P11End(SolveBackups.BackupRow, host.Job), "{\"publication\":\"published\",\"problem\":null}"); Equal(page.Line, "The backup is written");
-        page.Save("D", P11Press); page.Take(P11End(SolveBackups.BackupRow, host.Job, "refused", SolveBackups.HoldsTexts, "x")); page.Take(P11Receipt("help.open") with { Opening = "o2" }); int asked = host.Sent.Count; page.AnswerTexts(true, P11Press); Equal((page.AsksTexts, host.Sent.Count), (false, asked), "a yes of the earlier solve writes the backup of another one"); page.Take(P11Receipt("help.open"));
+        page.Save("D", P11Press); page.Take(P11End(SolveBackups.BackupRow, host.Job, "refused", SolveBackups.HoldsTexts, "x")); host.Opening = "o2"; page.Take(P11Receipt("help.open") with { Opening = "o2" }); int asked = host.Sent.Count; page.AnswerTexts(true, P11Press); Equal((page.AsksTexts, host.Sent.Count), (false, asked), "a yes of the earlier solve writes the backup of another one"); host.Opening = "o1";
         // Another solve's backup stays whatever the solver says; an end that is not sure is not said to be good.
         page.Save("D", P11Press); page.Take(P11End(SolveBackups.BackupRow, host.Job, "refused", "m6h:backup.other_solve", "the folder has the backup of another solve")); Check(!page.AsksTexts && page.Line!.EndsWith("another solve", StringComparison.Ordinal), page.Line!);
         page.Save("D", P11Press); page.Take(P11End(SolveBackups.BackupRow, host.Job), "{\"publication\":\"uncertain\",\"problem\":{\"code\":\"m6h:backup.unconfirmed\",\"message\":\"the folder did not confirm it\"}}"); Equal(page.Line, "The backup is written, but the folder did not confirm it"); page.Save("D", P11Press); page.Take(P11End(SolveBackups.BackupRow, host.Job)); Check(page.Line!.Contains("not known", StringComparison.Ordinal), page.Line);
@@ -865,6 +866,7 @@ internal static partial class Program
         {
             Keymap keys = P11Over(P11Keys.Value, (key, Keymap.Global, "operation.preview", null)); var player = new ShowMe(new P11Copy { Keys = keys }, P11Rows.Value);
             foreach (ShowStep step in P11Shows.SelectMany(show => show.Steps)) Check(player.KeyOf(step)?.Split(", ").Contains(key) != true, $"{key} is named for {step.Row}, and the show takes it");
+            player = new ShowMe(new P11Copy { Turn = key }, P11Rows.Value); Equal(player.KeyOf(P11Shows.SelectMany(show => show.Steps).First(step => step.Turn != null)), null, key + " is named for a turn, and the show takes it");
         }
         // No step runs a row that needs a word, a layer or a choice which only the solver has; and the program never picks a way of setup.
         using JsonDocument table = JsonDocument.Parse(Repo("docs/progress/1.0/command-table.json")); Dictionary<string, JsonElement> rows = table.RootElement.GetProperty("commands").EnumerateArray().ToDictionary(row => row.GetProperty("id").GetString()!); int told = 0;
@@ -890,7 +892,7 @@ internal static partial class Program
         public string? Take(Keymap keys, IReadOnlyCollection<(string Key, string Context)> freed, UserEvent asked) { Keys = keys; return null; }
         public (byte[]? Bytes, string? Why) Bytes(string file) => (File, null); public string? ReadIn(string request, UserEvent asked) => null; public (string Revision, string Opening)? Kept => ("{}", "o1"); public bool IsThere(SentCall sent) => false;
         public SentCall Send(string row, string args, UserEvent? asked, string? expect = null) => Call(row, receipt => Page.Take(receipt, Result));
-        public string? NoWayBack => null; public TimeZoneInfo Zone => TimeZoneInfo.Utc; public SentCall Start(string request, UserEvent asked) => Call(SolveBackups.BackupRow, receipt => Backups.Take(receipt, Result)); public string? Look(string request) => Result; public SentCall Restore(string request, UserEvent asked) => Call(SolveBackups.RestoreRow, receipt => Backups.Take(receipt, Result));
+        public string? NoWayBack => null; public string? Opening => "o1"; public TimeZoneInfo Zone => TimeZoneInfo.Utc; public SentCall Start(string request, UserEvent asked) => Call(SolveBackups.BackupRow, receipt => Backups.Take(receipt, Result)); public string? Look(string request) => Result; public SentCall Restore(string request, UserEvent asked) => Call(SolveBackups.RestoreRow, receipt => Backups.Take(receipt, Result));
     }
 
     private static void AdrP11AJobThatIsOverAtOnce()
@@ -909,6 +911,9 @@ internal static partial class Program
             // Nobody knows how it ended: then nobody says that it failed.
             host.Outcome = "unknown"; host.Page.Save("b.json", P11Press); Check(host.Page.Line!.StartsWith("It is not known whether b.json was saved", StringComparison.Ordinal), host.Page.Line); host.Backups.Save("D", P11Press); Equal(host.Backups.Line, SolveBackups.NotKnownWritten);
         }
+        // The end of another job comes during a call that is refused: it has its turn all the same, both ways round.
+        var window = new P11Window(); window.Page.Save("s.json", P11Press); window.Files["t.json"] = Encoding.UTF8.GetBytes(P11File("T", P11Bind("F7", "help.open"))); window.Meanwhile = () => window.Ends(); window.Busy = true; window.Page.Read("t.json"); Equal((window.Page.Busy, window.Page.Line), (false, "Saved s.json: the key set s"), "the end of the save is lost");
+        window.Meanwhile = null; window.Busy = false; window.Page.Read("t.json"); window.Meanwhile = () => window.Ends(); window.Busy = true; window.Page.Save("u.json", P11Press); Equal((window.Page.Busy, window.Page.Reading!.Why), (false, null), "the end of the check is lost");
         // The summary of a log, and a check, over at once.
         var review = new P11Review(); review.Shows("logs/a.c600log"); review.AtOnce = true; review.Step(); Equal(review.Said("Steps"), "3 steps", "a summary that came at once is lost"); review.Page.Check(P11Press); Equal((review.Page.Checked, review.Page.Buttons[0].Why), (FinishPage.Passed, null), "a check that was over at once still runs");
         review = new P11Review(); review.Shows("logs/a.c600log"); review.AtOnce = true; review.Page.Import(P11Press); Equal(review.Page.Checked, FinishPage.Passed); Check(review.Page.Question != null, "no question");
@@ -924,11 +929,27 @@ internal static partial class Program
         Check(day.Presses.Count > 0 && day.Presses.All(press => press == P11Press), "the plan is written without the solver's act");
         // Another opening: not sent, not lost, and there again when the solve is open once more.
         day = new P11Today { Refuses = "the solve is busy" }; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Of the first"); day.Page.Close(P11Press); Equal(day.Page.Unkept, "Not kept for tomorrow: \u201cOf the first\u201d"); day.Refuses = null; day.Number = 9; day.Solve.Open("s2"); day.Take(); day.Page.Open(P11Press); day.Page.Step(false); Equal(day.Page.Tomorrow, ""); day.Page.Close(P11Press);
-        day.Number = 7; day.Solve.Open("s1", 3); day.Take(); day.Page.Open(P11Press); day.Page.Step(false); Equal(day.Page.Tomorrow, "Of the first", "the line is lost"); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Of the first");
+        day.Number = 7; day.Solve.Open("s1", 3); day.Take(); day.Page.Open(P11Press); day.Page.Step(false); Equal(day.Page.Tomorrow, "Of the first", "the line is lost");
+        // It may be a copy that came back with the same names: the solver says that it is for this one, and no closing says it for them.
+        sent = day.Sent.Count; day.Page.Save(P11Press); day.Page.Close(P11Press); day.Page.Close(P11Press); Equal(day.Sent.Count, sent, "a line went to another opening unasked"); Check(day.Page.TomorrowNote!.Contains("before this solve stood here", StringComparison.Ordinal) && day.Page.Unkept!.Contains("Of the first", StringComparison.Ordinal), day.Page.TomorrowNote); day.Page.Open(P11Press); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Of the first");
         // A line that another page wrote meanwhile is not written over before the solver was told of it.
-        day.Page.Step(false); day.Page.Type("Mine"); day.Value["tomorrow"] = "From the plan"; day.Solve.Did("solve.plan.set"); day.Take(); sent = day.Sent.Count; day.Page.Save(P11Press); Equal(day.Sent.Count, sent, "a line that nobody saw is written over"); Check(day.Page.TomorrowNote!.Contains("From the plan", StringComparison.Ordinal), day.Page.TomorrowNote); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Mine");
+        day.Page.Step(false); day.Page.Type("Mine"); day.Value["tomorrow"] = "From the plan"; day.Solve.Did("solve.plan.set"); day.Take(); sent = day.Sent.Count; day.Page.Save(P11Press); Equal(day.Sent.Count, sent, "a line that nobody saw is written over"); Check(day.Page.TomorrowNote!.Contains("From the plan", StringComparison.Ordinal), day.Page.TomorrowNote); day.Page.Close(P11Press); Equal(day.Sent.Count, sent, "the press that closes the page is taken for the yes"); day.Page.Open(P11Press); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Mine");
         // Typed while the plan could not be read, and the solve went on: the solver says once more that it is for this one.
         day.Page.Step(false); day.Solve.Turn(); day.Take(); day.Fails = true; day.Page.Type("Blind"); day.Page.Save(P11Press); Equal(day.Page.TomorrowNote, "not kept yet: the host is busy"); day.Fails = false; Another(41, null); sent = day.Sent.Count; day.Page.Save(P11Press); Equal((day.Sent.Count, day.Page.Tomorrow), (sent, "Blind"), "a line of nobody knows which solve is sent"); day.Page.Save(P11Press); Equal(day.Value["tomorrow"], "Blind");
+        // Typed while the host was busy, over a line that stands and was not to be seen; and with the solve gone on to one that has its own line.
+        foreach (bool went in new[] { false, true })
+        {
+            day = new P11Today { Fails = true }; day.Value["tomorrow"] = "From yesterday"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Bl"); day.Page.Type("Blind"); day.Fails = false; if (went) { Another(42, "Of B"); day.Page.Type("Blind 2"); } day.Page.Save(P11Press); Equal(day.Sent.Count, 0, "a line that nobody saw is written over"); Check(day.Page.TomorrowNote!.Contains(went ? "Of B" : "From yesterday", StringComparison.Ordinal), day.Page.TomorrowNote); P11Plain(day.Page.TomorrowNote);
+        }
+        // A's refused line stays A's while the plan of what stands here cannot be read.
+        day = new P11Today { Refuses = "the solve is busy" }; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Of A"); day.Page.Save(P11Press); day.Refuses = null; day.Fails = true; Another(43, null); day.Page.Type("Of A and more"); day.Fails = false; Check(day.Page.Unkept!.Contains("\u201cOf A\u201d", StringComparison.Ordinal), "A's line is gone: " + day.Page.Unkept);
+        // What the plan has already is kept, and is not sent: the engine refuses an edit that changes nothing.
+        day = new P11Today(); day.Value["tomorrow"] = "X"; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("XY"); day.Page.Type("X"); day.Page.Save(P11Press); Equal((day.Sent.Count, day.Page.TomorrowNote, day.Page.Unkept, day.Page.Tomorrow), (0, null, null, "X"), "a line that is kept is said to be lost"); day.Value["tomorrow"] = null; day.Solve.Turn(); day.Take(); day.Page.Step(false); day.Page.Type("a"); day.Page.Type(""); day.Page.Close(P11Press); Equal((day.Sent.Count, day.Page.Unkept), (0, null));
+        // Nobody knows whether it was kept: that is said, and the plan says it at the next look.
+        foreach (bool kept in new[] { true, false })
+        {
+            day = new P11Today { Unknown = true }; day.Page.Open(P11Press); day.Page.Step(false); day.Page.Type("Perhaps"); day.Page.Save(P11Press); Check(!day.Page.TomorrowNote!.Contains(DayPage.NotKept, StringComparison.Ordinal) && day.Page.Unkept!.StartsWith("It is not known", StringComparison.Ordinal), day.Page.TomorrowNote + day.Page.Unkept); if (kept) day.Value["tomorrow"] = "Perhaps"; day.Page.Step(false); Equal((day.Page.Tomorrow, day.Page.Unkept), ("Perhaps", kept ? null : "Not kept for tomorrow: \u201cPerhaps\u201d"));
+        }
     }
 
     private static void AdrP11ACheckEnds()
@@ -939,6 +960,10 @@ internal static partial class Program
         // The failure of A's check is not B's, and B's still runs.
         review = new P11Review(); a = review.Shows("logs/a.c600log"); review.Page.Check(P11Press); Document b = review.Window.Shows("logs/b.c600log", K2LogText("[2, 1]")); review.Page.Show(b); review.Page.Check(P11Press); review.Page.Ended(LogCheck.Row, 7, "logs/a.c600log", null, "logs/a.c600log is gone"); Equal((review.Page.Checked, review.Page.Line), (FinishPage.Checking, null), "A's failure stands at B");
         review.Page.Ended(LogCheck.Row, 8, "logs/b.c600log", null, "logs/b.c600log is gone"); Equal((review.Page.Checked, review.Page.Line), (FinishPage.NotChecked, "logs/b.c600log is gone"));
+        // A second press, which the services refuse, leaves the check that runs.
+        review = new P11Review(); review.Shows("logs/a.c600log"); review.Page.Import(P11Press); review.Refuses = LogImport.Checking; review.Page.Import(P11Press); Equal((review.Page.Checked, review.Page.Line), (FinishPage.Checking, LogImport.Checking), "the second press ended the check"); review.Refuses = null; review.Checks(); Equal(review.Page.Checked, FinishPage.Passed);
+        // A job of another file with the same number says nothing of this log, and its own end is still to come.
+        review = new P11Review(); review.Shows("logs/a.c600log"); review.Step(); review.Page.Ended(LogSummary.Row, review.Jobs[0].Job, "logs/old.c600log", review.Summary("logs/a.c600log").Replace(Document.Hash(Encoding.UTF8.GetBytes(review.Window.Files["logs/a.c600log"])), "old")); Equal(review.Page.Summary.Count, 0); review.EndSummary(); Equal(review.Said("Steps"), "3 steps", "another job took this one's place");
         // Without a check of its own the page takes no failure.
         review.Page.Show(a); review.Page.Ended(LogCheck.Row, 9, "logs/a.c600log", null, "gone"); Equal(review.Page.Line, null);
     }
@@ -962,10 +987,15 @@ internal static partial class Program
 
     private static void AdrP11ABackupAndAnotherSolve()
     {
-        // The backup's end comes no more once another solve is open: the page is free, and says that it does not know.
-        var host = new P11Backups(); var page = new SolveBackups(host); page.Take(P11Receipt("help.open")); page.Save("D", P11Press); page.Save("E", P11Press); Equal((host.Sent.Count, page.Line), (1, SolveBackups.Writing), "a press that is stopped says nothing"); page.Take(P11Receipt("help.open") with { Opening = "o2" }); Equal((page.Busy, page.Line), (false, SolveBackups.NotKnownWritten), "the page waits for ever");
-        page.Save("D", P11Press); Equal(host.Sent.Count, 2); page.Take(P11End(SolveBackups.BackupRow, host.Job, "unknown") with { Opening = "o2" }); Equal(page.Line, SolveBackups.NotKnownWritten, "what nobody knows is called a failure");
+        // The backup's end comes no more once another solve is open: the page is free, and says that it does not know. No receipt of the first solve came before.
+        CommandReceipt Of(string opening, CommandReceipt receipt) => receipt with { Opening = opening };
+        var host = new P11Backups(); var page = new SolveBackups(host); page.Save("D", P11Press); page.Save("E", P11Press); Equal((host.Sent.Count, page.Line), (1, SolveBackups.Writing), "a press that is stopped says nothing"); host.Opening = "o2"; page.Take(Of("o2", P11Receipt("help.open"))); Equal((page.Busy, page.Line), (false, SolveBackups.NotKnownWritten), "the page waits for ever");
+        page.Save("D", P11Press); Equal(host.Sent.Count, 2); page.Take(Of("o2", P11End(SolveBackups.BackupRow, host.Job, "unknown"))); Equal(page.Line, SolveBackups.NotKnownWritten, "what nobody knows is called a failure");
+        // A late end of the first solve is not the second one's, also where its number is, and it ends nothing there.
+        page.Save("D", P11Press); page.Take(Of("o1", P11End(SolveBackups.BackupRow, host.Job))); page.Take(Of("o1", P11Receipt("help.open"))); Equal((page.Busy, page.Line), (true, SolveBackups.Writing), "an end of the solve before"); page.Take(Of("o2", P11End(SolveBackups.BackupRow, host.Job, "refused", SolveBackups.HoldsTexts, "x"))); Check(page.AsksTexts, page.Line!);
+        // The solve is another one before its receipt is read: the yes writes nothing of it. An end that was there by then is said as it is.
+        host.Opening = "o3"; int sent = host.Sent.Count; page.AnswerTexts(true, P11Press); Equal((page.AsksTexts, host.Sent.Count), (false, sent), "the yes writes another solve's backup"); page.Save("D", P11Press); host.Opening = "o4"; page.Take(Of("o3", P11End(SolveBackups.BackupRow, host.Job)), "{\"publication\":\"published\",\"problem\":null}"); Equal(page.Line, "The backup is written");
         // The way back is no job of the session: another job with its number does not end it, and another solve does not either.
-        page.Look("D"); host.Answer = P11Look(1); page.Step(); page.Restore(P11Press); page.Take(P11Receipt("twist.apply", "committed", host.Job) with { Opening = "o2" }); page.Take(P11Receipt("help.open") with { Opening = "o3" }); Check(page.Busy, "another job ended the way back: " + page.Line); page.Take(P11End(SolveBackups.RestoreRow, host.Job, "unknown")); Equal((page.Busy, page.Line), (false, SolveBackups.NotKnownBack));
+        page.Look("D"); host.Answer = P11Look(1); page.Step(); page.Restore(P11Press); page.Take(P11Receipt("twist.apply", "committed", host.Job) with { Opening = "o4" }); host.Opening = "o5"; page.Take(P11Receipt("help.open") with { Opening = "o5" }); Check(page.Busy, "another job ended the way back: " + page.Line); page.Take(P11End(SolveBackups.RestoreRow, host.Job, "unknown")); Equal((page.Busy, page.Line), (false, SolveBackups.NotKnownBack));
     }
 }

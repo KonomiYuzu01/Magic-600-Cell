@@ -303,14 +303,17 @@ public sealed class KeyBoardMap(IKeysHost host, CommandRegistry registry, KeyKee
         if (set == null) { No(why!); return; }
         SentCall call = early.Around(() => host.Send(KeySetFile.CheckRow, KeySetFile.CheckArgs(file), null, Expect.Opening(kept.Opening)), out var ends);
         if (EarlyEnds<int>.Job(call) is { } job) { (checks, opening) = (job, kept.Opening); Reading = Of(set, Checking); Say(Checking); Early(call, ends, false); return; }
-        if (SolveHistory.NotRun(call) is { } not) { No(RowWords.Plain(not)!); return; }
-        Reading = Of(set, Checking); Told(call.Answer, null);
+        if (SolveHistory.NotRun(call) is { } not) No(RowWords.Plain(not)!); else { Reading = Of(set, Checking); Told(call.Answer, null); }
+        Early(ends);
     }
+
+    // The ends that came while a call was under way, of its own job or of another one: each has its turn, whatever the call became.
+    private void Early(IReadOnlyList<(CommandReceipt Receipt, string? Result)> ends) { foreach (var end in ends) Take(end.Receipt, end.Result); }
 
     // What came of a job before its call returned. The call's own receipt says it too, but for the result of a check that passed.
     private void Early(SentCall call, IReadOnlyList<(CommandReceipt Receipt, string? Result)> ends, bool whole)
     {
-        foreach (var end in ends) Take(end.Receipt, end.Result);
+        Early(ends);
         if (call is { State: SentState.Ended, Receipt: { } over } && (whole || over.Outcome is not (CommandOutcome.Committed or CommandOutcome.NoEffect))) Take(over);
     }
 
@@ -352,9 +355,9 @@ public sealed class KeyBoardMap(IKeysHost host, CommandRegistry registry, KeyKee
         if (saves != null) { Say(Saving); return; }
         if (host.Kept is not { } kept) { Say(NoKeys); return; }
         SentCall call = early.Around(() => host.Send(KeySetFile.ExportRow, KeySetFile.ExportArgs(kept.Revision, file), asked, Expect.Opening(kept.Opening, yes)), out var ends);
-        if (host.IsThere(call)) { There(file); return; }
+        if (host.IsThere(call)) { There(file); Early(ends); return; }
         if (EarlyEnds<int>.Job(call) is { } job) { (saves, opening) = ((job, file), kept.Opening); Say(Saving); Early(call, ends, true); return; }
-        Saved(file, SolveHistory.NotRun(call));
+        Saved(file, SolveHistory.NotRun(call)); Early(ends);
     }
 
     private void There(string file) { Overwrite = file; Say($"{file} is there already. Write over it?"); }

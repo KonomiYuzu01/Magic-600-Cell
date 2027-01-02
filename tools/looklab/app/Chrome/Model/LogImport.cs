@@ -49,7 +49,8 @@ public sealed class LogImport
     private string? digest;
     // P11: the engine's own sentence on what an import leaves in a file, by the same bytes: null where nothing stays. A file that is not here is one of
     // which nobody knows it yet.
-    private readonly Dictionary<(string File, string Digest), string?> stays = new();
+    // Not is why a log whose check passed cannot come in all the same, or null.
+    private readonly Dictionary<(string File, string Digest), (string? Left, string? Not)> stays = new();
     // The log the solver is asked about (its document id), or null.
     public string? Asking { get; private set; }
     // A question opened or closed. Nothing was imported by it.
@@ -138,12 +139,13 @@ public sealed class LogImport
     public void Forget() { passed.Clear(); stays.Clear(); Close(); }
 
     // P11: what the check of these bytes said of what stays in the file. A bar that stands already takes the sentence in.
-    public void Says(string file, string sha256, string? sentence)
+    public void Says(string file, string sha256, string? sentence, string? not = null)
     {
-        stays[(file, sha256)] = string.IsNullOrWhiteSpace(sentence) ? null : sentence;
+        stays[(file, sha256)] = (string.IsNullOrWhiteSpace(sentence) ? null : sentence, not);
         if (Asking != null) Safe.Raise(Asked);
     }
     public bool Told(Document log) => log.Held is { File: { } file } held && stays.ContainsKey((file, held.Digest));
+    public string? Not(Document log) => log.Held is { File: { } file } held ? stays.GetValueOrDefault((file, held.Digest)).Not : null;
 
     // K2: the bar's Confirm on the live solve: the file and the digest that its check gave, once. The question closes before
     // the solve is asked, so a second press finds none. Null when the press is not the bar's or no question stands.
@@ -155,7 +157,7 @@ public sealed class LogImport
     }
 
     // K2: what the import will do to the live solve, as the bar that stands says it, or null.
-    public string? Line { get => line == null ? null : of is { } at && stays.GetValueOrDefault(at) is { } left ? line + " " + left : line; private set => line = value; }
+    public string? Line { get => line == null ? null : of is { } at && stays.GetValueOrDefault(at).Left is { } left ? line + " " + left : line; private set => line = value; }
     private string? line;
     private (string, string)? of;
 
