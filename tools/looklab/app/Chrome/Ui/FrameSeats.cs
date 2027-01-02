@@ -40,6 +40,8 @@ public sealed partial class ChromeFrame
     public PartForms Forms { get; } = new();
     // Where everything stands in a style with plans, or null in `plain`.
     public Places? Places { get; private set; }
+    // The layers of the style that stand now, the lower one first.
+    public IReadOnlyList<IDrawnLayer> LayersShown => new[] { below.Layer, above.Layer }.OfType<IDrawnLayer>().ToArray();
 
     private PlanSet? plans;
     private readonly PlanChoice planChoice = new();
@@ -61,12 +63,19 @@ public sealed partial class ChromeFrame
         IPartStyle? now = safeLook || !PartStyles.Stands || PartStyles.IsPlain(PartStyles.Now) || ReferenceEquals(PartStyles.Now, unlaid) ? null : PartStyles.Now;
         PlanSet? next = null; if (now != null) Safe.Raise(() => next = PlansOf?.Invoke(now));
         if (next == null && plans == null) return;
-        StyleLayers layers = StyleLayers.None; if (next != null) Safe.Raise(() => layers = LayersOf(now!) ?? layers);
+        StyleLayers layers = StyleLayers.None; if (next != null) Safe.Raise(() => layers = LayersOf(now!) ?? Named(now!));
         // What is open now is open in the next style too, by its part: the seats are others.
         if (plans != null) turned |= !ReferenceEquals(plans, next); else if (next != null) arranged = OnScreen();
         plans = next; below.Take(layers.Below); above.Take(layers.Above); dirty = true;
     }
     private bool turned; private IReadOnlyList<string> arranged = Array.Empty<string>(); private string? wrote;
+    // The layers that the style's file names. Each is made once, and has its pictures still when the style comes back.
+    private readonly Dictionary<string, IDrawnLayer?> named = new(StringComparer.Ordinal);
+    private StyleLayers Named(IPartStyle style)
+    {
+        IDrawnLayer? of(IReadOnlyList<string> names) => names.Select(name => named.TryGetValue(name, out IDrawnLayer? had) ? had : named[name] = StyleLayers.Makers.TryGetValue(name, out Func<IDrawnLayer>? make) ? make() : null).FirstOrDefault(layer => layer != null);
+        return style is StyleLook look ? new StyleLayers(of(look.Below), of(look.Above)) : StyleLayers.None;
+    }
     // The parts that the solver sees in a window without seats, and the one in which they write.
     private IReadOnlyList<string> OnScreen()
     {
@@ -266,7 +275,7 @@ public sealed partial class ChromeFrame
     private void ListTools()
     {
         var all = Standing().Where(one => SeatWays.Listed(one.Id)).OrderBy(one => one.Stored == null).Select(one => (one.Id, Name: one.Stored ?? one.Id, one.Title)).ToArray();
-        string now = Tokens.Density + "|" + string.Join("|", all.Select(one => one.Name + "=" + one.Title)); if (now == listed) return;
+        string now = Tokens.Density + "|" + Tokens.DisplayScale + "|" + string.Join("|", all.Select(one => one.Name + "=" + one.Title)); if (now == listed) return;
         listed = now; foreach (Node old in tools.GetChildren()) { tools.RemoveChild(old); old.QueueFree(); }
         foreach (var (id, name, title) in all) { Button open = ChromeWidgets.Tool(title, title, true); open.Name = "SeatTool_" + name.Replace('.', '_'); open.SetMeta("part", id); open.SetMeta("title", title); open.Pressed += () => Picked(id); tools.AddChild(open); }
         ToolsByKey(lastKey);
@@ -326,11 +335,11 @@ public sealed partial class ChromeFrame
 
     // Each part's scroll, which it has for as long as the seats stand.
     private readonly Dictionary<string, ScrollContainer> mounts = new(StringComparer.Ordinal);
-    private Control? Mounted(string part, Control? body)
+    private Control? Mounted(string part, Control? body, bool open)
     {
         if (body == null || Seats.IsView(Seating.Of(part)?.Place.Seat.Id ?? "") && part is Parts.Global or Parts.Local) return body;
         if (!mounts.TryGetValue(part, out ScrollContainer? mount)) mounts[part] = mount = new ScrollContainer { Name = "SeatScroll", FollowFocus = true, SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        if (body.GetParent() == mount) return mount;
+        PartGround.Wear(mount, part, open); if (body.GetParent() == mount) return mount;
         foreach (Control old in mount.GetChildren().OfType<Control>()) ChromeWidgets.Detach(old);
         ChromeWidgets.Detach(body); body.SizeFlagsHorizontal = SizeFlags.ExpandFill; body.SizeFlagsVertical = SizeFlags.ExpandFill; mount.AddChild(body);
         return mount;
@@ -393,7 +402,7 @@ public sealed partial class ChromeFrame
             if (!boxes.TryGetValue(seat.Key, out SeatBox? box))
                 seats.AddChild(boxes[seat.Key] = box = new SeatBox(seat.Key, Seats.IsView(seat.Place.Seat.Id) && !seat.Drawer && seat.Place.Seat.Id != Seats.Third, ShowPart, CloseSeat));
             Pane[] drawn = seat.Fronts.Select(part => ids[part].Stored is { } stored ? panes.GetValueOrDefault(stored) : null).OfType<Pane>().ToArray();
-            box.Hold(seat.Front, seat.Open ? seat.Fronts.Select(part => (part, Body: Mounted(part, ids[part].Body()))).Where(one => one.Body != null).Select(one => (one.part, one.Body!)).ToArray() : Array.Empty<(string, Control)>(), seat.SideBySide); box.Lay(seat, seat.Place.At, part => ids[part].Title, OpenGround && !seat.Drawer && (drawn.Any(pane => pane.Openings != null) || Places.Views.Any(view => view.At.Overlaps(seat.Place.At))));
+            box.Hold(seat.Front, seat.Open ? seat.Fronts.Select(part => (part, Body: Mounted(part, ids[part].Body(), ids[part].Stored is { } of && panes.GetValueOrDefault(of)?.Openings != null))).Where(one => one.Body != null).Select(one => (one.part, one.Body!)).ToArray() : Array.Empty<(string, Control)>(), seat.SideBySide); box.Lay(seat, seat.Place.At, part => ids[part].Title, OpenGround && !seat.Drawer && (drawn.Any(pane => pane.Openings != null) || Places.Views.Any(view => view.At.Overlaps(seat.Place.At))));
             if (seat.Open) foreach (string part in seat.Fronts) if (ids[part].Stored is { } stored && panes.ContainsKey(stored) && box.Of(part) is ScrollContainer scroll) paneScrolls[stored] = scroll;
             // A part that lies round a view and over it, as a ring of orbits, leaves the view its presses.
             box.Through = !seat.Drawer && Places.Views.Any(view => view.Z < seat.Place.Z && view.At.Overlaps(seat.Place.At)) ? at => InView(at, seat.Place.Z) : null;
@@ -474,7 +483,7 @@ public sealed partial class ChromeFrame
     }
 
     // What the frame made for a style and stands nowhere goes with it.
-    private void FreeAside() { foreach (Control? one in new Control?[] { below, above, tools, topBar, OnViews }.Concat(mounts.Values)) if (one != null && IsInstanceValid(one) && one.GetParent() == null) one.Free(); }
+    private void FreeAside() { foreach (Control? one in new Control?[] { below, above, tools, topBar, OnViews }.Concat(mounts.Values).Concat(named.Values.Select(layer => layer?.Body))) if (one != null && IsInstanceValid(one) && one.GetParent() == null) one.Free(); }
 
     // A part hears when it comes on the screen and when it leaves it: what stands nowhere is out of the frame's tree.
     private void TellShown()

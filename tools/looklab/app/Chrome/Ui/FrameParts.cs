@@ -247,6 +247,13 @@ public sealed partial class PaneRing : Control
     {
         if (!on) return;
         float width = FrameFit.RingWidth(tokens.Px("focus.width"));
+        // A style gives a view another outline than a box: then the ring follows it, as fine as every other ring of the style.
+        string part = (pane as ViewFrame)?.ViewName == "Local" ? Parts.Local : Parts.Global;
+        if (pane is ViewFrame && PartStyles.Stands && PartStyles.Now.Form(part) is GraphiteView form)
+        {
+            width = tokens.Px("focus.width"); Vector2 most = pane.Size - new Vector2(width, width); Vector2[] line = form.Outline(new PartSize((int)most.X, (int)most.Y)).Corners.Select(point => new Vector2(point.X, point.Y) + new Vector2(width, width) / 2 - Position).ToArray();
+            DrawPolyline(line.Append(line[0]).ToArray(), tokens.C("control.focus"), width, true); return;
+        }
         DrawRect(new Rect2(-Position, pane.Size).Grow(-width / 2), tokens.C("control.focus"), false, width);
     }
 }

@@ -21,7 +21,11 @@ public readonly record struct HeldThing(HeldKind Kind, int Id)
 
 /// <summary>One reason. Layer: the closed layer's name. Orbit: an orbit that is locked by itself. Turn: at which turn of the word, 1 for the first,
 /// or null where only the end of the word counts. More: how many further pieces the host counted and did not name.</summary>
-public sealed record HeldReason(string Line, string? Layer, int? Orbit, int? Turn, IReadOnlyList<HeldThing> Things, long More);
+public sealed record HeldReason(string Line, string? Layer, int? Orbit, int? Turn, IReadOnlyList<HeldThing> Things, long More)
+{
+    /// <summary>The host cannot say what the layer holds.</summary>
+    public bool Unjudged { get; init; }
+}
 
 public sealed class HeldPiece
 {
@@ -36,10 +40,17 @@ public sealed class HeldPiece
     private static readonly Regex Cut = new(@"\bat prefix (?<turn>\d+): .*\bcap (?<cap>\d+)'s cut\b", RegexOptions.CultureInvariant);
     private const string Shut = " is closed and ";
 
-    private PairStand of;
-    private ulong preview;
+    // What one word or one row was held back by, and beside what it was said. OfRow: it is as old as the row of steps when that changes.
+    private sealed record Held(PairStand Of, ulong Preview, bool OfRow, IReadOnlyList<HeldReason> Reasons)
+    {
+        public static readonly Held None = new(default, 0, true, Array.Empty<HeldReason>());
+        public bool At(PairStand now, ulong stands) => stands == Preview && (OfRow ? now : now with { Edition = Of.Edition }) == Of;
+    }
+    // The preview that stands, and the row that was refused last beside it. That one is another word, so neither takes the other's place.
+    private Held word = Held.None, row = Held.None;
     private HashSet<int> pieces = new(), caps = new();
 
+    /// <summary>What was refused last comes first, then what holds the preview back.</summary>
     public IReadOnlyList<HeldReason> Reasons { get; private set; } = Array.Empty<HeldReason>();
     public event Action? Changed;
     /// <summary>The solver asked to see this one. Nothing else turns a view to what holds a word back.</summary>
@@ -48,20 +59,22 @@ public sealed class HeldPiece
     /// <summary>Whether the views outline this piece. A piece that is outlined is not dimmed.</summary>
     public bool Holds(int piece) => pieces.Contains(piece);
     public bool HoldsCap(int cap) => caps.Contains(cap);
-    /// <summary>A closed layer holds pieces back that the host counted or meant and did not name. A turn on the way can move such a piece and
-    /// bring it home, so that what the preview moves does not tell it either (<see cref="PairDim"/>).</summary>
-    public bool Unnamed => Reasons.Any(reason => reason.Turn != null && (reason.More > 0 || reason.Things.Count == 0));
+    /// <summary>A closed layer holds pieces back that the host counted or meant and did not name, or cannot be judged. A turn on the way can move
+    /// such a piece and bring it home, and what the refused row would move is not what the preview moves: nothing tells which they are
+    /// (<see cref="PairDim"/>).</summary>
+    public bool Unnamed => word.Reasons.Any(reason => reason.Unjudged || reason.Turn != null && Some(reason)) || row.Reasons.Any(reason => reason.Unjudged || Some(reason));
+    private static bool Some(HeldReason reason) => reason.More > 0 || reason.Things.Count == 0;
 
     /// <summary>
     /// The host's answer to a word: m6h_preview_result, or the receipt of a refused row as JSON. asked: what it was asked at; now: what stands
-    /// now; stands: the number of the preview in the views, 0 for none. False where the answer is of another state or names nothing that
-    /// holds the word back; what stood before is then gone too, because it was of another word.
+    /// now; stands: the number of the preview in the views, 0 for none; ofRow: the preview was built for the row of steps (PreviewPair.OfRow),
+    /// and one that was not is none the older for a change there. False where the answer is of another state or names nothing that holds the word
+    /// back; what stood before is then gone too, because it was of another word.
     /// </summary>
-    public bool Take(string answer, PairStand asked, PairStand now, ulong stands)
+    public bool Take(string answer, PairStand asked, PairStand now, ulong stands, bool ofRow)
     {
-        IReadOnlyList<HeldReason> read = asked == now ? CommandReceipt.Tried(() => Read(answer)) ?? Array.Empty<HeldReason>() : Array.Empty<HeldReason>();
-        (of, preview) = (now, stands);
-        Set(read);
+        IReadOnlyList<HeldReason> read = (ofRow ? asked : asked with { Edition = now.Edition }) == now ? CommandReceipt.Tried(() => Read(answer)) ?? Array.Empty<HeldReason>() : Array.Empty<HeldReason>();
+        Set(new(now, stands, ofRow, read), Held.None);
         return read.Count > 0;
     }
 
@@ -74,9 +87,8 @@ public sealed class HeldPiece
     {
         if (receipt.Outcome != CommandOutcome.Refused || OfRefusal(receipt.Code, receipt.Message) is not { } one) return false;
         bool commits = stands != 0 && receipt.Row is PreviewWords.CommitRow or WordCommit.Row;
-        if (commits && (now, stands) == (of, preview) && Reasons.Any(had => one.Layer != null ? had.Layer == one.Layer : one.Things.Count == 0 || had.Things.Contains(one.Things[0]))) return true;
-        (of, preview) = (now, stands);
-        Set(new[] { one });
+        if (commits && word.At(now, stands) && word.Reasons.Any(had => one.Layer != null ? had.Layer == one.Layer : one.Things.Count == 0 || had.Things.Contains(one.Things[0]))) { Set(word, Held.None); return true; }
+        Set(word.At(now, stands) ? word : Held.None, new(now, stands, true, new[] { one }));
         return true;
     }
 
@@ -102,7 +114,8 @@ public sealed class HeldPiece
     /// <summary>One step of the window. Another state, another row or another preview has other reasons, or none.</summary>
     public void Follow(PairStand now, ulong stands)
     {
-        if (Reasons.Count > 0 && (now, stands) != (of, preview)) Set(Array.Empty<HeldReason>());
+        Held Now(Held one) => one.Reasons.Count == 0 || one.At(now, stands) ? one : Held.None;
+        Set(Now(word), Now(row));
     }
 
     /// <summary>"Look" at one thing of one reason. It asks for the view and changes nothing.</summary>
@@ -113,10 +126,12 @@ public sealed class HeldPiece
         return true;
     }
 
-    private void Set(IReadOnlyList<HeldReason> now)
+    private void Set(Held preview, Held refused)
     {
-        if (now.Count == 0 && Reasons.Count == 0) return;
-        Reasons = now;
+        bool same = ReferenceEquals(preview.Reasons, word.Reasons) && ReferenceEquals(refused.Reasons, row.Reasons) || preview.Reasons.Count + refused.Reasons.Count + Reasons.Count == 0;
+        (word, row) = (preview, refused);
+        if (same) return;
+        HeldReason[] now = refused.Reasons.Concat(preview.Reasons).ToArray(); Reasons = now;
         HashSet<int> Of(HeldKind kind) => now.SelectMany(reason => reason.Things).Where(thing => thing.Kind == kind).Select(thing => thing.Id).ToHashSet();
         (pieces, caps) = (Of(HeldKind.Piece), Of(HeldKind.Cap));
         Safe.Raise(Changed);
@@ -175,7 +190,7 @@ public sealed class HeldPiece
     }
 
     private static HeldReason Blind(string? layer, int? orbit, string? why) =>
-        new($"{Lock(layer, orbit)} is closed and cannot be judged: {RowWords.Plain(why)}. Open it first", layer, orbit, null, Array.Empty<HeldThing>(), 0);
+        new($"{Lock(layer, orbit)} is closed and cannot be judged: {RowWords.Plain(why)}. Open it first", layer, orbit, null, Array.Empty<HeldThing>(), 0) { Unjudged = true };
     private static string Lock(string? layer, int? orbit) => layer != null ? "The layer " + layer : "The locked orbit " + OrbitAtlas.Name(orbit!.Value);
     private static int? Number(JsonElement of, string name) => of.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : null;
     private static HeldThing[] Pieces(JsonElement of, string name) => of.TryGetProperty(name, out JsonElement list) && list.ValueKind == JsonValueKind.Array

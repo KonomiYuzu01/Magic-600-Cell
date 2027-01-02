@@ -21,7 +21,12 @@ public interface IDrawnLayer : IStyleLayer
 public interface ILayeredStyle : IPartStyle { StyleLayers Layers { get; } }
 
 // What a style brings besides its forms. Null for either is no layer.
-public sealed record StyleLayers(IDrawnLayer? Below, IDrawnLayer? Above) { public static readonly StyleLayers None = new(null, null); }
+public sealed record StyleLayers(IDrawnLayer? Below, IDrawnLayer? Above)
+{
+    public static readonly StyleLayers None = new(null, null);
+    // Who draws a layer that a style's file names under `layers`. A frame makes one of each and keeps it for as long as it stands.
+    public static IDictionary<string, Func<IDrawnLayer>> Makers { get; } = new Dictionary<string, Func<IDrawnLayer>>(StringComparer.Ordinal);
+}
 
 // The place of one layer: it shows the layer on the ground alone, which is the window without the openings.
 internal sealed partial class LayerPlace : Control

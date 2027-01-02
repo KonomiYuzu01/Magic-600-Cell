@@ -29,6 +29,8 @@ public sealed class Seating
     // Whether a part has something to show, or null: then each has. One that has nothing is in no seat but in its drawer.
     public Func<string, bool>? Filled { get; set; }
     private bool Full(string part) => Filled?.Invoke(part) != false;
+    /// <summary>Whether a part has to be seen for now, whatever tab of its seat the solver has in front: it stands beside that one (SliderPlace). Null: none has.</summary>
+    public Func<string, bool>? InSight { get; set; }
 
     public IReadOnlyList<SeatNow> Now { get; private set; } = Array.Empty<SeatNow>();
     // The seat whose drawer is open, or null. There is one at a time.
@@ -143,7 +145,11 @@ public sealed class Seating
             bool open = !seat.Drawer || seat.Key == Drawer;
             var now = new SeatNow(seat.Key, seat.Drawer ? seat.Place with { At = open && shown != null ? stand.DrawerAt(seat.Place.Seat.Id, Parts.Of(shown)?.Wants ?? new PartSize(240, 160)) : default, Z = open ? int.MaxValue : 0 } : seat.Place, seat.Parts, shown, seat.Drawer, open);
             string[] together = shown != null && seat.Place.Together.Contains(shown) ? seat.Parts.Where(seat.Place.Together.Contains).ToArray() : Array.Empty<string>();
-            return together.Length > 1 && Beside(seat.Place.At, together, stand.Text) is { } beside ? now with { Fronts = together, SideBySide = beside } : now;
+            bool? beside = together.Length > 1 ? Beside(seat.Place.At, together, stand.Text) : null; if (beside is { } way) now = now with { Fronts = together, SideBySide = way };
+            string[] kept = shown == null || seat.Drawer || InSight == null ? Array.Empty<string>() : seat.Parts.Where(part => !now.Fronts.Contains(part) && InSight(part)).ToArray();
+            if (kept.Length == 0) return now;
+            string[] all = now.Fronts.Concat(kept).ToArray(), few = new[] { shown! }.Concat(kept).ToArray();
+            return Beside(seat.Place.At, all, stand.Text) is { } holds ? now with { Fronts = all, SideBySide = holds } : Beside(seat.Place.At, few, stand.Text) is { } two ? now with { Fronts = few, SideBySide = two } : now;
         }).ToArray();
     }
 

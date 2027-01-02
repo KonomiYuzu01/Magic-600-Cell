@@ -167,6 +167,7 @@
   "renderer/shell/project/ShellChrome.cs": [
    {"at": "SampleOn => System", "verdict": "rule", "what": "sample mode"},
    {"at": "\"M600_D02_DATA\"", "verdict": "look", "what": "the fonts and packages beside the watch command's folder"},
+   {"at": "\"M600_STYLE\"", "verdict": "rule", "what": "the style of the window, by its name; never in a unit of a solver run"},
    {"at": "StatusPatterns.AddCommandLabels(iconRows)", "verdict": "live", "what": "the icons of the pattern rows"},
    {"at": "ShellMotion.ApplyRawClip", "verdict": "live", "what": "the raw view's clip moves with its motion"},
    {"at": "workspaces = workspaces.Without(WorkspaceSet.Parts)", "verdict": "left out", "what": "the page of the program's own parts: its layout, its keys and its pane"},
