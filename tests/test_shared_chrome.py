@@ -258,7 +258,9 @@ class MotionUses(unittest.TestCase):
         ui = CHROME / "Ui"
         palette = text(ui / "CommandPalette.cs")
         self.assertIn("bool opening = !Visible;", palette)
-        self.assertIn("Motions?.Resolve(MotionUses.DockOpen, t.System, t.ReducedMotion, byKeyboard)", palette)
+        # The player of the plays has the one clock of the window (S7.9): an overlay asks it, and has no clock of its own.
+        self.assertIn("MotionUses.DockOpen, true, one => Modulate", palette)
+        self.assertNotRegex(palette, r"CreateTween\(|Tween(Method|Property)\(")
         strip = text(ui / "SolvingSurface.cs")
         self.assertIn("Demo.LastChanged.Contains(cell.Slot)", strip)
         self.assertIn("seconds(MotionUses.StripChange)", strip)

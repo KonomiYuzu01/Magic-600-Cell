@@ -12,6 +12,8 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> K2StyleS7bTests() => new Action[]
     {
         S7bEachPictureHasItsTime, S7bACutPlayEndsWithItsPicture, S7bNothingIsWrittenOrMadeInAPlay, S7bAPlayIsCountedWhole, S7bCountingChangesNoPicture, S7bWhatIsMeasuredIsNeverLostInSilence, S7bTheBenchPlaysAtItsSpeed,
+        S7bAPressNeverWaitsForAMove, S7bAPressTurnsAMoveRound, S7bAMoveBeginsWhenItsLayoutIsSeen, S7bByKeyboardAPanelIsThereAtOnce, S7bOneClockForThePlaysAndTheWindow, S7bWithoutMovementsTheChangedPlaceIsMarked, S7bTheSettingSaysHowMuchMoves,
+        S7bWhatMovesInTheWindow, S7bTheGroundClosesOverTheChange, S7bOnlyTheFirstPieceAndBlockAreRewarded, S7bARewardEndsWithTheNextAct,
     }.Select(run => (run.Method.Name, run));
 
     // ----- the counter -----
@@ -111,5 +113,148 @@ internal static partial class Program
     {
         Equal((BenchAsks.Read("style=paper").Plays, BenchAsks.Read("plays=1").Plays, BenchAsks.Read("plays=0.1 out=C:/a b").Plays), ((double?)null, 1.0, 0.1)); foreach (string wrong in new[] { "plays=yes", "plays=0", "plays=-1", "plays=20" }) S3Refused<FormatException>(() => BenchAsks.Read(wrong));
         var times = new BenchTimes(); times.Add(new[] { 1.0, 2, 3 }); times.Add(new[] { 10.0 }); Equal((times.Average, new BenchTimes().Average), (4.0, 0.0));
+    }
+
+    // ----- the window's own moves -----
+
+    // A stage whose window moves, and what each move was told. Every move of S7Own but the key's takes 400 ms and goes evenly.
+    private static (S7Stage Stage, List<(string Name, double Way)> Told, Action<string, bool, bool> Moves) S7bWindow()
+    {
+        S7Stage stage = S7Full(); var told = new List<(string, double)>(); return (stage, told, (name, opens, atOnce) => stage.Player.Glide(name, opens ? "panel.open" : "panel.close", opens, one => told.Add((one.Name, one.Way is 0 or 1 ? one.Way : Math.Round(one.Way, 6))), atOnce));
+    }
+
+    private static void S7bAPressNeverWaitsForAMove()
+    {
+        var (stage, told, moves) = S7bWindow(); moves("dock", true, false); Check(stage.Player.Runs, "nothing moves"); Equal(told[^1].Way, 0.0); stage.At(200); Equal(told[^1].Way, .5);
+        // A press of another thing in the middle: the move stands at its end in the next picture, and what the press did is told beside it.
+        stage.Player.Hurry(200); stage.Player.Happened(S7Event(SolveKind.Committed)); Check(stage["commit"].On, "an act waits for the window"); stage.At(210); Equal(told[^1].Way, 1.0); int count = told.Count; stage.At(300); stage.At(2000); Equal(told.Count, count, "a move that has ended is told again"); stage.Ended("after the press");
+        // An act alone does not end what the window does, and the window does not end the act's play.
+        stage.Seconds = 3; moves("dock", false, false); stage.Player.Happened(S7Event(SolveKind.Committed, 2)); stage.At(3200); Equal((told[^1].Way, stage["commit"].Seen.Count > 0), (.5, true));
+        // Another room, style or solve: all stands at its end at once.
+        stage.Player.Cut(); Equal(told[^1].Way, 0.0); stage.Ended("cut");
+        // One that fails is said once and keeps nobody.
+        var said = new List<string>(); var alone = new Player(() => stage.Seconds, () => stage.Style) { Report = said.Add }; int calls = 0; alone.Glide("bad", "panel.open", true, _ => { calls++; throw new Exception("no"); }); alone.Tick(); Equal((calls, said.Count, alone.Runs), (1, 1, false));
+    }
+
+    private static void S7bAPressTurnsAMoveRound()
+    {
+        var (stage, told, moves) = S7bWindow(); moves("dock", true, false); stage.At(200); int before = told.Count;
+        // The same press that turns it round would also hurry it, and does not: it goes back from where it is, in as much of the time as there is way.
+        stage.Player.Hurry(200); moves("dock", false, false); Check(told.Skip(before).All(one => one.Way == .5), "it jumps as it turns round"); stage.At(300); Equal(told[^1].Way, .25);
+        moves("dock", true, false); stage.At(500); Equal(told[^1].Way, .75); moves("dock", false, false); stage.At(700); Equal(told[^1].Way, .25); stage.At(800); Equal(told[^1].Way, 0.0); stage.Ended("turned round three times");
+        // Asked again for what it does already, it goes on.
+        stage.Seconds = 2; moves("dock", true, false); stage.At(2100); moves("dock", true, false); stage.At(2200); Equal(told[^1].Way, .5); stage.At(2400); Equal(told[^1].Way, 1.0);
+        // However often and whenever it is turned, no picture is further from the one before than its time allows.
+        var random = new Random(7); bool opens = false; stage.Seconds = 5; double was = 1, at = 5000; moves("dock", false, false); for (int i = 0; i < 400; i++) { double step = random.Next(1, 30); at += step; stage.At(at); if (stage.Player.Runs) Check(Math.Abs(told[^1].Way - was) <= step / 400 + 1e-5, $"a jump from {was} to {told[^1].Way} in {step} ms"); was = told[^1].Way; if (random.Next(4) == 0) moves("dock", opens = !opens, false); }
+    }
+
+    // What opens is laid out and drawn first, and that one picture may take long: none of it is taken from the move, which would jump.
+    private static void S7bAMoveBeginsWhenItsLayoutIsSeen()
+    {
+        var (stage, told, _) = S7bWindow(); void Laid(bool opens) => stage.Player.Glide("dock", opens ? "panel.open" : "panel.close", opens, one => told.Add((one.Name, one.Way is 0 or 1 ? one.Way : Math.Round(one.Way, 6))), false, true);
+        Laid(true); stage.At(40); Equal(told[^1].Way, 0.0); stage.At(140); Equal(told[^1].Way, 0.0, "the long picture is a part of the move"); stage.At(340); Equal(told[^1].Way, .5); stage.At(540); Equal(told[^1].Way, 1.0); stage.Ended("after its layout");
+        // Turned round in the middle it stays where it is for that picture, and goes back from there. A press before it began still ends it.
+        stage.Seconds = 2; Laid(true); stage.At(2000); stage.At(2000); stage.At(2200); Laid(false); stage.At(2201); stage.At(2300); Equal(told[^1].Way, .5); stage.At(2400); Equal(told[^1].Way, .25); stage.At(2500); Equal(told[^1].Way, 0.0);
+        stage.Seconds = 3; Laid(true); stage.At(3004); stage.Player.Hurry(3002); stage.At(3005); Equal(told[^1].Way, 1.0, "a press waits for the layout of a move"); stage.Ended("hurried");
+    }
+
+    private static void S7bByKeyboardAPanelIsThereAtOnce()
+    {
+        var (stage, told, moves) = S7bWindow(); moves("dock", true, true); Equal((told.Count, told[^1].Way, stage.Player.Runs, stage.Woke.Count), (1, 1.0, false, 0));
+        // Also in the middle of one that the pointer began; and another panel goes on.
+        moves("dock", false, false); moves("other", true, false); stage.At(100); moves("dock", true, true); Equal(told.Last(one => one.Name == "dock").Way, 1.0); stage.At(200); Equal(told[^1], ("other", .5));
+        // A style without a time for it, and reduced motion, are the same: it stands there.
+        foreach (StyleLook look in new[] { S7Look("graphite"), S7Look("paper", false, true) }) { var still = new S7Stage(look, "commit"); double way = -1; still.Player.Glide("dock", "panel.open", true, one => way = one.Way); Equal((way, still.Player.Runs), (1.0, false), look.Name); }
+        var paper = new S7Stage(S7Look("paper"), "commit"); paper.Player.Glide("dock", "panel.open", true, _ => { }); Check(paper.Player.Runs, "paper's panels do not move"); paper.At(139); Check(paper.Player.Runs, "it ends early"); paper.At(140); Check(!paper.Player.Runs, "it ends late");
+    }
+
+    private static void S7bOneClockForThePlaysAndTheWindow()
+    {
+        var (stage, told, moves) = S7bWindow(); double way = 0; stage.Player.Glide("dock", "panel.open", true, one => way = one.Way); stage.Player.Happened(S7Event(SolveKind.Committed)); int asked = stage.Asked; stage.At(120); Equal(stage.Asked, asked + 1, "the clock is read more than once in a picture");
+        Equal((Math.Round(way, 6), stage.Cue("timeline", "part.grow").Share), (.3, .05)); foreach (S7Part part in stage.Parts.Values) part.Told.Capacity = 4096; stage.At(130);
+        long had = GC.GetAllocatedBytesForCurrentThread(); for (int i = 0; i < 20; i++) stage.At(140 + i); long made = GC.GetAllocatedBytesForCurrentThread() - had; Equal(made, 0L, "a picture of a move makes something"); stage.At(2000); asked = stage.Asked; stage.At(3000); Equal((stage.Asked, stage.Player.Runs), (asked, false));
+        // The counter has the window's moves too, each by its name, for the look at how smooth a change of room is.
+        using var film = new S7bFilm(new S7Own(), new[] { "commit" }); film.Picture(0, 5); film.Picture(10, 15, () => film.Player.Glide("room", "room.change", true, _ => { })); film.Picture(210, 215); film.Picture(410, 415); film.Times.Close(); film.Write();
+        Sequence(film.Lines.Select(line => (line["play"], line["state"], line["parts"])), new[] { ("room.change", "runs", "1"), ("room.change", "runs", "1"), ("room.change", "ends", "1") });
+    }
+
+    private static void S7bWithoutMovementsTheChangedPlaceIsMarked()
+    {
+        foreach (string id in S7Styles.Prepend(PlainStyle.Id))
+        {
+            var stage = new S7Stage(S7Look(id, false, true), "commit", "timeline", "rail", Player.ChangedPart) { Seconds = 1 }; stage.Player.Still = () => true; stage.Player.Where = (part, point) => part == "rail" && point == "cell.n" ? null : new PartPoint(part.Length, point.Length); S7Part marks = stage[Player.ChangedPart];
+            stage.Player.Happened(S7Event(SolveKind.Committed)); Check(marks.On && marks.Now.Count > 0, id + ": nothing is marked"); Check(!stage["commit"].On && !stage["timeline"].On && stage["timeline"].Seen.Count > 0, id + ": a part waits for the mark");
+            Check(marks.Now.All(cue => cue.From != null && cue.Cue.Move is not ("control.press" or "play.run" or "light.pass")), id + ": a mark without a place, or on a key that did nothing else"); Check(marks.Now.Select(cue => (cue.Cue.Part, cue.Point)).Distinct().Count() == marks.Now.Count, id + ": a place is marked twice");
+            stage.At(1999); Check(marks.On, id + ": the mark goes early"); stage.At(2000); Check(!marks.On && !stage.Player.Runs, id + ": the mark stays");
+            // The next act takes the marks of the one before with it; the rail says where its cell is only when it knows.
+            stage.Seconds = 3; stage.Player.Happened(S7Event(SolveKind.Committed, 2)); stage.At(3500); var old = marks.Now.ToArray(); stage.Player.Happened(S7Event(SolveKind.TurnedBack, 3)); Check(old.All(cue => cue.Share == 1) && marks.Now.All(cue => cue.Of!.Revision == 3), id + ": an old mark stands"); stage.At(4600); stage.Ended(id);
+            // With movements nothing is marked.
+            var moving = new S7Stage(S7Look(id), "commit", Player.ChangedPart); moving.Player.Where = (_, _) => new PartPoint(1, 1); moving.Player.Happened(S7Event(SolveKind.Committed)); Check(moving[Player.ChangedPart].Seen.Count == 0, id + ": a mark beside a movement");
+        }
+    }
+
+    private static void S7bTheSettingSaysHowMuchMoves()
+    {
+        Appearance look = TuningLook(); string first = look.Store(); Equal((look.Movements, look.Resolve().FullMotion, look.Resolve().ReducedMotion), (Movements.Quiet, false, false)); Sequence(MovementWords.Each.Select(MovementWords.Of), new[] { "While solving: quiet", "Full", "None" });
+        look.Movements = Movements.Full; Equal((look.ReducedMotion, look.Resolve().FullMotion), (false, true)); string full = look.Store(); Check(full != first, "the setting is not kept"); Appearance again = TuningLook(); again.Restore(full); Equal((again.Movements, again.Store()), (Movements.Full, full));
+        // None is reduced motion, and the switch of that is the same setting: whoever puts it off has again what they had.
+        look.Movements = Movements.None; Equal((look.ReducedMotion, look.Resolve().FullMotion), (true, false)); look.ReducedMotion = false; Equal(look.Movements, Movements.Full); look.ReducedMotion = true; Equal(look.Movements, Movements.None); look.Movements = Movements.Quiet; Equal((look.ReducedMotion, look.Store()), (false, first));
+        again.Restore(first + "\nmotion=reduced"); Equal(again.Movements, Movements.None);
+        // The style's times follow it, with whatever scene the host asks for.
+        StyleResolver styles = S7Resolver(); ThemeFamily theme = Themes().First(one => one.Id == "graphite"); TokenSet On(bool all, bool still) => new(Design, theme, Design.ShippedDensity, 1) { FullMotion = all, ReducedMotion = still };
+        Equal((styles.Look("graphite", On(false, false)).Move("room.change").Ms, styles.Look("graphite", On(true, false)).Move("room.change").Ms, styles.Look("graphite", On(false, false), true).Move("room.change").Ms, styles.Look("graphite", On(true, true), true).Move("room.change").Ms), (180, 950, 950, 0));
+        Setting? row = SettingsList.Named(SettingsList.Of(look), "motion.movements"); Equal((row?.Label, row?.Value, row?.Differs, row?.Control), ("Movements", "While solving: quiet", false, "MovementsChoice")); look.Movements = Movements.Full; row = SettingsList.Named(SettingsList.Of(look), "motion.movements"); Equal((row?.Value, row?.Differs), ("Full", true));
+    }
+
+    private static SeatNow S7bSeat(string id, PaneRect at, string front, bool drawer = false, bool open = true, params string[] parts) => new(id, new Place(new Seat(id, Magic600.Chrome.Seats.Kind(id)), "box", at, parts.Length == 0 ? new[] { front } : parts, 0, null, null), parts.Length == 0 ? new[] { front } : parts, front, drawer, open);
+
+    private static void S7bWhatMovesInTheWindow()
+    {
+        var window = new PaneRect(0, 0, 1000, 600); SeatNow views = S7bSeat(Magic600.Chrome.Seats.Views, new PaneRect(200, 40, 600, 400), Parts.Global), side = S7bSeat(Magic600.Chrome.Seats.Aside, new PaneRect(800, 40, 200, 560), "locks", false, true, "locks", "steps"), low = S7bSeat(Magic600.Chrome.Seats.Under, new PaneRect(200, 440, 600, 160), "timeline");
+        (string, string, bool, MoveEdge)[] Of(SeatNow[] was, SeatNow[] now, bool room = false) => WindowMoves.Between(was, now, room, window).Select(one => (one.Move, one.Name, one.Opens, one.Edge)).ToArray(); var all = new[] { views, side, low };
+        Sequence(Of(all, all), Array.Empty<(string, string, bool, MoveEdge)>()); Sequence(Of(Array.Empty<SeatNow>(), all), Array.Empty<(string, string, bool, MoveEdge)>(), "the window moves as it is made");
+        Sequence(Of(new[] { views, low }, all), new[] { ("panel.open", "seat.aside", true, MoveEdge.Right) }); Sequence(Of(all, new[] { views, side }), new[] { ("panel.close", "seat.under", false, MoveEdge.Bottom) });
+        Sequence(Of(all, new[] { views, side with { Front = "steps", Fronts = new[] { "steps" } }, low }), new[] { ("tab.change", "tab.aside", true, MoveEdge.None) });
+        SeatNow shut = S7bSeat(Magic600.Chrome.Seats.Lookup, new PaneRect(0, 40, 300, 560), "shelf", true, false), open = shut with { Open = true }; Sequence(Of(new[] { views, shut }, new[] { views, open }), new[] { ("dock.open", "seat.lookup", true, MoveEdge.Left) }); Sequence(Of(new[] { views, open }, new[] { views, shut }), new[] { ("dock.open", "seat.lookup", false, MoveEdge.Left) });
+        // Another room is one move of everything but the views, which jump: the puzzle is never covered by it.
+        WindowChange room = WindowMoves.Between(all, new[] { views, side with { Front = "steps" } }, true, window).Single(); Equal((room.Move, room.Name, room.Opens, room.Edge), ("room.change", "room", true, MoveEdge.None)); Sequence(room.Places, new[] { side.Place.At });
+        // What is wide comes down or up, also where the bar lies over it, and what is tall from its side.
+        Sequence(new[] { new PaneRect(0, 42, 578, 52), new PaneRect(0, 500, 400, 100), new PaneRect(0, 42, 200, 500), new PaneRect(700, 42, 300, 558) }.Select(at => WindowMoves.EdgeOf(at, window)), new[] { MoveEdge.Top, MoveEdge.Bottom, MoveEdge.Left, MoveEdge.Right });
+        // A seat that only has another size, and a view, make no move.
+        Sequence(Of(all, new[] { S7bSeat(Magic600.Chrome.Seats.Views, new PaneRect(200, 40, 500, 400), Parts.Global), side with { Place = side.Place with { At = new PaneRect(700, 40, 300, 560) } }, low }), Array.Empty<(string, string, bool, MoveEdge)>()); Sequence(Of(new[] { side }, new[] { side, views }), Array.Empty<(string, string, bool, MoveEdge)>());
+    }
+
+    private static void S7bTheGroundClosesOverTheChange()
+    {
+        var at = new PaneRect(100, 50, 200, 80);
+        // Opening: the panel is there, and the ground goes off it from its edge. Closing: it has gone, and the ground goes back to the edge. The line between them is the same.
+        Equal((WindowMoves.Ground(at, MoveEdge.Left, true, .25), WindowMoves.Ground(at, MoveEdge.Left, false, .25)), ((150.0, 50.0, 150.0, 80.0), (100.0, 50.0, 50.0, 80.0))); Equal((WindowMoves.Ground(at, MoveEdge.Right, true, .25), WindowMoves.Ground(at, MoveEdge.Right, false, .25)), ((100.0, 50.0, 150.0, 80.0), (250.0, 50.0, 50.0, 80.0)));
+        Equal((WindowMoves.Ground(at, MoveEdge.Bottom, true, .25), WindowMoves.Ground(at, MoveEdge.Top, false, .25)), ((100.0, 50.0, 200.0, 60.0), (100.0, 50.0, 200.0, 20.0)));
+        foreach (MoveEdge edge in new[] { MoveEdge.Left, MoveEdge.Right, MoveEdge.Top, MoveEdge.Bottom }) { var (_, _, wide, high) = WindowMoves.Ground(at, edge, true, 1); Equal(wide * high, 0.0, "the ground stays over an open panel"); (_, _, wide, high) = WindowMoves.Ground(at, edge, false, 0); Equal(wide * high, 0.0, "the ground stays where a panel was"); }
+    }
+
+    // ----- what was earned -----
+
+    private static void S7bOnlyTheFirstPieceAndBlockAreRewarded()
+    {
+        SolveFacts Facts(params SolveEarned[] earned) => new(0, "mixed", false, false, false, 100, earned); SolveEvent Piece(ulong revision) => S7Event(SolveKind.PiecePlaced, revision) with { Order = (long)revision }; SolveEvent Block(ulong revision) => S7Event(SolveKind.BlockJoined, revision) with { Order = (long)revision, Block = "current" };
+        var firsts = new Firsts(); foreach (SolveEvent one in new[] { Piece(1), Piece(2), Block(3), Block(4) }) firsts.Hear(one, Facts()); Sequence(new[] { Piece(1), Piece(2), Block(3), Block(4) }.Select(firsts.Has), new[] { true, false, true, false });
+        // A solve that is opened again had its first piece before; and while the host's facts are not read nobody can say that it is the first.
+        firsts = new Firsts(); firsts.Hear(Piece(9), Facts(new SolveEarned(SolveKind.PiecePlaced, 5, 90, null))); firsts.Hear(Block(9), Facts(new SolveEarned(SolveKind.PiecePlaced, 5, 90, null))); Equal((firsts.Has(Piece(9)), firsts.Has(Block(9))), (false, true)); firsts = new Firsts(); firsts.Hear(Piece(3), null); firsts.Hear(Piece(4), Facts()); Equal((firsts.Has(Piece(3)), firsts.Has(Piece(4))), (false, false));
+        // Of the pieces the host names the newest alone: where it names one already, there may have been others before. It names every block.
+        firsts = new Firsts(); SolveFacts after = Facts(new SolveEarned(SolveKind.PiecePlaced, 7, 90, null), new SolveEarned(SolveKind.BlockJoined, 7, 90, null, "current")); firsts.Hear(Piece(7), after); firsts.Hear(Block(7), after); Equal((firsts.Has(Piece(7)), firsts.Has(Block(7))), (false, true)); Check(firsts.Has(S7Event(SolveKind.OrbitFinished)) && firsts.Has(S7Event(SolveKind.Solved)), "an orbit has its moment each time");
+        Sequence(PlayFile.Moments.Select(Rewards.Occasion), new string?[] { Occasions.Insertion, Occasions.Block, Occasions.Orbit, Occasions.Whole, Occasions.Whole }); Equal(Rewards.Occasion(SolveKind.Committed), null);
+    }
+
+    private static void S7bARewardEndsWithTheNextAct()
+    {
+        Appearance look = TuningLook(); foreach (string id in S7Styles) foreach (bool showing in new[] { false, true }) foreach (SolveKind kind in PlayFile.Moments)
+        {
+            StyleLook its = S7Look(id, showing); var stage = new S7Stage(its, its.Play(S7Event(kind)).Cues.Concat(its.Play(S7Event(SolveKind.TurnedBack)).Cues).Select(cue => cue.Part).Distinct().ToArray()); stage.Player.Allows = of => look.Marks(Rewards.Occasion(of.Kind)!); double most = kind == SolveKind.OrbitFinished && showing ? 5000 : kind is SolveKind.ColoursRestored or SolveKind.Solved ? 2 * 2400 : 2400, still = stage.Style.Move("solve.still").Ms; string what = $"{id}, {showing}, {kind}";
+            stage.Player.Happened(S7Event(kind, 1, kind == SolveKind.OrbitFinished ? 3 : null)); Check(stage.Player.Runs || its.Play(S7Event(kind)).Cues.All(cue => cue.At + cue.Ms == 0), what + ": nothing plays"); stage.At(most + still); stage.Ended(what + " is too long");
+            // In its middle the next act has the window at once; and where its switch is off nothing plays at all.
+            stage.Seconds = 10; stage.Player.Happened(S7Event(kind, 2, kind == SolveKind.OrbitFinished ? 3 : null)); stage.At(10300 + still); stage.Player.Happened(S7Event(SolveKind.TurnedBack, 3)); Check(stage.Parts.Values.SelectMany(part => part.Seen).Where(cue => cue.Of!.Revision == 2).All(cue => cue.Share == 1), what + " stays under the next act"); stage.At(20000); stage.Ended(what);
+            look.SetMark(Rewards.Occasion(kind)!, false); int woke = stage.Woke.Count; stage.Player.Happened(S7Event(kind, 4)); Equal((stage.Player.Runs, stage.Woke.Count), (false, woke), what + " plays though it is off"); look.SetMark(Rewards.Occasion(kind)!, true);
+        }
     }
 }

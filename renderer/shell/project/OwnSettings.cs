@@ -78,7 +78,7 @@ internal sealed class OwnSettings
     public static string? RunOnlyPath(string place) => place switch
     {
         "high_contrast" or "theme.contrast" or "appearance.contrast" => "high_contrast",
-        "reduced_motion" or "theme.motion" or "motion.reduced" => "reduced_motion",
+        "reduced_motion" or "theme.motion" or "motion.reduced" or "motion.movements" => "reduced_motion",
         "piece_buttons" or "theme.buttons" or "appearance.buttons" => "piece_buttons",
         _ => null,
     };

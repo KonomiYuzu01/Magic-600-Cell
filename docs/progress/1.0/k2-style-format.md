@@ -151,6 +151,11 @@ One file for each scene, `styles/<id>/scenes/<name>.json`, in every style the sa
 - **A part that plays** is `IPlayed`: it is told its cues when they begin, when to draw again and when it is at rest, and it reads the share of each cue while it draws. Who has no cue is told nothing, and while nothing plays no frame is asked for.
 - **The counter** (`U/Style/Plays/PlayTimes.cs`) notes for each picture of a play when it was handed to the screen, with the play, its event, the time since that event and where the play stood. The program counts when it is started with `launch.py … --play-times`, the bench on its page `plays=1`, and `tools/looklab/play_times.py` reads both files and sets them beside a page's.
   It writes only when nothing has played for half a second. Its time is the machine's counter (`shown_qpc`), by which PresentMon's list can be joined; when the screen itself showed the picture is only in that list.
+- **The window's own moves** (`U/FrameMoves.cs`, `U/Style/Plays/PlayerMoves.cs`) go by the same player and clock, with the times in `moves`: `panel.open`, `panel.close`, `dock.open` for a drawer and for what opens over the window, `tab.change`, `room.change`. What opens is open, and takes presses, before its move begins; the ground over it goes away, and never lies over a view.
+  A press turns a move round from where it is; a press elsewhere ends it in the next picture; by keyboard a panel, a drawer and a tab stand at once. A time of 0 is no move. A style that draws such a move itself asks `Plays.Glide`.
+- **How much moves** is the setting `Movements`: `While solving: quiet` (the calm forms, and the full ones in the showing scene), `Full` (the full ones everywhere), `None` (reduced motion, the same setting as its switch). With `None` each play stands at its last picture at once, and an edge marks each place that it names for one second.
+- **When a reward plays**: the switch of its occasion is on, and of the pieces and the blocks it is the first of the solve (`Firsts`). Where the host has not said what was earned before, nothing plays.
+- **`cell.n` and `cell.7`** are places that the part itself knows (`IPointed`): the rail gives the cell of the orbit in work, and that of orbit 7. Where it has none the cue has no place.
 
 ## 5. Wanted changes of K0
 

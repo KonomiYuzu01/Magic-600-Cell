@@ -402,18 +402,6 @@ public sealed partial class ChromeFrame : Control
     public MotionTable? Motions { get => motions; set { motions = value; if (IsInsideTree()) Dress(); } }
     private readonly Dictionary<DockSide, string?> openDocks = new();
     private bool lastKey;
-    public (double Seconds, double[] Curve) PanelMotion(bool opening, bool byKeyboard = false) =>
-        Motions?.Resolve(opening ? MotionUses.PanelOpen : MotionUses.PanelClose, Tokens.System, Tokens.ReducedMotion, byKeyboard)
-        ?? (0, Tokens.System.Curves["linear"]);
-    private void FollowDocks()
-    {
-        foreach (DockSide side in Model.Docks.Keys)
-        {
-            string? now = Model.Docks[side].Open;
-            if (openDocks.TryGetValue(side, out string? was) && was != now) PanelMotion(now != null, lastKey);
-            openDocks[side] = now;
-        }
-    }
     private Keymap? keys;
     public Keymap? Keys { get => keys; set { keys = value; dirty = true; } }
     public ChromeOverlay? OpenOverlay => Overlays.GetChildren().OfType<ChromeOverlay>().LastOrDefault(o => o.IsOpen);
@@ -521,7 +509,7 @@ public sealed partial class ChromeFrame : Control
         States.Changed += () => { ShowStates(); LookAtKeys(); };
         Model.Pinned = id => Sizes.Pinned(Workspace, id); Model.Gone = pane => Parts.Gone.ContainsKey(pane) && !panes.ContainsKey(pane);
         // What the keys do changes when something opens over the frame and when it closes, by whatever way.
-        Overlays.ChildEnteredTree += node => { if (node is ChromeOverlay lies) lies.VisibilityChanged += LookAtKeys; };
+        Overlays.ChildEnteredTree += node => { if (node is ChromeOverlay lies) { lies.VisibilityChanged += LookAtKeys; lies.Clock = () => Plays; } };
         Overlays.ChildExitingTree += node => { if (node is ChromeOverlay lies) lies.VisibilityChanged -= LookAtKeys; };
         choice.Changed += ShowChoice;
         // ADR-D03.10: with two axes a change of a panel's activity shows on its tab at once; a frame that waits to be

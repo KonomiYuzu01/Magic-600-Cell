@@ -61,7 +61,7 @@ public sealed class PlayedCue
     private double Way(double share) => share <= 0 ? 0 : share >= 1 ? 1 : MotionTable.Ease(curve, share);
 }
 
-public sealed class Player
+public sealed partial class Player
 {
     private sealed class Seat { public string Part = ""; public IPlayed? Who; public readonly List<PlayedCue> Cues = new(); public int Room; public bool On, Moved; }
     private sealed class Share { public Seat Seat = null!; public readonly List<PlayedCue> Cues = new(); public bool Over; }
@@ -89,7 +89,7 @@ public sealed class Player
     // Counts the pictures of the plays, where somebody measures them (S7.12). A play then runs to the end of its last cue, whoever draws it; no part sees a difference.
     public PlayTimes? Times { get; set; }
     // Whether anything plays or waits for its turn. Woke tells when that changes: without it nobody asks for a frame.
-    public bool Runs => runs.Count > 0;
+    public bool Runs => runs.Count > 0 || glides.Count > 0;
     public event Action<bool>? Woke;
 
     public IEnumerable<string> Who => seats.Select(seat => seat.Part);
@@ -108,7 +108,7 @@ public sealed class Player
         if (IsAct(of.Kind))
         {
             // The next act ends what runs. What the same receipt told a moment before stays: a job that is done and the turn that it made.
-            Cut(of.Receipt); act = Begin(style().Play(of), of, of.Kind, now);
+            Cut(of.Receipt); Play play = style().Play(of); act = Begin(play, of, of.Kind, now); Marks(play, of, true, now);
         }
         else if (PlayFile.Moments.Contains(of.Kind)) Earned(of, now);
         else
@@ -116,7 +116,7 @@ public sealed class Player
             // A new preview is the next thing that the solver looks at. One that goes, or is out of date after a turn, ends nothing.
             if (of.Kind == SolveKind.PreviewShown) Cut(null);
             for (int i = runs.Count - 1; i >= 0; i--) if (runs[i].Of is { } had && had.Kind == of.Kind) End(runs[i]);
-            Begin(style().Play(of), of, of.Kind, now);
+            Play one = style().Play(of); Begin(one, of, of.Kind, now); Marks(one, of, true, now);
         }
         Settle();
     }
@@ -126,17 +126,17 @@ public sealed class Player
         Run? after = act is { Of: { } did } && did.Revision == of.Revision ? act : null;
         if (after != null)
         {
-            double end = after.End; Add(after, of, of.Kind, false); Goes(after, now);
+            double end = after.End; Add(after, of, of.Kind, false); Goes(after, now); Marks(after.Play, of, false, now);
             foreach (Run one in runs) if (one.Reward && !one.Begun && one.Of!.Revision == of.Revision) one.Start += after.End - end;
         }
         if (!Allows(of)) return; int rank = Rank(of.Kind); Play play = style().Play(of); if (play.Cues.Count == 0) return;
         foreach (Run one in runs) if (one.Reward && one.Of!.Revision == of.Revision && Rank(one.Of.Kind) > rank) return;
         for (int i = runs.Count - 1; i >= 0; i--) if (runs[i] is { Reward: true } had && had.Of!.Revision == of.Revision && Rank(had.Of.Kind) < rank) End(had);
-        double start = Math.Max(now, after == null ? now : after.Start + after.End) + (play.After is { } rest ? style().Move(rest).Ms : 0); Begin(play, of, of.Kind, start, true);
+        double start = Math.Max(now, after == null ? now : after.Start + after.End) + (play.After is { } rest ? style().Move(rest).Ms : 0); Begin(play, of, of.Kind, start, true); Marks(play, of, true, now);
     }
 
     // The picture that stands at the end, now: another room, another style, another solve, or whoever wants it.
-    public void Cut() { Cut(null); Settle(); }
+    public void Cut() { Cut(null); EndGlides(); Settle(); }
     private void Cut(CommandReceipt? but)
     {
         for (int i = runs.Count - 1; i >= 0; i--) if (but == null || !ReferenceEquals(runs[i].Of?.Receipt, but)) End(runs[i]);
@@ -199,7 +199,7 @@ public sealed class Player
     {
         double now = Now;
         for (int i = runs.Count - 1; i >= 0; i--) if (!Step(runs[i], now)) runs.RemoveAt(i);
-        Settle();
+        StepGlides(now); Settle();
     }
 
     // Puts a play where the clock is; false when it has ended.

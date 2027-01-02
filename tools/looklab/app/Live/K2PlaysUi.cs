@@ -25,7 +25,7 @@ internal static partial class K2PlaysUi
     {
         ("commit", new[] { SolveKind.Committed, SolveKind.PiecePlaced, SolveKind.BlockJoined }), ("back", new[] { SolveKind.TurnedBack }), ("refused", new[] { SolveKind.Refused }), ("reward-piece", new[] { SolveKind.PiecePlaced }), ("reward-block", new[] { SolveKind.BlockJoined }),
         ("reward-orbit", new[] { SolveKind.OrbitFinished }), ("reward-solve", new[] { SolveKind.Solved }),
-    }.Concat(new[] { SolveKind.PreviewShown, SolveKind.LockSet, SolveKind.LockReleased, SolveKind.StripChanged, SolveKind.NextActivated, SolveKind.RouteSwitched, SolveKind.JobDone, SolveKind.ShadowShown, SolveKind.ShadowKept, SolveKind.GoalNamed, SolveKind.BranchOpened, SolveKind.BranchTaken, SolveKind.BranchDropped, SolveKind.LayerTouched }.Select(kind => (kind.ToString(), new[] { kind }))).ToArray();
+    }.Concat(new[] { SolveKind.PreviewShown, SolveKind.LockSet, SolveKind.LockReleased, SolveKind.StripChanged, SolveKind.NextActivated, SolveKind.RouteSwitched, SolveKind.JobDone, SolveKind.ShadowShown, SolveKind.ShadowKept, SolveKind.GoalNamed, SolveKind.BranchOpened, SolveKind.BranchTaken, SolveKind.BranchDropped, SolveKind.LayerTouched }.Select(kind => (kind.ToString(), new[] { kind }))).Append((WindowMoves.Room, Array.Empty<SolveKind>())).ToArray();
 
     // A style that has no style.json yet is one of its moves and its plays alone, as its file will take them in.
     public static Func<string, string?> Open(string design) => path =>
@@ -51,7 +51,7 @@ internal static partial class K2PlaysUi
             foreach (Node its in session.FindChildren("*", "", true, false)) Quiet(its); tree.NodeAdded += Quiet; await Frames(2);
             frame.Plays.Allows = _ => true; var marks = new Marks(frame); host.AddChild(marks); string style = PartStyles.Now.Name; string[] named = Acts.SelectMany(act => act.Kinds).SelectMany(kind => PartStyles.Now.Play(Event(kind, 0)).Cues).Select(cue => cue.Part).Distinct().ToArray(), own = frame.PlayingParts.Distinct().ToArray();
             foreach (string part in named.Except(own)) frame.Plays.Attach(part, marks.Of(part));
-            ulong revision = 0; void Act(SolveKind[] kinds) { revision++; foreach (SolveKind kind in kinds) frame.Happened(Event(kind, revision)); }
+            ulong revision = 0; void Act(SolveKind[] kinds) { revision++; if (kinds.Length == 0) frame.SelectWorkspace(frame.Workspaces.Order.First(id => Rooms.Of(id) is { } room && room != frame.Room)); foreach (SolveKind kind in kinds) frame.Happened(Event(kind, revision)); }
             if (asks.Show && card) { await Show(); return; }
 
             double pace = asks.Plays!.Value; frame.PlayPace = card ? pace : 20; int rounds = card && pace == 1 ? Rounds : 1; PlayTimes? times = null; var clock = Stopwatch.StartNew();
@@ -62,7 +62,10 @@ internal static partial class K2PlaysUi
             for (int round = 0; round < rounds; round++)
                 foreach (var (name, kinds) in Acts)
                 {
-                    await Frames(card ? 20 : 2); var its = new List<double>(); Act(kinds); long from = clock.ElapsedMilliseconds, held = GC.GetTotalAllocatedBytes(); bool first = true; bool stands = kinds.SelectMany(kind => PartStyles.Now.Play(Event(kind, 0)).Cues).All(cue => cue.At + cue.Ms == 0); if (stands && round == 0) still.Add(name); check(stands || frame.Plays.Runs && frame.PlaysAwake, $"{name} plays nothing in {style}");
+                    await Frames(card ? 20 : 2); var its = new List<double>(); Act(kinds);
+                    // A room is laid out in the next picture, and moves from there on.
+                    if (kinds.Length == 0) for (int i = 0; i < 4 && !frame.Plays.Runs; i++) await Frames(1);
+                    long from = clock.ElapsedMilliseconds, held = GC.GetTotalAllocatedBytes(); bool first = true; bool stands = kinds.SelectMany(kind => PartStyles.Now.Play(Event(kind, 0)).Cues).All(cue => cue.At + cue.Ms == 0) && (kinds.Length > 0 || PartStyles.Now.Move("room.change").Ms == 0); if (stands && round == 0) still.Add(name); check(stands || frame.Plays.Runs && frame.PlaysAwake, $"{name} plays nothing in {style}");
                     while (frame.Plays.Runs) { double one = await Picture(); if (!first) its.Add(one); first = false; pictures++; if (clock.ElapsedMilliseconds - from > 9000 / Math.Min(1, pace)) check(false, $"{name} does not end in {style}"); } taken += GC.GetTotalAllocatedBytes() - held;
                     // As many pictures at rest right after it, when the machine is as warm and as busy.
                     if (!asks.Costs || its.Count == 0) continue; await Frames(10); var rest = new double[Math.Max(60, its.Count)]; for (int i = 0; i < rest.Length; i++) rest[i] = await Picture(); if (!costs.TryGetValue(name, out var had)) costs[name] = had = (new(), new()); had.Plays.Add(its); had.Still.Add(rest);
@@ -77,6 +80,26 @@ internal static partial class K2PlaysUi
                 foreach (var (name, (film, rest)) in costs) GD.Print(FormattableString.Invariant($"LOOKLAB_K2_BENCH   {name}: {film.Average:0.000} and {rest.Average:0.000}, so the play {film.Average - rest.Average:+0.000;-0.000}; 99th percentile {film.Late:0.0} and {rest.Late:0.0}; {film.Frames} pictures"));
             }
             if (times != null) GD.Print("LOOKLAB_K2_BENCH times: " + times.Path);
+            GD.Print("LOOKLAB_K2_BENCH the window's own moves: " + string.Join(", ", await WindowMovesRun()));
+
+            // A drawer and a tab in the real frame (S7.9): each moves, stands open before its move has ended, turns round from where it is, and is over with the next press.
+            async Task<List<string>> WindowMovesRun()
+            {
+                var said = new List<string>(); frame.PlayPace = .05; WindowMove? Its(string of) => frame.Plays.Moving.FirstOrDefault(one => one.Name.StartsWith(of, StringComparison.Ordinal));
+                async Task<WindowMove?> Comes(string of) { for (int i = 0; i < 4 && Its(of) == null; i++) await Frames(1); return Its(of); }
+                void Press() { foreach (bool down in new[] { true, false }) host.GetViewport().PushInput(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = down, Position = new Vector2(-9, -9), GlobalPosition = new Vector2(-9, -9) }, true); }
+                if (PartStyles.Now.Move("dock.open").Ms > 0 && frame.Seating.Now.FirstOrDefault(seat => seat.Drawer && !seat.Open && seat.Parts.Count > 0) is { } drawer)
+                {
+                    string part = drawer.Parts[0]; frame.ShowPart(part); WindowMove? move = await Comes("seat."); check(move is { Opens: true }, $"the drawer of {part} does not move in {style}"); check(frame.Seating.Shows(part), "a drawer is not open while it moves"); while (Its("seat.") is { Way: < .3 }) await Frames(1); double way = move!.Way; check(way is > 0 and < 1, $"the drawer is at {way}");
+                    Press(); frame.CloseDrawer(); await Frames(1); move = Its("seat."); check(move is { Opens: false } && Math.Abs(move.Way - way) < .25, $"the drawer jumps from {way} to {move?.Way} as it is shut"); said.Add(FormattableString.Invariant($"a drawer turned round at {way:0.00}"));
+                    frame.ShowPart(part); await Frames(2); Press(); await Frames(1); check(frame.Plays.Moving.Count == 0 && frame.Seating.Shows(part), "a drawer moves on after another press"); frame.CloseDrawer(); await Frames(3); Press(); await Frames(1);
+                }
+                if (PartStyles.Now.Move("tab.change").Ms > 0 && frame.Seating.Now.FirstOrDefault(seat => seat.Open && !seat.Drawer && seat.Parts.Count > 1 && !Seats.Stays(seat.Key)) is { } tabs)
+                {
+                    string other = tabs.Parts.First(one => !tabs.Fronts.Contains(one)); frame.ShowPart(other); check(await Comes("tab.") != null, $"the tab of {other} does not move in {style}"); check(frame.Seating.Shows(other), "a tab waits for its move"); Press(); await Frames(1); check(frame.Plays.Moving.Count == 0, "a tab moves on after a press"); said.Add("a tab");
+                }
+                frame.PlayPace = 1; await Frames(2); check(!frame.PlaysAwake, "the window asks for frames after its moves"); return said.Count == 0 ? new List<string> { "none has a time" } : said;
+            }
 
             async Task Show()
             {

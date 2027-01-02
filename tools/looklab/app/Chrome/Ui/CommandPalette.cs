@@ -13,10 +13,11 @@ public abstract partial class ChromeOverlay : Control
     protected Func<TokenSet> Tokens { get; }
     public bool IsOpen => Visible;
     public MotionTable? Motions { get; set; }
+    // The player of the frame that it opens in: the window has one clock, and the style's times (S7.9). Without one it is open at once.
+    public Func<Player>? Clock { get; set; }
     public event Action? Closed;
     // K2 P4-02: raised as it opens.
     public event Action? Opening;
-    private Tween? fade;
 
     protected ChromeOverlay(Func<TokenSet> tokens, float widthShare, float top)
     {
@@ -109,16 +110,10 @@ public abstract partial class ChromeOverlay : Control
         if (opening) TipWatch.Open(this);
         if (opening) Safe.Raise(Opening);
         if (!opening || !IsInsideTree()) return;
-        TokenSet t = Tokens();
-        (double seconds, double[] curve) = Motions?.Resolve(MotionUses.DockOpen, t.System, t.ReducedMotion, byKeyboard)
-            ?? (t.ReducedMotion || byKeyboard ? 0 : t.Duration("fast") / 1000, t.System.Curves["linear"]);
-        if (seconds <= 0) return;
-        Modulate = Modulate with { A = 0 };
-        fade = CreateTween();
-        fade.TweenMethod(Callable.From<float>(phase =>
-            Modulate = Modulate with { A = phase >= 1 ? 1 : (float)MotionTable.Ease(curve, phase) }), 0f, 1f, seconds);
+        Comes(byKeyboard);
     }
-    internal void FinishOpening() { fade?.Kill(); fade = null; Modulate = Modulate with { A = 1 }; }
+    private void Comes(bool atOnce) => Clock?.Invoke().Glide("over." + Name, MotionUses.DockOpen, true, one => Modulate = Modulate with { A = (float)one.Way }, atOnce);
+    internal void FinishOpening() => Comes(true);
     // K2 P4-02: what an open menu shows is from now on what stands after an act of its own, so its next press is for that.
     protected void SeeAgain() => Safe.Raise(Opening);
     // A key pressed while the overlay is open and no text field holds the focus; true when the overlay used it.
