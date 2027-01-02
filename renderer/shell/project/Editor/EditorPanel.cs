@@ -398,6 +398,14 @@ public sealed class EditorPanel : IShellModule
     /// is written here: it is the solver's own (BND.18).</summary>
     internal void Own(string text) => Context.Host.ProgramText(Context.HostHandle, ServiceAnswers.Hash(text), Typed, string.Empty);
 
+    /// <summary>The solver began a new cell of a notebook by a press here. It opens empty, as a new script does, and gets its first
+    /// lines after that, so that it does not take the class of what the host held before.</summary>
+    internal void Begins(string text)
+    {
+        Context.Host.ProgramText(Context.HostHandle, ServiceAnswers.Hash(string.Empty), Opened, string.Empty);
+        Own(text);
+    }
+
     /// <summary>The colours of the words, from the frame's tokens (<see cref="ScriptColours"/>).</summary>
     internal void Colour(CodeHighlighter colours) => _code.SyntaxHighlighter = colours;
 

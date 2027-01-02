@@ -258,11 +258,11 @@ public sealed partial class NotebookView : VBoxContainer, IPartControl
         }
 
         public void Keys() => Callable.From(() => { if (!IsInstanceValid(this) || !IsVisibleInTree()) return; if (Page is { Inside: true }) Enters(); else GrabFocus(); }).CallDeferred();
-        // The code field is laid a picture or two after its cell is made, so the keys are offered to it again until it stands.
+        // The code field takes no keys until it shows the new cell, a picture or two later, so they are offered to it again until then.
         private void Enters(int again = 20) => Callable.From(() =>
         {
             if (!IsInstanceValid(this) || Page is not { Inside: true } page || page.Find(page.Chosen) is not { } cell) return;
-            TextEdit? field = cell.Kind == PageCellKind.Text ? words : of.live?.Code; if (field != null && field.IsVisibleInTree()) { if (!field.HasFocus()) field.GrabFocus(); }
+            TextEdit? field = cell.Kind == PageCellKind.Text ? words : of.live?.Code; if (field != null && field.IsVisibleInTree() && field.FocusMode != FocusModeEnum.None) { if (!field.HasFocus()) field.GrabFocus(); }
             else if (again > 0 && IsInsideTree()) GetTree().Connect(SceneTree.SignalName.ProcessFrame, Callable.From(() => Enters(again - 1)), (uint)ConnectFlags.OneShot);
         }).CallDeferred();
 

@@ -125,7 +125,7 @@ internal sealed partial class NotebookAdapter : INotebookAdapter, INotebookSeat
     public void Copy() { if (_field is { Now.Refused.Text: { } text } field) field.Copy(text, DisplayServer.ClipboardSet); }
     public void Take() { if (_field is { Now: { } sheet } field) field.Take(sheet); }
     public void New(string kind) => _seat?.Run(NewRow, kind, UserEvent.Click("notebook"));
-    public void Made(string text) => ShellAdapters.Editor.Own(text);
+    public void Made(string text) => ShellAdapters.Editor.Begins(text);
     public void Say(string words, bool warns) => _seat?.Frame.Say(words, warns);
 
     public void AsNotebook()
