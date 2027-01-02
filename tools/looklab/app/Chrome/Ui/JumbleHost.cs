@@ -146,6 +146,13 @@ public sealed partial class JumbleHost
     // K2 P7: what Global's border says of those facts, and of an exit that pieces off the lattice refused, with its tooltip.
     public Func<string?> FactsLine { get; set; } = () => null;
     public Func<(string Words, string Pieces)?> ExitLine { get; set; } = () => null;
+    // P8: the models of the dial, the gauges, the line of N, the rows side by side and the facts of the named cap. Only a live solve has them.
+    public JumbleTable? Table { get; private set; }
+    public void Sit(JumbleTable table) { if (!Samples) Table ??= table; }
+    // P8.6: whether the live orbit rail stands in view, and the live ν row at N = 0.
+    public bool RailVisible => rail != null && GodotObject.IsInstanceValid(rail) && rail.IsVisibleInTree();
+    private IReadOnlyList<int>? liveNu;
+    public void SetLiveNu(IReadOnlyList<int>? row) { if (Samples) return; liveNu = row; BandNu(); }
 
     public JumbleHost(ChromeFrame frame, IJumbleSource source, IReadOnlyDictionary<string, string> names, string emptySentence, string emptyBody,
         string unit = "seams", string above = "above 6", bool samples = true)
@@ -183,8 +190,8 @@ public sealed partial class JumbleHost
         }
         else
         {
-            // They are in no tree, so nothing else lets them go.
-            frame.TreeExiting += () => { foreach (Control unshown in new Control[] { FilterEditor, NuStrip, Words, Corrections }) if (GodotObject.IsInstanceValid(unshown)) unshown.Free(); };
+            // They are in no tree unless attached (NuStrip joins the live rail in Solving), so free only unparented ones.
+            frame.TreeExiting += () => { foreach (Control unshown in new Control[] { FilterEditor, NuStrip, Words, Corrections }) if (GodotObject.IsInstanceValid(unshown) && unshown.GetParent() == null) unshown.Free(); };
         }
         _ = new DockSetting(Settings, frame.Model);
         frame.Model.Changed += Place;
@@ -550,6 +557,8 @@ public sealed partial class JumbleHost
         LiveRepairs?.ForgetSolve();
         Stage.Forget();
         Corrections.Model?.Forget();
+        liveNu = null;
+        Table?.Forget();
         FollowLocal();
         Place();
     }
@@ -859,8 +868,8 @@ public sealed partial class JumbleHost
     {
         this.strip = strip; this.rail = rail;
         if (rail != null && GodotObject.IsInstanceValid(rail)) { rail.AddBand(NuStrip); rail.OrderChanged += BandNu; }
-        // D02-10: the Word panel's log tab reads the rail's atlas and order where the frame has a rail.
-        if (rail != null && GodotObject.IsInstanceValid(rail))
+        // D02-10: the Word panel's log tab reads the rail's atlas and order where the frame has a sample rail.
+        if (Samples && rail != null && GodotObject.IsInstanceValid(rail))
         {
             var before = Words.Rail;
             Words.Rail = () => GodotObject.IsInstanceValid(rail) ? (rail.Demo.Atlas, rail.ByOrbitId) : before();
@@ -884,7 +893,9 @@ public sealed partial class JumbleHost
     private void BandNu()
     {
         IReadOnlyList<int> order = rail != null && GodotObject.IsInstanceValid(rail) ? rail.Cells().Select(c => c.Orbit).ToArray() : Enumerable.Range(0, OrbitAtlas.Count).ToArray();
-        Nu = NuBand.ForState(nuConstants, order, Source.State, nuState?.N, nuState?.Nu);
+        Nu = Samples
+            ? NuBand.ForState(nuConstants, order, Source.State, nuState?.N, nuState?.Nu)
+            : NuBand.ForState(JumbleTable.NuConstants, order, Source.State, Source.State.LatticeFlag ? 0L : (long?)null, liveNu);
         if (GodotObject.IsInstanceValid(NuStrip)) NuStrip.SetBand(Nu);
     }
 

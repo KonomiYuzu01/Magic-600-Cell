@@ -59,6 +59,8 @@ internal static class ShellParts
                 if (one.Make(chrome) is { } part) chrome.Frame.Put(part, one.Glyph);
                 else if (ShellJumble.Solving) Safe.Report($"the part {one.Part} was not made, and this window stands without it");
             });
+        // P8.6: wire the live OrbitRail to JumbleHost for exact-lattice undefined and live ν band at N = 0.
+        if (chrome.Jumble is { Samples: false } && ShellAdapters.Rail.LiveRail is OrbitRail liveRail) chrome.Jumble.Solving(null, liveRail);
         // The rooms have other plans while the Jumble puzzle is on.
         void Follow(JumbleState now) => chrome.Frame.Jumbling = now.Mode;
         ShellJumble.Feed.Changed += Follow; chrome.Frame.TreeExiting += () => ShellJumble.Feed.Changed -= Follow; Follow(ShellJumble.Feed.State);

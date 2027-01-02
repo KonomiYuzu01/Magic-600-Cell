@@ -14,6 +14,7 @@ internal interface IRailAdapter : IShellAdapter
     /// <summary>The parts `rail`, `map` and `handover` (<see cref="ShellParts"/>), or null where this window has no live solve. The rail is made
     /// first, with what the three of them share.</summary>
     IPartControl? Rail(ChromeFrame frame, CommandRegistry registry);
+    OrbitRail? LiveRail { get; }
     IPartControl? Map { get; }
     IPartControl? HandOver { get; }
 
@@ -125,6 +126,7 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost, IHandHost, IPlanPic
     public bool Listed => Chosen is { } place && place != _clicked;
 
     public IPartControl? Map => _map;
+    public OrbitRail? LiveRail => _rail;
     public IPartControl? HandOver => _sheet;
     public OrbitPlan? Plan => _plan;
 
