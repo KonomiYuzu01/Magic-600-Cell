@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Godot;
 using Magic600.Chrome;
@@ -25,15 +26,21 @@ internal static partial class ShellAdapters
 }
 
 /// <summary>Gives <see cref="PracticeWindow"/> the host's worker and this window's place on the screen, and keeps the one line under
-/// Local: a button that runs session.practice, with a second one for the last copy where one is there. In a copy the band above the
-/// views says what it is.</summary>
+/// Local: a button that runs session.practice with everything, a small one for the sheet that leaves something out
+/// (<see cref="TakeAlongSheet"/>), and one for the last copy where one is there. While the copy is open, the line of what came along and
+/// its list (<see cref="CameAlongSheet"/>) stand in their place. In a copy the band above the views says what it is.</summary>
 internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
 {
-    private const string ButtonName = "PracticeCopy", AgainName = "PracticeCopyAgain";
+    private const string ButtonName = "PracticeCopy", ChooseName = "PracticeCopyChoose", AgainName = "PracticeCopyAgain", LineName = "PracticeCopyAlong", ListName = "PracticeCopyList";
     // One for the program: a copy that runs is not forgotten when the frame or the host is another one.
     private readonly PracticeWindow _window;
     private AdapterSeat? _seat;
-    private (string? Line, string? Again, string? Why)? _shown;
+    private (string? Line, string? Again, string? Why, CameAlong? Along)? _shown;
+    private TakeAlongSheet? _choice;
+    private CameAlongSheet? _list;
+    // The solve that the sheet was opened for, and what came along as it was said last.
+    private string? _for;
+    private CameAlong? _said;
 
     public PracticeAdapter() => _window = new(Prepared, start => new CopyProcess(start));
 
@@ -49,6 +56,11 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
         _window.Host = this;
         _window.Says = words => seat.Frame.Say(words, true);
         _window.Tells = (launch, fate, code) => seat.Library?.Evidence(16, (long)launch, (ulong)fate | (ulong)code << 8);
+        _choice = new TakeAlongSheet(() => seat.Frame.Tokens);
+        _choice.Asked += Makes;
+        _list = new CameAlongSheet(() => seat.Frame.Tokens);
+        seat.Frame.Overlays.AddChild(_choice);
+        seat.Frame.Overlays.AddChild(_list);
         seat.Frame.Rebuilt += Redress;
         seat.Frame.Recoloured += Redress;
         Redress();
@@ -63,7 +75,7 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
             seat.Frame.Rebuilt -= Redress;
             seat.Frame.Recoloured -= Redress;
         }
-        (_window.Host, _window.Says, _window.Tells, _seat) = (null, _ => { }, (_, _, _) => { }, null);
+        (_window.Host, _window.Says, _window.Tells, _seat, _choice, _list, _for) = (null, _ => { }, (_, _, _) => { }, null, null, null, null);
     }
 
     public void Step(ulong adopted)
@@ -85,26 +97,67 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
         var line = PracticeWindow.Own || For(false) is not null ? _window.Line(ShellAdapters.Lifecycle.Open, PracticeWindow.Own) : null;
         if (line == PracticeWindow.TryWords && D02.ShellLocal.Plan.Jumble && D02.ShellJumble.Host?.Naming.Named == null) line = null;
         var why = line is not null ? seat.Why(SessionLifecycle.Practice, null) : null;
-        var again = line is null ? null : _window.Back(ShellAdapters.Lifecycle.Open, PracticeWindow.Own);
-        if (_shown == (line, again, why)) return;
-        _shown = (line, again, why);
-        Way(seat, ButtonName, null, line, why);
-        Way(seat, AgainName, SessionLifecycle.AgainArgument, again, why);
+        var open = ShellAdapters.Lifecycle.Open;
+        var again = line is null ? null : _window.Back(open, PracticeWindow.Own);
+        var along = line is null ? null : _window.Along(open, PracticeWindow.Own);
+        // The sheet is about one solve, and goes where no copy of it can be made now.
+        if (_choice is { IsOpen: true } choice && (line != PracticeWindow.TryWords || open.Folder != _for)) choice.Close();
+        if (_list is { IsOpen: true } list && !ReferenceEquals(list.Shown, along)) list.Close();
+        if (_shown == (line, again, why, along)) return;
+        _shown = (line, again, why, along);
+        Way(seat, ButtonName, line, why, () => Runs(null));
+        Way(seat, ChooseName, line == PracticeWindow.TryWords ? TakeAlong.Title : null, why, Chooses, true);
+        Way(seat, LineName, along?.Line, null, Lists);
+        Way(seat, ListName, along is null ? null : CameAlong.Title, null, Lists, true);
+        Way(seat, AgainName, again, why, () => Runs(SessionLifecycle.AgainArgument));
+        if (along is null || ReferenceEquals(along, _said)) return;
+        _said = along;
+        // Where Local does not show its lines, the window says it once.
+        if (!seat.Frame.Local.Readouts.IsVisibleInTree()) seat.Frame.Say(along.Line);
     }
 
-    // One of the two buttons: it runs session.practice with this argument. Without words it is not there.
-    private void Way(AdapterSeat seat, string name, string? argument, string? words, string? why)
+    private void Runs(string? argument) => _seat?.Run(SessionLifecycle.Practice, argument, UserEvent.Click("practice line"));
+
+    private void Chooses()
+    {
+        _for = ShellAdapters.Lifecycle.Open.Folder;
+        _choice?.Open();
+    }
+
+    // The sheet's own press: a copy with just these switches. Where none is made, the sheet stays as it is and says why.
+    private void Makes(IReadOnlyList<string> left)
+    {
+        if (_seat is not { } seat || _choice is not { } sheet) return;
+        var argument = TakeAlong.Argument(left);
+        var why = seat.Why(SessionLifecycle.Practice, argument);
+        if (why is null)
+        {
+            seat.Run(SessionLifecycle.Practice, argument, UserEvent.Click("practice sheet"));
+            if (_window.Stands) { sheet.Close(); return; }
+            why = _window.Refusal ?? SessionRows.OtherSession;
+        }
+        sheet.Tell(SessionLifecycle.Plain(why));
+    }
+
+    private void Lists()
+    {
+        if (_window.Along(ShellAdapters.Lifecycle.Open, PracticeWindow.Own) is { } along) _list?.Show(along);
+    }
+
+    // One of the lines: a button with these words. Without words it is not there.
+    private static void Way(AdapterSeat seat, string name, string? words, string? why, Action press, bool small = false)
     {
         var readouts = seat.Frame.Local.Readouts;
         var button = readouts.GetNodeOrNull<Button>(name);
-        if (button is null && words is not null)
+        if (button is null)
         {
+            // All of them are made at once, so that they always stand in one order.
             button = ChromeWidgets.Tool("", "");
-            (button.Name, button.AutowrapMode, button.Alignment) = (name, TextServer.AutowrapMode.WordSmart, HorizontalAlignment.Left);
-            button.Pressed += () => _seat?.Run(SessionLifecycle.Practice, argument, UserEvent.Click("practice line"));
+            (button.Name, button.AutowrapMode, button.Alignment, button.FocusMode) = (name, TextServer.AutowrapMode.WordSmart, HorizontalAlignment.Left, Control.FocusModeEnum.All);
+            if (small) button.ThemeTypeVariation = ControlSlots.SmallKey;
+            button.Pressed += press;
             readouts.AddChild(button);
         }
-        if (button is null) return;
         // The keyboard stays at the line where the button that had it goes.
         if (words is null && button.HasFocus()) readouts.GetNodeOrNull<Button>(ButtonName)?.GrabFocus();
         (button.Visible, button.Text, button.Disabled, button.TooltipText) = (words is not null, words ?? "", why is not null, why ?? "");
@@ -114,12 +167,16 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
         _seat is not { Library: { } library } seat ? (0, SessionRows.NoSession)
         : library.LifecycleStart(seat.Host, request, out var job) == HostLibrary.Ok ? (job, job == 0 ? PracticeWindow.Unlike : null) : (0, library.LastError(seat.Host));
 
-    (string? Folder, string? Why) ICopyHost.Take(ulong job)
+    (string? Folder, string? Why, CameAlong? Things) ICopyHost.Take(ulong job)
     {
-        if (_seat is not { Library: { } library } seat) return (null, SessionRows.NoSession);
-        if (library.LifecycleTake(seat.Host, job) == HostLibrary.Ok) return PracticeWindow.Made(library.Answer(seat.Host)) is { } folder ? (folder, null) : (null, PracticeWindow.Unlike);
+        if (_seat is not { Library: { } library } seat) return (null, SessionRows.NoSession, null);
+        if (library.LifecycleTake(seat.Host, job) == HostLibrary.Ok)
+        {
+            var answer = library.Answer(seat.Host);
+            return PracticeWindow.Made(answer) is { } folder ? (folder, null, PracticeWindow.Things(answer)) : (null, PracticeWindow.Unlike, null);
+        }
         var why = library.LastError(seat.Host);
-        return (null, why.StartsWith(ServiceAnswers.Busy, StringComparison.Ordinal) ? null : why);
+        return (null, why.StartsWith(ServiceAnswers.Busy, StringComparison.Ordinal) ? null : why, null);
     }
 
     private CopyStart Prepared(string folder)
