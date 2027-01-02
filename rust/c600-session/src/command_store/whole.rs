@@ -154,7 +154,13 @@ fn untouched(payload: &[u8], orbits: &Value) -> bool {
         .and_then(|at| behind_number(&payload[at + held.len()..]))
         .is_some_and(|rest| rest.starts_with(b",\"post\":\""));
     let layer = last_of(payload, &format!("\"name\":\"{LAYERS}")).is_some();
-    row.is_some_and(|row| !row.starts_with(LOCK_ROWS) && Table::h08().row(row).is_some()) && no_policy && !layer
+    // What a return puts back can be a layer, and then only its name says so.
+    let returned = last_of(payload, "\"records\":[").is_some();
+    let other = |row: &str| {
+        let returns = row.ends_with(".undo") || row.ends_with(".redo");
+        !row.starts_with(LOCK_ROWS) && !(returns && returned) && Table::h08().row(row).is_some()
+    };
+    row.is_some_and(other) && no_policy && !layer
 }
 
 /// What an action whose record does not read did to the locks, by what is left of its `payload`.
@@ -255,7 +261,7 @@ impl Reading {
         let bytes = self.bytes()?;
         let orbits = self.held.transactions.last().map_or(&self.genesis().orbits, |action| &action.orbits);
         let orbits = Value::Array(orbits.iter().map(|&orbit| Value::Int(orbit as i64)).collect());
-        let Behind { mut last, mut most, recordings, mut locks } =
+        let Behind { mut last, mut most, mut recordings, mut locks } =
             behind(&bytes[self.held.whole as usize..], steps, &orbits);
         // A note is written after its step. One of a step that is not known otherwise says that it was there. Where the
         // journal cannot have had it any more, its end is gone, and nothing says how much that was.
@@ -263,6 +269,9 @@ impl Reading {
             if note.order > last {
                 (last, locks) = (note.order, locks.max(Locks::Perhaps));
                 most = most.filter(|&most| most >= last);
+                if most.is_none() {
+                    recordings = recordings.filter(|&lost| lost);
+                }
             }
         }
         let least = most.is_none_or(|most| most > last);

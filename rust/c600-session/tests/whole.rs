@@ -140,6 +140,7 @@ fn notes_of_later_steps_say_that_the_end_is_gone() {
         });
         assert_eq!((whole.steps, whole.lost, whole.least), (2, lost, true), "{}", whole.says());
         assert_eq!(whole.locks, Locks::Perhaps, "{}", whole.says());
+        assert_eq!(whole.recordings, None, "{}", whole.says());
     }
 }
 
@@ -226,6 +227,12 @@ fn a_step_that_wrote_a_layer_changed_the_locks_whatever_its_row_is() {
             damage.into_iter().for_each(|at| journal[frames[4] + HEAD + at] ^= 1);
         });
         assert_eq!(whole.locks, locks, "{damage:?}: {}", whole.says());
+    }
+    // A wrong byte in what names the layer: the step took something back, and nobody knows what.
+    for part in ["\"name\":\"lock/", "lock/1", "\"records\":", "\"value\":null"] {
+        for whole in solve.wrong(&records, 4, part) {
+            assert_ne!(whole.locks, Locks::Same, "{part}: {}", whole.says());
+        }
     }
 }
 
