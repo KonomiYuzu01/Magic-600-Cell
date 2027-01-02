@@ -537,7 +537,10 @@ internal static partial class Program
         tests.AddRange(K2StripTests());
         // K2: what a solver could not see or read in a small window.
         tests.AddRange(K2RoomTests());
-        tests.AddRange(K2PanelsTests()); tests.AddRange(K2NumbersTests()); tests.AddRange(K2NoticeTests()); tests.AddRange(K2FrameTests());
+        tests.AddRange(K2PanelsTests());
+        tests.AddRange(K2NumbersTests());
+        tests.AddRange(K2NoticeTests());
+        tests.AddRange(K2FrameTests());
         tests.AddRange(A8Tests());
         // K2 gap package 6: one orbit of the open solve, opened on the rail.
         tests.AddRange(K2OrbitPageTests());
@@ -549,9 +552,11 @@ internal static partial class Program
         // K2 gap package 7: the draft of the open solve.
         tests.AddRange(K2DraftTests());
         // K2 gap package 10: the live editor in the frame.
-        tests.AddRange(K2EditorTests()); tests.AddRange(K2EditorPanelTests());
+        tests.AddRange(K2EditorTests());
+        tests.AddRange(K2EditorPanelTests());
         // K2: the inputs of a script are controls, and what was active is active again after a restart.
-        tests.AddRange(K2ScriptInputsTests()); tests.AddRange(K2ScriptsBackTests());
+        tests.AddRange(K2ScriptInputsTests());
+        tests.AddRange(K2ScriptsBackTests());
         // K2 gap package 11: mistakes in a script and what it printed have their places.
         tests.AddRange(K2ProblemsTests());
         tests.AddRange(K2RunLeftTests());
@@ -599,7 +604,8 @@ internal static partial class Program
         // k2-jturn: jumbling turns by hand in the live window.
         tests.AddRange(K2JTurnTests());
         // K2: small faults of an ordinary solve, before the solver run.
-        tests.AddRange(K2TidyTests()); tests.AddRange(K2WholeWordsTests());
+        tests.AddRange(K2TidyTests());
+        tests.AddRange(K2WholeWordsTests());
         // K2 pose tree in the window.
         tests.AddRange(K2PoseTreeTests());
         // K2 (run 1, A-12 and A-13): no key that Local takes does nothing and says nothing.
@@ -621,15 +627,23 @@ internal static partial class Program
         // k2-b-days: Q13.4, B-41, B-42, B-40, B-22.
         tests.AddRange(K2DaysTests());
         // K0 of the ADR round: rooms, seats, parts, floor plans and the plain style.
-        tests.AddRange(K2SkeletonTests()); tests.AddRange(K2ViewSeatsTests()); tests.AddRange(AdrTests());
+        tests.AddRange(K2SkeletonTests());
+        tests.AddRange(K2ViewSeatsTests());
+        tests.AddRange(AdrTests());
         // S1 of the styles: the reader of a style file, its resolver, and plain as data.
         tests.AddRange(K2StyleS1Tests());
-        tests.AddRange(K2StyleS2Tests()); tests.AddRange(K2StyleS3Tests()); tests.AddRange(K2StyleGB1Tests()); tests.AddRange(K2StyleS4Tests()); tests.AddRange(K2StyleS5Tests());
-        tests.AddRange(K2StyleS2Tests()); tests.AddRange(K2StyleS3Tests()); tests.AddRange(K2StyleGB1Tests()); tests.AddRange(K2StyleS4Tests()); tests.AddRange(K2StyleS6Tests());
-        tests.AddRange(K2StyleS2Tests()); tests.AddRange(K2StyleS3Tests()); tests.AddRange(K2StyleGB1Tests()); tests.AddRange(K2StyleS4Tests()); tests.AddRange(K2StyleS5Tests()); tests.AddRange(K2StyleS7Tests());
-        tests.AddRange(K2StyleS2Tests()); tests.AddRange(K2StyleS3Tests()); tests.AddRange(K2StyleGB1Tests()); tests.AddRange(K2StyleS4Tests()); tests.AddRange(K2StyleS5Tests()); tests.AddRange(K2StyleG1Tests());
+        tests.AddRange(K2StyleS2Tests());
+        tests.AddRange(K2StyleS3Tests());
+        tests.AddRange(K2StyleGB1Tests());
+        tests.AddRange(K2StyleS4Tests());
+        tests.AddRange(K2StyleS5Tests());
+        tests.AddRange(K2StyleS6Tests());
+        tests.AddRange(K2StyleS7Tests());
+        tests.AddRange(K2StyleG1Tests());
         tests.AddRange(PlacesTests());
         tests.AddRange(WindowTests());
+        // A list that is added twice runs twice: a join of two lines does that without a word.
+        if (tests.GroupBy(t => t.Item1).FirstOrDefault(g => g.Count() > 1) is { } twice) { Console.WriteLine($"FAIL {twice.Key}: added {twice.Count()} times"); return 1; }
         int passed = 0, failed = 0, skipped = 0, all = tests.Count;
         if (args.Length == 2)
         {
