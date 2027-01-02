@@ -31,3 +31,10 @@ S6.7	d5b0d9718	same
 S6.10	d5b0d9718	same
 S6.11	d5b0d9718	check_signs.py and its test
 S6.12	d5b0d9718	the sheet ran headless; its picture check has not run on a card
+S7.1	0222e3579	scene files read and refused by rule; eight for each of seven styles
+S7.2	0222e3579	the named points that the scenes ask for; a part answers them when it is IPlayed, none is yet
+S7.3	0222e3579	played by the wall clock; compiled in the window, tried in tests only
+S7.4	0222e3579	which event starts what; a commit does not say its orbit yet; an action has one reward
+S7.5	0222e3579	what cuts a play; its last picture stands
+S7.6	0222e3579	counters turn as on the passed pages, their value is right from the first frame
+S7.10	0222e3579	plain's scenes, and every refused scene falls back to them
