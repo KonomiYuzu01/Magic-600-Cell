@@ -192,7 +192,7 @@ public sealed partial class HistoryList : VBoxContainer, IPartControl
         {
             if (!PartStyles.Stands || !IsInstanceValid(this)) return;
             keys = Hand.Found?.Keys ?? of.List switch { Lists.Places => of.history.Marks.Select(TreeHand.KeyOf).ToArray(), Lists.Stretches => Tree.Stretches.Reverse().Select(one => one.Key).Concat(Hand.Older.Reverse().Select(TreeHand.KeyOf)).ToArray(), _ => [] };
-            lines.Clear(); int fit = Fit + 1;
+            lines.Clear(); int fit = Fit;
             if (!Steps) { listed = Math.Clamp(listed, 0, Math.Max(0, keys.Count - Fit)); for (long i = listed; i < keys.Count && lines.Count < fit; i++) if (Hand.RowFor(keys[(int)i]) is { } row) lines.Add(new(row, 0)); }
             else
             {
@@ -229,7 +229,14 @@ public sealed partial class HistoryList : VBoxContainer, IPartControl
                 if (row.Entry is { } entry && Hand.Finished.TryGetValue(entry.Entry, out int[]? orbits)) ends.Add(("finished " + string.Join(", ", orbits.Select(orbit => OrbitAtlas.Name(orbit))), "severity.ok"));
                 foreach (string mark in row.Marks.Reverse()) ends.Add((mark, mark == TreeWords.Here ? "accent.line" : mark == TreeWords.Counts ? PartCell.Plain : PartCell.Dim)); if (row.Inside) ends.Add(("\u2026", "mark.selected"));
                 float least = Math.Min(Wide(font, size, row.Words), (right - left) * .5f);
-                foreach (var (words, its) in ends) { float wide = Wide(small, smaller, words); if (right - wide < left + least + gap) { if (words != row.Detail) continue; wide = right - left - least - gap; if (wide < smaller * 3) continue; } DrawString(small, new Vector2(right - wide, baseAt), NumberKeeper.Words(this, small, smaller, words, right - wide, wide), HorizontalAlignment.Left, wide + 1, smaller, Ink(Tree.Stale ? PartCell.Old : its)); right -= wide + 2 * gap; }
+                foreach (var (said, its) in ends)
+                {
+                    // What has no room loses its last parts ("14 steps, 69 turns" says "14 steps"), and is never cut inside a word; the tip says all of it.
+                    string words = said; float wide = Wide(small, smaller, words); bool Fits() => right - wide >= left + least + gap;
+                    while (!Fits() && words.LastIndexOf(',') is > 0 and var cut) { words = words[..cut]; wide = Wide(small, smaller, words); }
+                    if (!Fits()) continue;
+                    DrawString(small, new Vector2(right - wide, baseAt), NumberKeeper.Words(this, small, smaller, words, right - wide, wide), HorizontalAlignment.Left, wide + 1, smaller, Ink(Tree.Stale ? PartCell.Old : its)); right -= wide + 2 * gap;
+                }
                 DrawString(font, new Vector2(left, baseAt), NumberKeeper.Words(this, font, size, row.Words, left, Math.Max(1, right - left)), HorizontalAlignment.Left, Math.Max(1, right - left), size, Ink(ink));
                 y += high;
             }
