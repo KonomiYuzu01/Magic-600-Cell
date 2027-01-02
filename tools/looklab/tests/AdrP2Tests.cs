@@ -12,7 +12,7 @@ using Magic600.Chrome;
 // Program.cs registers this list once.
 internal static partial class Program
 {
-    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) => tests.AddRange(AdrP2All());
+    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) { tests.AddRange(AdrP2All()); tests.AddRange(AdrP2Models()); }
 
     private static IEnumerable<(string Name, Action Run)> AdrP2All() => new (string, Action)[]
     {
@@ -44,6 +44,11 @@ internal static partial class Program
         ("AdrP2WhatJustMoved", AdrP2WhatJustMoved),
         ("AdrP2JustMovedIsOfItsOwnCommit", AdrP2JustMovedIsOfItsOwnCommit),
         ("AdrP2JustMovedIsNotDrawnOverAPreview", AdrP2JustMovedIsNotDrawnOverAPreview),
+        ("AdrP2TheMarkIsForWhatTheViewsHave", AdrP2TheMarkIsForWhatTheViewsHave),
+        ("AdrP2WhatTheCommitLeavesIsSaidBefore", AdrP2WhatTheCommitLeavesIsSaidBefore),
+        ("AdrP2ASliderMovedWhileItBuildsKeepsTheWhole", AdrP2ASliderMovedWhileItBuildsKeepsTheWhole),
+        ("AdrP2ARowsChangeIsForTheRowsPreview", AdrP2ARowsChangeIsForTheRowsPreview),
+        ("AdrP2AFlipEndsWithItsPreview", AdrP2AFlipEndsWithItsPreview),
     };
 
     private static readonly PairView[] AdrP2Pair = { new("Global"), new("Local", Part: true) };
@@ -57,14 +62,20 @@ internal static partial class Program
         private int[] letters = Array.Empty<int>();
         private JsonNode? origin;
         private string? ended;
-        private int shown;
+        private int shown, turning = 24;
         private bool wasShown;
         private Action? job;
         private PairDrawn? drawn;
         public ulong Pending, Working;
+        public int Letters { set => turning = value; }
         // A job's length in steps of the window; whether frames come; which views the window has flagged; what the next calls answer.
         public int Slow;
-        public bool Frames = true, Confirms = true, Presented, Clears = true, RunsOn;
+        // Takes: whether the host gives both views the preview that they are to draw (K2ViewSeatsTests). Where it does not, both keep the state.
+        // Dark: for how many readings the host has no whole answer yet, and Asked how many there were. Says: what else its answer says. Keys: a key is on its way.
+        public int Dark, Asked;
+        public Func<string, string>? Says;
+        public bool Keys;
+        public bool Frames = true, Takes = true, Confirms = true, Presented, Clears = true, RunsOn;
         // What the row of steps says, and the row itself where the real one stands behind the pair.
         public PairRow? Row;
         public AdrP2Row? Steps;
@@ -85,6 +96,9 @@ internal static partial class Program
 
         public AdrP2Host(bool menu = false) { this.menu = menu; Pair = new PreviewPair(this, Ledger); Step(); }
 
+        uint IPairCalls.Flags => Flags.Count > 0 && Flags.Values.Distinct().Count() == 1 ? Flags.Values.First() : 0;
+        // What both views have once the window has dressed them.
+        public PairSight Sight { get { Dress(); return Pair.Sight; } }
         private bool Current => Pending != 0 && Adopted == At.Revision;
 
         // Another preview in the one place. The window asked for it at `asked`, or it came by itself.
@@ -94,10 +108,10 @@ internal static partial class Program
             Put(Enumerable.Range(100, turns).ToArray(), K2P4Origin(kind));
             return Pending;
         }
-        private void Put(int[] word, JsonNode from)
+        private void Put(int[] word, JsonNode from, ulong? id = null)
         {
             // The settle interval counts from the frame that shows the new one, where a frame showed the one before.
-            (Pending, letters, origin, ended, shown, Presented, Remaining) = (++next, word, from, null, word.Length, false, Presented || wasShown ? 250 : 0);
+            (Pending, letters, origin, ended, shown, Presented, Remaining) = (id ?? ++next, word, from, null, word.Length, false, Presented || wasShown ? 250 : 0);
             wasShown = false;
         }
         public void Stale() => (ended, end) = ("stale", Pending);
@@ -133,14 +147,14 @@ internal static partial class Program
                 var from = JsonNode.Parse($"{{\"first\":{first},\"kind\":\"part\",\"of\":{letters.Length}}}")!; from["from"] = origin!.DeepClone();
                 int[] word = letters[..first];
                 if (Slow == 0) { Put(word, from); return new SentCall(SentState.Ended) { Receipt = Told("cut", ("preview", Pending), ("job", 3)) }; }
-                int wait = Slow; ulong whole = Pending; Working = next + 1;
+                int wait = Slow; ulong whole = Pending; (Working, turning) = (++next, first); ulong mine = Working;
                 // A part of a preview that is gone or out of date by then is refused.
                 job = () =>
                 {
                     if (--wait > 0) return;
                     (Working, job) = (0, null);
                     bool there = Pending == whole && ended == null;
-                    if (there) Put(word, from);
+                    if (there) Put(word, from, mine);
                     CommandReceipt told = there ? Told("cut", ("preview", Pending), ("job", 3)) : Told("cut", ("outcome", "refused"), ("message", "the preview is not there any more"));
                     if (Steps != null) Steps.Take(told); else Pair.Take(told);
                 };
@@ -166,7 +180,7 @@ internal static partial class Program
         public static CommandReceipt Told(string name, params (string, object?)[] set) =>
             CommandReceipt.Read("{\"version\":1,\"receipts\":[" + K2P4Real(name, "receipt", set) + "]}").Single();
 
-        public HostWord? Result(ulong id) => Answer(id) is { } answer ? HostWord.Read(answer, id) : null;
+        public HostWord? Result(ulong id) { Asked++; return Dark-- <= 0 && Answer(id) is { } answer ? HostWord.Read(Says?.Invoke(answer) ?? answer, id) : null; }
         public string? Answer(ulong id)
         {
             if (id != Pending) return null;
@@ -174,12 +188,12 @@ internal static partial class Program
                 : K2P4Real("cut", "result", ("preview", id), ("value.id", id), ("effect.preview", id), ("value.primitive_count", letters.Length), ("effect.origin", origin));
         }
         // The host's file is large, and the window asks for the state at every step: one answer for each state is enough.
-        private static readonly Dictionary<(ulong, bool, int, ulong, string?, ulong), HostPreview> states = new();
+        private static readonly Dictionary<(ulong, bool, int, ulong, string?, ulong, int), HostPreview> states = new();
         public HostPreview State()
         {
-            var key = (Pending, Presented, Remaining, ended == null ? 0 : end, ended, Working);
+            var key = (Pending, Presented, Remaining, ended == null ? 0 : end, ended, Working, turning);
             if (!states.TryGetValue(key, out HostPreview? state))
-                states[key] = state = HostPreview.Read(K2P4State(Pending == 0 ? null : Pending, Presented, Remaining, ended == null ? null : K2P4End(end, ended), Working == 0 ? null : K2P4Work(Working, 24)))!;
+                states[key] = state = HostPreview.Read(K2P4State(Pending == 0 ? null : Pending, Presented, Remaining, ended == null ? null : K2P4End(end, ended), Working == 0 ? null : K2P4Work(Working, turning)))!;
             return state;
         }
 
@@ -189,7 +203,7 @@ internal static partial class Program
             for (int i = 0; i < times; i++)
             {
                 job?.Invoke();
-                Pair.Follow(new PairNow(At, State(), new PairReport(At.Revision, Adopted, drawn), confirmed, Views) { Row = Steps?.Row ?? Row }, Result);
+                Pair.Follow(new PairNow(At, State(), new PairReport(At.Revision, Adopted, drawn), confirmed, Views) { Row = Steps?.Row ?? Row, Keys = Keys }, Result);
                 Steps?.Model.Step(Adopted, false);
                 Dress();
                 if (!Frames) continue;
@@ -202,7 +216,7 @@ internal static partial class Program
             foreach (string gone in Flags.Keys.Where(name => Views.All(view => view.Name != name)).ToArray()) Flags.Remove(gone);
             foreach (PairView view in Views)
             {
-                uint flags = Pair.Sight.Flags;
+                uint flags = Takes ? Pair.Wish : 0;
                 if (flags != 0 && (!Flags.TryGetValue(view.Name, out uint had) || had != flags)) Check(Current, "the host has no preview to draw in " + view.Name);
                 Flags[view.Name] = flags;
             }
@@ -293,7 +307,7 @@ internal static partial class Program
                 {
                     host.Dress();
                     Sequence(room.Select(view => host.Flags[view.Name]), room.Select(_ => flags), where + when + ": a view draws something else");
-                    Equal(pair.Sight, new PairSight(flags, mark), where + when); Equal(pair.Slider, slider, where + when);
+                    Equal(host.Sight, new PairSight(flags, mark), where + when); Equal(pair.Slider, slider, where + when);
                 }
                 host.Step(); All("nothing", 0, PairMark.None, null); Equal((pair.Button, pair.Refusal), ("Commit", RepairPreview.NoPreview));
                 ulong id = host.Hold(12); host.Step(2);
@@ -319,18 +333,94 @@ internal static partial class Program
     {
         // A lock changes while the preview stands: the picture stands on, it is out of date, and it does not look like one that can be committed.
         var host = new AdrP2Host(); var pair = host.Pair; host.Hold(12); host.Step(2); host.Stale(); host.Step();
-        Equal((pair.Sight, pair.Said, pair.Refusal), (new PairSight(2, PairMark.OutOfDate), PreviewWords.Old, HostPreview.OutOfDate)); Equal(pair.Move("3", AdrP2Key("Left")), HostPreview.OutOfDate);
+        Equal((host.Sight, pair.Said, pair.Refusal), (new PairSight(2, PairMark.OutOfDate), PreviewWords.Old, HostPreview.OutOfDate)); Equal(pair.Move("3", AdrP2Key("Left")), HostPreview.OutOfDate);
         // The state changes: the host draws nothing over it, so the views show the state, without a mark, and the part says what became of the preview.
-        host = new AdrP2Host(); pair = host.Pair; host.Hold(12); host.Step(2); host.Turned(); host.Step(); Equal((pair.Sight, pair.Said), (new PairSight(0, PairMark.None), PreviewWords.Old));
-        host.Adopt(); host.Step(2); Equal(pair.Sight, new PairSight(0, PairMark.None), "the older preview comes back over the new state"); Check(pair.Commit(AdrP2Key("Enter")) != null && host.Made.Count == 0, "an older preview is committed");
+        host = new AdrP2Host(); pair = host.Pair; host.Hold(12); host.Step(2); host.Turned(); host.Step(); Equal((host.Sight, pair.Said), (new PairSight(0, PairMark.None), PreviewWords.Old));
+        host.Adopt(); host.Step(2); Equal(host.Sight, new PairSight(0, PairMark.None), "the older preview comes back over the new state"); Check(pair.Commit(AdrP2Key("Enter")) != null && host.Made.Count == 0, "an older preview is committed");
         // Another word still in work beside it.
-        host = new AdrP2Host(); pair = host.Pair; host.Hold(12); host.Step(2); host.Working = 9; host.Step(); Equal((pair.Sight, pair.Said, pair.Refusal), (new PairSight(2, PairMark.Preview), PreviewWords.Older, HostPreview.AtWork(24)));
+        host = new AdrP2Host(); pair = host.Pair; host.Hold(12); host.Step(2); host.Working = 9; host.Step(); Equal((host.Sight, pair.Said, pair.Refusal), (new PairSight(2, PairMark.Preview), PreviewWords.Older, HostPreview.AtWork(24)));
         // Another solve has previews of its own under the same numbers.
-        host = new AdrP2Host(); pair = host.Pair; host.Hold(12); host.Step(2); host.Reopened(); host.Step(); Equal((pair.Sight, pair.Word), (new PairSight(0, PairMark.None), null));
+        host = new AdrP2Host(); pair = host.Pair; host.Hold(12); host.Step(2); host.Reopened(); host.Step(); Equal((host.Sight, pair.Word), (new PairSight(0, PairMark.None), null));
         host.Hold(3); host.Step(2); Equal(pair.Slider, new PairSlider(3, 3, true, 3), "the other solve's preview 1 is taken for this one's");
     }
 
+    private static void AdrP2TheMarkIsForWhatTheViewsHave()
+    {
+        foreach (string stop in new[] { "end", "start", "5" })
+        {
+            var host = new AdrP2Host { Takes = false }; var pair = host.Pair; int told = 0; host.Hold(12); host.Step(2); if (stop != "end") pair.Move(stop, AdrP2Key("x")); host.Step(3);
+            // Both views keep the state's picture: no mark, a pick is one in the state, and nothing that no frame drew is committed.
+            Check(pair.Wish != 0, "the pair asks for nothing"); Equal((host.Sight, pair.Picks, pair.Picked(7, 812)), (new PairSight(0, PairMark.None), PairPicks.State, (7, 812)), stop);
+            if (stop == "end") { Check(pair.Refusal != null && pair.Commit(AdrP2Key("Enter")) != null && host.Sent.Count == 0, "what no view has is committed"); }
+            // They have it: the mark comes with it, and the part is told.
+            pair.Changed += () => told++; host.Takes = true; host.Step(2); Equal(host.Sight.Mark, PairMark.Preview, stop); Check(told > 0, "nobody is told that the views have it now");
+        }
+        // The views lose it while its beginning waits for its picture.
+        var late = new AdrP2Host(); late.Hold(12); late.Step(3); late.Pair.Move("5", AdrP2Key("Left")); late.Step(); late.Confirms = false; late.Pair.Commit(AdrP2Key("Enter")); late.Step(); late.Takes = false; late.Confirms = true; late.Step(8);
+        Equal((late.Made.Count, late.Sight.Mark), (0, PairMark.None), "a beginning that the views do not have is committed"); late.Takes = true; late.Step(6); Sequence(late.Made.Single(), Enumerable.Range(100, 5));
+    }
+
     // ----- 2. "Commit 5/12" -----
+
+    private static void AdrP2WhatTheCommitLeavesIsSaidBefore()
+    {
+        // A macro's or a program's preview: the host has one place, and the turns behind the beginning are gone with the whole.
+        var host = new AdrP2Host(); var pair = host.Pair; Equal(pair.Rest, null); host.Hold(12); host.Step(3); Equal(pair.Rest, null, "the whole leaves something");
+        foreach (var (stop, rest) in new[] { ("5", "The other 7 turns are not kept"), ("11", "The last turn is not kept"), ("start", null), ("end", null) }) { pair.Move(stop, AdrP2Key("x")); Equal(pair.Rest, rest, stop); }
+        // It is said before the press, and is no news once the beginning stands.
+        pair.Move("5", AdrP2Key("x")); host.Step(); host.Confirms = false; pair.Commit(AdrP2Key("Enter")); host.Step(2); Equal(pair.Rest, null);
+        var long1 = new AdrP2Host(); long1.Hold(2000); long1.Step(3); long1.Pair.Move("5", AdrP2Key("x")); Equal(long1.Pair.Rest, "The other 1,995 turns are not kept");
+        // A repair has no beginning that could be committed.
+        var repair = new AdrP2Host(true); repair.Hold(12, "repair"); repair.Step(3); repair.Pair.Move("5", AdrP2Key("x")); Equal(repair.Pair.Rest, null);
+        // The row of steps keeps them, and that is so.
+        var row = new AdrP2Row(); int[] word = row.Fill(3); row.Host.Pair.Move("2", AdrP2Key("x")); Equal(row.Host.Pair.Rest, "The last step stays in the row"); row.Host.Pair.Move("1", AdrP2Key("x")); Equal(row.Host.Pair.Rest, "The other 2 steps stay in the row");
+        row.Frames(2); row.Host.Pair.Commit(AdrP2Key("Enter")); row.Frames(8); Sequence(row.Kept, word[1..]);
+    }
+
+    private static void AdrP2ASliderMovedWhileItBuildsKeepsTheWhole()
+    {
+        foreach (string how in new[] { "slider", "flip" })
+            // At once, before the host names its work, and while it works.
+            foreach (int steps in new[] { 0, 1, 2, 5 })
+            {
+                var host = new AdrP2Host { Slow = 9 }; var pair = host.Pair; ulong whole = host.Hold(12); host.Step(3); pair.Move("5", AdrP2Key("Left")); host.Step(2); pair.Commit(AdrP2Key("Enter")); host.Step(steps);
+                if (how == "slider") pair.Move("4", AdrP2Key("Left")); else { pair.Flip(true, AdrP2Key("o")); pair.Flip(false); }
+                string where = $"{how}, {steps}: "; Equal((pair.Waits, pair.Why), (false, PreviewPair.LetGo), where); host.Step(20);
+                Equal((host.Pending, pair.Slider), (whole, new PairSlider(how == "slider" ? 4 : 5, 12, true, 12)), where + "the beginning took the place of the whole"); Equal(host.Made.Count, 0);
+                Sequence(host.Sent.Select(call => call.Row), new[] { PreviewWords.BuildRow, SolveMix.CancelRow }, where + "its work ends once"); Equal(host.Ledger.Unasked.Count, 0);
+                // The next press is for what stands then.
+                host.Slow = 2; pair.Move("7", AdrP2Key("x")); host.Step(2); Equal(pair.Commit(AdrP2Key("Enter")), null, where); host.Step(10); Sequence(host.Made.Single(), Enumerable.Range(100, 7));
+            }
+        // A press before the earlier work has ended asks for nothing beside it.
+        var quick = new AdrP2Host { Slow = 9 }; quick.Hold(12); quick.Step(3); quick.Pair.Move("5", AdrP2Key("Left")); quick.Step(2); quick.Pair.Commit(AdrP2Key("Enter")); quick.Pair.Move("4", AdrP2Key("Left"));
+        Equal(quick.Pair.Commit(AdrP2Key("Enter")), HostPreview.AtWork(5)); Equal(quick.Sent.Count, 1); quick.Step(3); Equal(quick.Pair.Refusal, null);
+        // Another word in work is not the one that was let go.
+        var other = new AdrP2Host { Slow = 9 }; other.Hold(12); other.Step(3); other.Pair.Move("5", AdrP2Key("Left")); other.Step(2); other.Pair.Commit(AdrP2Key("Enter")); other.Pair.Move("4", AdrP2Key("Left")); other.Working = 9; other.Letters = 24; other.Step(); Equal(other.Sent.Count, 1, "another word's work is ended");
+    }
+
+    private static void AdrP2ARowsChangeIsForTheRowsPreview()
+    {
+        // The preview of a macro or a program stands while the solver writes in the row.
+        var host = new AdrP2Host(); var pair = host.Pair; host.Hold(12); host.Step(3); host.Edited(); host.Step(3); Equal((host.Sight.Mark, pair.Refusal), (PairMark.Preview, null), "an edit of the row ages another word's preview");
+        Equal(pair.Commit(AdrP2Key("Enter")), null); Equal(host.Made.Single().Length, 12);
+        // A beginning of it too, once it stands; a press that waits is let go by any other act.
+        host = new AdrP2Host(); pair = host.Pair; host.Hold(12); host.Step(3); pair.Move("5", AdrP2Key("x")); host.Step(); host.Confirms = false; pair.Commit(AdrP2Key("Enter")); host.Step(2); host.Edited(); host.Step(); Equal((pair.Waits, pair.Why), (false, PreviewPair.LetGo));
+        host.Confirms = true; host.Step(4); Equal((host.Made.Count, host.Sight.Mark, pair.Refusal), (0, PairMark.Preview, null)); host.Edited(); host.Step(2); Equal(pair.Commit(AdrP2Key("Enter")), null); Equal(host.Made.Single().Length, 5);
+        // A turn ages it all the same, and the row's own preview is as old as the row.
+        host = new AdrP2Host(); host.Hold(12); host.Step(3); host.Turned(); host.Step(); Equal(host.Pair.Refusal, HostPreview.OutOfDate);
+        host = new AdrP2Host(); host.Hold(12, asked: host.At); host.Step(3); Equal(host.Pair.Refusal, null); host.Edited(); host.Step(); Equal((host.Sight.Mark, host.Pair.Refusal), (PairMark.OutOfDate, HostPreview.OutOfDate));
+    }
+
+    private static void AdrP2AFlipEndsWithItsPreview()
+    {
+        // The key is let go over nothing, or never: the next preview stands at its end, as its slider says.
+        foreach (string how in new[] { "Esc", "another", "another solve" })
+        {
+            var host = new AdrP2Host(); var pair = host.Pair; host.Hold(12); host.Step(3); pair.Flip(true, AdrP2Key("o")); host.Step(2);
+            if (how == "Esc") { pair.Cancel(AdrP2Key("Esc")); host.Step(2); } if (how == "another solve") { host.Reopened(); host.Step(2); }
+            host.Hold(3); host.Step(6); Equal((pair.At, host.Sight, pair.Refusal), (3, new PairSight(2, PairMark.Preview), null), how); Equal(pair.Flip(false), null); Equal(host.Sight.Flags, 2u, how);
+        }
+    }
 
     private static void AdrP2ABeginningIsWhatIsCommitted()
     {
@@ -385,14 +475,14 @@ internal static partial class Program
         Equal(pair.Move("end", AdrP2Key("End")), null); Equal((pair.Slider, pair.Button), (new PairSlider(5, 5, true, 12), "Commit 5/12")); Equal(pair.Move("forward", AdrP2Key("Right")), RepairPreview.AtTheEnd);
         host.Step(4); Equal(host.Made.Count, 0, "it commits by itself"); Equal(pair.Commit(AdrP2Key("Enter")), null); Sequence(host.Made.Single(), Enumerable.Range(100, 5)); Check(host.Sent.Skip(1).All(call => !call.Args.Contains($"\"preview\":{whole}", StringComparison.Ordinal)), "the whole is named after its beginning took its place");
         // Two quick moves of the slider ask for nothing, and the press takes the stop on the screen.
-        host = new AdrP2Host { Slow = 3 }; pair = host.Pair; host.Hold(12); host.Step(3); pair.Move("5", AdrP2Key("Left")); pair.Move("6", AdrP2Key("Right")); host.Step(); Check(host.Sent.Count == 0 && pair.Sight.Mark == PairMark.Preview, "a move asks for a beginning"); pair.Commit(AdrP2Key("Enter")); host.Step(9); Sequence(host.Made.Single(), Enumerable.Range(100, 6));
+        host = new AdrP2Host { Slow = 3 }; pair = host.Pair; host.Hold(12); host.Step(3); pair.Move("5", AdrP2Key("Left")); pair.Move("6", AdrP2Key("Right")); host.Step(); Check(host.Sent.Count == 0 && host.Sight.Mark == PairMark.Preview, "a move asks for a beginning"); pair.Commit(AdrP2Key("Enter")); host.Step(9); Sequence(host.Made.Single(), Enumerable.Range(100, 6));
     }
 
     private static void AdrP2ARefusedBeginningIsSaid()
     {
         // At once.
         var host = new AdrP2Host(); var pair = host.Pair; host.Hold(12); host.Step(3); pair.Move("5", AdrP2Key("Left")); host.Refuses = "The word is refused at prefix 4: 2 pieces cross cap 57's cut";
-        Equal(pair.Commit(AdrP2Key("Enter")), "The word is refused at prefix 4: 2 pieces cross cap C58's cut"); Equal((pair.Waits, pair.At, pair.Sight.Mark), (false, 5, PairMark.Preview));
+        Equal(pair.Commit(AdrP2Key("Enter")), "The word is refused at prefix 4: 2 pieces cross cap C58's cut"); Equal((pair.Waits, pair.At, host.Sight.Mark), (false, 5, PairMark.Preview));
         // By the receipt of its job. Another job's receipt is none of it.
         CommandReceipt Ended(int job) => CommandReceipt.Read("{\"version\":1,\"receipts\":[" + K2P4Real("cut", "receipt", ("outcome", "refused"), ("job", job), ("message", "no such word")) + "]}").Single();
         host = new AdrP2Host { Slow = 9 }; pair = host.Pair; host.Hold(12); host.Step(3); pair.Move("5", AdrP2Key("Left")); pair.Commit(AdrP2Key("Enter")); host.Step();
@@ -406,17 +496,17 @@ internal static partial class Program
     {
         var host = new AdrP2Host { RunsOn = true }; var pair = host.Pair; host.Hold(12); host.Step(3); Equal(pair.Commit(AdrP2Key("Enter")), null); Equal(pair.Commit(AdrP2Key("Enter")), null); host.Step(2);
         Equal((host.Sent.Count, pair.Waits), (1, true), "a commit that runs is sent again"); Equal((pair.Cancel(AdrP2Key("Esc")), host.Cleared), (WordCommit.Runs, 0)); Equal(pair.Move("3", AdrP2Key("Left")), WordCommit.Runs);
-        pair.Take(host.Land()); Equal((pair.Sight.Mark, pair.Waits, pair.Refusal), (PairMark.None, false, HostPreview.Committed)); host.Step(); host.Adopt(); host.Step(); Equal((pair.Word, host.Made.Count), (null, 1));
+        pair.Take(host.Land()); Equal((host.Sight.Mark, pair.Waits, pair.Refusal), (PairMark.None, false, HostPreview.Committed)); host.Step(); host.Adopt(); host.Step(); Equal((pair.Word, host.Made.Count), (null, 1));
         // The host's own state says it as well as the receipt does.
-        host = new AdrP2Host { RunsOn = true }; pair = host.Pair; host.Hold(12); host.Step(3); pair.Commit(AdrP2Key("Enter")); host.Land(); host.Step(); Equal((pair.Sight.Mark, pair.Said), (PairMark.None, PreviewWords.Done));
+        host = new AdrP2Host { RunsOn = true }; pair = host.Pair; host.Hold(12); host.Step(3); pair.Commit(AdrP2Key("Enter")); host.Land(); host.Step(); Equal((host.Sight.Mark, pair.Said), (PairMark.None, PreviewWords.Done));
     }
 
     private static void AdrP2AWordOfAnOlderRow()
     {
         // The row is asked for at one edition and changed before the answer comes: it is the picture of a row that is no more.
         var host = new AdrP2Host(); var pair = host.Pair; PairStand asked = host.At; host.Edited(); host.Hold(12, asked: asked); host.Step(4);
-        Equal((pair.Sight.Mark, pair.Refusal), (PairMark.OutOfDate, HostPreview.OutOfDate)); Check(pair.Commit(AdrP2Key("Enter")) != null && host.Sent.Count == 0, "the older row is committed");
-        host.Hold(11, asked: host.At); host.Step(5); Equal((pair.Sight.Mark, pair.Refusal), (PairMark.Preview, null), "the present row's picture is taken for the older one's");
+        Equal((host.Sight.Mark, pair.Refusal), (PairMark.OutOfDate, HostPreview.OutOfDate)); Check(pair.Commit(AdrP2Key("Enter")) != null && host.Sent.Count == 0, "the older row is committed");
+        host.Hold(11, asked: host.At); host.Step(5); Equal((host.Sight.Mark, pair.Refusal), (PairMark.Preview, null), "the present row's picture is taken for the older one's");
         // A request that ended without a preview is not the next one's.
         host = new AdrP2Host(); pair = host.Pair; pair.Requested(new SentCall(SentState.Running, 3), host.At); host.Edited(); pair.Take(CommandReceipt.Read("{\"version\":1,\"receipts\":[" + K2P4Real("cut", "receipt", ("outcome", "cancelled")) + "]}").Single());
         host.Hold(12); host.Step(4); Equal(pair.Refusal, null, "a word is out of date by the request of another");
@@ -458,13 +548,14 @@ internal static partial class Program
         host.Hold(12); host.Step(2);
         for (int stop = 12; stop >= 0; stop--)
         {
+            host.Dress();
             Equal((pair.At, pair.Picks, pair.Picked(7, 812)), (stop, stop == 0 ? PairPicks.Place : PairPicks.Piece, stop == 0 ? ((int?)null, (int?)812) : (7, null)), "a pick at " + stop);
             if (stop > 0) pair.Move("back", AdrP2Key("Left"));
         }
         // It goes by what the views show: held at "before" the flip shows the end, and a piece is seen there.
-        pair.Flip(true); Equal(pair.Picks, PairPicks.Piece); pair.Flip(false); Equal(pair.Picks, PairPicks.Place);
+        pair.Flip(true); Equal(pair.Picks, PairPicks.Place, "a pick before the views have the other end"); host.Dress(); Equal(pair.Picks, PairPicks.Piece); pair.Flip(false); host.Dress(); Equal(pair.Picks, PairPicks.Place);
         // Off the lattice there is no place, and no piece is taken for one.
-        Equal(pair.Picked(7, null), (null, null)); pair.Cancel(AdrP2Key("Esc")); Equal(pair.Picks, PairPicks.State);
+        Equal(pair.Picked(7, null), (null, null)); pair.Cancel(AdrP2Key("Esc")); host.Dress(); Equal(pair.Picks, PairPicks.State);
     }
 
     // ----- 4. Esc -----
@@ -476,17 +567,17 @@ internal static partial class Program
             var host = new AdrP2Host(); var pair = host.Pair; host.Hold(12); host.Step(3);
             if (at == "before") pair.Move("start", AdrP2Key("Home")); if (at is "between" or "waiting") pair.Move("5", AdrP2Key("Left")); host.Step(); if (at == "waiting") { host.Confirms = false; pair.Commit(AdrP2Key("Enter")); host.Step(); }
             PairStand row = host.At; int sent = host.Sent.Count;
-            Equal(pair.Cancel(AdrP2Key("Esc")), null, at); host.Dress(); Check(host.Flags.Count == 2 && host.Flags.Values.All(flags => flags == 0), at + ": a view keeps the preview"); Equal((pair.Sight.Mark, pair.Slider, pair.Waits), (PairMark.None, null, false), at);
+            Equal(pair.Cancel(AdrP2Key("Esc")), null, at); host.Dress(); Check(host.Flags.Count == 2 && host.Flags.Values.All(flags => flags == 0), at + ": a view keeps the preview"); Equal((host.Sight.Mark, pair.Slider, pair.Waits), (PairMark.None, null, false), at);
             // One call to the host and none about the row.
             Equal((host.Cleared, host.Sent.Count, host.At), (1, sent, row), at); host.Confirms = true; host.Step(4); Equal((pair.Word, host.Made.Count), (null, 0), at); Equal(pair.Cancel(AdrP2Key("Esc")), RepairPreview.NoPreview);
         }
         // Where the host keeps it, it stands, with its mark.
-        var kept = new AdrP2Host { Clears = false }; kept.Hold(12); kept.Step(2); Equal(kept.Pair.Cancel(AdrP2Key("Esc")), HostPreview.Unread); kept.Step(); Equal(kept.Pair.Sight, new PairSight(2, PairMark.Preview));
+        var kept = new AdrP2Host { Clears = false }; kept.Hold(12); kept.Step(2); Equal(kept.Pair.Cancel(AdrP2Key("Esc")), HostPreview.Unread); kept.Step(); Equal(kept.Sight, new PairSight(2, PairMark.Preview));
         // A word that is still worked out ends first, and what stands stays.
         var work = new AdrP2Host { Slow = 9 }; work.Hold(12); work.Step(3); work.Pair.Move("5", AdrP2Key("Left")); work.Pair.Commit(AdrP2Key("Enter")); work.Step();
         Equal(work.Pair.Cancel(AdrP2Key("Esc")), null); Equal((work.Sent[^1].Row, work.Sent[^1].Args, work.Cleared), ("operation.preview.cancel", "{\"preview\":2}", 0)); work.Step(12); Equal((work.Pair.Slider, work.Pair.Waits, work.Made.Count), (new PairSlider(5, 12, true, 12), false, 0));
         // One that the window cannot read can still be put away.
-        var dark = new AdrP2Host(); dark.Pair.Follow(new PairNow(dark.At, HostPreview.Read(K2P4State(4)), new PairReport(2, 2, null), 0, AdrP2Pair), _ => null); Equal((dark.Pair.Refusal, dark.Pair.Sight.Flags), (HostPreview.Unread, 0u)); Equal(dark.Pair.Cancel(AdrP2Key("Esc")), null); Equal(dark.Cleared, 1);
+        var dark = new AdrP2Host(); for (int step = 0; step < PreviewPair.Tries; step++) dark.Pair.Follow(new PairNow(dark.At, HostPreview.Read(K2P4State(4)), new PairReport(2, 2, null), 0, AdrP2Pair), _ => null); Equal((dark.Pair.Refusal, dark.Sight.Flags), (HostPreview.Unread, 0u)); Equal(dark.Pair.Cancel(AdrP2Key("Esc")), null); Equal(dark.Cleared, 1);
     }
 
     // ----- 8. a scramble; a repair; the flip; the loose step -----
@@ -496,7 +587,7 @@ internal static partial class Program
         var host = new AdrP2Host(); var pair = host.Pair; host.Hold(1000, "scramble"); host.Step(3); Equal((pair.Slider, pair.Picture), (new PairSlider(1000, 1000, false, 1000), null)); Equal(pair.Refusal, null);
         foreach (string stop in new[] { "1", "500", "999" }) Equal(pair.Move(stop, UserEvent.Click("stop")), PreviewPair.TwoEndsOnly); Equal(pair.At, 1000);
         // A key for one turn goes to the other end, and the host is asked for no turn between.
-        Equal(pair.Move("back", AdrP2Key("Left")), null); Equal((pair.At, pair.Sight.Flags, pair.Picture), (0, 6u, null)); host.Step(); Equal(pair.Move("forward", AdrP2Key("Right")), null); Equal((pair.At, pair.Sight.Flags), (1000, 2u));
+        Equal(pair.Move("back", AdrP2Key("Left")), null); Equal((pair.At, host.Sight.Flags, pair.Picture), (0, 6u, null)); host.Step(); Equal(pair.Move("forward", AdrP2Key("Right")), null); Equal((pair.At, host.Sight.Flags), (1000, 2u));
         host.Step(3); Equal(pair.Button, "Commit"); Equal(pair.Commit(AdrP2Key("Enter")), null); Equal((host.Sent.Single().Row, host.Made.Single().Length), ("operation.execute", 1000));
         // The hidden word of the menu, whose letters the host does not tell.
         HostWord hidden = HostWord.Read(K2P4Real("menu word", "result", ("effect.origin", K2P4Origin("scramble")), ("value.letters", null)), 1)!; Check(hidden.TwoEnds, "a hidden scramble can be stepped through"); Check(!HostWord.Read(K2P4Real("menu word", "result"), 1)!.TwoEnds, "a word has no stops");
@@ -517,27 +608,27 @@ internal static partial class Program
     private static void AdrP2TheFlipAndTheSides()
     {
         var host = new AdrP2Host(); var pair = host.Pair; Equal(pair.Flip(true), PreviewFlips.NoPreview); ulong id = host.Hold(12); host.Step(3);
-        Equal(pair.Flip(true), null); Equal((pair.Sight, pair.At, pair.Slider!.Value.At), (new PairSight(6, PairMark.Preview), 12, 12), "the flip moves the slider"); Check(pair.Refusal!.Contains("flip is held", StringComparison.Ordinal), pair.Refusal); host.Step(2); pair.Flip(false); Equal(pair.Sight.Flags, 2u);
+        Equal(pair.Flip(true), null); Equal((host.Sight, pair.At, pair.Slider!.Value.At), (new PairSight(6, PairMark.Preview), 12, 12), "the flip moves the slider"); Check(pair.Refusal!.Contains("flip is held", StringComparison.Ordinal), pair.Refusal); host.Step(2); pair.Flip(false); Equal(host.Sight.Flags, 2u);
         Check(pair.Refusal != null, "the picture from before the flip counts"); host.Step(3); Equal(pair.Refusal, null);
-        pair.Move("start", AdrP2Key("Home")); pair.Flip(true); Equal((pair.Sight.Flags, pair.Picture, pair.Refusal), (2u, (id, 12), RepairPreview.AtTheStart)); pair.Flip(false);
+        pair.Move("start", AdrP2Key("Home")); pair.Flip(true); Equal((host.Sight.Flags, pair.Picture, pair.Refusal), (2u, (id, 12), RepairPreview.AtTheStart)); pair.Flip(false);
         // The rows of the sides put the slider to its ends. The third view is P10's.
         Equal(pair.Side("preview.side.after", AdrP2Key("a")), null); Equal(pair.At, 12); Equal(pair.Side("preview.side.before", AdrP2Key("b")), null); Equal(pair.At, 0); pair.Side("preview.side.next", AdrP2Key("n")); Equal(pair.At, 12);
-        Equal(pair.Side("preview.side.both", AdrP2Key("t")), "The third view is not there yet"); Equal((pair.At, pair.Sight.Flags), (12, 2u));
+        Equal(pair.Side("preview.side.both", AdrP2Key("t")), "The third view is not there yet"); Equal((pair.At, host.Sight.Flags), (12, 2u));
     }
 
     private static void AdrP2AShadowHasTheMarkAndNoSlider()
     {
         PairRow Shadow(ShadowState state, ulong? preview = null) => new(new StepShadow(2, 4, 3, 5, 0, preview), state, preview, false, "layer 2 is closed");
-        var host = new AdrP2Host { Row = Shadow(ShadowState.Waits) }; var pair = host.Pair; host.Step(); Equal((pair.Sight, pair.Slider, pair.Picks, pair.Stands), (new PairSight(0, PairMark.Preview), null, PairPicks.Piece, true));
+        var host = new AdrP2Host { Row = Shadow(ShadowState.Waits) }; var pair = host.Pair; host.Step(); Equal((host.Sight, pair.Slider, pair.Picks, pair.Stands), (new PairSight(0, PairMark.Preview), null, PairPicks.Piece, true));
         // The row says whether its loose step can be made, and makes it itself.
         Equal(pair.Commit(AdrP2Key("Enter")), StepsModel.Early); Equal(host.Yes.Count, 0); host.Row = Shadow(ShadowState.Stands); host.Step(); Equal((pair.Refusal, pair.Button), (null, "Commit")); Equal(pair.Commit(AdrP2Key("Enter")), null); Equal((host.Yes.Single(), host.Sent.Count), (null, 0), "a loose step is committed as if it were a preview");
         // Where a layer holds it back nothing is drawn, so there is no mark; a turn that was made is drawn on and is a preview no more.
-        host.Row = Shadow(ShadowState.Held); host.Step(); Equal((pair.Sight.Mark, pair.Picks, pair.Refusal), (PairMark.None, PairPicks.State, "layer 2 is closed")); host.Row = Shadow(ShadowState.None); host.Step(); Equal((pair.Sight.Mark, pair.Stands), (PairMark.None, true));
+        host.Row = Shadow(ShadowState.Held); host.Step(); Equal((host.Sight.Mark, pair.Picks, pair.Refusal), (PairMark.None, PairPicks.State, "layer 2 is closed")); host.Row = Shadow(ShadowState.None); host.Step(); Equal((host.Sight.Mark, pair.Stands), (PairMark.None, true));
         // With kept steps the shadow is a preview of the row. It has the mark and no slider.
-        host.Row = Shadow(ShadowState.Stands, 1); host.Hold(4); host.Step(3); Equal((pair.Sight, pair.Slider, pair.Refusal), (new PairSight(2, PairMark.Preview), null, null)); Equal(pair.Move("2", AdrP2Key("Left")), PreviewPair.LooseStep); Equal(pair.Flip(true), PreviewFlips.NoPreview);
+        host.Row = Shadow(ShadowState.Stands, 1); host.Hold(4); host.Step(3); Equal((host.Sight, pair.Slider, pair.Refusal), (new PairSight(2, PairMark.Preview), null, null)); Equal(pair.Move("2", AdrP2Key("Left")), PreviewPair.LooseStep); Equal(pair.Flip(true), PreviewFlips.NoPreview);
         // Esc is for the loose step first, and the preview stays the row's.
         Equal(pair.Cancel(AdrP2Key("Esc")), null); Equal((host.Dropped, host.Cleared), (1, 0));
-        host.Row = null; host.Step(); Equal((pair.Slider, pair.Refusal), (new PairSlider(4, 4, true, 4), null)); host.Gone(); host.Step(); Equal((pair.Sight.Mark, pair.Stands), (PairMark.None, false));
+        host.Row = null; host.Step(); Equal((pair.Slider, pair.Refusal), (new PairSlider(4, 4, true, 4), null)); host.Gone(); host.Step(); Equal((host.Sight.Mark, pair.Stands), (PairMark.None, false));
     }
 
     // The row keeps the steps behind a beginning. Made by its number alone, the beginning would stay in the row and be made twice.
@@ -553,7 +644,7 @@ internal static partial class Program
                 Sequence(host.Made.Single(), word[..first]); Sequence(row.Kept, word[first..]); Equal((pair.Waits, pair.Why, host.Yes.Count), (false, null, 1));
                 // What is left stands in the views by itself, as a whole, and is made as one.
                 Equal((pair.Slider, pair.Button, pair.Refusal), (new PairSlider(12 - first, 12 - first, first < 11, 12 - first), "Commit", null)); Equal(pair.Commit(AdrP2Key("Enter")), null); row.Frames(8);
-                Sequence(host.Made.SelectMany(made => made).ToArray(), word, "a turn is made twice or never"); Equal((row.Model.Row.IsEmpty, pair.Sight), (true, new PairSight(0, PairMark.None)));
+                Sequence(host.Made.SelectMany(made => made).ToArray(), word, "a turn is made twice or never"); Equal((row.Model.Row.IsEmpty, host.Sight), (true, new PairSight(0, PairMark.None)));
             }
     }
 
@@ -575,8 +666,8 @@ internal static partial class Program
             if (how != "flip") pair.Move("4", AdrP2Key("Left")); else { pair.Flip(true); pair.Flip(false); }
             Equal((pair.Waits, pair.Why, host.Dropped), (false, PreviewPair.LetGo, 1), how); host.Confirms = true; row.Frames(6);
             // The row shows itself whole again, and its button commits all of it and nothing before the press.
-            Equal((pair.Slider, pair.Sight, pair.Button, pair.Refusal), (new PairSlider(12, 12, true, 12), new PairSight(2, PairMark.Preview), "Commit", null), how); Equal((host.Made.Count, row.Kept.Length), (0, 12), how);
-            if (how.EndsWith("Enter", StringComparison.Ordinal)) { Equal(pair.Cancel(AdrP2Key("Esc")), null); row.Frames(2); Equal((pair.Sight.Mark, row.Kept.Length), (PairMark.None, 12)); row.Model.Make(AdrP2Key("Enter")); row.Frames(6); Equal((pair.Slider?.Steps, pair.Refusal), (12, null)); }
+            Equal((pair.Slider, host.Sight, pair.Button, pair.Refusal), (new PairSlider(12, 12, true, 12), new PairSight(2, PairMark.Preview), "Commit", null), how); Equal((host.Made.Count, row.Kept.Length), (0, 12), how);
+            if (how.EndsWith("Enter", StringComparison.Ordinal)) { Equal(pair.Cancel(AdrP2Key("Esc")), null); row.Frames(2); Equal((host.Sight.Mark, row.Kept.Length), (PairMark.None, 12)); row.Model.Make(AdrP2Key("Enter")); row.Frames(6); Equal((pair.Slider?.Steps, pair.Refusal), (12, null)); }
             Equal(pair.Commit(AdrP2Key("Enter")), null, how); row.Frames(6); Sequence(host.Made.Single(), word, how); Check(row.Model.Row.IsEmpty, "the row keeps what was made");
         }
         // The puzzle changed while it waited, and a word that is still worked out.
@@ -587,10 +678,10 @@ internal static partial class Program
     private static void AdrP2TheLooseStepIsMadeWithTheRow()
     {
         var row = new AdrP2Row(); var (host, pair) = (row.Host, row.Host.Pair); int[] word = row.Fill(3); Equal(row.Model.Put(StepTurns.Of(3, 20), AdrP2Key("t")), null); row.Frames(6);
-        Equal((pair.Sight, pair.Slider, pair.Refusal), (new PairSight(2, PairMark.Preview), null, null)); Equal(pair.Commit(AdrP2Key("Enter")), null); row.Frames(8); Sequence(host.Made.Single(), word.Append(AdrP2Row.Number(3, 20)).ToArray()); Check(row.Model.Row.IsEmpty, "the row keeps what was made");
+        Equal((host.Sight, pair.Slider, pair.Refusal), (new PairSight(2, PairMark.Preview), null, null)); Equal(pair.Commit(AdrP2Key("Enter")), null); row.Frames(8); Sequence(host.Made.Single(), word.Append(AdrP2Row.Number(3, 20)).ToArray()); Check(row.Model.Row.IsEmpty, "the row keeps what was made");
         // The settle time is not over: the loose step joins the row at once and the same picture stands on, so it does not look out of date.
         word = row.Fill(2); Equal(row.Model.Put(StepTurns.Of(3, 20), AdrP2Key("t")), null); row.Frames(6); host.Remaining = 250; Equal(pair.Commit(AdrP2Key("Enter")), null); row.Frames();
-        Equal((host.Made.Count, row.Kept.Length, pair.Sight), (1, 3, new PairSight(2, PairMark.Preview))); row.Frames(8); Sequence(host.Made[1], word.Append(AdrP2Row.Number(3, 20)).ToArray()); Check(row.Model.Row.IsEmpty, "the row keeps what was made");
+        Equal((host.Made.Count, row.Kept.Length, host.Sight), (1, 3, new PairSight(2, PairMark.Preview))); row.Frames(8); Sequence(host.Made[1], word.Append(AdrP2Row.Number(3, 20)).ToArray()); Check(row.Model.Row.IsEmpty, "the row keeps what was made");
         // Esc puts the loose step away and leaves the row and its picture.
         row.Fill(2); Equal(row.Model.Put(StepTurns.Of(3, 20), AdrP2Key("t")), null); row.Frames(6); Equal(pair.Cancel(AdrP2Key("Esc")), null); row.Frames(6); Equal((row.Kept.Length, pair.Slider, pair.Refusal), (2, new PairSlider(2, 2, true, 2), null));
     }
@@ -617,8 +708,8 @@ internal static partial class Program
 
     // ----- 5. what blocks -----
 
-    // P5-H's form ("What the window sees" in P5-H.md): the engine half is not pushed, so no answer of its own tests exists yet.
-    private const string AdrP2Touched = "[{\"layer\":{\"record\":\"lock/1\",\"version\":3},\"name\":\"Cross\",\"step\":5,\"pieces\":[7],\"more\":0},{\"layer\":{\"record\":\"lock/4\",\"version\":1},\"name\":\"Inner ring\",\"step\":null,\"pieces\":[7,9],\"more\":1200},{\"layer\":null,\"orbit\":3,\"step\":2,\"pieces\":[],\"more\":0}]";
+    // As rust/c600-command/src/layer/locks.rs writes it (Judged::touched, Closed::fields): an orbit that is locked by itself has a name too.
+    private const string AdrP2Touched = "[{\"layer\":{\"record\":\"lock/1\",\"version\":3},\"name\":\"Cross\",\"step\":5,\"pieces\":[7],\"more\":0},{\"layer\":{\"record\":\"lock/4\",\"version\":1},\"name\":\"Inner ring\",\"step\":null,\"pieces\":[7,9],\"more\":1200},{\"layer\":null,\"name\":\"O03\",\"orbit\":3,\"step\":2,\"pieces\":[],\"more\":0}]";
     private static string AdrP2With(string answer, string at, string name, string value) { JsonNode root = JsonNode.Parse(answer)!; (at.Length == 0 ? root : root[at]!)[name] = JsonNode.Parse(value); return root.ToJsonString(); }
 
     // A refused word as rust/c600-command/src/layer/preview.rs `blocked` writes it (preview_commit.rs, a_blocked_letter_answers_its_reason_and_draws_nothing).
@@ -637,6 +728,9 @@ internal static partial class Program
             Sequence(held.Reasons.Select(reason => (reason.Layer, reason.Orbit, reason.Turn, reason.More)), new (string?, int?, int?, long)[] { ("Cross", null, 5, 0), ("Inner ring", null, null, 1200), (null, 3, 2, 0) });
             Check(held.Holds(7) && held.Holds(9) && !held.Holds(8), "the views outline other pieces");
         }
+        // A layer that the host cannot judge is closed all the same.
+        HeldReason blind = Of(AdrP2With(receipt, "", "error", "{\"touched\":[{\"layer\":{\"record\":\"lock/1\",\"version\":3},\"name\":\"Cross\",\"step\":null,\"pieces\":[],\"more\":0,\"unjudged\":\"its group is gone\"}]}")).Reasons.Single();
+        Equal((blind.Line, blind.Layer, blind.Things.Count), ("The layer Cross is closed and cannot be judged: its group is gone. Open it first", "Cross", 0));
         // A cap that cannot turn. The host counts caps from 0, and the screen names them from C1.
         HeldPiece blocked = Of(AdrP2Blocked); HeldReason why = blocked.Reasons.Single(); Check(why.Line.Contains("cap C58's cut", StringComparison.Ordinal) && !why.Line.Contains("KN2", StringComparison.Ordinal), why.Line);
         Equal((why.Turn, why.Things[0].Name, why.Things.Count), (2, "C58", 3)); Check(blocked.HoldsCap(57) && !blocked.HoldsCap(58) && blocked.Holds(40) && blocked.Holds(177119), "the outline is another one");

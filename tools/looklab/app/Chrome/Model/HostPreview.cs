@@ -137,6 +137,21 @@ public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source
         return (origin.ValueKind == JsonValueKind.Object ? origin.GetProperty("kind").GetString() : null, cut, steps);
     }
 
+    // What holds the word back, or null where its verdict is clear: an orbit that is locked by itself, and a closed layer, for which the host names
+    // no orbit among the conflicts.
+    private static string? Held(string against, JsonElement value, string answer)
+    {
+        LockTouch[] layers = LockTouch.OfPreview(answer)?.Where(one => one.Layer != null).ToArray() ?? Array.Empty<LockTouch>();
+        string names = string.Join(", ", layers.Where(one => one.Why == null).Select(one => one.Name));
+        string[] said = new[]
+        {
+            against.Length == 0 ? null : "it moves the protected orbit" + (against.Contains(',') ? "s " : " ") + against,
+            names.Length == 0 ? null : layers.Count(one => one.Why == null) == 1 ? $"the closed layer {names} holds what it moves" : $"the closed layers {names} hold what it moves",
+            layers.FirstOrDefault(one => one.Why != null) is { } blind ? $"the closed layer {blind.Name} cannot be judged; open it first" : null,
+        }.OfType<string>().ToArray();
+        return said.Length > 0 ? string.Join("; ", said) : value.TryGetProperty("verdict", out JsonElement verdict) && verdict.ValueKind == JsonValueKind.String && verdict.GetString() != "clear" ? "a closed lock holds what it moves" : null;
+    }
+
     /// <summary>The result of preview <paramref name="id"/>, or null where the answer is of another one, is out of date, has gone
     /// or does not give the whole effect.</summary>
     public static HostWord? Read(string answer, ulong id) => CommandReceipt.Tried(() =>
@@ -160,7 +175,7 @@ public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source
         // A program that read the state had a part in the word, whatever the word is by now.
         if (source != null && effect.GetProperty("source") is { ValueKind: JsonValueKind.Object } made && made.TryGetProperty("read_state", out JsonElement told) && told.GetBoolean()) source += " \u00b7 read the state";
         string? importMark = MacroFiles.ImportLabel(MacroFiles.ReadImport(effect) ?? MacroFiles.ReadImport(value));
-        string? refusal = source == null || importMark == MacroFiles.UnknownSource ? UnknownSource : against.Length == 0 ? null : "it moves the protected orbit" + (against.Contains(',') ? "s " : " ") + against;
+        string? refusal = source == null || importMark == MacroFiles.UnknownSource ? UnknownSource : Held(against, value, answer);
         string protection = held.Length == 0 ? "No protected orbits" : (against.Length == 0 ? "Protected and not moved: orbit " : "Protected: orbit ") + held;
         bool menu = value.TryGetProperty("commit_args", out JsonElement call) && call.ValueKind == JsonValueKind.Object;
         var (kind, cut, length) = Beginning(effect.GetProperty("origin"), steps);
