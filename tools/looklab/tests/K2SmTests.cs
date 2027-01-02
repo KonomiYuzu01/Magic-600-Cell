@@ -161,71 +161,86 @@ internal static partial class Program
     private static SoundTable SmTable() => SoundTable.Parse(Read("data/design/sound-events.json"), D01Motions());
     private sealed class SmSink : ISoundSink
     {
-        public readonly List<(string Cue, int Variant, int Softer)> Played = new();
-        public void Play(string cue, int variant, int softer) => Played.Add((cue, variant, softer));
-        public string Cues() { string all = string.Join(" ", Played.Select(played => played.Cue)); Played.Clear(); return all; }
+        public SoundSetData? Set { get; init; }
+        public double MasterGain { get; set; } = 1.0;
+        public readonly List<SoundPlay> Played = new();
+        public void Play(SoundPlay play, long? stepTag = null) => Played.Add(play);
+        public void CancelFromStep(long minStepTag) { }
+        public void Hush() { }
+        public string Names() { string all = string.Join(" ", Played.Select(played => played.Name)); Played.Clear(); return all; }
     }
     private static readonly SolveOpening SmSolve = new("s1", "1", "jumble-off");
     private static (Sounds Sounds, SmSink Sink, Action<double> Wait) SmSounds(SoundTable? table = null)
     {
-        double now = 100; var sink = new SmSink(); return (new Sounds(table ?? SmTable(), sink, () => now), sink, seconds => now += seconds);
+        double now = 100; var sink = new SmSink { Set = GraphiteSoundSet() }; return (new Sounds(table ?? SmTable(), sink, () => now, () => 0.5), sink, seconds => now += seconds);
     }
 
-    // Every event of the inventory by its default, its switch and the one mute. The frozen six of ADR-D01's fix R-4 and the plan's
-    // twelve are each there once, each with what is seen of it.
+    // Every event of the inventory by its default, its switch and the one mute (SOUND.8).
     private static void SM12_cue_matrix()
     {
         SoundTable table = SmTable();
-        var inventory = new (string Id, string? Cue, bool On)[]
+        var inventory = new (string Id, string Sound, string Cue, bool On)[]
         {
-            // The plan's twelve (hook 4).
-            ("turn.committed", "cue.twist", true), ("turn.back", "cue.twist", true), ("history.jumped", null, false), ("preview.shown", null, false), ("preview.gone", null, false), ("command.refused", null, false),
-            ("job.done", "cue.task", true), ("piece.placed", "cue.milestone", true), ("block.joined", "cue.milestone", true), ("orbit.finished", "cue.orbit", true), ("colours.restored", "cue.milestone", true), ("solve.finished", "cue.whole", true),
-            // The frozen six, whose orbit completion is the plan's orbit finished.
-            ("strip.changed", "cue.strip", false), ("next.activated", "cue.next", false), ("lock.set", "cue.lock", false), ("lock.released", "cue.lock", false), ("route.switched", "cue.route", false),
+            ("solve.finished", "reward", "cue.whole", true), ("colours.restored", "small-reward", "cue.milestone", true), ("orbit.finished", "reward", "cue.orbit", true),
+            ("block.joined", "small-reward", "cue.milestone", true), ("piece.placed", "small-reward", "cue.milestone", true),
+            ("turn.committed", "turn", "cue.twist", true), ("operation.committed", "commit", "cue.twist", true), ("turn.back", "undo", "cue.twist", true), ("turn.redone", "redo", "cue.twist", true),
+            ("history.jumped", "undo", "cue.history", false), ("history.jumped.forward", "redo", "cue.history", false),
+            ("job.done", "done", "cue.task", true), ("job.running", "run", "cue.task", true), ("job.fault", "fault", "cue.fault", false),
+            ("lock.set", "lock", "cue.lock", false), ("lock.released", "unlock", "cue.lock", false),
+            ("next.activated", "take", "cue.next", false), ("strip.changed", "take", "cue.strip", false),
+            ("preview.shown", "preview", "cue.preview", false), ("preview.gone", "drop", "cue.preview", false),
+            ("steps.ready", "check-ok", "cue.ready", false), ("command.refused", "refuse", "cue.refused", false),
+            ("hand.taken", "take", "cue.hand", false), ("dial.stop", "stop", "cue.hand", false), ("turn.settled", "settle", "cue.hand", false),
+            ("room.changed", "room", "cue.room", false), ("find.opened", "find", "cue.find", false), ("filter.changed", "filter", "cue.filter", false), ("part.unfolded", "grow", "cue.grow", false),
         };
-        Sequence(table.Events.Select(e => (e.Id, e.Cue, e.On)).OrderBy(e => e.Id, StringComparer.Ordinal), inventory.OrderBy(e => e.Id, StringComparer.Ordinal), "the inventory");
+        Sequence(table.Events.Select(e => (e.Id, e.Sound, e.Cue, e.On)).OrderBy(e => e.Id, StringComparer.Ordinal), inventory.OrderBy(e => e.Id, StringComparer.Ordinal), "the inventory");
         foreach (SoundEvent e in table.Events) Check(e.Seen.Length > 0 && e.Meaning.Length > 0, e.Id + " has nothing that is seen");
         long step = 0; (Sounds sounds, SmSink sink, Action<double> wait) = SmSounds(table);
-        string Heard(string id, bool jumbling = false) { wait(10); sounds.Take(new SoundStep(SmSolve, ++step, jumbling, new[] { id })); return sink.Cues(); }
-        foreach (var (id, cue, on) in inventory)
+        string Heard(string id, bool jumbling = false) { wait(10); sounds.Take(new SoundStep(SmSolve, ++step, jumbling, new[] { id })); return sink.Names(); }
+        foreach (var (id, sound, cue, on) in inventory)
         {
-            Equal(Heard(id), on ? cue! : "", id + " by its default"); if (cue == null) continue;
-            sounds.Settings.Set(cue, !on); Equal(Heard(id), on ? "" : cue, id + " switched");
-            sounds.Settings.Set(cue, true); sounds.Settings.Muted = true; Equal(Heard(id), "", id + " sounds through the mute"); sounds.Settings.Muted = false; Equal(Heard(id), cue, id + " after the mute"); sounds.Settings.Set(cue, on);
+            Equal(Heard(id), on ? sound : "", id + " by its default");
+            sounds.Settings.Set(cue, !on); Equal(Heard(id), on ? "" : sound, id + " switched");
+            sounds.Settings.Set(cue, true); sounds.Settings.Muted = true; Equal(Heard(id), "", id + " sounds through the mute"); sounds.Settings.Muted = false; Equal(Heard(id), sound, id + " after the mute"); sounds.Settings.Set(cue, on);
         }
-        // Only a turn of the Jumbling puzzle has a cue of its own.
-        foreach (var (id, cue, on) in inventory) Equal(Heard(id, true), !on ? "" : id.StartsWith("turn.", StringComparison.Ordinal) ? "cue.jumble_twist" : cue!, id + " in the Jumbling puzzle");
-        // What the motion table has beside the inventory is named here, so that no cue goes without a word: these come with the rows that
-        // the brief leaves out, and `cue.check` stays reserved.
-        Sequence(D01Motions().Entries.Select(row => row.Cue).OfType<string>().Distinct().Except(table.Cues.Keys).OrderBy(cue => cue, StringComparer.Ordinal), new[] { "cue.cap", "cue.check", "cue.evaluated", "cue.jumble", "cue.step" }, "a cue of the motion table is in no list");
-        Sequence(table.Cues.Keys.Except(D01Motions().Entries.Select(row => row.Cue).OfType<string>()), new[] { "cue.whole" }, "a new cue beside the owner's one");
+        // In Jumble, turn and commit have cue.jumble_twist of their own.
+        sounds.Settings.Set("cue.jumble_twist", false);
+        Equal(Heard("turn.committed", true), "", "jumble turn off"); Equal(Heard("operation.committed", true), "", "jumble commit off");
+        Equal(Heard("turn.back", true), "undo", "undo stays on cue.twist");
+        sounds.Settings.Set("cue.jumble_twist", true);
+        Equal(Heard("turn.committed", true), "turn", "jumble turn on"); Equal(Heard("operation.committed", true), "commit", "jumble commit on");
+        Sequence(D01Motions().Entries.Select(row => row.Cue).OfType<string>().Distinct().Except(table.Cues.Keys).OrderBy(cue => cue, StringComparer.Ordinal), new[] { "cue.cap", "cue.check", "cue.evaluated", "cue.jumble", "cue.route", "cue.step" }, "a cue of the motion table is in no list");
+        Sequence(table.Cues.Keys.Except(D01Motions().Entries.Select(row => row.Cue).OfType<string>()).OrderBy(cue => cue, StringComparer.Ordinal), new[] { "cue.fault", "cue.filter", "cue.find", "cue.grow", "cue.hand", "cue.ready", "cue.refused", "cue.room", "cue.whole" }, "cues without a motion row");
     }
 
-    // One step makes one sound, that of the greatest thing in it which is on; several finished things are one.
+    // One step gives its turn at once and at most one finished sound after 450 ms (or solve.still for a whole solve), first in table order (SOUND.10).
     private static void SM12OneStepMakesOneSound()
     {
         (Sounds sounds, SmSink sink, Action<double> wait) = SmSounds(); long step = 0;
-        string Heard(params string[] ids) { wait(10); sounds.Take(new SoundStep(SmSolve, ++step, false, ids)); return sink.Cues(); }
-        Equal(Heard("turn.committed", "piece.placed"), "cue.milestone"); Equal(Heard("piece.placed", "block.joined", "orbit.finished", "turn.committed"), "cue.orbit"); Equal(Heard("turn.committed", "orbit.finished", "solve.finished", "colours.restored"), "cue.whole"); Equal(Heard("strip.changed", "next.activated"), "");
-        sounds.Settings.Set("cue.orbit", false); Equal(Heard("orbit.finished", "turn.committed"), "cue.twist", "a cue that is off silences its step"); Equal(Heard(), ""); Equal(Heard("something else"), "");
+        string Heard(params string[] ids) { wait(10); sounds.Take(new SoundStep(SmSolve, ++step, false, ids)); return string.Join(" ", sink.Played.Select(p => $"{p.Name}@{p.Delay:0.##}")); }
+        Equal(Heard("turn.committed", "piece.placed"), "turn@0 small-reward@0.45"); sink.Played.Clear();
+        Equal(Heard("piece.placed", "block.joined", "orbit.finished", "turn.committed"), "turn@0 reward@0.45"); sink.Played.Clear();
+        Equal(Heard("turn.committed", "orbit.finished", "solve.finished", "colours.restored"), "turn@0 reward@1.5"); sink.Played.Clear();
+        Equal(Heard("strip.changed", "next.activated"), ""); sink.Played.Clear();
+        sounds.Settings.Set("cue.orbit", false); Equal(Heard("orbit.finished", "turn.committed"), "turn@0", "a cue that is off silences its finish"); sink.Played.Clear();
+        Equal(Heard(), ""); Equal(Heard("something else"), "");
     }
 
-    // Turns that follow each other within 0.4 seconds grow softer, three times at most; a pause or another solve begins anew. The
-    // four variants go round, and nothing in this looks at what the turn did.
+    // Frequent sounds attenuate by max(.3, .88^n) within 2.5 seconds and walk the written line; after rest they begin anew (SOUND.3 to .5).
     private static void SM12TurnsInARowGrowSofter()
     {
         (Sounds sounds, SmSink sink, Action<double> wait) = SmSounds(); long step = 0; SolveOpening solve = SmSolve;
         void Turn(double after, string id = "turn.committed", bool jumbling = false) { wait(after); sounds.Take(new SoundStep(solve, ++step, jumbling, new[] { id })); }
-        Turn(0); for (int n = 0; n < 5; n++) Turn(.3); Sequence(sink.Played.Select(played => played.Softer), new[] { 0, 1, 2, 3, 3, 3 }); Sequence(sink.Played.Select(played => played.Variant), new[] { 0, 1, 2, 3, 0, 1 }); sink.Played.Clear();
-        Turn(.5); Turn(.39, "turn.back"); Turn(.39, jumbling: true); Turn(.41); Sequence(sink.Played.Select(played => (played.Cue, played.Softer)), new[] { ("cue.twist", 0), ("cue.twist", 1), ("cue.jumble_twist", 2), ("cue.twist", 0) }); sink.Played.Clear();
-        // Another sound in between is at its full level and changes nothing in the row of turns.
-        Turn(.1); Turn(.1, "job.done"); Turn(.1); Sequence(sink.Played.Select(played => (played.Cue, played.Softer)), new[] { ("cue.twist", 1), ("cue.task", 0), ("cue.twist", 2) }); sink.Played.Clear();
-        solve = new SolveOpening("s2", "2", "jumble-off"); Turn(.1); Equal(sink.Played.Single().Softer, 0, "the next solve begins softer");
+        Turn(0); for (int n = 0; n < 5; n++) Turn(.3);
+        for (int n = 0; n < 6; n++) SoundNear(sink.Played[n].Level, Math.Max(0.3, Math.Pow(0.88, n)), 1e-9, "turn attenuation " + n);
+        Sequence(sink.Played.Select(played => played.Variant), new[] { 0, 3, 5, 4, 1, 6 }); sink.Played.Clear();
+        // Another non-frequent sound in between stays at full level; after > 4 s of rest both level and line reset.
+        Turn(.1, "job.done"); SoundNear(sink.Played.Single().Level, 1.0, 1e-9, "non-frequent job.done attenuated"); sink.Played.Clear();
+        Turn(4.2); Equal(sink.Played.Single().Variant, 0, "line did not reset after 4 s rest"); SoundNear(sink.Played.Single().Level, 1.0, 1e-9, "level after 2.5 s rest");
     }
 
-    // A job sounds the same however it ended. A check, a search and every other job that brings a verdict are silent (ADR-D02.37), and so
-    // are a refused turn and a playback's steps.
+    // A job sounds the same however it ended. A check, a search and every other job that brings a verdict are silent (ADR-D02.37, SOUND.11), and so
+    // are a playback's steps.
     private static void SM12AResultMakesNoSoundOfItsOwn()
     {
         SoundTable table = SmTable(); var session = new K2P1Session(); session.Open(); CommandReceipt One(string answer) => CommandReceipt.Read(answer).Single();
@@ -233,29 +248,30 @@ internal static partial class Program
         {
             foreach (string row in table.Jobs) Equal(ReceiptSounds.Of(One(session.Did(row, null, moves: false, outcome: outcome, source: "job", job: 4)), table), "job.done", row + " " + outcome);
             foreach (string row in new[] { "operation.check", "jumble.repair.list", "jumble.release.check", "macro.compare", "file.document.compile", "operation.preview" }) Equal(ReceiptSounds.Of(One(session.Did(row, null, moves: false, outcome: outcome, source: "job", job: 4)), table), null, row + " " + outcome);
-            if (outcome != "committed") Equal(ReceiptSounds.Of(One(session.Did("jumble.twist.menu", null, moves: false, outcome: outcome, source: "key")), table), null, "a turn that was " + outcome);
+            if (outcome != "committed") Equal(ReceiptSounds.Of(One(session.Did("jumble.twist.menu", null, moves: false, outcome: outcome, source: "key")), table), outcome == "refused" ? SoundTable.Refused : null, "a turn that was " + outcome);
         }
         CommandRegistry registry = LabRegistry(); using JsonDocument rows = JsonDocument.Parse(Repo("docs/progress/1.0/command-table.json")); string[] jobs = rows.RootElement.GetProperty("commands").EnumerateArray().Where(row => row.GetProperty("job").GetBoolean()).Select(row => row.GetProperty("id").GetString()!).ToArray();
         foreach (string row in table.Jobs) { Check(jobs.Contains(row) && registry.Commands.ContainsKey(row), row + " is no job"); Check(!Regex.IsMatch(row, @"check|compare|preview|repair|reproduce|compile|analyse"), row + " brings a verdict"); }
     }
 
-    // The receipts of a solve, as the window reads them: a turn, a turn back and a jump, and the locks. An opening makes no sound, one
+    // The receipts of a solve, as the window reads them: a turn, an operation, a turn back, a redo, a jump, and the locks. An opening makes no sound, one
     // that comes again after a recovery makes none, and none is made for a solve that the window has left.
     private static void SM12NothingSoundsTwice()
     {
         SoundTable table = SmTable(); var session = new K2P1Session(); CommandReceipt One(string answer) => CommandReceipt.Read(answer).Single(); string? Of(string answer) => ReceiptSounds.Of(One(answer), table);
-        Equal(Of(session.Open()), null); Equal(Of(session.Twist(3, 5)), "turn.committed"); Equal(Of(session.Undo()), "turn.back"); Equal(Of(session.Redo()), "turn.committed"); Equal(Of(session.Did("operation.commit", "step")), "turn.committed"); Equal(Of(session.Did("recording.play", "step", source: "playback")), null, "a playback sounds");
-        session.Twist(3, 5); Equal(Of(session.Did("session.undo", "undo", 2)), "history.jumped"); foreach (string row in new[] { "session.rollback", "session.checkpoint.restore", "session.branch.select", "session.reset" }) Equal(Of(session.Did(row, "step")), "history.jumped", row);
+        Equal(Of(session.Open()), null); Equal(Of(session.Twist(3, 5)), "turn.committed"); Equal(Of(session.Undo()), "turn.back"); Equal(Of(session.Redo()), "turn.redone"); Equal(Of(session.Did("operation.commit", "step")), "operation.committed"); Equal(Of(session.Did("recording.play", "step", source: "playback")), null, "a playback sounds");
+        session.Twist(3, 5); Equal(Of(session.Did("session.undo", "undo", 2)), "history.jumped"); Equal(Of(session.Did("session.redo", "redo", 2)), "history.jumped.forward");
+        foreach (string row in new[] { "session.rollback", "session.checkpoint.restore", "session.branch.select", "session.reset" }) Check(Of(session.Did(row, "step")) is "history.jumped" or "history.jumped.forward", row);
         foreach (var (row, id) in new[] { ("protection.position.protect", "lock.set"), ("protection.orbit.set", "lock.set"), ("protection.position.release", "lock.released"), ("protection.orbit.unlock", "lock.released") }) { Equal(Of(session.Did(row, "step", moves: false)), id); Equal(Of(session.Did(row, null, moves: false, outcome: "no_effect")), null, row); }
         foreach (string row in new[] { "jumble.on", "jumble.off" }) Equal(Of(session.Did(row, "step")), null, row + " is no turn"); Equal(Of(session.Did("target.next.set", null, moves: false)), null);
         // The feed gives each receipt once, and what it brings is taken once.
         SessionFeed feed = K2P1Feed(); var first = new K2P1Session(); (Sounds sounds, SmSink sink, Action<double> wait) = SmSounds(table); bool jumbling = false; var stream = new SolveEvents(); feed.Received += stream.Take; using var heard = new ReceiptSounds(stream, table, () => jumbling); var steps = new List<SoundStep>(); heard.Happened += steps.Add; heard.Happened += sounds.Take;
-        feed.Take(first.Open()); Equal(sink.Cues(), "", "an opening sounds"); string turn = first.Twist(3, 5); feed.Take(turn); feed.Take(turn); Equal(sink.Cues(), "cue.twist"); sounds.Take(steps[^1]); Equal(sink.Cues(), "", "a step that was taken sounds again"); jumbling = true; feed.Take(first.Twist(4, 13)); Equal(sink.Cues(), "cue.jumble_twist");
-        SolveOpening? open = steps[^1].Of; sounds.Open = () => open; K2P1Session next = first.Next("s2"); string late = first.Twist(3, 6); open = new SolveOpening("s2", "2", null); feed.Take(late); Equal(sink.Cues(), "", "a turn of the earlier solve sounds in the next one"); feed.Take(next.Open()); next.Twist(1, 1); feed.Take(next.Twist(1, 2)); Equal(sink.Cues(), "cue.jumble_twist");
+        feed.Take(first.Open()); Equal(sink.Names(), "", "an opening sounds"); string turn = first.Twist(3, 5); feed.Take(turn); wait(.1); feed.Take(turn); Equal(sink.Names(), "turn"); sounds.Take(steps[^1]); Equal(sink.Names(), "", "a step that was taken sounds again"); jumbling = true; wait(.1); feed.Take(first.Twist(4, 13)); Equal(sink.Names(), "turn");
+        SolveOpening? open = steps[^1].Of; sounds.Open = () => open; K2P1Session next = first.Next("s2"); string late = first.Twist(3, 6); open = new SolveOpening("s2", "2", null); feed.Take(late); Equal(sink.Names(), "", "a turn of the earlier solve sounds in the next one"); feed.Take(next.Open()); next.Twist(1, 1); wait(.1); feed.Take(next.Twist(1, 2)); Equal(sink.Names(), "turn");
         // A step that came while everything was muted is not made up for.
-        sounds.Settings.Muted = true; feed.Take(next.Twist(1, 3)); sounds.Settings.Muted = false; sounds.Take(steps[^1]); Equal(sink.Cues(), "");
+        sounds.Settings.Muted = true; wait(.1); feed.Take(next.Twist(1, 3)); sounds.Settings.Muted = false; sounds.Take(steps[^1]); Equal(sink.Names(), "");
         // What has no number is the window's own, and comes as often as it happens.
-        wait(10); for (int n = 0; n < 2; n++) sounds.Take(new SoundStep(open.Value, null, false, new[] { "turn.committed" })); Equal(sink.Cues(), "cue.twist cue.twist"); heard.Dispose(); feed.Take(next.Twist(1, 4)); Equal(sink.Cues(), "", "the window's end does not end its sounds");
+        for (int n = 0; n < 2; n++) { wait(10); sounds.Take(new SoundStep(open.Value, null, false, new[] { "turn.committed" })); } Equal(sink.Names(), "turn turn"); heard.Dispose(); wait(.1); feed.Take(next.Twist(1, 4)); Equal(sink.Names(), "", "the window's end does not end its sounds");
     }
 
     // What the solver set comes back after a restart, and only that (the file itself: K2SettingsTests.cs). The sounds read the
@@ -273,16 +289,16 @@ internal static partial class Program
     private static void SM12ABadTableIsRefused()
     {
         string text = Read("data/design/sound-events.json"); MotionTable motions = D01Motions(); void Wrong(string old, string now, string says) { Check(text.Contains(old, StringComparison.Ordinal), old); int at = text.IndexOf(old, StringComparison.Ordinal); Refuse(() => SoundTable.Parse(text[..at] + now + text[(at + old.Length)..], motions), says); }
+        Wrong("\"version\": 2", "\"version\": 1", "version"); Wrong("\"sound\": \"turn\"", "\"sound\": \"bell\"", "unknown sound");
         Wrong("\"cue.whole\"", "\"cue.success\"", "good result from a bad one"); Wrong("\"id\": \"block.joined\"", "\"id\": \"piece.placed\"", "repeated event"); Wrong("\"orbit.complete\"", "\"orbit.other\"", "unknown motion"); Wrong("\"reward.mark\"", "\"task.done\"", "another cue"); Wrong("\"The words of the refusal.\"", "\"\"", "seen");
-        Wrong("\"turn.back\"\n", "\"turn.over\"\n", "turn.over"); Wrong("\"within\": 0.4", "\"within\": 0", "repeat"); Wrong("\"variants\": 4", "\"variants\": 0", "repeat"); Wrong("\"cue\": \"cue.lock\",\n      \"on\": false", "\"cue\": \"cue.lock\",\n      \"on\": true", "on in one event"); Wrong("\"cue\": null,\n      \"on\": false", "\"cue\": null,\n      \"on\": true", "no cue"); Wrong("\"motion\": \"jumble.sweep\"", "\"motion\": \"jumble.enter\"", "another cue");
+        Wrong("\"cue\": \"cue.lock\",\n      \"on\": false", "\"cue\": \"cue.lock\",\n      \"on\": true", "on in one event"); Wrong("\"cue\": \"cue.refused\",\n      \"on\": false", "\"cue\": null,\n      \"on\": true", "no cue"); Wrong("\"motion\": \"jumble.sweep\"", "\"motion\": \"jumble.enter\"", "another cue");
     }
 
-    // The window feeds the table from its receipts and plays nothing. What a receipt cannot bring is named here, for the one stream of
-    // events that brings it.
+    // The window feeds the table from SolveEvents and from its window actions, and SoundEvents stays free of Godot.
     private static void SM12TheWindowFeedsWhatItKnows()
     {
-        Sequence(SmTable().Events.Select(e => e.Id).Except(ReceiptSounds.Known).OrderBy(id => id, StringComparer.Ordinal), new[] { "block.joined", "colours.restored", "command.refused", "next.activated", "orbit.finished", "piece.placed", "preview.gone", "preview.shown", "route.switched", "solve.finished", "strip.changed" }, "an event has no source and is not named");
-        string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"); Check(adapter.Contains("new SilentSink()", StringComparison.Ordinal) && adapter.Contains("sounds.Take", StringComparison.Ordinal) && adapter.Contains("_heard?.Dispose();", StringComparison.Ordinal), "the window does not feed its sounds, or never stops");
-        foreach (string file in Directory.GetFiles(Path.Combine(Root, K2P2Source), "*.cs", SearchOption.AllDirectories)) Check(!Regex.IsMatch(File.ReadAllText(file), @"\bAudioStream|\bAudioServer"), Path.GetFileName(file) + " plays a sound before there is one"); Check(!Regex.IsMatch(Repo(K2P2Source + "SoundEvents.cs"), @"\bGodot\b"), "the sounds need the engine");
+        Sequence(SmTable().Events.Select(e => e.Id).Except(ReceiptSounds.Known).OrderBy(id => id, StringComparer.Ordinal), new[] { "dial.stop", "filter.changed", "find.opened", "hand.taken", "job.running", "part.unfolded", "room.changed", "steps.ready", "turn.settled" }, "an event has no source and is not named");
+        Check(!Regex.IsMatch(Repo(K2P2Source + "SoundEvents.cs"), @"\bGodot\b"), "the sounds need the engine");
+        Check(!Regex.IsMatch(Repo(K2P2Source + "SoundVoices.cs"), @"\bGodot\b"), "the voices need the engine");
     }
 }
