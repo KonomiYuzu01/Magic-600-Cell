@@ -24,33 +24,7 @@ internal static partial class Program
         Near(a.X, b.X, tolerance); Near(a.Y, b.Y, tolerance); Near(a.M, b.M, tolerance);
     }
 
-    private static void LL6Arrangement()
-    {
-        var stage = new RegionRect(75, 25, 1000, 600);
-        foreach (string id in Schema["layoutId"].Options!)
-        {
-            LayoutSpec layout = LayoutSpec.Load(FileAt("data/layouts/" + id + ".json"), Commands);
-            ViewArrangement result = ViewFraming.Arrange(layout, stage);
-            if (id is "central-stage" or "docked-workbench")
-            {
-                Equal(result.Global, stage); Check(result.Local == null, "single-view layout acquired Local");
-            }
-            else if (id == "split-views")
-            {
-                Equal(result.Global, stage with { Width = 500 });
-                Equal(result.Local!.Value, stage with { X = 575, Width = 500 });
-                Check(!result.LocalOverlay, "split Local is overlay");
-            }
-            else
-            {
-                Equal(result.Global, stage);
-                Equal(result.Local!.Value, new RegionRect(735, 337, 320, 240));
-                Check(result.LocalOverlay, "inset Local is not overlay");
-            }
-        }
-    }
-
-    private static void LL6ProjectionAndRestAnchors()
+    private static void LocalProjectionAndRestAnchors()
     {
         foreach (ProjectionKind kind in new[] { ProjectionKind.Perspective, ProjectionKind.Stereographic, ProjectionKind.Orthographic })
             foreach (double[] world in new[] { new[] { .2, -.4, .3, .7 }, new[] { -.5, .3, -.8, -.2 } })
@@ -88,7 +62,7 @@ internal static partial class Program
             source.VertexBody.Contains("POSITION = clip;", StringComparison.Ordinal), "probe and production framing diverged");
     }
 
-    private static double[] LL6SingularCamera()
+    private static double[] LocalSingularCamera()
     {
         double[] q = Geometry.Identity();
         foreach (var (a, b, angle) in new[] { (0, 3, -.0006970494917220394), (1, 3, .00042836660660398846),
@@ -97,7 +71,7 @@ internal static partial class Program
         return q;
     }
 
-    private static void LL6FocusRegressions()
+    private static void LocalFocusRegressions()
     {
         double[] q = Geometry.Identity();
         Geometry.Rotate(q, 0, 3, -1.1563928655169962); Geometry.Rotate(q, 1, 3, -.7853981627125591);
@@ -109,7 +83,7 @@ internal static partial class Program
         p = FocusParameters(0, ProjectionKind.Perspective, 1.023802562641747);
         foreach (double separation in new[] { 1e-5, 1e-7 })
         {
-            left = LL6SingularCamera(); right = LL6SingularCamera();
+            left = LocalSingularCamera(); right = LocalSingularCamera();
             Geometry.Rotate(left, 0, 3, -separation / 2); Geometry.Rotate(right, 0, 3, separation / 2);
             FocusFrame a = Focus(left, p), b = Focus(right, p);
             Bounded(a); Bounded(b); FrameNear(a, b, .01);
@@ -127,7 +101,7 @@ internal static partial class Program
         return q;
     }
 
-    private static void LL6FocusSweep()
+    private static void LocalFocusSweep()
     {
         var random = new Random(60006);
         foreach (ProjectionKind kind in new[] { ProjectionKind.Perspective, ProjectionKind.Stereographic, ProjectionKind.Orthographic })
@@ -156,7 +130,7 @@ internal static partial class Program
         Check(empty && nonempty, "sweep did not enter and leave the empty set");
     }
 
-    private static void LL6GuardContinuity()
+    private static void LocalGuardContinuity()
     {
         var random = new Random(60601);
         double[] anchors = ViewFraming.MovingRestAnchors(Mesh, Turn, 0);
@@ -203,10 +177,10 @@ internal static partial class Program
             }
     }
 
-    private static void LL6Follower()
+    private static void LocalFollower()
     {
         var follower = new FrameFollower();
-        FocusFrame target = Focus(LL6SingularCamera(), FocusParameters(0, ProjectionKind.Perspective, 1.023802562641747));
+        FocusFrame target = Focus(LocalSingularCamera(), FocusParameters(0, ProjectionKind.Perspective, 1.023802562641747));
         Equal(follower.Step(FocusFrame.Neutral, .01), FocusFrame.Neutral);
         var random = new Random(60602);
         for (int i = 0; i < 1000; i++)

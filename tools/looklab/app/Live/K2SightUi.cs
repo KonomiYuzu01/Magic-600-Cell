@@ -110,12 +110,12 @@ internal static class K2SightUi
 
     private static string Words(Control control) => control switch { Button { Text.Length: > 0 } button => $"\"{button.Text}\"", LineEdit field => $"[{(field.Text.Length > 0 ? field.Text : field.PlaceholderText)}]", _ => "" };
 
-    // The lab's own pages stand in the same frame, and no solve of the program has them: the parts' page (WorkspaceSet.Parts), the greybox,
+    // The lab's own pages stand in the same frame, and no solve of the program has them: the parts' page (WorkspaceSet.Parts),
     // the sample's editor and its strip as a row (an open solve's is a column), and the lab's parameters. What stands around them is measured with them.
     private static bool OfTheLab(Node control)
     {
         for (Node? at = control; at != null; at = at.GetParent())
-            if (at is ComponentGallery or SixCsEditor or LL4.GreyboxCanvas || at is HBoxContainer && at.GetParent() is RelationStrip || at.Name == "PanelState_" + LabFrame.Tune) return true;
+            if (at is ComponentGallery or SixCsEditor || at is HBoxContainer && at.GetParent() is RelationStrip || at.Name == "PanelState_" + LabFrame.Tune) return true;
         return false;
     }
 
