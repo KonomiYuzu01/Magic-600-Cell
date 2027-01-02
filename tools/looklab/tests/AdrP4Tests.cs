@@ -19,7 +19,7 @@ internal static partial class Program
         AdrP4ACommitLeavesWhatIsTyped, AdrP4ATextStaysWithItsOrbitAndItsSolve, AdrP4APracticeCopyHasTextsOfItsOwn,
         AdrP4ATextThatWasNotTakenStays, AdrP4ATextWaitsForABusySession, AdrP4WhatIsTypedOnUnderASaveIsKept, AdrP4AWordThatWasNotSeenIsNotWrittenOver, AdrP4ThePlanIsReadAgainAfterAFailure,
         AdrP4TomorrowIsOneLineInBothPlaces, AdrP4ItReadsOnceAfterAChange,
-        AdrP4WhatStandsInTheFieldIsWhatGoes, AdrP4ACancelUnderASaveIsNotUndoneByIt, AdrP4HalfALetterIsTheSignThatIsKept, AdrP4ACopyOfASolveGetsNothingOfIt, AdrP4NothingIsNextOnlyWhereThatMayBe,
+        AdrP4WhatStandsInTheFieldIsWhatGoes, AdrP4ACancelUnderASaveIsNotUndoneByIt, AdrP4HalfALetterIsTheSignThatIsKept, AdrP4ACopyOfASolveGetsNothingOfIt, AdrP4NothingIsNextOnlyWhereThatMayBe, AdrP4AnOlderAnswerIsNoNewerOne,
     }.Select(test => (test.Method.Name, test)));
 
     private static JsonObject P4Recorded(string name) => JsonNode.Parse(Read("tests/data/plan-answers.json"))![name]!.DeepClone().AsObject();
@@ -540,6 +540,20 @@ internal static partial class Program
         Check(!host.Plan.PutLast(3) && host.Said is [OrbitPlan.OtherSolve] && host.Order.Length == 0 && host.Sent.Count == 0, "an order of the original went into the copy");
         (host, note) = P4Typed("of the original"); host.OnPrepare = () => { host.Opening = "o2"; host.Tell(); }; host.Plan.Save(note);
         Check(host.Sent.Count == 0 && (string?)host.Of(4, "note") == "kept" && host.Plan.Unsaved.Count == 1, "a note of the original went into the copy");
+    }
+
+    // Answers as they are given, each after what happens under its reading.
+    private sealed class P4Under(params (string? Answer, Action? Under)[] answers) : ISolveReader
+    {
+        private int next;
+        public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class { var (answer, under) = answers[next++]; under?.Invoke(); return answer == null ? new SolveUntold<T>(new SolveRefusal("", "no")) : new SolveTold<T>(present, (T)(object)answer); }
+    }
+
+    private static void AdrP4AnOlderAnswerIsNoNewerOne()
+    {
+        // Another reading begins and ends under this one, or the host says meanwhile that there is none.
+        var at = new SolveMoment("o", "s", 1, "full", "jumble_off", "e", 0, 0, 0, "d"); SolveOne<string> one = new(new SolveRequest<string>("{}", root => "")); P4Under host = null!; host = new(("older", () => { one.Due(); one.Step(host, at); }), ("newer", null)); one.Step(host, at); Equal((one.Shown, one.Stands), ("newer", true));
+        one = new(new SolveRequest<string>("{}", root => "")); one.Step(new P4Under(("older", () => one.Fail(new SolveRefusal("", "gone")))), at); Equal((one.Shown, one.Untold?.Why), (null, "gone"));
     }
 
     private static void AdrP4NothingIsNextOnlyWhereThatMayBe()
