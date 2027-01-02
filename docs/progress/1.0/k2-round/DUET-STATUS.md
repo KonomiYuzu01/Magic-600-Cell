@@ -22,6 +22,7 @@ Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
 - Long in the debug build, over 25 minutes when much runs beside them: `jumble_scramble` and `replay_film` of `c600-command`, `lifecycle` of the host, `unit` of `c600-k2-judge`. `CARGO_PROFILE_TEST_OPT_LEVEL=2` helps with the first two. `lifecycle` took 11 GB with two test threads and was killed for it: give it `RUST_TEST_THREADS=1`.
 - As root, tests that make a file nobody may read or write fail. Without root's file rights: `setpriv --bounding-set -dac_override,-dac_read_search --inh-caps -dac_override,-dac_read_search <program>`.
 - To set up: `apt-get update && apt-get install -y dotnet-sdk-8.0 dotnet-sdk-10.0`. Microsoft's and Godot's own hosts are refused here; GitHub's release files and nuget.org answer.
+- To compile the shell: `build_shell.stage(<new folder>)`, then `dotnet build` there with `M600_GODOT_NUPKGS` set to the folder `nupkgs` of Godot's release file. In the checkout itself it does not compile, since the frame's sources are copied in.
 - Godot 4.7.2 (.NET, the release file from GitHub) starts with `--headless --version`; the project and a virtual screen were not tried. No Windows, DirectX or real window.
 
 ## Base on Linux
@@ -91,7 +92,8 @@ On Linux, each join after the one before, on `claude/k2-round` up to `001744d3`:
 - After `claude/k2-round` at `84dad278` was merged in (`95d82c78`, no conflict): 2549 window tests in 144 s, the same 12 failed; `tests/test_style_sounds.py` 15 of 15; `test_language_scans`, `test_wiki_lint`, `check.py`, `tools/wiki/lint.py` and `renew.py` green; `test_renderer_shell` 194 run, the 2 errors named below. It brought no change in Rust.
 - `tests/test_renderer_shell.py`: 2 errors after each join, `D02Launch.test_a_d02_launch_shows_without_activation_and_records_no_private_path` and `K2P2Lifecycle.test_a_solver_s_start_brings_no_session`; the builders of `p7-notebook` saw both without the piece too.
 - `tests/test_language_scans.py`, after all five: 12 of 12.
-- `python tools/ci/renew.py`: up to date. `--answers`, which needs cargo, did not run yet.
+- `python tools/ci/renew.py`: up to date. `--answers`, which needs cargo (`cargo fetch --locked` in `rust/` and `renderer/bridge/` first), found one file out of date: `host_strip_answers.json` names the digest of the kernel's sources, which `p6-last-buffer` changed, so `strip_answers` was red in the joined tree. Written anew; only that digest differs, and the test and the 23 of `K2Strip` pass. No saved solve is held against the digest. `--answers` belongs to each join that changes Rust.
+- The shell, staged as `build_shell.py` does it, compiles on Linux against Godot.NET.Sdk 4.7.2 (`84dad278` merged in).
 - `c600-shell-editor` whole, with `p7-notebook` and `p3-tree` joined: 1 red, `mixed_answers`, whose kept answer holds how far a computation had come when it was asked (`done` 0 against 379). Run alone it passed three times: it depends on how busy the machine is.
 - The other Rust tests of the changed crates in the joined tree: still to run, after `p6-last-buffer`.
 
