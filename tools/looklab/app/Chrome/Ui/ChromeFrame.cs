@@ -201,7 +201,7 @@ public sealed partial class ViewFrame : PanelContainer
     }
 
     // C23: the row's gestures, from the first, under the line's cap; each is the icon of what the hand does and the
-    // gesture's words. With no icon font the words stand alone, since they name the gesture already. Every gesture,
+    // gesture's words. Without a drawing the words stand alone, since they name the gesture already. Every gesture,
     // the ones the cap leaves out too, is in the row's tooltip.
     private void ShowGestures()
     {
@@ -210,7 +210,7 @@ public sealed partial class ViewFrame : PanelContainer
         foreach (ViewGesture gesture in status.Gestures.Take(kept))
         {
             var chip = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; chip.AddThemeConstantOverride("separation", tokens.Px("space.1"));
-            if (ChromeIcons.Glyph(gesture.Icon) != null) { Label icon = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px("icon.small")); chip.AddChild(icon); }
+            if (ChromeIcons.Drawn(gesture.Icon)) { Label icon = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px("icon.small")); chip.AddChild(icon); }
             Label words = ChromeWidgets.Text(gesture.Words, "DimLabel"); words.SetMeta("gesture", gesture.Icon); chip.AddChild(words);
             Gestures.AddChild(chip);
         }
@@ -1423,7 +1423,7 @@ public sealed partial class ChromeFrame : Control
             if (!shipped.InBar(id) && id != Workspace) continue;
             bool modified = id == Workspace && WorkspaceModified;
             Button tab = ChromeWidgets.Tool(WorkspaceName(id) + (modified ? " •" : ""), Hint((Rooms.Of(id) == null ? "Workspace: " : "Room: ") + WorkspaceName(id) + (modified ? " (rearranged)" : ""), "workspace.set", "layout:" + id), true, "TabButton");
-            if (ChromeIcons.Glyph("workspace." + id) != null) ChromeIcons.NamedPlace(tab, "workspace." + id, Tokens, Tokens.Px("icon.medium"), id, WorkspaceName(id), modified ? " •" : "");
+            if (ChromeIcons.Drawn("workspace." + id)) ChromeIcons.NamedPlace(tab, "workspace." + id, Tokens, Tokens.Px("icon.medium"), id, WorkspaceName(id), modified ? " •" : "");
             tab.SetPressedNoSignal(id == Workspace); tab.SetMeta("workspace", id);
             tab.Pressed += () => { if (!Used(SelectWorkspace(id), id)) dirty = true; };
             row.AddChild(tab);
@@ -1502,7 +1502,7 @@ public sealed partial class ChromeFrame : Control
         {
             // The error lamp: something failed while the window was open.
             Button lamp = ChromeWidgets.Tool(alerts.ToString(System.Globalization.CultureInfo.InvariantCulture), alertTip); lamp.Name = "ErrorLamp";
-            ChromeIcons.Apply(lamp, "severity.error", Tokens.Px("icon.small")); lamp.Text = " " + alerts.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            ChromeIcons.Apply(lamp, "severity.error", Tokens.Px("icon.small")); ChromeIcons.Beside(lamp, alerts.ToString(System.Globalization.CultureInfo.InvariantCulture));
             lamp.AddThemeColorOverride("font_color", Tokens.C("severity.error")); lamp.Pressed += () => Safe.Raise(AlertPressed);
             row.AddChild(lamp);
         }

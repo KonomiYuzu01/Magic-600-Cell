@@ -290,11 +290,11 @@ internal static class LiveChecks
         int swatches = frame.Tokens.Theme.Ramps.Count * ThemeFamily.Steps + frame.Tokens.System.Roles.Count;
         if (ChromeFonts.Roots.Any(r => File.Exists(Path.Combine(r, frame.Tokens.System.Type["ui"].Files["400"][0]))))
             Require(specimen.Faces["ui"] == "IBM Plex Sans" && frame.Theme.DefaultFont is FontVariation { BaseFont: FontFile }, fault, "the installed UI face is not in use");
-        // Icons: every dock button, the bottom tabs included, names an icon of the set; with the icon font installed it shows the glyph.
+        // Icons: every dock button, the bottom tabs included, names an icon of the set and shows its sign.
         Button[] rail = frame.FindChildren("*", "Button", true, false).Cast<Button>().Where(b => b.HasMeta("dock_panel") && b.HasMeta("icon")).ToArray();
         Require(rail.Length == 12 && rail.All(b => ChromeIcons.Set!.Icons.ContainsKey(b.GetMeta("icon").AsString()) &&
-            (b.Text == (ChromeIcons.Glyph(b.GetMeta("icon").AsString()) ?? ChromeIcons.Fallback(b.GetMeta("icon").AsString())) || b.Text.Length == 0 && IconMark.Of(b) is { Shown: true, Word.Length: > 0 })), fault, "a rail button has no icon");
-        GD.Print("LOOKLAB_A5_ICONS installed=" + ChromeIcons.Installed + " set=" + ChromeIcons.Set!.Icons.Count);
+            (b.Icon is SignIcon sign && sign.Meaning == b.GetMeta("icon").AsString() && b.Text.Length == 0 || b.Text.Length == 0 && IconMark.Of(b) is { Shown: true, Word.Length: > 0 })), fault, "a rail button has no icon");
+        GD.Print("LOOKLAB_A5_ICONS set=" + ChromeIcons.Set!.Icons.Count);
         GD.Print("LOOKLAB_A5_SCALE system=" + panel.Look.SystemScale.ToString(System.Globalization.CultureInfo.InvariantCulture) + " body=" + frame.Theme.DefaultFontSize);
         GD.Print("LOOKLAB_A5_FACES " + string.Join(", ", specimen.Faces.Select(f => f.Key + "=" + f.Value)));
         Require(specimen.Swatches == swatches && specimen.Faces.Count == 3 && specimen.Faces.All(f => frame.Tokens.System.Type[f.Key].Faces.Contains(f.Value)),

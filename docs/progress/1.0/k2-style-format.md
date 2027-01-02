@@ -221,3 +221,36 @@ the integrator joins them where K0 has closed a file. S1, S2, S6 and GE1 can sta
 Revision 7 of ADR-D01 has taken the clauses that stood here (.10, .44, .47, .49, .50, .53, .55, .56, .77, .85). The stills ask for one more, after the owner's word:
 
 - **D01.85**, on the band: "A style may give the band a line of its own above the pair; the line is there also when it is empty, so the views never move." Today's text lays it over the upper edge of the pair.
+
+## 10. The signs: `D/styles/<id>/icons.json`
+
+A sign is strokes on a square grid: no font, no picture and no colour of its own. The reader is `M/Style/SignFile.cs`, `SignPress.cs` turns strokes into cover, and `U/Style/Icons/Signs.cs` draws them. `D/icons.json` holds the label of every meaning (at most 12 characters).
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `format`, `version`, `id` | `magic600-style-icons`, 1, the name of the folder | needed in every file |
+| `grid`, `simpleGrid` | 24 and 16 in the three families | the square of `full` and that of `simple` |
+| `pen`, `simplePen` | 1.5 and 1.25 in `plain` | the width of a stroke, in units of its own grid |
+| `ends` | `butt`, `square`, `round` | how an open stroke ends |
+| `corner` | `miter`, `bevel`, `round` | how two strokes meet |
+| `signs` | meaning to sign | each with `kind`, `full`, `simple` and, where it has a partner, `mirror` |
+
+- **`full` and `simple`.** From 20 pixels on a sign is drawn in full, below that the simple drawing. Coordinates of `full` are halves, those of `simple` whole units, and nothing painted leaves the grid, half the pen included.
+- **`kind`**: `history` (round), `library` (box), `script` (sheet), `look` (field of an eye), `preview` (frame of corners), `protect` (shield), `sign` (error, warning, notice, done), `glyph` (mathematics), or null. The shape of the ground tells the kind, and its colour only repeats it. The five `layer.*` signs are of the kind `look` and stand on a line in place of the field.
+- **Inks**: `ink`, `second`, `part`, `ground`. The program gives each its colour from the theme and the kind.
+- **Strokes**, one after the other; y points down, and angles are degrees clockwise from the right:
+
+| `op` | Fields | What it does |
+| --- | --- | --- |
+| `move` | `x`, `y`, `ink`, `pen`? | ends the open way and begins one |
+| `line` | `x`, `y`, `ink` | goes on in a straight line |
+| `arc` | `cx`, `cy`, `r`, `a0`, `a1`, `ink`, `pen`? | goes on where the way ends at its beginning, otherwise begins a new way; at most 360 degrees |
+| `close` | `ink` | closes the way and strokes it |
+| `fill` | `ink` | closes the way and fills it, without a stroke |
+| `dot` | `x`, `y`, `r`, `ink` | a filled round |
+
+- **What a style leaves out.** Only `plain` says everything. Any other file may hold only the signs or the numbers that differ; the rest comes from the style that it falls back to (`fallback` in `style.json`), and at last from `plain`. `pen`, `ends` and `corner` come from the first style that says them, so a style can change the pen of all signs in one line.
+- **Faults.** A file is at most 1 MB and is taken whole or refused whole. A refused file leaves its family's signs, and the log names the file and the fault once. A meaning that nobody has drawn shows its label, never an empty square, and the log names it once.
+- **States** are not in the file: the ground comes forward under the pointer, a press moves the sign down by 1 pixel, a disabled sign keeps its outline alone, and a busy one has a lamp that moves. The lamp is full, open, half or crossed, for on, off, waits and failed.
+- **Mathematics** (`glyph`) has the same strokes in every style.
+- **Making and checking.** The three families are made by `tools/design/signs/build_signs.py` from the strokes beside it: change a stroke there, run it with `--write`, then run `tools/design/check_signs.py`. It looks for missing meanings, strokes outside the grid, two signs of a style that differ in less than 12 % of their points in one ink at 12 or 16 pixels, broken mirrors, and a file that is not what the scripts make. `tools/looklab/lane_k2_signs.py` takes pictures of all signs on the program's buttons.

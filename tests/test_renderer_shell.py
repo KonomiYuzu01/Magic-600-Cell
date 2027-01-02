@@ -892,12 +892,13 @@ class ProductBuild(unittest.TestCase):
         listed = {row["path"]: row["part"] for row in product.kernel_list(self.build)["files"]}
         self.assertEqual({listed["native/" + name] for name in product.COMPILER}, {"engine"})
 
-    def test_the_faces_and_the_icons_go_with_the_program_and_none_may_be_missing(self):
+    def test_the_faces_go_with_the_program_without_the_icon_font_and_none_may_be_missing(self):
         product, source = self.build_product, self.build.parent / "packages"
         names = product.font_files()
-        icons = json.loads(text(ROOT / "tools/looklab/data/design/icons.json"))
-        self.assertLessEqual({icons["font"], icons["codepoints"]}, set(names))
-        self.assertGreater(len([name for name in names if name.endswith(".woff2")]), 4)
+        # The signs are drawn from styles/<id>/icons.json: no font with signs is in the program.
+        self.assertEqual([name for name in names if "lucide" in name or not name.endswith(".woff2")], [])
+        self.assertGreater(len(names), 4)
+        regular = names[0]
         for name in names:
             (source / name).parent.mkdir(parents=True, exist_ok=True)
             (source / name).write_bytes(name.encode())
@@ -912,14 +913,14 @@ class ProductBuild(unittest.TestCase):
             package, inner = name.split("/node_modules/")
             folder = source / package / "node_modules" / Path(*inner.split("/")[:2 if inner.startswith("@") else 1])
             (folder / "LICENSE").write_text(package, encoding="utf-8")
-        self.assertEqual(product.copy_fonts(fonts, [source]), len(names) + 4)
+        self.assertEqual(product.copy_fonts(fonts, [source]), len(names) + len({name.split("/node_modules/")[0] for name in names}))
         # The shell looks for tools/node in every folder above its design data.
         above = (self.build / product.PROJECT / "design").parents
-        self.assertTrue(any((folder / "tools" / "node" / icons["font"]).is_file() for folder in above))
+        self.assertTrue(any((folder / "tools" / "node" / regular).is_file() for folder in above))
         parts = {name for name in product.part_paths(self.build) if name.startswith("fonts:")}
         self.assertLessEqual({"fonts:" + name for name in names}, parts)
-        (source / icons["font"]).unlink()
-        with self.assertRaisesRegex(product.ProductError, "bootstrap.py install lucide-static"):
+        (source / regular).unlink()
+        with self.assertRaisesRegex(product.ProductError, "bootstrap.py install " + regular.split("/node_modules/")[0]):
             product.copy_fonts(fonts, [source])
 
     def test_the_host_build_sets_product_mode(self):
@@ -3587,7 +3588,7 @@ class D02TrackJ0(unittest.TestCase):
                 lines += [str(n), *turns, str(dn)]
             return {"lines": [["view:Local", text] for text in lines], "repair": {"rows": len(want), "focused": 0}}
 
-        for glyph in ("", "ok", "~", "x", "r", None):
+        for glyph in (None, "Done", "Running", "Error", "Run again"):
             screen = dump([glyph] if glyph else [])
             self.assertEqual(track.repair_shown(screen)[0], len(want))
             self.assertEqual(len(track.repair_shown(screen)[1]), len(want), repr(glyph))
@@ -3595,7 +3596,7 @@ class D02TrackJ0(unittest.TestCase):
                 self.assertEqual(track.J0_CHECKS[check]([screen] * 10, [], {"at": [["step 9", 150]]}, "wj-ia-300"),
                                  [], (check, repr(glyph)))
         self.assertEqual(track.repair_shown(dump(["?"]))[1], [], "only the state glyph is read past")
-        self.assertEqual(track.repair_shown(dump(["", ""]))[1], [], "and only one of it")
+        self.assertEqual(track.repair_shown(dump(["Done", "Done"]))[1], [], "and only one of it")
 
     def test_j0_scores_the_runs_and_seals_the_packet_key(self):
         track = shell_module("track_j")

@@ -596,6 +596,12 @@ fn a_backup_holds_the_solve_and_comes_back_as_one_of_its_own() {
         run.turns(5);
         run.draft("// only here\n");
         run.prefers("dark");
+        // The open texts are kept beside the solve when nobody has typed for two seconds, whatever else runs then.
+        let since = std::time::Instant::now();
+        while !solve.join("saves/recovery.json").exists() {
+            assert!(since.elapsed().as_secs() < 60, "the open texts are not kept");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         let (before, bytes) = (run.status(), all(&solve));
         let told = run.backs_up(&folder);
         assert_eq!(all(&solve), bytes, "the solve changed");

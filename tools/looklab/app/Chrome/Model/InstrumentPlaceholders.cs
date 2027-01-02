@@ -68,9 +68,16 @@ public static class InstrumentRoles
         FilterKind.WatchedPositions => Glyph(SetKindGroup + ".position"), _ => null,
     };
 
-    // What a mark says where the screen is read: the value's word, then the placeholder's letter as it is drawn.
+    // The sign of the style that says exactly this value, or null: no value takes a sign that is near to it, and it keeps its letter.
+    public static string? Sign(string role) => role switch
+    {
+        SetKindGroup + ".query" => "library.set.query", SetKindGroup + ".piece" => "library.set.piece", SetKindGroup + ".position" => "library.set.position",
+        "block.mark.protected" => "glyph.protected", _ => null,
+    };
+
+    // What a mark says where the screen is read: the value's word, then that a sign stands there, or the placeholder's letter as it is drawn.
     public static string Words(string role, string word) =>
-        InstrumentPlaceholders.Resolve(role) is { } glyph ? word + " (placeholder glyph " + glyph.Letter + ")" : word;
+        Sign(role) != null ? word + " (sign)" : InstrumentPlaceholders.Resolve(role) is { } glyph ? word + " (placeholder glyph " + glyph.Letter + ")" : word;
 
     private static string? Glyph(string role) => InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Glyph } ? role : null;
 }

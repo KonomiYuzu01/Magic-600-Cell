@@ -37,7 +37,7 @@ public abstract partial class NameMark : Node
 // whenever that state comes, and in a colour that its owner set.
 public sealed partial class IconMark : NameMark
 {
-    private string? glyph; private Font? icons; private int size, pad; private string quiet = ""; private Vector2 least, bare;
+    private SignIcon? sign; private int pad; private string quiet = ""; private Vector2 least, bare;
     public string Word { get; private set; } = "";
     // The ink of the last drawing.
     public Color Drawn { get; private set; }
@@ -50,11 +50,11 @@ public sealed partial class IconMark : NameMark
     }
 
     // The button stands with its icon alone; `word` is the name that it has below it until its key is known.
-    internal static void Put(Button button, string key, string word, string? glyph, Font? icons, int size, TokenSet tokens)
+    internal static void Put(Button button, string key, string word, SignIcon? sign, TokenSet tokens)
     {
         IconMark? mark = Of(button); bool made = mark == null;
         if (mark == null) { mark = new IconMark { Name = "ShortName" }; button.AddChild(mark, false, InternalMode.Back); button.Draw += mark.Paint; }
-        (mark.Key, mark.Word, mark.glyph, mark.icons, mark.size, mark.pad, mark.Names) = (key, word, glyph, icons, size, tokens.Px("space.1"), tokens.ButtonNames);
+        (mark.Key, mark.Word, mark.sign, mark.pad, mark.Names) = (key, word, sign, tokens.Px("space.1"), tokens.ButtonNames);
         if (!made) mark.Again();
     }
 
@@ -71,8 +71,8 @@ public sealed partial class IconMark : NameMark
         if (!named) return Shown ? bare : Button.GetCombinedMinimumSize();
         (Font font, int small) = Letters(); Vector2 rest = Button.GetThemeStylebox("normal").GetMinimumSize();
         float wide = font.GetStringSize(Word, HorizontalAlignment.Left, -1, small).X, high = font.GetHeight(small);
-        if (glyph == null) return new Vector2(wide + rest.X, high + rest.Y).Ceil();
-        return new Vector2(Math.Max(wide + 2 * pad, icons!.GetStringSize(glyph, HorizontalAlignment.Left, -1, size).X + rest.X), high + icons.GetHeight(size) + 2 * pad).Ceil();
+        if (sign == null) return new Vector2(wide + rest.X, high + rest.Y).Ceil();
+        return new Vector2(Math.Max(wide + 2 * pad, sign.Own + rest.X), high + sign.Own + 2 * pad).Ceil();
     }
 
     private protected override void Draw(bool named)
@@ -81,9 +81,9 @@ public sealed partial class IconMark : NameMark
         if (named)
         {
             (bare, least, quiet) = (button.GetCombinedMinimumSize(), button.CustomMinimumSize, button.Text);
-            button.Text = ""; Fit();
+            (button.Text, button.Icon) = ("", null); Fit();
         }
-        else { button.Text = quiet; button.CustomMinimumSize = least; }
+        else { (button.Text, button.Icon) = (quiet, sign); button.CustomMinimumSize = least; }
         button.QueueRedraw();
     }
 
@@ -93,14 +93,10 @@ public sealed partial class IconMark : NameMark
     {
         if (!Shown) return;
         Button button = Button; (Font font, int small) = Letters();
-        Drawn = button.GetThemeColor(button.GetDrawMode() switch
-        {
-            BaseButton.DrawMode.Disabled => "font_disabled_color", BaseButton.DrawMode.Pressed => "font_pressed_color", BaseButton.DrawMode.Hover => "font_hover_color",
-            BaseButton.DrawMode.HoverPressed => "font_hover_pressed_color", _ => button.HasFocus(true) ? "font_focus_color" : "font_color",
-        });
-        float high = glyph == null ? 0 : icons!.GetHeight(size), top = (button.Size.Y - high - font.GetHeight(small)) / 2, from = (button.Size.X - font.GetStringSize(Word, HorizontalAlignment.Left, -1, small).X) / 2;
+        Drawn = Signs.InkOf(button);
+        float high = sign?.Own ?? 0, top = (button.Size.Y - high - font.GetHeight(small)) / 2, from = (button.Size.X - font.GetStringSize(Word, HorizontalAlignment.Left, -1, small).X) / 2;
         button.DrawString(font, new Vector2(from, top + high + font.GetAscent(small)), NumberKeeper.Words(button, font, small, Word, from), HorizontalAlignment.Left, -1, small, Drawn);
-        if (glyph != null) button.DrawString(icons, new Vector2(0, top + icons!.GetAscent(size)), glyph, HorizontalAlignment.Center, button.Size.X, size, Drawn);
+        if (sign != null) Signs.Draw(button.GetCanvasItem(), button, new Vector2((button.Size.X - sign.Own) / 2, top), sign.Meaning, sign.Own);
     }
 }
 

@@ -18,6 +18,8 @@ public static class StripGlyphs
 
     public static void Draw(CanvasItem on, string slot, Vector2 centre, float size, Color colour, float width = 1.5f)
     {
+        // The two slots that have a sign of their own. The one sign of a buffer does not say which, so both keep their brackets.
+        int whole = (int)Mathf.Round(size) + 3; if (slot is "target" or "wanted" && Signs.Draw(on, centre - new Vector2(whole, whole) / 2, "glyph." + slot, whole, colour)) return;
         float r = size / 2;
         switch (slot)
         {

@@ -1,55 +1,61 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Text.Json;
 using Godot;
 
 namespace Magic600.Chrome;
 
-// Icons by meaning (ADR-D01.52): the design data maps each icon the chrome uses to a glyph of the installed
-// placeholder icon font and to a short text that stands in when the font is not installed.
+// Icons by meaning (ADR-D01.52). The design data gives each icon that the chrome uses its label; its drawing is that of the style that is on
+// (Style/Icons/Signs.cs). An icon that nobody has drawn shows its label, and the log names it once.
 public static class ChromeIcons
 {
     public const string RowMeta = "row";
+    private const string SizeMeta = "icon_size";
     // The size of the glyph of a drawn empty state; the frame sets it from the token set.
     public static int EmptySize { get; set; } = 48;
     public static IconSet? Set { get; private set; }
     public static RowFaces? Faces { get; set; }
-    public static bool Installed => font != null;
-    private static FontFile? font;
-    private static readonly Dictionary<string, int> Codepoints = new(StringComparer.Ordinal);
 
-    public static void Use(IconSet set)
-    {
-        Set = set; font = null; Codepoints.Clear();
-        if (ChromeFonts.Find(set.Font) is not { } fontPath || ChromeFonts.Find(set.Codepoints) is not { } table) return;
-        try
-        {
-            using JsonDocument d = JsonDocument.Parse(File.ReadAllText(table));
-            foreach (JsonProperty p in d.RootElement.EnumerateObject()) if (p.Value.TryGetInt32(out int code)) Codepoints[p.Name] = code;
-        }
-        catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException) { Codepoints.Clear(); return; }
-        var loaded = new FontFile();
-        if (loaded.LoadDynamicFont(fontPath) == Error.Ok) { loaded.Antialiasing = TextServer.FontAntialiasing.Gray; font = loaded; }
-    }
+    // design: the folder that holds styles/<id>/icons.json. Each is read when a style first asks for it.
+    public static void Use(IconSet set, string design) { Set = set; Signs.Use(SignBook.In(design, Safe.Report)); }
 
-    // The glyph of an icon, or null when the icon, its glyph or the font is missing.
-    public static string? Glyph(string icon) =>
-        font != null && Set != null && Set.Icons.TryGetValue(icon, out IconEntry? entry) && Codepoints.TryGetValue(entry.Glyph, out int code) ? char.ConvertFromUtf32(code) : null;
+    // Whether an icon of this name has a drawing.
+    public static bool Drawn(string icon) => Set != null && Set.Icons.ContainsKey(icon) && Signs.Of(icon, 16) != null;
 
     // Text that is not an icon id is shown as it is.
-    public static string Fallback(string icon) => Set != null && Set.Icons.TryGetValue(icon, out IconEntry? entry) ? entry.Fallback : icon;
-
-    private static string Dress(Control control, string icon, int size)
-    {
-        if (Glyph(icon) is not { } glyph) { control.RemoveThemeFontOverride("font"); control.RemoveThemeFontSizeOverride("font_size"); return Fallback(icon); }
-        control.AddThemeFontOverride("font", font!); control.AddThemeFontSizeOverride("font_size", size);
-        return glyph;
-    }
+    public static string Fallback(string icon) => Set != null && Set.Icons.TryGetValue(icon, out IconEntry? entry) ? entry.Label : icon;
 
     public static void Apply(Button button, string icon, int size) { IconMark.Drop(button); Put(button, icon, size); }
-    private static void Put(Button button, string icon, int size) { button.Text = Dress(button, icon, size); button.SetMeta("icon", icon); }
-    public static void Apply(Label label, string icon, int size) { label.Text = Dress(label, icon, size); label.SetMeta("icon", icon); }
+    private static void Put(Button button, string icon, int size)
+    {
+        bool drawn = Drawn(icon); button.SetMeta("icon", icon); button.RemoveThemeFontOverride("font");
+        if (drawn) button.AddThemeFontSizeOverride("font_size", size); else button.RemoveThemeFontSizeOverride("font_size");
+        (button.Icon, button.Text, button.IconAlignment, button.AccessibilityName) = (drawn ? new SignIcon(icon, size) : null, drawn ? "" : Fallback(icon), HorizontalAlignment.Center, drawn ? Fallback(icon) : "");
+    }
+
+    // Words in the place of the sign, which goes with its short name. The size of the letters stays.
+    public static void Instead(Button button, string words) { IconMark.Drop(button); button.RemoveThemeFontOverride("font"); (button.Icon, button.Text, button.AccessibilityName) = (null, words, ""); }
+    // Words to the right of the sign.
+    public static void Beside(Button button, string words) { button.IconAlignment = HorizontalAlignment.Left; button.Text = button.Icon != null ? words : Fallback(button.GetMeta("icon", "").AsString()) + " " + words; }
+    // The button has no sign any more, and its letters are those of the theme.
+    public static void Bare(Button button) { Instead(button, ""); button.RemoveThemeFontSizeOverride("font_size"); button.RemoveMeta("icon"); }
+
+    // A label draws its sign itself, at its own place in the line and in the ink of its words.
+    public static void Apply(Label label, string icon, int size)
+    {
+        bool drawn = Drawn(icon), had = label.HasMeta(SizeMeta); int was = label.GetMeta(SizeMeta, 0).AsInt32(); label.SetMeta("icon", icon); label.SetMeta(SizeMeta, drawn ? size : 0);
+        if (!had) label.Draw += () => Paint(label);
+        // The line has no letters, so the sign alone makes its height.
+        if (drawn) label.AddThemeFontSizeOverride("font_size", 1); else label.RemoveThemeFontSizeOverride("font_size");
+        if (label.CustomMinimumSize == new Vector2(was, was)) label.CustomMinimumSize = drawn ? new Vector2(size, size) : Vector2.Zero;
+        (label.Text, label.AccessibilityName) = drawn ? ("", Fallback(icon)) : (Fallback(icon), ""); label.QueueRedraw();
+    }
+
+    private static void Paint(Label label)
+    {
+        int size = label.GetMeta(SizeMeta, 0).AsInt32(); if (size == 0) return;
+        float free = label.Size.X - size, from = label.HorizontalAlignment switch { HorizontalAlignment.Center => free / 2, HorizontalAlignment.Right => free, _ => 0 };
+        Signs.Draw(label, new Vector2(from, (label.Size.Y - size) / 2), label.GetMeta("icon").AsString(), size, label.GetThemeColor("font_color"), ControlStates.Told(label), label.HasThemeColorOverride("font_color"));
+    }
 
     public static RowFace FaceOf(string row, TokenSet tokens, string? place = null) =>
         (Faces ?? RowFaces.Empty).Face(row, tokens.FaceStep, place);
@@ -61,12 +67,9 @@ public static class ChromeIcons
         else if (face.Icon != null) Apply(button, face.Icon, size);
         else
         {
-            IconMark.Drop(button); button.RemoveThemeFontOverride("font");
-            if (textSize) button.AddThemeFontSizeOverride("font_size", size);
-            else button.RemoveThemeFontSizeOverride("font_size");
-            button.RemoveMeta("icon");
+            Bare(button); if (textSize) button.AddThemeFontSizeOverride("font_size", size);
         }
-        if (face.Text != null) { button.Text = face.Text; if (face.Icon != null) button.RemoveThemeFontOverride("font"); }
+        if (face.Text != null) Instead(button, face.Text);
         button.SetMeta(RowMeta, row);
     }
 
@@ -77,8 +80,7 @@ public static class ChromeIcons
         if (tokens.FaceStep != FaceStep.Quiet) { Apply(button, icon, size); return; }
         IconMark? mark = IconMark.Of(button); bool shown = mark is { Shown: true };
         if (shown) mark!.Show(false);
-        Put(button, icon, size); string? glyph = Glyph(icon);
-        IconMark.Put(button, key, word + suffix, glyph, glyph == null ? null : font, size, tokens);
+        Put(button, icon, size); IconMark.Put(button, key, word + suffix, button.Icon as SignIcon, tokens); if (button.Icon != null) button.AccessibilityName = word;
         if (shown) mark!.Show(true);
     }
 
