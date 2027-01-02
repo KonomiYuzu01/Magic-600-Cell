@@ -96,7 +96,7 @@ public sealed partial class TreeAsk : VBoxContainer
     private void Back()
     {
         Control? to = before is { } was && IsInstanceValid(was) && !IsAncestorOf(was) ? was : Home; before = null;
-        Callable.From(() => { if (to != null && IsInstanceValid(to) && to.IsVisibleInTree() && to.FocusMode != FocusModeEnum.None) to.GrabFocus(); }).CallDeferred();
+        Callable.From(() => { if (to != null && IsInstanceValid(to) && to.IsVisibleInTree() && to.FocusMode is FocusModeEnum.All or FocusModeEnum.Click) to.GrabFocus(); }).CallDeferred();
     }
 
     // Once a step: what takes the keyboard may still be on its way to the screen.

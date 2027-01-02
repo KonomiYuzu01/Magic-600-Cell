@@ -2004,10 +2004,13 @@ class SampleMode(unittest.TestCase):
         self.assertIn("_ when sample != null && sample.Handles(command) => sample.Unavailable(command, argument),", chrome)
         self.assertLess(chrome.index("_ when ShellJumble.On && ShellJumble.Drafts.Contains(command)"),
                         chrome.index("_ when sample != null && sample.Handles(command)"))
-        # K2 P4: the History dock is the host's history of the open solve, and the position is the newest receipt's. Only the
-        # sample window has a list of its own.
+        # K2 P3: the list of the history is a part, and stands in the dock's place; the time line has a seat of its own. Only the sample
+        # window has a list of its own. The position is the newest receipt's.
         self.assertIn("HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
-        self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));', chrome)
+        self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ChromeBody.PaneState("notdrawn", "History: " + Stands));', chrome)
+        parts = text(PROJECT / "ShellParts.cs")
+        for name in ("Line", "List"):
+            self.assertEqual(parts.count(f"ShellAdapters.History.{name}("), 1)
         self.assertIn("_position.Show(Moves == null ? HistoryReadouts.Position(Feed.Last?.Moves) : HistoryReadouts.Position(Moves));", chrome)
         # The Library dock is the host's library of the open solve; the sample window puts its own there after the frame stands.
         self.assertIn('panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)', chrome)
@@ -4706,7 +4709,7 @@ class K2P2Lifecycle(unittest.TestCase):
             if row != "session.resume":
                 sent[row].add("confirm")
             self.assertLessEqual(sent[row], allowed[row], row)
-        self.assertIn('if (menu != null && command != Reset) json.WriteString("menu", menu);', request)
+        self.assertIn('if (menu != null && command != Reset && !Crosses(command)) json.WriteString("menu", menu);', request)
         self.assertIn('if (command != Resume) json.WriteBoolean("confirm", true);', request)
 
     def test_the_confirmation_is_the_solver_s_press(self):

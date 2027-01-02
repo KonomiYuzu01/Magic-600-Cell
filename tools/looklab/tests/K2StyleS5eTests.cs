@@ -90,7 +90,7 @@ internal static partial class Program
         feed.Jobs.Changed += () => order.Add("job"); gate.Send("session.undo", "{}", UserEvent.Click("undo")); gate.Send("session.undo", "{}", UserEvent.Click("undo"), null); Equal((string.Join(" ", order), gate.Calls), ("kept kept", 4L), "a row comes before the arrangement is kept");
         string results = Repo("renderer/shell/project/Shell.Results.cs"), shell = Repo("renderer/shell/project/Shell.cs"); const string keeps = "ShellAdapters.Overlay.Session.KeepArrangement";
         int begins = shell.IndexOf("private void BeginClose()", StringComparison.Ordinal), kept = shell.IndexOf(keeps + "();", begins, StringComparison.Ordinal), then = shell.IndexOf("if (ClosesThen()) return;", StringComparison.Ordinal);
-        Check(results.Contains("this) { First = " + keeps + " };", StringComparison.Ordinal) && begins > 0 && kept > begins && then > kept, "the gate or the end does not ask for it");
+        Check(results.Contains("this) { First = " + keeps + ", Refuses = ", StringComparison.Ordinal) && begins > 0 && kept > begins && then > kept, "the gate or the end does not ask for it");
     }
 
     // A part that is not seen costs a press nothing, and is never old once it is seen.

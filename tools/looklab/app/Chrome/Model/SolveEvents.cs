@@ -114,8 +114,8 @@ public sealed class SolveEvents
         new(SolveKind.Refused, "command.refused", false, "a receipt: refused"),
         new(SolveKind.JobDone, "job.done", false, "a job's receipt, or its end in the list of jobs"),
         new(SolveKind.ShadowShown, "shadow.shown", false, "the loose step: a presented frame showed it"), new(SolveKind.ShadowKept, "shadow.kept", false, "the loose step: it stands in the row, and is loose no more"),
-        new(SolveKind.GoalNamed, "goal.named", false, NoneYet),
-        new(SolveKind.BranchOpened, "branch.opened", false, NoneYet), new(SolveKind.BranchTaken, "branch.taken", true, NoneYet), new(SolveKind.BranchDropped, "branch.dropped", false, NoneYet),
+        new(SolveKind.GoalNamed, "goal.named", false, "a receipt of solve.goal.begin or solve.goal.name"),
+        new(SolveKind.BranchOpened, "branch.opened", false, "a receipt of session.branch.open"), new(SolveKind.BranchTaken, "branch.taken", true, "a receipt of session.branch.take"), new(SolveKind.BranchDropped, "branch.dropped", false, "a receipt of session.branch.drop that hides a line"),
         new(SolveKind.LayerTouched, "layer.touched", false, "the host's result of the preview that stands: its effect's touched"),
     };
 
@@ -125,7 +125,10 @@ public sealed class SolveEvents
         ["protection.position.protect"] = SolveKind.LockSet, ["protection.orbit.set"] = SolveKind.LockSet,
         ["protection.position.release"] = SolveKind.LockReleased, ["protection.orbit.unlock"] = SolveKind.LockReleased,
         ["orbit.switch"] = SolveKind.StripChanged, ["buffer.assign"] = SolveKind.StripChanged, ["target.current.set"] = SolveKind.StripChanged, ["target.next.activate"] = SolveKind.NextActivated,
+        [SolveTree.BeginRow] = SolveKind.GoalNamed, [SolveTree.NameRow] = SolveKind.GoalNamed, [SolveTree.OpenRow] = SolveKind.BranchOpened, [SolveTree.TakeRow] = SolveKind.BranchTaken,
     };
+    // A line that is shown again is not hidden, by what was sent.
+    private static bool Hides(string? args) { if (args == null) return false; using JsonDocument document = J.Parse(args); return document.RootElement.TryGetProperty("on", out JsonElement on) && on.ValueKind == JsonValueKind.True; }
     private const string LayerRow = "protection.layer.";
     // What a row of a layer did, by what was sent: closed from now on, or something let go, which alone is confirmed. An open layer that is
     // made, named or filled locks nothing and lets nothing go.
@@ -210,6 +213,7 @@ public sealed class SolveEvents
         if (receipt.Outcome != CommandOutcome.Committed) return kinds;
         if (Rows.TryGetValue(row, out SolveKind kind)) kinds.Add(kind);
         else if (row.StartsWith(LayerRow, StringComparison.Ordinal)) { if (OfLayer(row, receipt.Args) is { } locks) kinds.Add(locks); }
+        else if (row == SolveTree.DropRow) { if (Hides(receipt.Args)) kinds.Add(SolveKind.BranchDropped); }
         else if (receipt.Moved && !Modes.Contains(row))
         {
             if (Jumps.Contains(row) || receipt.Steps > 1) kinds.Add(SolveKind.Jumped);

@@ -144,8 +144,8 @@ internal static partial class Program
         // A question that nobody sees is not one that the solver looked at.
         host = K2MacHolds(("m00", 1, 1), ("m29", 1, 1)); host.Draft["Core"].Add((null, 0, new[] { 3 })); macros = K2MacNaming(host); macros.Take(host.Writes(() => { })); macros.Macro("macro/m29"); K2MacFrames(macros, host); macros.Press(LibraryModel.SaveRow, macros.Asked!.Argument("m00")); macros.List.Due(); Out(2); Equal(macros.Asked!.Drawn, false, "a question out of sight counts as seen");
         string history = Repo("tools/looklab/app/Chrome/Ui/SolveHistoryPanel.cs"), line = Repo("tools/looklab/app/Chrome/Ui/DraftLine.cs"), panel = Repo(K2MacFiles[1]);
-        foreach ((string of, string text) in new[] { ("history", history), ("draft line", line), ("Library dock", panel) }) Check(text.Contains("MacroTile.Before(", StringComparison.Ordinal), "the " + of + " names a macro without its tile");
-        foreach (string adapter in new[] { "History" }) Check(Repo($"renderer/shell/project/ShellAdapters.{adapter}.cs").Contains("MacroOf = record => ShellAdapters.Macros.Macro(record)", StringComparison.Ordinal), "the " + adapter + " has no tiles");
+        foreach ((string of, string text) in new[] { ("history", history), ("list of the history", Repo("tools/looklab/app/Chrome/Ui/HistoryList.cs")), ("draft line", line), ("Library dock", panel) }) Check(text.Contains("MacroTile.Before(", StringComparison.Ordinal), "the " + of + " names a macro without its tile");
+        foreach (string adapter in new[] { "History" }) Check(Repo($"renderer/shell/project/ShellAdapters.Tree.cs").Contains("MacroOf = record => ShellAdapters.Macros.Macro(record)", StringComparison.Ordinal), "the " + adapter + " has no tiles");
         // The draft tells which macros it names, each once, and the history the macro of an entry.
         Sequence(SolveMacroWords.Names(new SolvePhase("Core", "solving/draft/core", new SolvePart[] { new(null, "macro/a", 1), new(new[] { 3 }, null, null), new(null, "macro/b", 1), new(null, "macro/a", 1) }, 4, null, null, null)), new[] { "macro/a", "macro/b" });
     }

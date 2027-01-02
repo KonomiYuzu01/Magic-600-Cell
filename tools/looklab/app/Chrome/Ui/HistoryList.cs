@@ -24,6 +24,10 @@ public sealed partial class HistoryList : VBoxContainer, IPartControl
     private IReadOnlyList<TreeDeed> offered = []; private IReadOnlyList<PartCell> said = []; private string? noted, headed;
     private bool on, due = true, filled; private Control? takes;
 
+    // The macro of a record as the library shows it, for the tile of the one that made the chosen step.
+    public Func<string, SolveMacro?>? MacroOf { get; set; }
+    private string[] tiles = [];
+
     public HistoryList(TreeHand hand, SolveHistory history, Func<TokenSet> tokens)
     {
         (this.hand, this.history, this.tokens) = (hand, history, tokens); Name = "HistoryPart"; SizeFlagsVertical = SizeFlags.ExpandFill;
@@ -85,7 +89,7 @@ public sealed partial class HistoryList : VBoxContainer, IPartControl
     public void Dress()
     {
         if (!IsInstanceValid(this)) return;
-        TokenSet t = tokens(); headed = null; (offered, said, noted) = ([], [], null); SessionWidgets.Clear(deeds); SessionWidgets.Clear(says);
+        TokenSet t = tokens(); headed = null; (offered, said, noted, tiles) = ([], [], null, []); SessionWidgets.Clear(deeds); SessionWidgets.Clear(says);
         if (PartStyles.Stands) foreach (Label label in new[] { count, note }) { var (font, size) = PartDress.Face(Parts.History, TextRole.Hint, t); label.AddThemeFontOverride("font", font); label.AddThemeFontSizeOverride("font_size", size); label.AddThemeColorOverride("font_color", PartDress.Ink(Parts.History, label == note ? PartCell.Old : PartCell.Dim)); }
         ask.Dress(); due = true; Tell();
     }
@@ -107,7 +111,8 @@ public sealed partial class HistoryList : VBoxContainer, IPartControl
         string? now = hand.Tree.Stopped ?? history.Going ?? hand.Tree.Note ?? (List == Lists.Places ? history.Unmarked : null);
         if (now != noted) { noted = now; note.Text = now ?? ""; note.Visible = now != null; }
         // A part that says nothing new makes nothing anew.
-        IReadOnlyList<PartCell> cells = Cells(); if (!cells.SequenceEqual(said)) { said = cells; SessionWidgets.Clear(says); foreach (PartCell cell in cells) says.AddChild(PartDress.Says(Parts.History, cell, tokens())); }
+        string[] made = TreeHand.StepOf(hand.Tree.Chosen) is { } step && hand.Tree.EntryOf(step) is { } chosen ? SolveHistoryWords.Macros(chosen.Origin).Where(one => MacroOf?.Invoke(one) != null).ToArray() : [];
+        IReadOnlyList<PartCell> cells = Cells(); if (!cells.SequenceEqual(said) || !made.SequenceEqual(tiles)) { (said, tiles) = (cells, made); SessionWidgets.Clear(says); if (made.Length > 0) { var line = new HFlowContainer { Name = "HistoryTiles" }; says.AddChild(line); MacroTile.Before(line, made, MacroOf, tokens()); } foreach (PartCell cell in cells) says.AddChild(PartDress.Says(Parts.History, cell, tokens())); }
         IReadOnlyList<TreeDeed> can = hand.Deeds(); if (!can.SequenceEqual(offered)) { offered = can; Offer(); }
         rows.Fill();
     }
@@ -124,7 +129,7 @@ public sealed partial class HistoryList : VBoxContainer, IPartControl
         if (history.Marks.Count > 0) Made("HistoryPlaces", $"Places {history.Marks.Count}", "The places that you marked", () => Show(Lists.Places), List == Lists.Places);
         int stretches = hand.Tree.Stretches.Count + hand.Older.Count; if (stretches > 0) Made("HistoryStretches", $"Stretches {stretches}", "The marked stretches and the recordings", () => Show(Lists.Stretches), List == Lists.Stretches);
         Made("HistorySeek", "Find", "Looks for a goal, a line, a stretch, a place or words (/)", () => Seek(hand.Filter == null), hand.Filter != null);
-        if (hand.Tree.HiddenLines > 0) Made("HistoryHidden", hand.Tree.HiddenWords, hand.Tree.ShowsHidden ? "Takes the hidden lines out of sight again" : "Shows the lines that you hid", () => hand.Tree.ShowHidden(!hand.Tree.ShowsHidden), hand.Tree.ShowsHidden);
+        if (hand.Tree.HiddenLines > 0) Made("HistoryHidden", hand.Tree.HiddenWords, hand.Tree.ShowsHidden ? "Hides the hidden lines again" : "Shows the lines that you hid", () => hand.Tree.ShowHidden(!hand.Tree.ShowsHidden), hand.Tree.ShowsHidden);
         if (hand.Tree.ShownLine != hand.Tree.HereLine) Made("HistoryMine", "Show my line", "The list shows another line than the one where you are", () => hand.Tree.Look(null));
         if (hand.Tree.Stopped != null) Made("HistoryGoOn", "Go on", "Goes on with the way that stopped. Asks first", hand.Tree.GoOn);
     }

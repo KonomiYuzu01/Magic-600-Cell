@@ -20,6 +20,7 @@ internal static partial class Program
         (nameof(K2SolvesPracticeCopiesStandApart), K2SolvesPracticeCopiesStandApart),
         (nameof(K2SolvesResumeWithoutAFolderShowsTheList), K2SolvesResumeWithoutAFolderShowsTheList),
         (nameof(K2SolvesAnEntryRunsAsItsFolder), K2SolvesAnEntryRunsAsItsFolder),
+        (nameof(K2SolvesAnEntrySaysWhereItIsFinished), K2SolvesAnEntrySaysWhereItIsFinished),
     };
 
     private const string K2SolvesRoot = @"C:\Users\someone\Sessions\";
@@ -28,8 +29,8 @@ internal static partial class Program
     private const long K2SolvesTime = 1_798_106_400_000;
 
     // One entry, as the host writes it.
-    private static object K2SolvesEntry(string name, string? why = null, bool? practice = false, string? puzzle = "jumble-off", bool open = false, long? written = K2SolvesTime, long size = 52_400_000) =>
-        new { folder = K2SolvesRoot + name, written, size, practice = why == null ? practice : null, puzzle = why == null ? puzzle : null, open = why == null ? open : (bool?)null, why, @checked = why == null, whole = (object?)null };
+    private static object K2SolvesEntry(string name, string? why = null, bool? practice = false, string? puzzle = "jumble-off", bool open = false, long? written = K2SolvesTime, long size = 52_400_000, object? stands = null, bool noted = true) =>
+        new { folder = K2SolvesRoot + name, written, size, practice = why == null ? practice : null, puzzle = why == null ? puzzle : null, open = why == null ? open : (bool?)null, why, @checked = why == null, whole = (object?)null, stands = why != null || !noted ? null : stands ?? new { finished = false, line = (long?)null, name = (string?)null, after = (long?)null } };
 
     // The host's answer to what the list asks for now.
     private static string K2SolvesPage(SolveFolders list, int total, params object[] solves)
@@ -47,6 +48,17 @@ internal static partial class Program
     private static string K2SolvesWords(SolveFolders list, string name, string? here = null) => SolveFolders.Words(list.Solves.Single(solve => solve.Name == name), here, TimeZoneInfo.Utc);
 
     // Never 2: whatever is wrong with a folder, it stands in the list with a reason in plain words, and so do the others.
+    // P3.30: finished, on which line where that is another one, and not known where no note says it. Nothing says "not finished".
+    private static void K2SolvesAnEntrySaysWhereItIsFinished()
+    {
+        object on(string? name, long? after) => new { finished = true, line = (long?)118, name, after };
+        SolveFolders list = K2SolvesList(K2SolvesEntry("here", stands: new { finished = true, line = (long?)null, name = (string?)null, after = (long?)null }), K2SolvesEntry("named", stands: on("other corner", 96)), K2SolvesEntry("unnamed", stands: on(null, 96)), K2SolvesEntry("open"), K2SolvesEntry("old", noted: false), K2SolvesEntry("bad", "missing"));
+        string said(string name, string? here = null) => K2SolvesWords(list, name, here)["2026-12-24 10:00, Standard, 50 MB, ".Length..];
+        Equal(said("here"), "here, finished"); Equal(said("named"), "named, finished on the line \u201cother corner\u201d"); Equal(said("unnamed"), "unnamed, finished on a line from step 96"); Equal(said("open"), "open"); Equal(said("old"), "old, finished: not known");
+        // The open solve of this window says itself how it stands, and what does not open has its own reason.
+        Equal(said("old", K2SolvesRoot + "old"), "old"); Equal(K2SolvesWords(list, "bad").Split(", ")[^1], "its journal is missing"); Check(list.Solves.All(one => !K2SolvesWords(list, one.Name).Contains("not finished", StringComparison.Ordinal)), "a solve is called not finished");
+    }
+
     private static void K2SolvesEveryFolderStandsInTheList()
     {
         string host = Repo("renderer/bridge/host/src/solves.rs");
@@ -71,7 +83,7 @@ internal static partial class Program
         list.Look(); Equal(list.Why, null); list.Refused("the folder of the solves does not read"); Equal((list.Why, list.Request), ("the folder of the solves does not read", null));
     }
 
-    // Never 4: a row says when, which puzzle, how large, which one, and whether it stands open. Nothing says how far the solve is.
+    // Never 4: a row says when, which puzzle, how large, which one, whether it stands open, and where it stands finished. Nothing says how far it is else.
     private static void K2SolvesTheListSaysOnlyWhatWasRead()
     {
         string name = "0123abcd" + K2SolvesLong;
@@ -80,9 +92,9 @@ internal static partial class Program
         Equal(K2SolvesWords(list, "two"), "2026-12-24 10:00, Jumbling, 1 KB, two, open in another window"); Equal(K2SolvesWords(list, "two", K2SolvesRoot + "two"), "2026-12-24 10:00, Jumbling, 1 KB, two, open in this window");
         // A time is the solver's own clock.
         Equal(SolveFolders.Words(list.Solves[0], null, TimeZoneInfo.CreateCustomTimeZone("x", TimeSpan.FromHours(9), "x", "x")).Split(", ")[0], "2026-12-24 19:00");
-        Sequence(typeof(ListedSolve).GetProperties().Select(one => one.Name).Where(one => one != "EqualityContract").OrderBy(one => one, StringComparer.Ordinal), new[] { "Checked", "Copy", "Folder", "InUse", "Name", "Opens", "Practice", "Puzzle", "Rescues", "Size", "Whole", "Why", "Written" }, "an entry keeps something else");
+        Sequence(typeof(ListedSolve).GetProperties().Select(one => one.Name).Where(one => one != "EqualityContract").OrderBy(one => one, StringComparer.Ordinal), new[] { "Checked", "Copy", "Folder", "InUse", "Name", "Opens", "Practice", "Puzzle", "Rescues", "Size", "Stands", "Whole", "Why", "Written" }, "an entry keeps something else");
         string shown = Repo("tools/looklab/app/Chrome/Model/SolveList.cs") + Repo("tools/looklab/app/Chrome/Ui/SolveListPanel.cs");
-        foreach (Match words in Regex.Matches(shown.Replace("its creation was not finished", "").Replace("\"unfinished\"", ""), "\"([^\"]*)\"")) Check(!Regex.IsMatch(words.Value, "solved|finish|progress|turns|percent|%", RegexOptions.IgnoreCase), "the list says how far a solve is: " + words.Value);
+        foreach (Match words in Regex.Matches(shown.Replace("its creation was not finished", "").Replace("\"unfinished\"", "").Replace("\"finished\"", "").Replace("\"finished: not known\"", ""), "\"([^\"]*)\"")) Check(!Regex.IsMatch(words.Value, "solved|finish|progress|turns|percent|%", RegexOptions.IgnoreCase), "the list says how far a solve is: " + words.Value);
     }
 
     // Never 5: what is shown, said or repeated of a row is a name. The folder is only in the request to the host.

@@ -455,7 +455,7 @@ internal static partial class Program
                 foreach (string part in parts) foreach (string name in inks.Concat(tokens)) { if (look.Ink(part, name) == TokenSet.MissingColour) throw new Exception($"walk {walk}, {id}, {part}: {name} has no colour, and nobody said so"); answers++; }
             }
         }
-        Check(stood >= 100 && refused >= 100 && swaps >= 50 && broken >= 3 && odd >= 2 && met >= 5, $"the walk is too narrow: {stood} looks stood, {refused} were refused, {swaps} swaps were taken, {met} made a mix of mixes, and plain was broken {broken} times and only another one {odd} times"); Equal(answers, 40 * 7 * 4 * 3 * (95 + 166), "a name without an answer");
+        Check(stood >= 100 && refused >= 100 && swaps >= 50 && broken >= 3 && odd >= 2 && met >= 5, $"the walk is too narrow: {stood} looks stood, {refused} were refused, {swaps} swaps were taken, {met} made a mix of mixes, and plain was broken {broken} times and only another one {odd} times"); Equal(answers, 40 * 7 * 4 * 3 * (95 + 169), "a name without an answer");
     }
 
     // What must not be taken for another thing (coordinator's read of S1): a preview, a lock, a conflict or an error, and the selection; and the classes among themselves. A conflict is a

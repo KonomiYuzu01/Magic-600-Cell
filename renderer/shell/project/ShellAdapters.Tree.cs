@@ -47,7 +47,7 @@ internal sealed partial class HistoryAdapter
         return _line;
     }
 
-    public IPartControl? List(ChromeFrame frame, CommandRegistry registry) => ShellChrome.SampleOn || _hand is not { } hand ? null : _list = new HistoryList(hand, _history, () => frame.Tokens);
+    public IPartControl? List(ChromeFrame frame, CommandRegistry registry) => ShellChrome.SampleOn || _hand is not { } hand ? null : _list = new HistoryList(hand, _history, () => frame.Tokens) { MacroOf = record => ShellAdapters.Macros.Macro(record) };
 
     private void Stand(AdapterSeat seat)
     {

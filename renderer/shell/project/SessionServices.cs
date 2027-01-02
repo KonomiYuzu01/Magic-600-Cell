@@ -1282,7 +1282,7 @@ internal sealed class SessionServices
         {
             Question.Pass(found.Of, found.Digest);
             // What the moves alone leave behind stays in the file: the engine's own sentence, before the yes and after it (P3.23).
-            Question.Says(found.Of, found.Digest, TreeWords.LeftOut(answer));
+            if (TreeWords.LeftOut(answer) is { } left) Question.Says(found.Of, found.Digest, left);
         }
         if (job.For is not { } asked || Find(asked.Id) is not { } log || !asked.Is(log.Held) || log.Held!.Edit != asked.Edit)
         {

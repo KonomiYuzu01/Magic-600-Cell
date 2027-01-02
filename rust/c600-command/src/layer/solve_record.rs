@@ -211,6 +211,27 @@ impl<S: Store> CommandLayer<S> {
         ]))
     }
 
+    /// How the solver's solve stands, for who has to say it without the solve (K2 P3.30): `{"finished", "line", "name", "after"}`, or
+    /// `None` while that is not known. Finished is a solve that began mixed and has every label at home where its record stands, and
+    /// one that stands finished on another line: then `line` is that one, `name` the solver's name of it, and `after` the step at
+    /// which it leaves another line. All three are null otherwise.
+    pub fn stands_finished(&self) -> Option<Value> {
+        let tree = &self.lines.tree;
+        let read = self.solve_record(tree.solve()).ok()?;
+        let (complete, on) = (read.get("complete")?, read.get("finished_on")?);
+        let line = on.get("line").and_then(Value::as_i64).and_then(|line| u64::try_from(line).ok());
+        let here = *complete == Value::Bool(true) && read.get("start") == Some(&text("mixed"));
+        if *complete == Value::Null && line.is_none() {
+            return None;
+        }
+        Some(json::object([
+            ("finished", Value::Bool(here || line.is_some())),
+            ("line", or_null(line.map(number))),
+            ("name", on.get("name").cloned().unwrap_or(Value::Null)),
+            ("after", or_null(line.and_then(|line| tree.leaves(line)).map(number))),
+        ]))
+    }
+
     /// When the action `order` of the solve `solve` was made: of an import its note says nothing of the solve.
     pub(super) fn utc_of(&self, solve: u64, order: u64) -> Option<&str> {
         let imported = order == solve && self.completion.imports.contains(&solve);

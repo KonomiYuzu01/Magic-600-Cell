@@ -528,6 +528,10 @@ pub unsafe extern "C" fn m6h_solve_read(handle: *mut ShellHost, request: *const 
             let layer = turns.layer().map_err(|error| (M6H_E_SESSION, error))?;
             let answer = answer(layer, beside, request)?;
             shell.answer = stamped(answer, &shell.opening).canonical();
+            // Who reads the record sees how the solve stands, and the list of the solves says it from then on.
+            if json::parse(request.as_bytes()).is_ok_and(|asked| asked.get("read") == Some(&text("solve.record"))) {
+                crate::solves::note(shell);
+            }
             Ok(())
         })
     }

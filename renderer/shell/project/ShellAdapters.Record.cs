@@ -99,6 +99,7 @@ internal sealed class RecordAdapter : IRecordAdapter, IRecordHost
 
     private void Take(CommandReceipt receipt)
     {
+        if (receipt.Opens) _chosen = null;
         _model.Take(receipt);
         if (_window?.Follow(_model.Present) is { } line) _seat?.Frame.Unsay(said => said == line);
     }

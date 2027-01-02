@@ -23,6 +23,26 @@ namespace LookLab.App.Live
     {
         public const string Mode = "p3-tree";
 
+        // The record as the host gives it of a solve that stands finished on the line that leaves at step 96, and not where the solver is.
+        private sealed class RecordHost : IRecordHost
+        {
+            public Unsent Unsent { get; } = new();
+            public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment at) where T : class
+            {
+                object? none = null; bool record = request.Json.Contains("solve.record", StringComparison.Ordinal); object value = record ? new
+                {
+                    solve = 1, puzzle = "jumble-off", start = "mixed", practice = false, first = none, last = none, complete = false, entry = none, unfinished = 34, words = none, elsewhere = Array.Empty<object>(), file = "600-cell-solve-2026-12-24.json", days = 3, turns = 312, tried = 140, commits = 9,
+                    finished = new[] { new { entry = 20, utc = "2026-12-20T09:00:00Z", orbits = new[] { new { orbit = 7, pieces = 1200 } }, words = none } }, finished_on = new { line = 118, name = none, entry = 164, utc = "2026-12-30T09:00:00Z" }, macros = Array.Empty<object>(),
+                } : new { facts = none, solve = new { entry = 1, start = "mixed", practice = false }, moments = Array.Empty<object>(), pieces = Array.Empty<int>(), next = none };
+                return request.Read(System.Text.Json.JsonSerializer.Serialize(new { version = 1, read = record ? "solve.record" : "solve.completion", request = System.Text.Json.JsonDocument.Parse(request.Json).RootElement, opening = at.Opening, reading = new { order = 1 }, refused = none, value,
+                    revision = new { session = at.Session, epoch = at.Epoch, identity = at.Identity, mode = at.Mode, head = at.Head, state = at.State, workspace = at.Workspace, protection = at.Protection, digest = at.Digest } }), at);
+            }
+            public SentCall Send(string row, string args, string expect) => new(SentState.NotSent, Why: "the page sends nothing");
+            public bool IsThere(SentCall sent) => false;
+            public void Ask(RecordFile file, string destination) { }
+            public void Say(string words, bool warns) { }
+        }
+
         public static async Task Run(Node host, string root, string scratch, string fault)
         {
             string folder = Path.Combine(scratch, Mode); if (Directory.Exists(folder)) Directory.Delete(folder, true); Directory.CreateDirectory(folder);
@@ -34,7 +54,7 @@ namespace LookLab.App.Live
             foreach (SubViewport view in session.FindChildren("*", nameof(SubViewport), true, false).OfType<SubViewport>()) { view.Disable3D = true; view.ProcessMode = Node.ProcessModeEnum.Disabled; }
             session.ProcessMode = Node.ProcessModeEnum.Disabled; frame.ProcessMode = Node.ProcessModeEnum.Always;
             RenderingServer.RenderLoopEnabled = false;
-            async Task Shot(string name) { RenderingServer.RenderLoopEnabled = true; await Frames(2); await host.ToSignal(RenderingServer.Singleton, RenderingServerInstance.SignalName.FramePostDraw); using Image image = port.GetTexture().GetImage(); image?.SavePng(Path.Combine(folder, name + ".png")); RenderingServer.RenderLoopEnabled = false; GD.Print($"P3 picture {name} at {Time.GetTicksMsec() / 1000.0:0.0} s, {Engine.GetProcessFrames()} frames"); }
+            async Task Shot(string name) { if (DisplayServer.GetName() == "headless") return; RenderingServer.RenderLoopEnabled = true; await Frames(2); await host.ToSignal(RenderingServer.Singleton, RenderingServerInstance.SignalName.FramePostDraw); using Image image = port.GetTexture().GetImage(); image?.SavePng(Path.Combine(folder, name + ".png")); RenderingServer.RenderLoopEnabled = false; GD.Print($"P3 picture {name} at {Time.GetTicksMsec() / 1000.0:0.0} s, {Engine.GetProcessFrames()} frames"); }
             tree.Root.Size = new Vector2I(1280, 720); Safe.Reset();
 
             // The solve of the package, with a goal that is open, a line beside the way, a marked stretch and a finished orbit.
@@ -102,6 +122,21 @@ namespace LookLab.App.Live
 
             // Low, as the seat may be: the forks are still told apart, and the question is whole.
             var low = new Control { Size = new Vector2(700, 44), Position = new Vector2(20, 120) }; var second = new TimeLine(hand, () => frame.Tokens) { Size = new Vector2(700, 44) }; low.AddChild(second); var ground = new ColorRect { Color = PartDress.Ink(Parts.Timeline, "ground.read"), Size = low.Size }; low.AddChild(ground); low.MoveChild(ground, 0); var layer = new CanvasLayer { Layer = 50 }; layer.AddChild(low); host.AddChild(layer); second.Shown(true); await Rest(); Whole(second, "44 px"); await Shot("low-44"); layer.QueueFree();
+
+            // The record of a solve that is finished on another line says so, and leads there; and so does the list of the solves (P3.28 to P3.30).
+            var gone = new List<long>(); var record = new RecordModel(new RecordHost()) { Leaves = _ => 96 }; record.Take(solve.Tell()); var rooms = new List<Control>();
+            foreach (float wide in new[] { 200f, 420f })
+            {
+                var view = new RecordView(record, frame, _ => null, () => { }, null, gone.Add); var room = new ColorRect { Color = frame.Tokens.C("surface.panel"), Size = new Vector2(wide, 320), Position = new Vector2(wide < 300 ? 20 : 240, 200) };
+                view.SetAnchorsPreset(Control.LayoutPreset.FullRect); room.AddChild(view); frame.AddChild(room); rooms.Add(room); await Rest(); for (int i = 0; i < 4; i++) record.Step(true, false); await Rest();
+                Whole(view, $"the record at {wide}"); Button there = view.FindChildren("RecordGoHere", nameof(Button), true, false).OfType<Button>().Single(); Check(there.IsVisibleInTree(), "the record does not lead to the line"); await Click(there.GetGlobalRect().GetCenter()); Check(gone.LastOrDefault() == 164, "Go here went to " + gone.LastOrDefault());
+            }
+            await Shot("record"); foreach (Control room in rooms) room.QueueFree();
+            var folders = new SolveFolders(); var solves = new SolveListPanel(() => frame.Tokens, folders, () => null); frame.Overlays.AddChild(solves); solves.Show("Open a solve"); object Listed(string name, object? stands) => new { folder = "/solves/" + name, written = 1_798_106_400_000, size = 52_400_000, practice = false, puzzle = "jumble-off", open = false, why = (string?)null, @checked = true, whole = (object?)null, stands };
+            object On(bool finished, long? at, string? name) => new { finished, line = at, name, after = at == null ? (long?)null : 96 };
+            folders.Take(System.Text.Json.JsonSerializer.Serialize(new { version = 1, look = 1, status = "ready", from = 0, total = 5, solves = new[] { Listed("0123abcd", On(true, null, null)), Listed("1123abcd", On(true, 118, "other corner")), Listed("2123abcd", On(true, 118, null)), Listed("3123abcd", On(false, null, null)), Listed("4123abcd", null) } }));
+            await Rest(); Check(folders.Solves.Count == 5 && folders.State == null, "the list does not read: " + folders.State); foreach (Button one in solves.FindChildren("*", nameof(Button), true, false).OfType<Button>().Where(one => one.IsVisibleInTree())) { var font = one.GetThemeFont("font"); Check(font.GetStringSize(one.Text, HorizontalAlignment.Left, -1, one.GetThemeFontSize("font_size")).X <= one.Size.X, "a row of the list is cut off: " + one.Text); }
+            await Shot("solves"); solves.Close(); solves.QueueFree();
 
             Check(Safe.Failures == 0, "a part failed: " + Safe.Log.FirstOrDefault()); Check(Program.P3Wrong.Count == 0, "the host was called wrongly: " + Program.P3Wrong.FirstOrDefault());
             step.QueueFree(); session.QueueFree(); await Frames(2);
