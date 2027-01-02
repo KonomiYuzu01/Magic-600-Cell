@@ -846,6 +846,59 @@ fn a_damaged_journal_of_the_two_rows_is_not_admitted() {
     assert_eq!(reopen(bad).recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION);
 }
 
+/// Never: a solve of an older build opens read-only because its way went around a Core that was committed already, as those
+/// builds had it, or a journal of this build is taken with a way that its press refuses: around a Core that was committed,
+/// or the way that stands there already. An action of an older build does not say where it stands in the history.
+#[test]
+fn a_replay_admits_the_ways_that_the_press_of_its_build_wrote_and_no_other() {
+    let mut s = solve();
+    let target = s.stand(33, 100);
+    s.done(EDIT, edit("Core", &[3, -4]));
+    s.commit();
+    s.stand(33, 100);
+    let committed = s.refused(USE, way_row("target", 33, target, 100));
+    assert_eq!(committed.1, "put your macro into Core first");
+    // The same press with a Core that stands gives the action, and the journal is then without the step that put it there.
+    s.done(EDIT, edit("Core", &[3, -4]));
+    s.done(USE, way_row("target", 33, target, 100));
+    let good = s.layer.store().clone();
+    assert_eq!(reopen(good.clone()).recovery(), None);
+    let without = |older: bool| {
+        let mut store = good.clone();
+        let mut way = store.log.pop().unwrap();
+        let edit = store.log.pop().unwrap();
+        assert_eq!((&*way.row, &*edit.row), (USE, EDIT));
+        (way.order, way.event) = (edit.order, edit.event);
+        (way.revision.workspace, way.job) = (edit.revision.workspace, way.job);
+        if older {
+            way.history = None;
+        }
+        store.log.push(way);
+        reopen(store)
+    };
+    let old = without(true);
+    assert_eq!(old.recovery(), None, "an older build wrote it");
+    assert!(!old.draft_phases()[0].parts.is_empty());
+    assert_eq!(without(false).recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION, "this build refuses it");
+    // The way that stands there already.
+    let twice = |older: bool| {
+        let mut store = good.clone();
+        let mut way = store.log.last().unwrap().clone();
+        way.order += 1;
+        way.event = format!("e{}", way.order);
+        way.command += "-again";
+        way.revision.workspace += 1;
+        way.job = way.job.map(|job| job + 1);
+        if older {
+            way.history = None;
+        }
+        store.log.push(way);
+        reopen(store)
+    };
+    assert_eq!(twice(true).recovery(), None, "an older build");
+    assert_eq!(twice(false).recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION);
+}
+
 /// The kept word of another maker stays named in what undoes it, so its label does not get lost, and a changed one is not
 /// played.
 #[test]

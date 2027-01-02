@@ -262,10 +262,24 @@ impl<S: Store> CommandLayer<S> {
     }
 
     pub(super) fn setups_gate(&self, id: &str) -> Result<(), Error> {
+        match id == USE {
+            true => self.core_around(None).map(drop),
+            false => self.setup_mode(),
+        }
+    }
+
+    /// What stands in Core for a way to go around, or why none does: for a press, or for the action `stored` of a journal.
+    /// The builds in which a commit empties the draft say of each such action where it stands ([`Transaction::history`]),
+    /// so one that says nothing is older: it went around what Core's record holds, also when that was committed already.
+    fn core_around(&self, stored: Option<&Transaction>) -> Result<&[Value], Error> {
         self.setup_mode()?;
-        match id == USE && self.in_draft(CORE).is_empty() {
-            true => Err(invalid("put your macro into Core first")),
-            false => Ok(()),
+        let core = match stored.is_some_and(|stored| stored.history.is_none()) {
+            true => self.record(CORE).and_then(parts).unwrap_or_default(),
+            false => self.in_draft(CORE),
+        };
+        match core {
+            [] => Err(invalid("put your macro into Core first")),
+            core => Ok(core),
         }
     }
 
@@ -306,21 +320,24 @@ impl<S: Store> CommandLayer<S> {
         let table = self.kernel.trees_sha256().to_owned();
         let mark = TableWay { named: named.to_owned(), orbit, position, node, entry, table };
         let writes = around(&way, Some(&mark));
-        self.fits_around(&writes)?;
-        // As with the working orbit: a press that changes nothing must not cost what a redo can bring back.
+        self.goes_around(&writes, None)?;
+        Ok((place, way, writes))
+    }
+
+    /// Whether the draft takes the two phases, or why not: for a press, and for the action `stored` of a journal, which is
+    /// admitted for nothing else. Something stands in Core ([`Self::core_around`]), no scramble does, the whole word is one
+    /// that the kernel reads, and the two change something.
+    fn goes_around(&self, writes: &[RecordWrite], stored: Option<&Transaction>) -> Result<(), Error> {
+        self.keeps_apart(USE, self.core_around(stored)?)?;
+        // As with the working orbit: a press that changes nothing must not cost what a redo can bring back. An older build
+        // judged that by the records, and its second write of the same changes nothing here.
         let stands = |write: &RecordWrite| {
             let parts = write.value.as_ref().and_then(parts).unwrap_or_default();
             self.record(&write.name).is_some() && self.in_draft(&write.name) == parts
         };
-        if writes.iter().all(stands) {
+        if stored.is_none_or(|stored| stored.history.is_some()) && writes.iter().all(stands) {
             return Err(invalid("this way stands in the draft already"));
         }
-        Ok((place, way, writes))
-    }
-
-    /// Whether the draft takes the two phases: no scramble stands in it, and the whole word is one that the kernel reads.
-    fn fits_around(&self, writes: &[RecordWrite]) -> Result<(), Error> {
-        self.keeps_apart(USE, self.record(CORE).and_then(parts).unwrap_or_default())?;
         let items = |write: &'_ RecordWrite| write.value.as_ref().and_then(parts).unwrap_or_default().to_vec();
         let held: Vec<(&str, Vec<Value>)> = writes.iter().map(|write| (&*write.name, items(write))).collect();
         let phases: Vec<(&str, &[Value])> = held.iter().map(|(name, items)| (*name, &**items)).collect();
@@ -389,9 +406,9 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether a stored completion under a row of this file is one that `setup.row.use` made: Cleanup and Prepare and no
-    /// other record, Prepare what undoes Cleanup, around a Core that stood there, by the solver, and marked with the way
-    /// of the table that the letters are ([`Self::is_marked`]). A journal from before the mark has bare letters. The
-    /// buffers are not judged again: they decided what the solver could pick, and a phase says nothing of them.
+    /// other record, Prepare what undoes Cleanup, where the press could put them ([`Self::goes_around`]), by the solver, and
+    /// marked with the way of the table that the letters are ([`Self::is_marked`]). A journal from before the mark has bare
+    /// letters. The buffers are not judged again: they decided what the solver could pick, and a phase says nothing of them.
     pub(super) fn replay_setup(&self, stored: &Transaction) -> Result<(), Error> {
         let bad = || {
             let detail = format!("{}: phases that `{}` does not write", stored.event, stored.row);
@@ -407,12 +424,10 @@ impl<S: Store> CommandLayer<S> {
             around(&way, mark.as_ref()) == stored.records && mark.is_none_or(|mark| self.is_marked(&mark, &way))
         });
         let result = stored.result.as_deref() == Some(&*result_of(&stored.records));
-        // An older build put a way around a Core that was committed already.
-        let core = self.record(CORE).and_then(parts).is_some_and(|items| !items.is_empty());
-        if stored.row != USE || !shell || !own || !result || !core || self.setup_mode().is_err() {
+        if stored.row != USE || !shell || !own || !result {
             return Err(bad());
         }
-        self.fits_around(&stored.records).map_err(|_| bad())
+        self.goes_around(&stored.records, Some(stored)).map_err(|_| bad())
     }
 }
 

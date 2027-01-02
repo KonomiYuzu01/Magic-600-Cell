@@ -496,17 +496,18 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The word of the draft's phase record `name` as a macro of its turns. It is refused as a preview of the phase
-    /// is, and an empty phase holds no word.
+    /// is, and an empty phase holds no word. Of a row whose beginning was committed it is what is left
+    /// ([`CommandLayer::phase_as_record`]), and the macro's source pins just that.
     pub(super) fn phase_macro(&self, name: &str) -> Result<SavedWord, Error> {
         let empty = || Error::new(code::NAMED_OBJECT_INVALID, "the phase holds no turns to save");
-        let value = self.record(name).filter(|_| !matches!(self.read_draft(name), Ok([]))).ok_or_else(empty)?;
-        let (letters, blocks, single) = self.phase_word(value, true)?;
+        let value = self.phase_as_record(name).ok_or_else(empty)?;
+        let (letters, blocks, single) = self.drafted_word(name)?;
         if letters.is_empty() {
             return Err(empty());
         }
         let provenance = self.block_over(&letters, &blocks, single)?;
         let source = crate::macros::stored_source(name, &value.digest());
-        let ways = self.ways_in(solving::parts(value).unwrap_or_default());
+        let ways = self.ways_in(solving::parts(&value).unwrap_or_default());
         Ok(SavedWord { letters, source: with_ways(source, &ways), provenance })
     }
 
@@ -592,16 +593,22 @@ impl<S: Store> CommandLayer<S> {
             let marked = ["ways", super::variants::TRANSFORM].iter().any(|mark| read.source.get(mark).is_some());
             return inline_block(block) && !marked;
         };
-        let Some(held) = self.record(record).filter(|held| held.digest() == digest) else { return false };
-        let ways = solving::parts(held).filter(|_| solving::phase(record)).unwrap_or_default();
+        // The record as it is, also since a beginning of the draft was committed: an older build saved that.
+        let rest = || self.phase_as_record(record).filter(|_| solving::phase(record));
+        let pinned = |held: &Cow<'_, RecordValue>| held.digest() == digest;
+        let held = self.record(record).map(Cow::Borrowed).filter(pinned).or_else(|| rest().filter(pinned));
+        let Some(held) = held else { return false };
+        let ways = solving::parts(&held).filter(|_| solving::phase(record)).unwrap_or_default();
         if read.alphabet != Alphabet::Full || read.ways() != self.ways_in(ways) {
             return false;
         }
         if !solving::phase(record) {
             return held.provenance == block && held.operation().as_ref() == Some(&read.letters);
         }
-        let Ok((letters, blocks, single)) = self.phase_word(held, false) else { return false };
-        as_written(block, &blocks, single, solving::has_letters(held)) && !letters.is_empty() && letters == read.letters
+        let Ok((letters, blocks, single)) = self.phase_word(&held) else { return false };
+        as_written(block, &blocks, single, solving::has_letters(&held))
+            && !letters.is_empty()
+            && letters == read.letters
     }
 
     /// [`CommandLayer::macro_as_saved`] of a macro of entries: their turns, a block over theirs, and only ways of the table

@@ -566,17 +566,18 @@ internal static partial class Program
         host.Frames = false; row.Frames(4); row = new AdrP2Row(); host = row.Host; row.Fill(2); host.Frames = false; host.Frame(new Dictionary<string, uint> { ["Global"] = 2, ["Local"] = 0 }); row.Frames(2); row.Model.Make(AdrP2Key("Enter")); row.Frames(2); Equal(host.Made.Count, 0, "the row is made after one view");
     }
 
-    // The row does not know a beginning from itself once it was let go, and would empty itself with it.
+    // A beginning that was let go does not stay in the views: the row would empty itself with it, so the whole row stands there again.
     private static void AdrP2ABeginningOfTheRowThatWasLetGo()
     {
-        foreach (string how in new[] { "slider", "flip" })
+        foreach (string how in new[] { "slider", "flip", "slider, Esc and Enter" })
         {
             var row = new AdrP2Row(); var (host, pair) = (row.Host, row.Host.Pair); int[] word = row.Fill(12); pair.Move("5", AdrP2Key("Left")); row.Frames(2); host.Confirms = false; Equal(pair.Commit(AdrP2Key("Enter")), null); row.Frames(3);
-            if (how == "slider") pair.Move("4", AdrP2Key("Left")); else { pair.Flip(true); pair.Flip(false); }
-            Equal((pair.Waits, pair.Why, host.Dropped), (false, PreviewPair.LetGo, 1)); host.Confirms = true; row.Frames(6); pair.Move("end", AdrP2Key("End")); row.Frames(6);
-            Equal((host.Made.Count, row.Kept.Length, pair.Refusal), (0, 12, PreviewPair.RowBeginning)); Equal(pair.Commit(AdrP2Key("Enter")), PreviewPair.RowBeginning); row.Model.Make(AdrP2Key("Enter")); row.Frames(6); Equal((host.Made.Count, row.Kept.Length), (0, 12), "the row lost the steps behind the beginning");
-            // Esc, Enter: the whole row stands again, and is made whole.
-            Equal(pair.Cancel(AdrP2Key("Esc")), null); row.Frames(2); Equal((pair.Sight.Mark, row.Kept.Length), (PairMark.None, 12)); row.Model.Make(AdrP2Key("Enter")); row.Frames(6); Equal((pair.Slider?.Steps, pair.Refusal), (12, null)); Equal(pair.Commit(AdrP2Key("Enter")), null); row.Frames(4); Sequence(host.Made.Single(), word);
+            if (how != "flip") pair.Move("4", AdrP2Key("Left")); else { pair.Flip(true); pair.Flip(false); }
+            Equal((pair.Waits, pair.Why, host.Dropped), (false, PreviewPair.LetGo, 1), how); host.Confirms = true; row.Frames(6);
+            // The row shows itself whole again, and its button commits all of it and nothing before the press.
+            Equal((pair.Slider, pair.Sight, pair.Button, pair.Refusal), (new PairSlider(12, 12, true, 12), new PairSight(2, PairMark.Preview), "Commit", null), how); Equal((host.Made.Count, row.Kept.Length), (0, 12), how);
+            if (how.EndsWith("Enter", StringComparison.Ordinal)) { Equal(pair.Cancel(AdrP2Key("Esc")), null); row.Frames(2); Equal((pair.Sight.Mark, row.Kept.Length), (PairMark.None, 12)); row.Model.Make(AdrP2Key("Enter")); row.Frames(6); Equal((pair.Slider?.Steps, pair.Refusal), (12, null)); }
+            Equal(pair.Commit(AdrP2Key("Enter")), null, how); row.Frames(6); Sequence(host.Made.Single(), word, how); Check(row.Model.Row.IsEmpty, "the row keeps what was made");
         }
         // The puzzle changed while it waited, and a word that is still worked out.
         var other = new AdrP2Row(); other.Fill(4); other.Host.Slow = 5; other.Host.Pair.Move("2", AdrP2Key("Left")); other.Frames(2); Equal(other.Host.Pair.Commit(AdrP2Key("Enter")), null); other.Host.Turned(); other.Take(AdrP2Host.Told("cut", ("row", "session.undo"))); other.Frames(12);

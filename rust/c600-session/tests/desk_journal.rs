@@ -6,6 +6,7 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use c600_command::customisation::{Change, Origin};
 use c600_command::documents::CheckedFile;
@@ -269,6 +270,59 @@ impl Solve {
     /// The payload of the operation's draft.
     fn draft(&self) -> Option<Value> {
         self.layer.record(draft_ref().get("record")?.as_str()?).map(|value| value.payload.clone())
+    }
+
+    /// Shows the draft `args` whole and commits it, or, with `take`, says that its first turns are the beginning and commits
+    /// those.
+    #[track_caller]
+    fn play(&mut self, take: Option<u64>) {
+        self.layer.set_settle(Duration::ZERO);
+        let show = |f: &mut Self, draft: Value| {
+            let Status::Running(id) = f.press("operation.preview", object([("draft", draft)])).status else {
+                panic!("no preview")
+            };
+            assert_eq!(f.layer.run_jobs(), 1);
+            f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
+            id
+        };
+        let mut shown = show(self, draft_ref());
+        if let Some(take) = take {
+            shown = show(self, object([("part", object([("first", number(take)), ("preview", number(shown))]))]));
+            let word =
+                object([("making", object([("take", number(take))])), ("of", number(self.layer.revision().workspace))]);
+            self.ok("operation.phase.edit", object([("phase", text("Core")), ("word", word)]));
+        }
+        self.ok("operation.execute", object([("preview", number(shown))]));
+    }
+
+    /// Names both buffers of orbit 34 and a Target with several ways, and puts the way `at` of the table's list around Core.
+    #[track_caller]
+    fn way(&mut self, at: usize) {
+        let (kernel, orbit) = (common::kernel(), 34);
+        let held = kernel.orbit_buffers(orbit).unwrap();
+        let ways = |place: i64| kernel.setup_nodes(orbit as i64, place).map_or(0, |ways| ways.len());
+        let place = (0..).find(|&place| !held.contains(&(place as _)) && ways(place) > 1).unwrap() as u64;
+        if self.layer.roles().unwrap().orbit != Some(orbit as i64) {
+            self.ok("orbit.switch", object([("orbit", number(orbit as u64))]));
+            for (role, position) in ["A", "B"].into_iter().zip(held) {
+                self.ok("buffer.assign", object([("role", text(role)), ("position", number(position as u64))]));
+            }
+        }
+        self.ok("target.current.set", object([("piece", number(place)), ("destination", number(place))]));
+        let named = self.layer.setup_place("target").unwrap();
+        let node = self.layer.setup_ways(&named).unwrap()[at].node;
+        let row = [
+            ("for", text("target")),
+            ("orbit", number(orbit as u64)),
+            ("position", number(place)),
+            ("node", Value::Int(node)),
+        ];
+        self.ok("setup.row.use", object([("row", object(row))]));
+    }
+
+    /// The parts of the draft's three phases.
+    fn phases(&self) -> Vec<Vec<Value>> {
+        self.layer.draft_phases().map(|phase| phase.parts).to_vec()
     }
 
     /// Where the session stands: its state, its locks, every record's value and where the three histories stand.
@@ -774,6 +828,50 @@ fn a_torn_step_of_the_desk_is_wholly_there_or_not() {
             }
             again.step("session.redo");
             again.holds(&case);
+        }
+    }
+}
+
+/// Never: a solve that opens read-only, and so takes no more work, because a way of the table was put around what the
+/// commit of a beginning had left of the row. Wherever the row stood, after a first beginning and after a second, the
+/// session opens with the same draft, goes on from there, and opens again after the next way, its undo and the commit.
+#[test]
+fn a_way_around_what_a_beginning_left_opens_again() {
+    let bracket = [("Prepare", &[3, -4][..]), ("Core", &[5, 6]), ("Cleanup", &[4, -3])];
+    let rows = [
+        ("Prepare", vec![("Prepare", &[3, -4, 5, 6][..])], 1),
+        ("a bracket", bracket.to_vec(), 1),
+        ("a bracket, inside Core", bracket.to_vec(), 2),
+        ("Core", vec![("Core", &[3, -4, 5, 6][..])], 1),
+    ];
+    for (what, row, take) in rows {
+        for second in [false, true] {
+            let what = format!("{what}, {}", if second { "after a second beginning" } else { "after the first" });
+            let mut f = begin();
+            row.iter().for_each(|(phase, moves)| f.edit(phase, moves));
+            f.play(Some(take));
+            if second {
+                f.play(Some(1));
+            }
+            let core = f.phases()[1].clone();
+            let same = |f: &mut Solve, step: &str| {
+                let before = (f.stands(), f.phases());
+                f.holds(&format!("{what}: {step}"));
+                f.again();
+                assert_eq!((f.stands(), f.phases()), before, "{what}: {step}");
+                assert_eq!(f.phases()[1], core, "{what}: {step}: a way never writes Core");
+            };
+            same(&mut f, "the beginning");
+            f.way(0);
+            same(&mut f, "the way");
+            f.way(1);
+            same(&mut f, "another way");
+            f.step("desk.undo");
+            same(&mut f, "its undo");
+            f.play(None);
+            f.holds(&format!("{what}: the commit"));
+            f.again();
+            assert!(f.phases().iter().all(Vec::is_empty), "{what}: every turn is on the puzzle");
         }
     }
 }
