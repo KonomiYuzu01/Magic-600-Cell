@@ -283,7 +283,7 @@ public sealed partial class ChromeFrame
         foreach (var (id, name, title, sign) in all)
         {
             Button open = ChromeWidgets.Tool("", title, true); open.Name = "SeatTool_" + name.Replace('.', '_'); open.SetMeta("part", id); open.SetMeta("title", title); open.Pressed += () => Picked(id);
-            ChromeIcons.Apply(open, sign, Tokens.Px("icon.small")); if (open.Icon == null) open.Text = title; else if (names) { ChromeIcons.Beside(open, title); open.RemoveThemeFontSizeOverride("font_size"); } open.AccessibilityName = title;
+            ChromeIcons.Apply(open, sign, Tokens.Px("icon.small")); if (open.Icon == null) open.Text = title; else if (names) { ChromeIcons.Beside(open, title); open.RemoveThemeFontSizeOverride("font_size"); } else if (open.Icon is SignIcon alone) alone.Fills = true; open.AccessibilityName = title;
             tools.AddChild(open);
         }
         ToolsByKey(lastKey);

@@ -14,7 +14,7 @@ internal static partial class Program
     {
         S6EveryMeaningIsDrawnAtEverySize, S6NoSignIsCut, S6NoTwoSignsAreAlikeInOneInk, S6AKindIsToldByItsGround, S6ALineIsSharpAtEveryScale, S6ABrokenFileLeavesTheFamily, S6AMeaningHasItsOwnDrawingOrNone,
         S6AStyleSaysOnlyWhatDiffers, S6NoStateLooksLikeAnother, S6ADisabledSignKeepsItsOutline, S6TheFourLampsDiffer, S6TheFourWarningsDifferAt12, S6AMathematicalSignIsTheSameInAllFamilies, S6TheSheetKeepsEverySign,
-        S6EveryMeaningHasALabel,
+        S6EveryMeaningHasALabel, S6ASignFollowsItsKey, S6TheWayBackAndForwardIsReadWithoutARound,
     }.Select(run => (run.Method.Name, run));
 
     private static readonly string[] S6Families = { "plain", "graphite", "paper" };
@@ -70,9 +70,10 @@ internal static partial class Program
         SignKind[] kinds = { SignKind.History, SignKind.Library, SignKind.Script, SignKind.Look, SignKind.Preview, SignKind.Protect };
         foreach (string family in S6Families) foreach (int size in new[] { 12, 24 })
         {
-            var grounds = S6Meanings.Select(meaning => S6Sign(meaning, size, family)).Where(sign => kinds.Contains(sign.Kind)).ToLookup(sign => sign.Meaning.StartsWith("layer.", StringComparison.Ordinal) && sign.Meaning != "layer.cycle" ? "layer" : sign.Kind.ToString(), sign => S6Mask(SignPress.Press(sign with { Shapes = sign.Shapes.Where(shape => shape.Ink == SignInk.Ground).ToArray() }, size)));
-            // The five layers of the view stand on a line and not in the eye field: of their kind, and on one ground of their own.
-            foreach (string kind in kinds.Select(one => one.ToString()).Append("layer")) Check(grounds[kind].Any() && grounds[kind].All(one => S6Apart(one, grounds[kind].First()) < .02), $"the signs of {kind} in {family} have more than one ground");
+            var grounds = S6Meanings.Select(meaning => S6Sign(meaning, size, family)).Where(sign => kinds.Contains(sign.Kind)).ToLookup(sign => sign.Meaning.StartsWith("layer.", StringComparison.Ordinal) && sign.Meaning != "layer.cycle" ? "layer" : sign.Meaning is "history.undo" or "history.redo" or "history.roll" ? "way" : sign.Kind.ToString(), sign => S6Mask(SignPress.Press(sign with { Shapes = sign.Shapes.Where(shape => shape.Ink == SignInk.Ground).ToArray() }, size)));
+            // The five layers of the view stand on a line and not in the eye field: of their kind, and on one ground of their own. So do the three that go
+            // back and forward, whose round would be stronger than their arrow.
+            foreach (string kind in kinds.Select(one => one.ToString()).Append("layer").Append("way")) Check(grounds[kind].Any() && grounds[kind].All(one => S6Apart(one, grounds[kind].First()) < .02), $"the signs of {kind} in {family} have more than one ground");
             foreach (var a in grounds) foreach (var b in grounds.Where(b => string.CompareOrdinal(b.Key, a.Key) > 0)) Check(S6Apart(a.First(), b.First()) > .3, $"the grounds of {a.Key} and {b.Key} in {family} are alike");
         }
     }
@@ -97,6 +98,25 @@ internal static partial class Program
     {
         SignPoint[] at = { new(x0, y0), new(x1, y0), new(x1, y1), new(x0, y1) };
         return new SignShape(SignInk.Ink, false, true, null, at.Select((from, i) => SignSeg.Line(from, at[(i + 1) % 4])).ToArray());
+    }
+
+    private static void S6ASignFollowsItsKey()
+    {
+        // GRAPHITE.4: a key of 24 has a sign of 16, one of 38 a sign of 22; and the same on a screen of 125, 150 and 200 %.
+        foreach (var (key, own, size) in new[] { (24, 16, 16), (38, 16, 22), (28, 16, 18), (46, 16, 25), (30, 20, 20), (48, 20, 28), (36, 24, 24), (57, 24, 33), (76, 32, 44) }) Equal(SignBook.InKey(key, own), size);
+        // A key that is smaller than its sign asks for, or has no size yet, changes nothing; and a sign leaves room round itself in any key.
+        foreach (int own in new[] { 12, 14, 16, 20, 24, 32 }) foreach (double key in new[] { 0, 1, own, own * 1.4, double.NaN }) Equal(SignBook.InKey(key, own), own);
+        foreach (int own in new[] { 12, 16, 24 }) for (int key = (int)(own * 1.5); key < own * 6; key++) Check(SignBook.InKey(key, own) is var size && size >= own && size <= key * .7 && size >= SignBook.InKey(key - 1, own), $"a key of {key} has a sign of {size}");
+    }
+
+    private static void S6TheWayBackAndForwardIsReadWithoutARound()
+    {
+        // What the owner saw at 18 pixels was a box in a ring: the arrow in full ink has to be the sign's own outline, from side to side and the most of it.
+        foreach (string family in S6Families) foreach (string meaning in new[] { "history.undo", "history.redo" }) foreach (int size in new[] { 14, 16, 18, 20, 25 })
+        {
+            SignPicture sign = SignPress.Press(S6Sign(meaning, size, family), size); HashSet<int> whole = S6Mask(sign), arrow = S6Mask(sign, ink => ink == (int)SignInk.Ink); int wide = arrow.Max(at => at % sign.Side) - arrow.Min(at => at % sign.Side) + 1;
+            Check(arrow.Count >= .75 * whole.Count && wide >= .75 * size, $"{meaning} of {family} at {size} pixels: the arrow is {wide} wide and {arrow.Count} of {whole.Count} pixels");
+        }
     }
 
     // A small file of a style; `more` is laid over it, and a null takes a name away.
