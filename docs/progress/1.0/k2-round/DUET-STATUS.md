@@ -4,11 +4,11 @@ What the builder in the cloud has done of [DUET.md](DUET.md). It stands on `duet
 
 ## Go on from here
 
-State of 1 January 2027, 22:00 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
+State of 1 January 2027, 22:45 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
 
 1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`.
-2. The five pieces below are joined in `duet/joined`; the integrator has taken them into `claude/k2-round` too. `claude/k2-round` is merged in up to `2589e6cd` (1 January, 21:20 Pacific). Two pieces are built and wait for a repair before they can be joined ("In work" below). Merge it in again at the start of each day.
-3. **In work:** `p6-desk` and `p11-kept` in repair, `p6-compare`, `w12-host` and `w3-marks` being built; see "In work" below. After them `w4-copy` and on, in the order of DUET.md, then its second queue, the controls of the windows.
+2. Six pieces are joined in `duet/joined`: the first five, which the integrator has taken into `claude/k2-round` too, and `w3-marks`. `claude/k2-round` is merged in up to `d1477add` (1 January, 22:35 Pacific). Two pieces are built and wait for a repair before they can be joined ("In work" below). Merge it in again at the start of each day.
+3. **In work:** `p6-desk`, `p11-kept` and `w12-host` in repair, `p6-compare` being finished, `p2-held` being built; see "In work" below. **Before the next piece of the queue come two branches of repairs**, `duet/repair-boundary` and `duet/repair-saves` (DUET.md, "Repairs that come before the next piece"); nobody has begun them yet. Then `w4-copy` and on, in the order of DUET.md, then its second queue, the controls of the windows.
 4. Left from the joined pieces, each with its place below: what the window still needs, and what is marked open.
 
 Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
@@ -52,10 +52,18 @@ What the builders say of their branches; the joining task has pushed them as the
 | Piece | Branch | So far |
 | --- | --- | --- |
 | `p6-desk` | `duet/p6-desk`, `faaa50ed`, on `84dad278` | built, read three times, **not joined**. The third reading found that a press can act on the macro chosen before, when another part chooses one while the shelf is out of sight; back with its builder, with three smaller findings |
-| `p11-kept` | `duet/p11-kept`, `4b0583e1`, on `84dad278` | built, read three times, **not joined**. The third reading found two ways in which closing the page of the day still writes over the stored line for tomorrow, and two near them; back with its builder. A trial join at `bd7a1c39`: only `K2InsteadTests.cs` conflicts, 2625 window tests with the 12 known red, the shell compiles |
-| `p6-compare` | `duet/p6-compare`, `f384e9ae`, on `4ac96c31` | the engine's comparison and certificates and the host's computing of them are committed; not read |
-| `w12-host` | `duet/w12-host`, `124673aa`, on `19361cf6` | the host halves of W12.7 and W12.25 and W12.1 to W12.3 without the window are committed; not read. It conflicts with the joined tree in `layer.rs`, `documents.rs`, `passing.rs` and the language inventory |
-| `w3-marks` | `duet/w3-marks`, `cf5df438`; its builder pushes itself | being built, not read |
+| `p11-kept` | `duet/p11-kept`, `569500a1`, on `84dad278` | built, read three times, **not joined**. The third reading found two ways in which closing the page of the day still wrote over the stored line for tomorrow. Its builder has changed the structure (`569500a1`); that is not read yet. A trial join at `bd7a1c39`: only `K2InsteadTests.cs` conflicts |
+| `p6-compare` | `duet/p6-compare`, `8d6e6b33`, on `4ac96c31` | the engine and the host's computing are committed and read; the repairs were read once more: nothing blocks, two points for the list of stage 3. Its builder has not said that it is finished |
+| `w12-host` | `duet/w12-host`, `5a3ffcc0`, on `19361cf6` | the host halves of W12.7 and W12.25 and W12.1 to W12.3 without the window are committed and read; the reading of the repairs found a rare way in which an unsaved text is closed and the rescue is then refused; back with its builder. A trial join at `0925ccc6`: three counts and a list conflict, and its `layer/reference.rs` becomes `layer/block_reference.rs`, because `p6-compare` has a file of that name; seven test programs of the command layer and the session ran there, green but for the list of files in `kn5`, which has the new name since |
+| `p2-held` | nothing pushed yet | begun at 21:36 Pacific |
+
+### `w3-marks`: joined (branch `duet/w3-marks`, 64a1308b)
+
+- Done: W3.1 to W3.6, in the program: the marks of the pieces left when only the colours are restored, the place where a piece belongs, the line of the view, the row `view.left_pieces`.
+- Ran on its branch, by its builder: `K2Left` 22 of 22, each check seen red once; the window tests with the 12 of the base red; `test_renderer_shell` with its known errors; the shell compiles; one picture of the marks by Godot without the program's window, in which dark, light and high contrast can be told apart; placing the marks anew for 2,000 pieces took 0.6 to 1.4 ms in the model alone.
+- Ran at the join (`39498425`, with `claude/k2-round` at `d1477add`): 2601 window tests, the same 12 red; `test_renderer_shell` its 2 errors; `test_language_scans`, `test_d03_a`, `test_shared_chrome`, `check.py`, `lint.py` and `renew.py` green; the shell compiles. No Rust came with it.
+- Read by a fresh reader: one finding that had to be repaired (marks stood on other pieces while a turn was shown at the ring or under the hand) and smaller ones; repaired, and the repairs looked at again: nothing blocks.
+- The window still needs: a look at the marks in the real program, and the time of a picture with them.
 
 ### `p7-notebook`: joined (branch `duet/p7-notebook`, 7ee61aaa)
 
