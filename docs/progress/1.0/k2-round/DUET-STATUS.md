@@ -95,7 +95,7 @@ On Linux, each join after the one before, on `claude/k2-round` up to `001744d3`:
 - `python tools/ci/renew.py`: up to date. `--answers`, which needs cargo (`cargo fetch --locked` in `rust/` and `renderer/bridge/` first), found one file out of date: `host_strip_answers.json` names the digest of the kernel's sources, which `p6-last-buffer` changed, so `strip_answers` was red in the joined tree. Written anew; only that digest differs, and the test and the 23 of `K2Strip` pass. No saved solve is held against the digest. `--answers` belongs to each join that changes Rust.
 - The shell, staged as `build_shell.py` does it, compiles on Linux against Godot.NET.Sdk 4.7.2 (`84dad278` merged in).
 - `c600-shell-editor` whole, with `p7-notebook` and `p3-tree` joined: 1 red, `mixed_answers`, whose kept answer holds how far a computation had come when it was asked (`done` 0 against 379). Run alone it passed three times: it depends on how busy the machine is.
-- The other Rust tests of the changed crates in the joined tree: still to run, after `p6-last-buffer`.
+- The other Rust tests of the changed crates in the joined tree at `4ac96c31` still run elsewhere. Their page is `DUET-HANDOVER-TESTS.md` on branch `duet/handover-tests`; at `57e10429` it is a first version and says: no red test from the five pieces so far, the run goes on. To be read again before the next join. It did not see `strip_answers`, named above, which was red from `p6-last-buffer`.
 
 ## The reading of the day's change
 
