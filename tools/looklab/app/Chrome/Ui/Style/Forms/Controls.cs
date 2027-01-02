@@ -40,6 +40,7 @@ public interface IControlForm : IDrawnForm
     (double Apart, double Radius)? Holes => null;
     // Of a sheet: how dark what lies under it is, or null as in plain, and how far it comes down when it opens.
     double? Veil => null;
+    bool TintsPart => false;
     int Falls => 0;
     // The ink of the words in these states, or null for `today`, the one that the theme has.
     Rgb? Words(PartStates states, Rgb today);
@@ -71,6 +72,7 @@ public sealed class ControlForm : IControlForm
     public int? Beside => recipe.Beside;
     public (double Apart, double Radius)? Holes => recipe.Holes;
     public double? Veil => recipe.Veil;
+    public bool TintsPart => recipe.TintsPart;
     public int Falls => recipe.Falls;
     public Rgb? Words(PartStates states, Rgb today) => recipe.Words(states, today);
     public PartSize SizeOf(ControlPiece piece) => recipe.SizeOf(piece);

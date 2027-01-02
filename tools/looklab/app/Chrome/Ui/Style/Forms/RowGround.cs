@@ -12,6 +12,8 @@ internal static class RowGround
     public static IControlForm? Sheet => Own("el.sheet");
     // A part's own form, where the style has one that this row can take (steps.target).
     public static IControlForm? Of(string element) => Own(element) is { Beside: not null } form ? form : null;
+    // How large the name at the top of a page is, where the style says it of that part.
+    public static int? Name(string part) => Own(part)?.Letters;
     // A row is never lower than this, in pixels as they are on screen.
     public static int Least => Form != null && PartStyles.Now is StyleLook look ? (int)Math.Round(look.Size("row.height")) : 0;
     // The size of the words over a group, where the style gives them another one than a heading has.
@@ -35,6 +37,15 @@ internal static class RowGround
             Rect2 first = label.GetCharacterBounds(from), last = label.GetCharacterBounds(from + typed.Length - 1); if (first.Size.X <= 0 || last.End.X > label.Size.X) return;
             label.DrawString(font, new Vector2(first.Position.X, first.Position.Y + font.GetAscent(size)), label.Text.Substring(from, typed.Length), HorizontalAlignment.Left, -1, size, ink);
         };
+    }
+
+    // A line of the console in a style with that form: what was asked has its sign before it, an answer stands under it with nothing before it, and a tick or an octagon at its end.
+    public static void Says(HBoxContainer line, Label sign, ConsoleKind kind, bool worked)
+    {
+        if (Own("console.line") == null || !worked && kind == ConsoleKind.Echo) return;
+        if (!worked && kind == ConsoleKind.Typed) { sign.AddThemeColorOverride("font_color", ChromeBody.Engine(PartStyles.Now.Ink(Parts.Bar, "accent.line"))); return; }
+        int at = sign.GetIndex(); var blank = new Control { CustomMinimumSize = sign.GetCombinedMinimumSize(), MouseFilter = Control.MouseFilterEnum.Ignore }; line.AddChild(blank); line.MoveChild(blank, at);
+        if (kind == ConsoleKind.Result && !worked) sign.Visible = false; else line.MoveChild(sign, -1);
     }
 
     // The cut between two groups, in the middle of this height.

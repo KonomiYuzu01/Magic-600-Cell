@@ -14,7 +14,7 @@ namespace Magic600.Chrome;
 //     and the states that hold lie over that, one after the other. Lengths are pixels at text size 1, a text is an ink, {"ink": .., "cover": 0.5} a thin one.
 //   - Names with a meaning of their own: shader, seed, tiled, edges (of the nine-slice); out (how far its picture stands out over its place, for a slot or a light); spot (a lamp: material, size, left or right, top); room (the margins of the words, the same in every state);
 //     letters and weight (the size of its words and how heavy they are, the same in every state too); names ("beside": the short name of a sign stands at its right and not below it);
-//     small (the margins of a small key, for a line of the window or of a list); beside (how wide the name at the left of a row is, which then stands in one line: steps.target); veil and falls (of el.sheet: how dark it is under an open sheet, and how far the sheet comes down); holes (of el.progress: how far apart they stand and how large they are, which pins fill; of source.margin: how wide the strip is, with one hole for each line);
+//     small (the margins of a small key, for a line of the window or of a list); beside (how wide the name at the left of a row is, which then stands in one line: steps.target); tint (of icon.command and its kin: `part`, the outline of a sign has the ink of the words and only its one part the colour of its kind, and the lamp is that of its key); veil and falls (of el.sheet: how dark it is under an open sheet, and how far the sheet comes down); holes (of el.progress: how far apart they stand and how large they are, which pins fill; of source.margin: how wide the strip is, with one hole for each line);
 //     shade (the shadow: a rise, or rise, strength, corner, ink); words (the ink of the words); mark (below); wide, high, fill and grip (the pieces
 //     of a slider, a bar or a switch, each with a material and numbers of its own). Every other name is a number of the shader.
 //   - Every state is told apart without colour, so each has a mark: hover a thin line, pressed a strong one, chosen a bar at the left, disabled a broken line,
@@ -96,7 +96,7 @@ public sealed record ControlMark(double Line, double Gap, double Dash, string In
 public sealed class ControlRecipe
 {
     private const string Shared = "edge", Marks = "state";
-    private static readonly string[] Own = { "shader", "seed", "tiled", "edges", "out", "room", "shade", "words", "mark", "wide", "high", "fill", "grip", "spot", "letters", "weight", "names", "small", "holes", "beside", "veil", "falls" };
+    private static readonly string[] Own = { "shader", "seed", "tiled", "edges", "out", "room", "shade", "words", "mark", "wide", "high", "fill", "grip", "spot", "letters", "weight", "names", "small", "holes", "beside", "veil", "falls", "tint" };
     // The order in which the states lie over each other.
     private static readonly PartStates[] Order = { PartStates.Chosen, PartStates.Hover, PartStates.Pressed, PartStates.Waiting, PartStates.Locked, PartStates.Busy, PartStates.Focus, PartStates.Wrong, PartStates.Disabled };
     public static IReadOnlyList<PartStates> Each { get; } = Array.AsReadOnly(Order);
@@ -128,6 +128,7 @@ public sealed class ControlRecipe
     public int? Beside { get; }
     // How much of what lies under a sheet is dark while it is open, and how far it comes down when it opens, in pixels as they are on screen. Null: as in plain.
     public double? Veil { get; }
+    public bool TintsPart { get; }
     public int Falls { get; }
 
     // What is wrong with the form is a FormatException in words.
@@ -136,13 +137,14 @@ public sealed class ControlRecipe
     private ControlRecipe(string element, StyleForm form, StyleLook look)
     {
         Element = element; this.look = look; Scale = look.Tokens.DisplayScale; states = form.States; Dictionary<string, JsonElement> with = Map(form.With, "what the form has");
-        foreach (var (state, says) in states) if (state == PartStates.Rest) throw No("what holds at rest is said in `with`"); else if (Map(says, Word(state)).Keys.Any(name => name is "room" or "small" or "letters" or "weight" or "names" or "beside" or "veil" or "falls")) throw No($"the words of it would move when it is {Word(state)}");
+        foreach (var (state, says) in states) if (state == PartStates.Rest) throw No("what holds at rest is said in `with`"); else if (Map(says, Word(state)).Keys.Any(name => name is "room" or "small" or "letters" or "weight" or "names" or "beside" or "veil" or "falls" or "tint")) throw No($"the words of it would move when it is {Word(state)}");
         body = Over(Base(form.Material), with); fill = Piece("fill", form.Material, with); grip = Piece("grip", form.Material, with);
         Room = with.TryGetValue("room", out JsonElement room) ? Edges(room, "room").At(Scale) : null; Small = with.TryGetValue("small", out JsonElement little) ? Edges(little, "small").At(Scale) : Room;
         if (with.TryGetValue("letters", out JsonElement letters)) Letters = Number(letters, "letters") is >= 8 and <= 60 and var px ? (int)Math.Round(px * Scale) : throw No("letters are from 8 to 60 high");
         if (with.TryGetValue("weight", out JsonElement weight)) Heavy = Number(weight, "weight") switch { 400 => false, 600 => true, _ => throw No("a weight is 400 or 600") };
         if (with.TryGetValue("names", out JsonElement names)) NamesBeside = Text(names, "names") switch { "beside" => true, "below" => false, _ => throw No("names stand beside or below") };
         if (with.TryGetValue("beside", out JsonElement first)) Beside = Number(first, "beside") is >= 24 and <= 240 and var px ? (int)Math.Round(px * Scale) : throw No("the name at the left of a row is from 24 to 240 wide");
+        if (with.TryGetValue("tint", out JsonElement tint)) TintsPart = element.StartsWith("icon.", StringComparison.Ordinal) && Text(tint, "tint") == "part" ? true : throw No("tint is of the signs (icon.command), and is part");
         if (with.TryGetValue("veil", out JsonElement dark)) Veil = Number(dark, "veil") is >= 0 and <= .8 and var over ? over : throw No("a veil is from 0 to 0.8");
         if (with.TryGetValue("falls", out JsonElement far)) Falls = Number(far, "falls") is >= 0 and <= 48 and var fall ? (int)Math.Round(fall * Scale) : throw No("a sheet falls from 0 to 48");
         if (with.TryGetValue("holes", out JsonElement row))

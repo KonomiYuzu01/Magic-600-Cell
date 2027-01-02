@@ -47,7 +47,7 @@ public sealed partial class SetupSlotView : VBoxContainer
         named = Line("SetupNamed", "MicroLabel"); AddChild(named);
         var buttons = new HBoxContainer { Name = "SetupButtons" };
         Button run = SessionWidgets.RowTool(SetupSearch.Search, "Setup search for the Target you named (setup.search)", tokens(), (c, a) => Safe.Raise(Command, c, a)); run.Name = "SetupRun";
-        Button wanted = ChromeWidgets.Tool("Wanted's place", "Setup search for the Wanted piece's present place (setup.search wanted)"); wanted.Name = "SetupWanted";
+        Button wanted = ChromeWidgets.Tool("Wanted's place", "Setup search for the Wanted piece's present place (setup.search wanted)", false, ControlSlots.SmallKey); wanted.Name = "SetupWanted";
         wanted.Pressed += () => Safe.Raise(Command, SetupSearch.Search, SetupSearch.WantedArgument);
         buttons.AddChild(run); buttons.AddChild(wanted); AddChild(buttons);
         rows.AddThemeConstantOverride("separation", 0); scroll.AddChild(rows); AddChild(scroll);
@@ -112,10 +112,10 @@ public sealed partial class SetupSlotView : VBoxContainer
             line.AutowrapMode = TextServer.AutowrapMode.WordSmart; line.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             var act = new HBoxContainer { Name = "SetupRowButtons", Alignment = BoxContainer.AlignmentMode.End };
             row.AddChild(line); row.AddChild(act);
-            Button fill = ChromeWidgets.Tool(SetupSearch.FillTitle(i + 1), SetupSearch.FillTip(i + 1, null)); fill.Name = "Fill";
+            Button fill = ChromeWidgets.Tool(SetupSearch.FillTitle(i + 1), SetupSearch.FillTip(i + 1, null), false, ControlSlots.SmallKey); fill.Name = "Fill";
             fill.Pressed += () => Safe.Raise(Command, SetupSearch.Use, n);
             fills.Add((fill, i + 1));
-            Button alone = ChromeWidgets.Tool(SetupSearch.AloneTitle(i + 1), "Row " + n + "'s setup alone as the preview (operation.preview " + SetupSearch.PreviewArgument + n + ")"); alone.Name = "Alone";
+            Button alone = ChromeWidgets.Tool(SetupSearch.AloneTitle(i + 1), "Row " + n + "'s setup alone as the preview (operation.preview " + SetupSearch.PreviewArgument + n + ")", false, ControlSlots.SmallKey); alone.Name = "Alone";
             alone.Pressed += () => Safe.Raise(Command, "operation.preview", SetupSearch.PreviewArgument + n);
             act.AddChild(fill); act.AddChild(alone); rows.AddChild(row);
         }
@@ -158,7 +158,7 @@ public sealed partial class SetupWaysView : VBoxContainer
         var buttons = new HFlowContainer { Name = "WaysButtons" }; AddChild(buttons);
         foreach ((string name, string text, string tip) in new[] { (SolveStrip.ToTarget, "Ways", "Ways to the Target that keep A and B"), (SolveStrip.ToWanted, "From where the piece is", "Ways to the place where the wanted piece is now") })
         {
-            Button search = ChromeWidgets.Tool(text, tip); search.Name = "Ways_" + name; search.Pressed += () => source.Search(name); buttons.AddChild(search); searches.Add((search, tip));
+            Button search = ChromeWidgets.Tool(text, tip, false, ControlSlots.SmallKey); search.Name = "Ways_" + name; search.Pressed += () => source.Search(name); buttons.AddChild(search); searches.Add((search, tip));
         }
         head = ChromeWidgets.Text("", "MicroLabel", true); AddChild(head);
         hint = ChromeWidgets.Text(WaysHint, "MicroLabel", true); AddChild(hint);
@@ -196,7 +196,7 @@ public sealed partial class SetupWaysView : VBoxContainer
                 var row = new HBoxContainer(); rows.AddChild(row);
                 row.AddChild(new WayLine(Wrapped(way.Text, "ReadoutLabel"), tokens, () => source.Preview(way)));
                 row.AddChild(ChromeWidgets.Text(SolveHistory.Counted(way.Word.Count, "turn"), "MicroLabel"));
-                Button use = ChromeWidgets.Tool("Use", ""); use.Name = UseName; use.SizeFlagsVertical = SizeFlags.ShrinkCenter; use.Pressed += () => source.Use(way); row.AddChild(use); uses.Add(use);
+                Button use = ChromeWidgets.Tool("Use", "", false, ControlSlots.SmallKey); use.Name = UseName; use.SizeFlagsVertical = SizeFlags.ShrinkCenter; use.Pressed += () => source.Use(way); row.AddChild(use); uses.Add(use);
             }
         }
         drawn = list;
