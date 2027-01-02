@@ -77,8 +77,8 @@ public static class ChromeWidgets
     // A key, drawn as a key cap.
     public static Control KeyCap(string key)
     {
-        var cap = new PanelContainer { ThemeTypeVariation = "Chip", MouseFilter = Control.MouseFilterEnum.Ignore };
-        cap.AddChild(Text(key, "CodeLabel"));
+        var cap = new PanelContainer { ThemeTypeVariation = "KeyCap", MouseFilter = Control.MouseFilterEnum.Ignore };
+        cap.AddChild(Text(key, "KeyCapLabel"));
         return cap;
     }
 
@@ -314,7 +314,7 @@ public sealed partial class ViewFrame : PanelContainer
     // The one mark control: a view frame's marks and a free pane's head (ADR-D03 C4) draw a mark with it.
     public static PanelContainer MarkChip(TokenSet tokens, bool labels, ViewMark mark)
     {
-        var chip = new PanelContainer { ThemeTypeVariation = "Chip", TooltipText = mark.Tooltip, MouseFilter = MouseFilterEnum.Pass };
+        var chip = new PanelContainer { ThemeTypeVariation = "ViewMark", TooltipText = mark.Tooltip, MouseFilter = MouseFilterEnum.Pass }; if (mark.Colour == "state.preview") ControlStates.Tell(chip, PartStates.Waiting);
         var row = new HBoxContainer(); chip.AddChild(row);
         Label glyph = ChromeWidgets.Text(mark.Glyph, "MicroLabel"); ChromeIcons.Apply(glyph, mark.Glyph, tokens.Px("icon.small")); glyph.AddThemeColorOverride("font_color", tokens.C(mark.Colour)); row.AddChild(glyph);
         if (labels) row.AddChild(ChromeWidgets.Text(mark.Words, "MicroLabel")); else chip.TooltipText = mark.Words + ": " + mark.Tooltip;
@@ -359,7 +359,9 @@ public sealed partial class ViewFrame : PanelContainer
 
     // The visible focus indicator: the keys go to the view that was chosen, and it has the thick frame (ADR-D01.19, Q2.2).
     public void SetFocused(bool on) { Focused = on; ThemeTypeVariation = (Open ? "ViewFrameOpen" : "ViewFrame") + (on ? "Focus" : ""); (ring ??= PaneRing.Over(this, tokens)).On = on; }
-    private PaneRing? ring;
+    private PaneRing? ring; private bool outside;
+    // The style draws the ring beside the view and not in it.
+    public bool RingedOutside { get => outside; set { if (outside == value) return; outside = value; ring?.QueueRedraw(); } }
 }
 
 // The fixed frame (ADR-D01.36): top bar, three docks that each show one panel at a time, and a centre pane group
@@ -981,7 +983,7 @@ public sealed partial class ChromeFrame : Control
 
     private void ShowChoice()
     {
-        foreach (ViewFrame view in new[] { Global, Local }) if (view != null && IsInstanceValid(view)) view.SetFocused(choice.Chosen == view.ViewName);
+        foreach (ViewFrame view in new[] { Global, Local }) if (view != null && IsInstanceValid(view)) view.SetFocused(choice.Chosen == view.ViewName); RingLayers();
         LookAtKeys();
     }
 
@@ -1392,8 +1394,13 @@ public sealed partial class ChromeFrame : Control
         else if (SaveWorkspace(name) is { } reason) Say(reason, true);
     }
 
+    // What the style on screen made of the bar. It is taken back before the next bar is made, so that what stands in every bar stands as `plain` has it.
+    private IDisposable? barLaid; private IPartForm? barBy;
+    private static IPartForm? BarForm => PartStyles.Stands && !PartStyles.IsPlain(PartStyles.Now) ? PartStyles.Now.Form(Parts.Bar) as IBarForm : null;
+
     private Control TopBar()
     {
+        if (barLaid is { } laid) { barLaid = null; Safe.Raise(laid.Dispose); }
         var bar = new PanelContainer { Name = "TopBar", ThemeTypeVariation = "BarTop", CustomMinimumSize = new Vector2(0, Tokens.Px("bar.height")) };
         topBar = bar;
         // One line while it holds the whole bar, else two: the layouts, and below them the readouts and tools (BarFit). Only what is
@@ -1508,6 +1515,7 @@ public sealed partial class ChromeFrame : Control
         tracks.Resized += FitTools; tools.MinimumSizeChanged += FitTools; row.MinimumSizeChanged += FitTools;
         bar.TreeEntered += () => Resized += FitTools; bar.TreeExiting += () => Resized -= FitTools;
         NameGroup.On(tracks, null, null, row, tools);
+        if ((barBy = BarForm) is IBarForm form) Safe.Raise(() => barLaid = form.Lay(new BarParts(this, bar, tracks, row, tools)));
         return bar;
     }
 

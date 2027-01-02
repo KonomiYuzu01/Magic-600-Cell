@@ -27,7 +27,7 @@ internal static class K2GraphiteUi
         if (card) { GD.Print("LOOKLAB_GRAPHICS " + JsonSerializer.Serialize(new { driver = RenderingServer.GetCurrentRenderingDriverName(), display = DisplayServer.GetName(), adapter = RenderingServer.GetVideoAdapterName() })); DisplayServer.WindowSetVsyncMode(DisplayServer.VSyncMode.Disabled); }
         // A window as large as the page, whatever screen there is.
         Node place = host; if (card) { var port = new SubViewport { Size = new Vector2I(1920, 1080), RenderTargetUpdateMode = SubViewport.UpdateMode.Always, GuiEmbedSubwindows = true }; host.AddChild(port); place = port; }
-        var session = new LiveSession(root, folder); place.AddChild(session); await Frames(60); ChromeFrame frame = session.Frame; var said = new List<string>(); Safe.Reset();
+        var session = new LiveSession(root, folder); place.AddChild(session); if (session.FindChild("SampleTaskClock", true, false) is Godot.Timer runs) runs.Stop(); await Frames(60); ChromeFrame frame = session.Frame; var said = new List<string>(); Safe.Reset();
         DesignSystem system = DesignSystem.Load(Path.Combine(design, "system.json")); MotionTable motions = MotionTable.Parse(File.ReadAllText(Path.Combine(design, "motion.json")), system);
         ThemeFamily[] themes = Directory.GetFiles(Path.Combine(design, "themes"), "*.json").OrderBy(path => path, StringComparer.Ordinal).Select(path => ThemeFamily.Load(path, system)).ToArray();
         TokenSet Tokens(bool high = false, string theme = Id, double text = 1) => new(system, themes.First(one => one.Id == theme), system.ShippedDensity, text, null, null, high);

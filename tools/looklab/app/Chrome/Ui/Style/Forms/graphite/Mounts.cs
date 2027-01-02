@@ -17,6 +17,7 @@ public static class GraphiteMounts
         styles.Makers["graphite.seam"] = (part, form, look) => new GraphitePins(ControlRecipe.Read(part, form, look), look, true);
         styles.Makers["graphite.layout"] = (part, form, look) => new GraphitePins(ControlRecipe.Read(part, form, look), look, false);
         styles.Makers["graphite.view"] = (part, form, look) => new GraphiteView(ControlRecipe.Read(part, form, look));
+        styles.Makers["graphite.bar"] = (part, form, look) => new GraphiteBar(part, form, look);
         StyleLayers.Makers[Layer] = () => new GraphiteLayer();
     }
 }
@@ -118,10 +119,26 @@ public sealed class GraphitePins : IDrawnForm
 }
 
 // The ground below all parts. It asks for a drawing only when the places or the look are others, so at rest it asks for none.
-public sealed partial class GraphiteLayer : Control, IDrawnLayer
+public sealed partial class GraphiteLayer : Control, IRingedLayer
 {
     private Places? places; private IPartStyle? by; private IReadOnlyList<PaneRect> wells = Array.Empty<PaneRect>();
-    public GraphiteLayer() { Name = "GraphiteBlock"; MouseFilter = MouseFilterEnum.Ignore; }
+    // The ring of the keyboard, until the pins of G3b light round the view: one line beside the opening, as the recipe of every ring has it. Another view begins as near
+    // as the line is wide, so it lies no further out.
+    private readonly Control ring = new() { Name = "ViewRing", MouseFilter = MouseFilterEnum.Ignore, Visible = false };
+    public GraphiteLayer() { Name = "GraphiteBlock"; MouseFilter = MouseFilterEnum.Ignore; AddChild(ring); ring.Draw += DrawRing; }
+    public Rect2? RingAt => ring.Visible ? ring.GetGlobalRect() : null;
+    public Color RingInk => PartStyles.Now is StyleLook look ? ChromeBody.Engine(look.Ink("accent.line")) : default;
+    private static float RingWide => PartStyles.Now is StyleLook look ? look.Tokens.Px("focus.width") : 2;
+    public void Ring(PaneRect? view)
+    {
+        ring.Visible = view != null; if (view is not { } at) return;
+        var place = new Rect2(at.X, at.Y, at.Width, at.Height).Grow(RingWide); if (ring.GetRect() != place) (ring.Position, ring.Size) = (place.Position, place.Size); ring.QueueRedraw();
+    }
+    private void DrawRing()
+    {
+        if (!PartStyles.Stands || PartStyles.Now.Form(Parts.Global) is not GraphiteView view) return; float wide = RingWide;
+        Vector2[] line = view.Outline(new PartSize((int)(ring.Size.X - wide), (int)(ring.Size.Y - wide))).Corners.Select(point => new Vector2(point.X + wide / 2, point.Y + wide / 2)).ToArray(); ring.DrawPolyline(line.Append(line[0]).ToArray(), RingInk, wide, true);
+    }
     public Control Body => this;
     public bool Plays => false;
     // Nothing of it plays yet.

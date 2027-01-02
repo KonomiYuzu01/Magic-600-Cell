@@ -61,6 +61,7 @@ public sealed partial class ChromeFrame
     private void StyleChanged()
     {
         IPartStyle? now = safeLook || !PartStyles.Stands || PartStyles.IsPlain(PartStyles.Now) || ReferenceEquals(PartStyles.Now, unlaid) ? null : PartStyles.Now;
+        if (!ReferenceEquals(barBy, BarForm)) dirty = true;
         PlanSet? next = null; if (now != null) Safe.Raise(() => next = PlansOf?.Invoke(now));
         if (next == null && plans == null) return;
         StyleLayers layers = StyleLayers.None; if (next != null) Safe.Raise(() => layers = LayersOf(now!) ?? Named(now!));
@@ -288,6 +289,23 @@ public sealed partial class ChromeFrame
         }
         ToolsByKey(lastKey);
     }
+    // Where the style says how large a tool is, all of a column are as large as that, and lower where there is no room for so many: none is out of sight.
+    private void FitTools()
+    {
+        IControlForm? form = PartStyles.Stands && !PartStyles.IsPlain(PartStyles.Now) && !SeatWays.Menu(Seating) ? PartStyles.Now.Form("tools.key") as IControlForm : null; PartSize own = form?.SizeOf(ControlPiece.Body) ?? default;
+        Button[] all = tools.GetChildren().OfType<Button>().ToArray(); bool fits = own.Width > 1 && own.Height > 1 && all.Length > 0 && mounts.TryGetValue(Parts.Tools, out ScrollContainer? mount) && mount.Size.Y > 1; int apart = Tokens.Px("space.1"), sign = Tokens.Px("icon.small"); Vector2 size = Vector2.Zero;
+        if (fits)
+        {
+            Vector2 room = mounts[Parts.Tools].Size - mounts[Parts.Tools].GetThemeStylebox("panel").GetMinimumSize(); size = new Vector2(Math.Min(own.Width, MathF.Floor(room.X)), Math.Min(own.Height, MathF.Floor((room.Y + apart) / all.Length) - apart));
+            sign = new[] { "icon.large", "icon.medium" }.Select(name => Tokens.Px(name)).FirstOrDefault(of => of <= .6f * Math.Min(size.X, size.Y), sign); tools.AddThemeConstantOverride("v_separation", apart);
+        }
+        else tools.RemoveThemeConstantOverride("v_separation");
+        foreach (Button one in all)
+        {
+            string type = fits ? "ToolKey" : "ToolButton"; if (one.ThemeTypeVariation != type) one.ThemeTypeVariation = type; if (one.CustomMinimumSize != size) one.CustomMinimumSize = size;
+            if (one.Icon is SignIcon had && had.Own != sign) one.Icon = new SignIcon(had.Meaning, sign);
+        }
+    }
     // The button of the tools, in the bar that the frame makes. It is seen where the plan that stands has no room for them.
     private Button? Menu()
     {
@@ -351,7 +369,7 @@ public sealed partial class ChromeFrame
         PartGround.Wear(mount, part, open); if (body.GetParent() == mount) return mount;
         foreach (Control old in mount.GetChildren().OfType<Control>()) ChromeWidgets.Detach(old);
         // The part has the width of its seat, and what is wider scrolls in it. A column of signs is as narrow as they are, and a bar below it would cover some.
-        if (part == Parts.Tools) mount.HorizontalScrollMode = ScrollContainer.ScrollMode.ShowNever;
+        if (part == Parts.Tools) { mount.HorizontalScrollMode = ScrollContainer.ScrollMode.ShowNever; mount.Resized += FitTools; }
         ChromeWidgets.Detach(body); body.SizeFlagsHorizontal = SizeFlags.ExpandFill; body.SizeFlagsVertical = FrameOwn.Line(part) ? SizeFlags.ShrinkBegin : SizeFlags.ExpandFill; mount.AddChild(body);
         return mount;
     }
@@ -404,7 +422,7 @@ public sealed partial class ChromeFrame
         if (Of(Parts.Bar, null) != null || !Seating.Shows(Parts.Bar)) noticeSlot = null;
         // The text that is being written stays in sight and keeps the keyboard, also where a style or a layout opened something by itself.
         Seating.Written(writing, look);
-        ListTools(); MarkTools(); shut.Clear(); foreach (Pane pane in panes.Values) if (pane.Openings != null && seatedAs.TryGetValue(pane.Id, out string? id) && Seating.Of(id) is { Drawer: true }) shut.Add(pane.Id);
+        ListTools(); MarkTools(); FitTools(); shut.Clear(); foreach (Pane pane in panes.Values) if (pane.Openings != null && seatedAs.TryGetValue(pane.Id, out string? id) && Seating.Of(id) is { Drawer: true }) shut.Add(pane.Id);
 
         // First each seat that is gone gives its part back, then each part that has another seat goes there; the others are not touched.
         foreach (string key in boxes.Keys.Where(key => Seating.Now.All(seat => seat.Key != key)).ToArray()) { boxes[key].Hold(null, Array.Empty<(string, Control)>()); boxes[key].QueueFree(); seats.RemoveChild(boxes[key]); boxes.Remove(key); }
@@ -449,7 +467,14 @@ public sealed partial class ChromeFrame
     {
         if (Places is not { } places) return;
         IReadOnlyList<PaneRect> ground = ViewPanes.Ground(places.Window, places.Views.Select(OpeningOf).Concat(openings).ToArray()).Concat(BesideViews).ToArray();
-        below.Laid(places, ground); above.Laid(places, ground);
+        below.Laid(places, ground); above.Laid(places, ground); RingLayers();
+    }
+    // The view that has the keyboard, for a layer that draws the ring round it.
+    private void RingLayers()
+    {
+        IRingedLayer[] ringed = LayersShown.OfType<IRingedLayer>().ToArray(); ViewFrame? chosen = null;
+        foreach (ViewFrame? view in new[] { Global, Local }) if (view != null && IsInstanceValid(view)) { view.RingedOutside = ringed.Length > 0; if (view.Focused) chosen = view; }
+        PaneRect? at = chosen == null ? null : Places?.Views.FirstOrDefault(view => view.Parts.Contains(chosen == Local ? Parts.Local : Parts.Global))?.At; foreach (IRingedLayer layer in ringed) layer.Ring(at);
     }
 
     // The views and the bar that the frame made for the last layout, freed when the next one has taken out what the host put into them.

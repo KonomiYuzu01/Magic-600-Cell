@@ -123,6 +123,8 @@ public static class ChromeTheme
             }
             // A key has its slot and its shadow round it, which the edge of a track would cut off.
             StyleBox tracks = theme.GetStylebox("panel", "BarTrack"); tracks.ContentMarginTop = tracks.ContentMarginBottom = (int)Math.Round(3 * t.Tokens.DisplayScale);
+            // So has a cap in the line of the keys, and its words stand that much further from it than the letters of a flat one (KeyRowBar).
+            theme.SetConstant("separation", KeyRowBar.Part, t.Px("space.3")); theme.SetConstant("between", KeyRowBar.Part, 2 * t.Px("space.3"));
             int beside = (int)t.Look!.Size("gap"); StyleBox seat = theme.GetStylebox("panel", "SeatGround"), low = theme.GetStylebox("panel", "SeatLine");
             seat.ContentMarginLeft = seat.ContentMarginRight = low.ContentMarginLeft = low.ContentMarginRight = beside; seat.ContentMarginTop = seat.ContentMarginBottom = beside * 2 / 3;
         }
@@ -130,6 +132,9 @@ public static class ChromeTheme
         // They draw as their parts drew before: the key map's body as an overlay, the others on their parents' ground.
         theme.SetTypeVariation("KeyMapBody", "PanelContainer"); theme.SetStylebox("panel", "KeyMapBody", Box(t, "popup.background", "popup.border", "radius.control", s3));
         foreach (string clear in new[] { "HelpPlate", "LearnGround", "EmptyState" }) { theme.SetTypeVariation(clear, "PanelContainer"); theme.SetStylebox("panel", clear, new StyleBoxEmpty()); }
+        // A cap of a key, the clock of the bar and a sign on a view are chips, the finder, the number of changes and the way to a part are tools, and the band is a line of
+        // the window, until a style gives them a form.
+        foreach ((string name, string kin) in new[] { ("KeyCap", "Chip"), ("BarClock", "Chip"), ("BarFinder", "ToolButton"), ("BarChanges", "ToolButton"), ("ToolKey", "ToolButton"), (ControlSlots.SmallKey, "ToolButton"), ("ViewMark", "Chip"), ("BandGround", "BarTop"), ("KeyCapLabel", "CodeLabel"), ("BarClockLabel", "CodeLabel") }) theme.SetTypeVariation(name, kin);
         theme.SetTypeVariation("Chip", "PanelContainer"); theme.SetStylebox("panel", "Chip", Box(t, "panel.background", "panel.border", "radius.control", s1));
         var rowBox = Box(t, t.Lines ? "panel.background" : "popup.background", null, "radius.control", s1);
         if (t.Lines) { rowBox.BorderColor = t.C("separator"); rowBox.SetBorderWidth(Side.Bottom, t.Px("border.width")); }
@@ -267,7 +272,10 @@ public static class ChromeTheme
             if (!t.Lines) theme.SetConstant("separation", type, s1);
         }
         theme.SetConstant("separation", "VBoxContainer", s2); theme.SetConstant("separation", "HBoxContainer", s2);
-        if (t.Ground) theme.SetConstant("separation", "HBoxContainer", Math.Max(s2, (int)t.Look!.Size("gap")));
+        if (t.Ground)
+        {
+            int apart = Math.Max(s2, (int)t.Look!.Size("gap")); theme.SetConstant("separation", "HBoxContainer", apart); theme.SetConstant("h_separation", "HFlowContainer", apart); theme.SetConstant("v_separation", "HFlowContainer", apart);
+        }
         // Words that are cut into the ground have its shadow on their upper edge.
         if (!t.HighContrast) (t.Look?.Form("window") as GraphiteBlock)?.Engrave(theme);
         foreach (string side in new[] { "margin_left", "margin_right", "margin_top", "margin_bottom" }) theme.SetConstant(side, "MarginContainer", s3);

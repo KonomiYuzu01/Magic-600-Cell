@@ -26,7 +26,7 @@ For Claude working on a Linux machine of its own, without this project's Windows
 - A look decided by you: no colour, size, corner or time of your own. Controls take them from `PartStyles`; what has no number in a package stays as `plain` has it.
 - A push to `main`, `claude/k2-round` or any branch that does not begin with `duet/`; a pull request, a comment, an issue; a force push.
 - "Works in the window" or "fast": you cannot see it. Say what was tested.
-- Writing in what the PC builds at the same time: `P2`, `S7`, `GRAPHITE*`, `PAPER*`, `P8`, and the signs in `tools/design/signs/`; `Ui/Style/`, `Model/Style/`, `Model/PreviewPair.cs`, `Model/HeldPiece.cs`, `Ui/BeforeAfter.cs`, `Ui/CommitPart.cs`, `Ui/PolicyLine.cs`, `ShellChrome.cs` beyond the one line that a piece needs.
+- Writing in what the PC builds at the same time: `P2`, `S7`, `SOUND`, `GRAPHITE*`, `PAPER*`, and the signs in `tools/design/signs/`; `Ui/Style/`, `Model/Style/`, `Model/PreviewPair.cs`, `Model/HeldPiece.cs`, `Ui/BeforeAfter.cs`, `Ui/CommitPart.cs`, `Ui/PolicyLine.cs`, `ShellChrome.cs` beyond the one line that a piece needs.
 
 ## The queue
 
@@ -54,4 +54,27 @@ In this order. "Model" means the classes without Godot and their tests; the cont
 | `w9-lessons` | W9.1 to W9.3, the host halves of W9.14 and W9.22 with their tests | [W9](W9.md) |
 | `ll` | LL.1 to LL.14, in the three pieces of the package; last, since it deletes much | [LL](LL.md) |
 
-After the queue: the controls of P3, P4, P6 and P9 in `plain`, piece by piece as their packages cut them, compiled against Godot.NET.Sdk. If Godot 4.7.2 (.NET) runs there under a virtual screen, look at your own pictures of the bench before you call one done.
+## The second queue: the controls of the windows
+
+Since 1 January 2027, 19:30 Pacific. The first five pieces came much faster than planned, so the windows themselves come to you too; the PC keeps P2 and everything of the looks. Begin with it as soon as a window's model half is in `duet/joined`: nobody waits for the end of the first queue. Cut as the package says ("Cut into pieces"), without the numbers that the first queue has done.
+
+| In this order | What | To know |
+| --- | --- | --- |
+| P6 | the desk, the tiles, compose and compare, the shelf of the last buffer (P6.27) | `Instead.cs` lines 80 to 82 end with it |
+| P4 | the page of the orbits, the day, the adapter of `IPlanHost` | no field to write in while `Stored` is null |
+| P3 | the time line, the list, goals, recordings | `ShellPreview.Goal` comes with P2 from the PC: until then the row says that it is not there yet |
+| P7 | the notebook, the box, the small editor, the sheet of consents | the version number of the editor's library goes up once, with the first of them |
+| P8 | the gauges and the lanes of Jumble, from piece a | its models are joined; `P8` is yours from now on |
+| P9, P10, P13, P12 | claims, the third pane with the rings and the cap map, the fourth direction, the second window | P12 last of the four: what leaves must stand first |
+| P11 | settings, day page, keys, export | its sounds: `Model/Style/SoundSet.cs` and `styles/*/sounds.json` are joined |
+| W3, W4, W5, W12, then W6, W7, W8, W9 | the windows of their host halves | W4 and W12 before the others: run 2 needs them |
+
+For every control:
+
+- It stands in the program, not beside it: the adapter is registered where `ShellParts.Bring` makes the others, the part has its seat, its keys and its words are in the design files, and a search for its class from the start of the program finds the line that makes it. A control that nothing makes is not done.
+- In `plain` and at 1280 x 720 as well as 1920 x 1080: nothing cut off, nothing over another part, every button with a name. A style changes its ground later by the name of the part; take grounds, signs and inks from the calls that the newest parts use (`PartGround`, `ChromeIcons.Apply`, `PartStyles`).
+- Nothing is made anew when nothing changed, and nothing asks the host in every picture: a change of a room must stay under 33 ms in the real window.
+- Look at it: Godot 4.7.2 (.NET) under a virtual screen with a software driver, the lab's page or the program with the stand-in host of the tests, one picture of each state. Keep the pictures out of the branches; write in the status what you saw and repaired.
+- What an older part does already goes away in the same piece, with its entry in `renderer/shell/start-surfaces.json`.
+
+Answers to the status of 19:15: the engine stays as it is: where it begins a new solve at an import, the line begins anew too and shows the import as its first step; the sentence of P3.23 about what stays in the file is unchanged. The tests that stood twice in `Program.cs` are out, and it refuses them now. The five joined pieces are read on the PC and then taken into `claude/k2-round`.

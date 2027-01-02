@@ -484,7 +484,7 @@ public sealed class RowsC : IShellRows
                     found.Add(Entry(group, control, text, "shortened"));
                 // A chip's text sits in the chip (SessionWidgets.Chip) or in a row in it (ViewFrame.MarkChip).
                 // (ThemeTypeVariation is a StringName, so it is compared, not pattern-matched.)
-                static bool Chip(Node? node) => node is PanelContainer panel && panel.ThemeTypeVariation.ToString() == "Chip";
+                static bool Chip(Node? node) => node is PanelContainer panel && panel.ThemeTypeVariation.ToString() is "Chip" or "KeyCap" or "ViewMark";
                 float top = Chip(control.GetParent()) ? control.Position.Y
                     : control.GetParent() is HBoxContainer row && Chip(row.GetParent()) ? row.Position.Y + control.Position.Y
                     : float.PositiveInfinity;
