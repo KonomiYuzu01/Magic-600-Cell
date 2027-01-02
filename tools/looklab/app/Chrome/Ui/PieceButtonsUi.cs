@@ -41,12 +41,17 @@ public sealed partial class PieceButtonsUi : HBoxContainer
     private void Fit(bool room) { if (roomy == room) return; roomy = room; names.Now(); }
 
     // The room that the buttons need.
-    public Vector2 Room => GetCombinedMinimumSize();
+    public Vector2 Room => GetCombinedMinimumSize() + 2 * Rim;
+
+    // In a style whose sheets lie on the window the row stands on one of them, which begins this far outside of the buttons. It takes no press either.
+    private static IControlForm? Sheet => PartStyles.Stands && !PartStyles.IsPlain(PartStyles.Now) ? PartStyles.Now.Form("el.sheet") as IControlForm : null;
+    private static Vector2 Rim => Sheet != null && PartStyles.Now is StyleLook look ? Vector2.One * (int)look.Size("inset") : Vector2.Zero;
+    public override void _Draw() { if (Sheet is { } sheet) sheet.Draw(GetCanvasItem(), new Rect2(-Rim, Size + 2 * Rim), ControlPiece.Body, PartStates.Rest, this); }
 
     // Puts the buttons where the model has them, or away.
     public void Show(PieceBox? box)
     {
-        if (box is { } at) { Position = new Vector2((float)at.X, (float)at.Y); Size = Room; Refresh(); }
+        if (box is { } at) { Position = new Vector2((float)at.X, (float)at.Y) + Rim; Size = Room - 2 * Rim; Refresh(); }
         Visible = box != null;
     }
 
@@ -60,19 +65,21 @@ public sealed partial class PieceButtonsUi : HBoxContainer
             if (id == PieceButton.Lock) ChromeIcons.Named(buttons[id], icon, t, t.Px("icon.small"), row, "Lock");
             else if (icon.Length > 0) ChromeIcons.Apply(buttons[id], row, t, t.Px("icon.small"));
         }
-        Refresh();
+        Refresh(); QueueRedraw();
     }
 
     // A button whose row cannot run now is shown off and stays there; its tip says why, and so does a press.
     public void Refresh()
     {
-        if (model.For is not { } piece) return;
+        if (model.For is not { } piece) return; Color off = PartStyles.Stands ? ChromeBody.Engine(PartStyles.Now.Ink("el.button", "ink.off")) : tokens().C("text.off");
         foreach (var (id, _, _, words) in PieceButtons.All)
         {
             string? not = why(id, piece.Piece); Button button = buttons[id];
             button.TooltipText = not == null ? words : words + ". Unavailable: " + not;
             foreach (string colour in new[] { "font_color", "font_hover_color", "font_pressed_color" })
-                if (not == null) button.RemoveThemeColorOverride(colour); else button.AddThemeColorOverride(colour, tokens().C("text.off"));
+                if (not == null) button.RemoveThemeColorOverride(colour); else button.AddThemeColorOverride(colour, off);
+            // It takes the press still, to say why: only its look is that of one that is off.
+            ControlStates.Tell(button, not == null ? PartStates.Rest : PartStates.Disabled);
         }
     }
 }

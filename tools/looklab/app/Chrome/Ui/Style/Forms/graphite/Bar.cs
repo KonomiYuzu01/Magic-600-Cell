@@ -52,6 +52,8 @@ public sealed class GraphiteBar : IBarForm
             bar.Row.Draw += PaintRooms; bar.Row.SortChildren += bar.Row.QueueRedraw;
             more = ChromeWidgets.Tool(BarSays.MoreWord, "", true); more.Name = BarSays.MoreName; more.FocusMode = Control.FocusModeEnum.All; more.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter; more.CustomMinimumSize = new Vector2(0, high);
             more.SetPressedNoSignal(tools.GetMeta(Open, false).AsBool()); more.Toggled += on => { tools.SetMeta(Open, on); Fold(); }; bar.Right.AddChild(more); bar.Right.MoveChild(more, tools.GetIndex() + 1);
+            // What is said in the free room of the bar ends before the first tool.
+            var apart = new Control { CustomMinimumSize = new Vector2(tokens.Px("space.3"), 0), MouseFilter = Control.MouseFilterEnum.Ignore }; bar.Right.AddChild(apart); bar.Right.MoveChild(apart, 0);
             tools.ChildOrderChanged += Queue; bar.Frame.Recoloured += Queue; bar.Tracks.Resized += Align; bar.Right.MinimumSizeChanged += Align; bar.Row.MinimumSizeChanged += Align;
             Dress(); Queue();
         }
@@ -121,7 +123,9 @@ public sealed class GraphiteBar : IBarForm
             IShortForm[] forms = bar.Right.FindChildren("*", nameof(Control), true, false).OfType<IShortForm>().ToArray(); int between = bar.Row.GetThemeConstant("separation");
             float own = name.GetMinimumSize().X, left = bar.Row.GetCombinedMinimumSize().X - name.GetCombinedMinimumSize().X + own, right = bar.Right.GetCombinedMinimumSize().X + forms.Where(form => form.Short).Sum(form => form.Saved);
             float before = bar.Row.GetChildren().OfType<Control>().TakeWhile(one => one != rooms[0]).Where(one => one.Visible).Sum(one => (one == name ? own : one.GetCombinedMinimumSize().X) + between);
-            var size = new Vector2(MathF.Floor(own + Math.Clamp((float)by.says.Rooms * bar.Frame.Size.X + (float)Rim * scale - before, 0, Math.Max(0, room - left - right))), 0); if (name.CustomMinimumSize != size) name.CustomMinimumSize = size;
+            // Where no view says it, the share of the window that the style has for it.
+            float[] views = bar.Frame.Places?.Views.Select(view => (float)view.At.X).Where(x => x > 0 && x < bar.Frame.Size.X / 2).ToArray() ?? Array.Empty<float>(); float start = (views.Length > 0 ? views.Min() : (float)by.says.Rooms * bar.Frame.Size.X) - bar.Bar.GlobalPosition.X;
+            var size = new Vector2(MathF.Floor(own + Math.Clamp(start + (float)Rim * scale - before, 0, Math.Max(0, room - left - right))), 0); if (name.CustomMinimumSize != size) name.CustomMinimumSize = size;
         }
 
         public void Dispose()

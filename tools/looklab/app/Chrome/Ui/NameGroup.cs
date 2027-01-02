@@ -64,10 +64,11 @@ public sealed partial class IconMark : NameMark
         mark.Show(false); button.Draw -= mark.Paint; button.ThemeChanged -= mark.Again; button.RemoveChild(mark); mark.QueueFree();
     }
 
-    // The type whose letters a name beside the sign has. A theme without it has the names below.
-    public const string BesideType = "Name";
+    // The constant of a type of button whose names stand beside the sign, in the letters of the type with this end to its name. A theme that says neither has
+    // them below. The engine says of every type that it has letters, so these are not what is asked.
+    public const string BesideType = "Name", BesideConstant = "names_beside";
     private string Own => (Button.ThemeTypeVariation.IsEmpty ? "Button" : Button.ThemeTypeVariation.ToString()) + BesideType;
-    private bool Beside => sign != null && Button.HasThemeFontSize("font_size", Own);
+    private bool Beside => sign != null && Button.HasThemeConstant(BesideConstant, Own);
     private float Gap => 1.5f * pad;
 
     private (Font Font, int Size) Letters() => Beside ? (Button.GetThemeFont("font", Own), Button.GetThemeFontSize("font_size", Own)) : (Button.GetThemeFont("font", "MicroLabel"), Button.GetThemeFontSize("font_size", "MicroLabel"));

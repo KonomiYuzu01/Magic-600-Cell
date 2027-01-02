@@ -271,7 +271,10 @@ public static class ChromeTheme
             if (!t.Lines) theme.SetConstant("separation", type, s1);
         }
         theme.SetConstant("separation", "VBoxContainer", s2); theme.SetConstant("separation", "HBoxContainer", s2);
-        if (t.Ground) theme.SetConstant("separation", "HBoxContainer", Math.Max(s2, (int)t.Look!.Size("gap")));
+        if (t.Ground)
+        {
+            int apart = Math.Max(s2, (int)t.Look!.Size("gap")); theme.SetConstant("separation", "HBoxContainer", apart); theme.SetConstant("h_separation", "HFlowContainer", apart); theme.SetConstant("v_separation", "HFlowContainer", apart);
+        }
         // Words that are cut into the ground have its shadow on their upper edge.
         if (!t.HighContrast) (t.Look?.Form("window") as GraphiteBlock)?.Engrave(theme);
         foreach (string side in new[] { "margin_left", "margin_right", "margin_top", "margin_bottom" }) theme.SetConstant(side, "MarginContainer", s3);

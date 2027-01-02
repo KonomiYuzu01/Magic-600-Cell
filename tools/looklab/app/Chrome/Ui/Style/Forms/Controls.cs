@@ -302,8 +302,10 @@ internal static class ControlWear
             if (slot is { Piece: ControlPiece.Body, Name: "normal" or "panel" } && form.Letters is { } letters)
                 foreach (string type in form.NamesBeside ? new[] { slot.Type, slot.Type + IconMark.BesideType } : new[] { slot.Name == "panel" ? slot.Type + "Label" : slot.Type })
                 {
-                    Font font = ChromeTheme.Face(look!.Tokens, look.Type(slot.Name == "panel" ? TextRole.Number : TextRole.Value).Face, form.Heavy); if (!theme.HasFontSize("font_size", type) || !theme.HasFont("font", type)) added.Add((Kind.Letters, type, "font"));
-                    theme.SetFont("font", type, font); theme.SetFontSize("font_size", type, letters);
+                    // A theme with letters for all says that every type has its own: its lists say which do.
+                    if (!theme.GetFontSizeList(type).Contains("font_size") || !theme.GetFontList(type).Contains("font")) added.Add((Kind.Letters, type, "font"));
+                    theme.SetFont("font", type, ChromeTheme.Face(look!.Tokens, look.Type(slot.Name == "panel" ? TextRole.Number : TextRole.Value).Face, form.Heavy)); theme.SetFontSize("font_size", type, letters);
+                    if (type.EndsWith(IconMark.BesideType, StringComparison.Ordinal)) theme.SetConstant(IconMark.BesideConstant, type, 1);
                 }
             // The ground that a text draws under its words would lie over the box.
             if (slot.Element == "el.text" && slot.Piece == ControlPiece.Body) theme.SetColor("background_color", slot.Type, Colors.Transparent);

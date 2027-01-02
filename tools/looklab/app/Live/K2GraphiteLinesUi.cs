@@ -64,6 +64,10 @@ internal static class K2GraphiteLinesUi
 
         if (!card) await Wear(Id, Tokens());
         frame.SelectWorkspace(frame.Workspaces.Order[0]); await Wear(PlainStyle.Id, Tokens()); string[] words = Words(), order = Order(); string before = string.Join('|', tools.GetChildren().OfType<Control>().Select(one => $"{one.Name} {one.Visible} {one.GetGlobalRect()} {one.ThemeTypeVariation}")); await Shot("plain");
+        // The letters of every type of the theme, which the engine keeps beyond the style that gave them if nobody takes them back.
+        Theme theme = frame.Theme ?? session.FindChildren("*", nameof(Control), true, false).OfType<Control>().First(one => one.Theme != null).Theme;
+        string Letters() => string.Join('|', theme.GetFontSizeTypeList().Order(StringComparer.Ordinal).Select(type => type + ":" + string.Join(',', theme.GetFontSizeList(type).Select(name => name + theme.GetFontSize(name, type))))) + "|" + string.Join('|', theme.GetConstantTypeList().Order(StringComparer.Ordinal).Select(type => type + ":" + string.Join(',', theme.GetConstantList(type).Order(StringComparer.Ordinal).Select(name => name + theme.GetConstant(name, type)))));
+        string letters = Letters();
         Check(order.Length >= 3, "the keyboard stops at nothing in the bar");
 
         foreach (double text in new[] { 1, 1.5 })
@@ -101,6 +105,11 @@ internal static class K2GraphiteLinesUi
         }
         await Shot("graphite-ring");
 
+        // The buttons beside a piece stand in one row of one height on a sheet, and the sheet takes no press from the view.
+        var beside = new PieceButtonsUi(new PieceButtons(), () => frame.Tokens, (id, _) => id == PieceButton.Pin ? "no room" : null, (_, _) => { }); frame.Overlays.AddChild(beside); beside.Show(new PieceBox(700, 400, beside.Room.X, beside.Room.Y)); await Rest("beside"); await Shot("graphite-beside");
+        Rect2[] keys = beside.GetChildren().OfType<Button>().Select(one => one.GetGlobalRect()).ToArray(); Check(keys.Length == 5 && keys.All(key => Math.Abs(key.Size.Y - keys[0].Size.Y) < .6f && Math.Abs(key.Position.Y - keys[0].Position.Y) < .6f), "the buttons beside a piece have several heights: " + string.Join(' ', keys)); Check(beside.MouseFilter == Control.MouseFilterEnum.Ignore && beside.Room.Y > keys[0].Size.Y + 8 && keys[0].Position.X > 700, $"the sheet has no edge round the keys: {beside.Room}, {keys[0]}, {beside.MouseFilter}");
+        frame.Overlays.RemoveChild(beside); beside.QueueFree();
+
         // At rest no control of the bar is drawn again.
         eye.PushInput(new InputEventMouseMotion { Position = new Vector2(900, 500), GlobalPosition = new Vector2(900, 500) }, true); await Rest("rest"); int drawn = 0; void count() => drawn++; Control[] all = Bar().FindChildren("*", nameof(Control), true, false).OfType<Control>().Append(Bar()).ToArray();
         foreach (Control one in all) one.Draw += count; await Frames(120); foreach (Control one in all) one.Draw -= count; Check(drawn == 0 && !Baker.Now.IsProcessing(), drawn + " drawings of the bar at rest");
@@ -111,6 +120,7 @@ internal static class K2GraphiteLinesUi
 
         await Wear(PlainStyle.Id, Tokens()); await Shot("plain-back"); Same(words, Words(), "the words after the way back"); Same(order, Order(), "the order after the way back"); string after = string.Join('|', tools.GetChildren().OfType<Control>().Select(one => $"{one.Name} {one.Visible} {one.GetGlobalRect()} {one.ThemeTypeVariation}"));
         Check(before == after, "the tools after the way back: " + string.Join(" | ", after.Split('|').Except(before.Split('|'))) + " for " + string.Join(" | ", before.Split('|').Except(after.Split('|'))));
+        string left = Letters(); Check(letters == left, "letters or widths of the style are left in the theme: " + string.Join(" | ", left.Split('|').Except(letters.Split('|')).Take(6)) + " for " + string.Join(" | ", letters.Split('|').Except(left.Split('|')).Take(6)));
         Check(said.Count == 0, "said: " + string.Join("; ", said)); GD.Print($"LOOKLAB_K2_GRAPHITE_LINES {words.Length} controls of the bar, {order.Length} stops of the keyboard"); GD.Print("LOOKLAB_K2_GRAPHITE_LINES_PASS"); session.QueueFree(); await Frames(3);
     }
 }
