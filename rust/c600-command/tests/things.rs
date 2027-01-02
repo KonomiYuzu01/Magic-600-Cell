@@ -407,6 +407,8 @@ fn solve() -> Fixture {
         f.ok(MACRO_METADATA_ROW, json::object([("macro", revision("m", 2)), ("metadata", metadata)]));
         let role = list([json::object([("slot", text("target"))])]);
         f.ok(SOCKETS, json::object([("macro", revision("m", 2)), ("sockets", role)]));
+        let values = r#"{"family": "transfer", "parameters": {"q": [4, 3, 0, 2, 1], "x": 4242}}"#;
+        f.ok("endgame.configure", json::parse(values.as_bytes()).unwrap());
 
         let (stranger, built_in) = (program(Author::Imported), program(Author::BuiltIn));
         f.keep("run/a", &[6, 7], &stranger);
@@ -444,7 +446,7 @@ fn begun() -> Fixture {
 }
 
 fn is_thing(name: &str) -> bool {
-    ["macro/", "macro-note/", "macro-socket/", "set/", "filter/saved/", "box/"]
+    ["macro/", "macro-note/", "macro-socket/", "endgame/", "set/", "filter/saved/", "box/"]
         .iter()
         .any(|kind| name.starts_with(kind))
         || [FILTER_APPLY_RECORD, SLOT_MAP_RECORD, HAND].contains(&name)
@@ -470,16 +472,18 @@ fn everything_comes_as_it_stands() {
     assert_eq!(brought.left, []);
     let came = |kind| brought.came(kind);
     assert_eq!((came(Kind::Macro), came(Kind::MacroNote), came(Kind::MacroSockets)), (7, 1, 1));
+    assert_eq!(came(Kind::LastBuffer), 1);
     assert_eq!((came(Kind::Set), came(Kind::SavedFilter), came(Kind::AppliedFilter)), (2, 4, 1));
     assert_eq!((came(Kind::GripMap), came(Kind::Arrangement), came(Kind::Script)), (1, 1, 2));
     assert_eq!((f.layer.store().log.len(), f.layer.revision()), (log, &before), "the solve is written");
 
     let solves = things(&f.layer);
-    assert_eq!(solves.len(), 20);
+    assert_eq!(solves.len(), 21);
     let mut again = reopened(copy.layer.store().clone());
     for of in [&mut copy, &mut again] {
         assert_eq!(things(&of.layer), solves);
         assert_eq!(of.layer.slot_map(), f.layer.slot_map());
+        assert_eq!(of.layer.endgame_values(), f.layer.endgame_values());
         assert!(of.layer.in_the_box().eq(f.layer.in_the_box()));
 
         // The same filters can be used, with the same references, and the same one cannot, for the same reason.
@@ -516,7 +520,7 @@ fn a_kind_that_is_left_out_stays() {
     let of = |name: &str| match name {
         SLOT_MAP_RECORD => 2,
         HAND => 3,
-        _ if name.starts_with("macro") => 0,
+        _ if name.starts_with("macro") || name.starts_with("endgame/") => 0,
         _ if name.starts_with("box/") => 4,
         _ => 1,
     };
@@ -540,7 +544,7 @@ fn a_kind_that_is_left_out_stays() {
         for (kind, one, count) in out {
             assert_eq!(brought.out.get(&one), (!has(kind)).then_some(&count), "{kinds:?}");
         }
-        assert_eq!(brought.out.values().sum::<usize>() + expected.len(), 20);
+        assert_eq!(brought.out.values().sum::<usize>() + expected.len(), 21);
         // A copy that takes nothing has no action for it.
         assert_eq!(copy.layer.store().log.len(), 1 + usize::from(taken != 0));
     }

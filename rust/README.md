@@ -3955,6 +3955,9 @@ LG5.6).
     row `macro.socket.set` are built since 31 December 2026, for 600-cell-Full alone but the last one:
     `c600-command/src/layer/compose.rs`, `variants.rs` and `sockets.rs` say what each writes, and
     `c600-command/tests/making.rs` has a test for each case that must never happen;
+  - the window's shelf of the last buffer (P6.27). Its rows `endgame.choices`, `endgame.check` and `endgame.configure` are
+    built since 2 January 2027 for 600-cell-Full alone: `c600-command/src/layer/endgame.rs` says what each answers, and
+    `c600-command/tests/endgame.rs` compares 452 constructions with what 0.4's library answered;
   - named spans with `same_as` and `inverse_of` relations (JI.21), chunked storage and streaming (JI.20, JI.22) and
     DT-J1 X3's expansion bound. `macro.save` of a `{"record": name}` word is built since 24 November 2026: the
     macro keeps the record's block (BND.32), its source pins the record's content digest, and a reopen admits the
