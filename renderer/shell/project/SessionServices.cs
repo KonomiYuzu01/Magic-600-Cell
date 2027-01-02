@@ -242,6 +242,15 @@ internal sealed class SessionServices
     public LogImport Question { get; }
 
     public MacroFiles Macros { get; } = new();
+    /// <summary>W4.12: the folder of the open solve where it is a practice copy, or null.</summary>
+    public Func<string?>? Copy { get; set; }
+
+    /// <summary>The folders in which a practice copy has files of its own, by their names: those in its `files`, and none where that does not read.</summary>
+    internal static string[] CopyFolders(string? copy)
+    {
+        try { return copy != null && Path.Combine(copy, "files") is var own && Directory.Exists(own) ? Directory.GetDirectories(own).Select(folder => Path.GetFileName(folder)).Order(StringComparer.Ordinal).ToArray() : []; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
     public Func<(IReadOnlyList<SolveMacro> Macros, string? Why)>? ExportTargets { get; set; }
     public Func<IEnumerable<string>>? KnownMacros { get; set; }
     private bool JumbleOn => _feed.Last?.Moment is { Mode: not "jumble_off" };
@@ -1043,6 +1052,7 @@ internal sealed class SessionServices
             held.Add(read);
         }
         _unread = false;
+        Set.CopyFolders = CopyFolders(Copy?.Invoke());
         Set.Hold(held);
         (_session, _recordings, Back, Kept) = (told.Session, told.Recordings, told.Back, told.Kept);
         if (_first && told.Active is { } active)

@@ -298,6 +298,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         var window = seat.Frame.GetWindow();
         window.Title = PracticeWindow.Titled(window.Title, lifecycle.InCopy);
         D02.ShellSession.Practice(lifecycle.InCopy);
+        ShellAdapters.Overlay.Whose();
     }
 
     public void Detach()

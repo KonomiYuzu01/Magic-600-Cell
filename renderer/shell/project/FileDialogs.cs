@@ -21,7 +21,11 @@ internal static class FileDialogs
     private static string Documents => System.Environment.GetFolderPath(System.Environment.SpecialFolder.MyDocuments);
 
     /// <summary>The window's one chooser: whoever asks, one dialog stands at a time.</summary>
-    public static FileChoice Files { get; } = new(Show, Kept(Used), folder => Keep(Used, folder));
+    public static FileChoice Files { get; } = new(Show, PracticeWindow.Own ? null : Kept(Used), folder => { if (!PracticeWindow.Own) Keep(Used, folder); });
+
+    // W4.12: a practice copy's window begins where the copy has its own files, and keeps no last folder for the program.
+    private static string? CopyFiles => PracticeWindow.Own && ShellAdapters.Lifecycle.Open.Folder is { } copy && SessionServices.CopyFolders(copy) is { Length: > 0 } own
+        ? Path.Combine(copy, "files", own.Length == 1 ? own[0] : "") : null;
 
     /// <summary>Asks for files for a row. Where no dialog shows, the row's own line in the palette takes the path.</summary>
     public static void Ask(AdapterSeat seat, string row, FileQuestion question, Action<IReadOnlyList<string>> chosen, Func<string, bool, (string? Path, string? Why)>? resolve = null)
@@ -49,7 +53,7 @@ internal static class FileDialogs
             _ => DisplayServer.FileDialogMode.OpenFile,
         };
         var kinds = question.Kinds.Select(kind => string.Join(",", kind.Endings.Select(end => "*" + end)) + ";" + kind.Words).ToArray();
-        var error = DisplayServer.FileDialogShow(question.Title, Directory.Exists(folder) ? folder : Documents, question.Name ?? "", false, mode, kinds,
+        var error = DisplayServer.FileDialogShow(question.Title, Directory.Exists(folder) ? folder : CopyFiles ?? Documents, question.Name ?? "", false, mode, kinds,
             Callable.From((bool chosen, string[] paths, int kind) => answer(chosen ? paths : Array.Empty<string>(), kind)));
         return error == Error.Ok ? null : FileChoice.NoDialog;
     }

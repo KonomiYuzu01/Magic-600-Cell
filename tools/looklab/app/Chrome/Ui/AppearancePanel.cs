@@ -21,6 +21,10 @@ public sealed partial class AppearancePanel : ScrollContainer
     public bool DefaultMarks { get => marks; set { if (marks == value) return; marks = value; Refresh(); } }
     public string? StartTheme { get; set; }
     private bool marks;
+    // W4.9: whose settings these are, in a practice copy (CopyWords), under the panel's title; null elsewhere.
+    public string? Copy { get => copy; set { if (copy == value) return; copy = value; Refresh(); } }
+    private string? copy;
+    public const string CopyName = "AppearanceCopy";
     public const string MarkPrefix = "Changed_";
 
     public AppearancePanel(Appearance look)
@@ -103,6 +107,7 @@ public sealed partial class AppearancePanel : ScrollContainer
     private void Refresh()
     {
         foreach (Node child in column.GetChildren()) { column.RemoveChild(child); if (child != Issues) child.QueueFree(); }
+        if (copy != null) column.AddChild(new Label { Name = CopyName, Text = copy, ThemeTypeVariation = "DimLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart });
         string[] families = Look.Themes.Select(t => t.Id).ToArray();
         Choice("Theme", families, Look.Themes.Select(t => t.Name).ToArray(), Look.Theme, id => Edit(a => a.SetTheme(id), true, true));
         string[] densities = Look.Resolve().System.Densities.ToArray();

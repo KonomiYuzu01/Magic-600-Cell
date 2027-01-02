@@ -464,7 +464,7 @@ public sealed partial class ChromeFrame
         Laps.Step("PutGrips"); seats.MoveChild(pictures, overViews); PutGrips(); Laps.Step("band");
         foreach (Control? old in stand ? new[] { wasBar } : new Control?[] { wasGlobal, wasLocal, wasBar }) Spend(old); FreeSpent();
         // The band lies over the views and follows their edges, so it stays with them.
-        if (stand && window.HasNode("BandPlace")) PlaceBandAgain(); else AddBand(window, Global, Tokens.Px("status.height"));
+        if (stand && window.HasNode("BandPlace")) { if (bandInLine != (BandLine != null)) ShowStates(); PlaceBandAgain(); } else AddBand(window, Global, Tokens.Px("status.height"));
         window.MoveChild(above, -1); KeyCaps?.Dress();
         Laps.Step("BesideViews"); BesideViews = Places.Views.SelectMany(view => Beside(view)).ToArray();
         Laps.Step("LayLayers"); LayLayers(); Laps.Step("FollowSeats"); FollowSeats(anew, otherRoom, size); BarSeated();

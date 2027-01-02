@@ -16,6 +16,7 @@ public sealed partial class ChromeFrame
     public const string BandName = "StateBand";
     private readonly HFlowContainer band = new() { Name = BandName };
     private FitScroll? bandPart;
+    private bool bandInLine;
 
     // It lies over the top edge of the views' pictures, below the heads of their panes, so no view moves or shrinks when it comes or goes. What
     // takes a press at that edge, a view's marks and the panel in the place of a closed opening, stands below it meanwhile (ViewFrame.Covered).
@@ -33,6 +34,9 @@ public sealed partial class ChromeFrame
 
     private void PlaceBandAgain() { if (bandPart is { } part && IsInstanceValid(part) && part.GetParent() is Container over) over.QueueSort(); }
 
+    // The line that the plan gives the band for itself, or null where it lies over the views.
+    private Place? BandLine => Places is { } places && places.Of(Parts.Band) is { } line && !places.Views.Any(view => view.At.Overlaps(line.At)) ? line : null;
+
     // As wide as the views that stand at the top, without what a drawer covers of them; of many states it scrolls rather than hide a picture.
     private void PlaceBand()
     {
@@ -41,7 +45,7 @@ public sealed partial class ChromeFrame
         ViewFrame[] views = new[] { Global, Local }.Where(view => view.IsVisibleInTree()).OrderBy(view => view.GetGlobalRect().Position.Y).ToArray();
         if (views.Length == 0) return;
         // In a plan that gives it a line of its own it has that line, and no view moves for it.
-        if (Places is { } places && places.Of(Parts.Band) is { } line && !places.Views.Any(view => view.At.Overlaps(line.At))) { part.GlobalPosition = GetGlobalRect().Position + new Vector2(line.At.X, line.At.Y); part.Size = new Vector2(line.At.Width, line.At.Height); return; }
+        if (BandLine is { } line) { part.GlobalPosition = GetGlobalRect().Position + new Vector2(line.At.X, line.At.Y); part.Size = new Vector2(line.At.Width, line.At.Height); return; }
         Rect2[] row = views.Where(view => view.GetGlobalRect().Position.Y < views[0].GetGlobalRect().End.Y - 1).Select(view => view.Slot.GetGlobalRect()).ToArray();
         float left = row.Min(slot => slot.Position.X), right = row.Max(slot => slot.End.X), top = row.Max(slot => slot.Position.Y), low = row.Min(slot => slot.End.Y);
         if (drawer is { } open && IsInstanceValid(open.Box)) { Rect2 box = open.Box.GetGlobalRect(); if (open.Side == DockSide.Left) left = Math.Max(left, box.End.X); else right = Math.Min(right, box.Position.X); }
@@ -71,10 +75,20 @@ public sealed partial class ChromeFrame
         if (bandPart == null || !IsInstanceValid(bandPart)) return;
         string? held = IsInsideTree() && GetViewport().GuiGetFocusOwner() is { } owner && band.IsAncestorOf(owner) ? owner.Name.ToString() : null;
         foreach (Node old in band.GetChildren()) { band.RemoveChild(old); old.QueueFree(); }
+        bool line = bandInLine = BandLine != null;
         foreach (BandState state in States.Shown)
         {
             var part = new HBoxContainer { Name = "State" + state.Id, TooltipText = state.Tip, MouseFilter = MouseFilterEnum.Pass }; band.AddChild(part);
-            Label words = ChromeWidgets.Text(state.Words, "StatusLabel"); words.AddThemeColorOverride("font_color", Tokens.C(state.Colour)); part.AddChild(words);
+            Label words = ChromeWidgets.Text(state.Words, "StatusLabel"); words.AddThemeColorOverride("font_color", Tokens.C(state.Colour));
+            if (state.Under.Length == 0) part.AddChild(words);
+            else
+            {
+                // More of it stands under the words; where the plan gives the band one line, beside them, as far as the line goes.
+                BoxContainer both = line ? new HBoxContainer() : new VBoxContainer(); both.MouseFilter = MouseFilterEnum.Ignore; part.AddChild(both); both.AddChild(words);
+                if (!line) both.AddThemeConstantOverride("separation", 0);
+                Label under = ChromeWidgets.Text(state.Under, "DimLabel", line); under.Name = "Under" + state.Id; under.MouseFilter = MouseFilterEnum.Ignore; both.AddChild(under);
+                if (line) part.SizeFlagsHorizontal = both.SizeFlagsHorizontal = under.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            }
             Button leave = ChromeWidgets.Tool(state.Exit, state.ExitTip); leave.ThemeTypeVariation = ControlSlots.SmallKey; leave.Name = "Leave" + state.Id; leave.FocusMode = FocusModeEnum.All;
             leave.Pressed += () => States.Leave(state.Id); part.AddChild(leave);
             if (held != null && leave.Name == held) { leave.GrabFocus(); held = null; }

@@ -24,6 +24,9 @@ internal static partial class Program
         (nameof(K2AlongBusyIsNoFault), K2AlongBusyIsNoFault),
         (nameof(K2AlongACopyThatDoesNotOpenIsKept), K2AlongACopyThatDoesNotOpenIsKept),
         (nameof(K2AlongTheLineBelongsToItsSolve), K2AlongTheLineBelongsToItsSolve),
+        (nameof(K2AlongTheWindowSaysWhoseSettingsTheseAre), K2AlongTheWindowSaysWhoseSettingsTheseAre),
+        (nameof(K2AlongTheCopysSettingsComeWithoutAWord), K2AlongTheCopysSettingsComeWithoutAWord),
+        (nameof(K2AlongTheCopysOwnFiles), K2AlongTheCopysOwnFiles),
     };
 
     private static bool K2AlongSends(K2PracticeDesk desk) => desk.Copies.Last.TryGetProperty("things", out _);
@@ -147,5 +150,49 @@ internal static partial class Program
         desk.Started[^1].Ended = 0; desk.Steps(); Equal(Line(), null, "the copy is closed"); desk.Again(); Equal(Line(), "2 macros."); desk.Started[^1].Ended = 0; desk.Steps();
         // The next copy of an older host says nothing, and the earlier line does not stand for it.
         desk.Copies.Things = null; desk.Opens(); Equal(Line(), null, "the line is of an earlier copy");
+    }
+
+    // W4.8 to W4.10, never 3: "stays here" stands only where the host says that the copy has customisations of its own.
+    private static void K2AlongTheWindowSaysWhoseSettingsTheseAre()
+    {
+        const string words = "Practice copy: your own solve does not change", stays = "It has your things as they were when it was made. What you change here stays here.";
+        foreach (bool window in new[] { true, false }) foreach (bool here in new[] { true, false })
+        {
+            BandState own = StateBand.Practice(true, window, here, true).State!; Equal((own.Words, own.Under, own.Tip), (words, stays, stays));
+            foreach (bool? account in new bool?[] { false, null }) { BandState other = StateBand.Practice(true, window, here, account).State!; Equal((other.Words, other.Under, other.Tip), (words, "", "")); }
+            Equal(StateBand.Practice(false, window, here, true).State, null);
+        }
+        Equal(CopyWords.Line(true, true), "in this practice copy"); Equal(CopyWords.Line(true, false), "These are your own settings, also outside this copy.");
+        Equal(CopyWords.Line(true, null), null, "it is said before the host has said it"); foreach (bool? own in new bool?[] { true, false, null }) Equal(CopyWords.Line(false, own), null, "a solve has the words of a copy");
+        // The three places ask the one sentence.
+        string overlay = Repo("renderer/shell/project/ShellAdapters.Overlay.cs"); Check(overlay.Contains("chrome.Appearance.Copy = Copy", StringComparison.Ordinal) && overlay.Split("Standing, Copy)").Length == 3, "Appearance or the own changes lack it");
+        Check(Repo("renderer/shell/project/ShellChrome.cs").Contains("Copy = () => ShellAdapters.Overlay.Copy }", StringComparison.Ordinal), "the key map lacks it");
+    }
+
+    // W4.11: at the change into a copy and back the other settings are in use at once, and only a change that is no such step is said.
+    private static void K2AlongTheCopysSettingsComeWithoutAWord()
+    {
+        var host = new K2C1Host(); var window = new K2C1Window(host); bool? copy = false; host.Tells = state => state["practice"] = copy; window.Overlay.SessionChanged(); Equal(window.Overlay.Practice, false);
+        void Opens(bool? practice, K2C1Custom file) { copy = practice; host.Foreign(file); window.Overlay.Forget(); Equal(window.Overlay.Practice, null, "what the last solve said stands for the next one"); window.Overlay.SessionChanged(); }
+        int said = window.Said.Count; string own = window.Shows;
+        Opens(true, K2C1Studio); Equal(window.Overlay.Practice, true); string inCopy = window.Shows; Check(inCopy != own, "the copy's settings are not in use"); Equal(window.Said.Count, said, "the change into the copy is told: " + window.Notice);
+        Opens(false, new K2C1Custom('0')); Equal((window.Shows, window.Overlay.Practice), (own, false), "the account's settings are not back"); Equal(window.Said.Count, said, "the way back is told: " + window.Notice);
+        Opens(false, K2C1Studio); Equal(window.Said[^1], (OverlaySession.TakenLine, false), "another solve with other settings says nothing");
+        // An older host says nothing of it, and nothing is claimed.
+        host.Tells = null; window.Overlay.SessionChanged(); Equal(window.Overlay.Practice, null);
+    }
+
+    // W4.12: the files that the copy has of its own are named as such, by the folders on the disk, and until one is open the list says how to see them.
+    private static void K2AlongTheCopysOwnFiles()
+    {
+        using var temp = new TestFolder(); string copy = Path.Combine(temp.Path, "one-practice-1"); Directory.CreateDirectory(copy); Sequence(SessionServices.CopyFolders(copy), Array.Empty<string>()); Sequence(SessionServices.CopyFolders(null), Array.Empty<string>());
+        foreach (string folder in new[] { "scripts", "more" }) Directory.CreateDirectory(Path.Combine(copy, "files", folder)); Sequence(SessionServices.CopyFolders(copy), new[] { "more", "scripts" });
+        DocumentSet set = SessionServices.Documents(); Equal(set.CopyNote, null, "a solve has the sentence of a copy"); set.CopyFolders = SessionServices.CopyFolders(copy); Equal(set.CopyNote, "Open a script of this copy to see its other files");
+        static HeldDocument File(string id, string? file) => new(id, DocumentKind.Script, file, "", ServiceAnswers.Hash(""), false);
+        set.Hold(new[] { File("d1", "elsewhere/scripts.6cs"), File("d2", null) }); Check(!set.Documents.Any(set.OfCopy) && set.CopyNote != null, "another file is the copy's");
+        set.Hold(new[] { File("d1", "elsewhere/scripts.6cs"), File("d3", "scripts/a/b.6cs") }); Sequence(set.Documents.Where(set.OfCopy).Select(one => one.Path), new[] { "scripts/a/b.6cs" }); Equal(set.CopyNote, null, "the sentence stays over an open file");
+        Check(DocumentSet.CopyTip.Contains("copy", StringComparison.Ordinal), "the tip lacks the word");
+        // The copy's window keeps no last folder for the program.
+        Check(Repo("renderer/shell/project/FileDialogs.cs").Contains("if (!PracticeWindow.Own) Keep(Used, folder)", StringComparison.Ordinal), "the copy's folder is the program's next one");
     }
 }

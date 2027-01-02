@@ -100,7 +100,11 @@ public sealed record OverlayWaiting(string Name, string Step, string? Reason, IR
 /// <paramref name="Fault"/> is what this call could not do, told once. <paramref name="Digest"/> names what is in force, and
 /// <paramref name="Applied"/> is what the host has put in force since the window was last told.</summary>
 public sealed record OverlayStanding(bool SafeMode, bool Unreadable, string? Line, string? Word, string? Reason, IReadOnlyList<OverlayLeft> NoEffect,
-    string? Fault, OverlayWaiting? Waiting, string? Digest, OverlayLaid? Applied, JsonObject? File, string? Base);
+    string? Fault, OverlayWaiting? Waiting, string? Digest, OverlayLaid? Applied, JsonObject? File, string? Base)
+{
+    /// <summary>W4.9: whether the open solve is a practice copy with customisations of its own. Null: this host does not say it.</summary>
+    public bool? Practice { get; init; }
+}
 
 /// <summary>
 /// The solver's customisations in this window (K2 C1, C2): opened once, laid once over what the program ships, changed only
@@ -166,6 +170,9 @@ public sealed partial class OverlaySession
     /// bar last counted it.</summary>
     public bool Differs { get; private set; }
     public OverlayWaiting? Waiting { get; private set; }
+    /// <summary>Whether the customisations in use are a practice copy's own, or null until the host has said it of the open solve.</summary>
+    public bool? Practice => _told == _session ? _practice : null;
+    private bool? _practice;
     /// <summary>How the session's last change of the customisations stands, in the window's words, or null without one. Until
     /// the frame has shown the layout of a change, its delivery is not confirmed.</summary>
     public string? State => _owed != null && _word is null or InUse ? Unconfirmed : _word;
@@ -751,7 +758,9 @@ public sealed partial class OverlaySession
         IOverlayWindow window = _window!; bool waited = Waiting != null, taken = false; JsonObject? before = _file;
         Waiting = now.Waiting;
         OverlayLaid? applied = now.Applied ?? _late;
-        (_late, _told) = (null, _session);
+        // Into a copy with settings of its own and out of it, other settings are what the solver asked for: no line says it.
+        quiet |= (now.Practice == true) != (_practice == true);
+        (_late, _told, _practice) = (null, _session, now.Practice);
         if (applied is { } laid)
         {
             Owes(laid);
@@ -960,7 +969,8 @@ public sealed partial class OverlaySession
             At(root, "no_effect") is { ValueKind: JsonValueKind.Array } left ? left.EnumerateArray().Select(entry => new OverlayLeft(entry.GetProperty("place").GetString()!, Text(entry, "reason") ?? "")).ToArray() : Array.Empty<OverlayLeft>(),
             Text(root, "fault"), word == NotYet ? new OverlayWaiting(pending.GetProperty("name").GetString()!, pending.GetProperty("step").GetString()!, reason, WaitingLines(pending))
                 { Turns = At(pending, "turns").ValueKind != JsonValueKind.False } : null,
-            Text(root, "digest"), applied.ValueKind == JsonValueKind.Object ? Laid(applied) : null, At(root, "overlay") is { ValueKind: JsonValueKind.Object } own ? (JsonObject)JsonNode.Parse(own.GetRawText())! : null, Text(root, "base"));
+            Text(root, "digest"), applied.ValueKind == JsonValueKind.Object ? Laid(applied) : null, At(root, "overlay") is { ValueKind: JsonValueKind.Object } own ? (JsonObject)JsonNode.Parse(own.GetRawText())! : null, Text(root, "base"))
+            { Practice = At(root, "practice").ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null } };
     }
 
     private IReadOnlyList<PreviewChange> WaitingLines(JsonElement pending)
