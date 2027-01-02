@@ -28,7 +28,7 @@ internal sealed class PartKeep
         foreach (var (body, all) in bodies)
         {
             if (!GodotObject.IsInstanceValid(body) || !body.IsInsideTree()) continue;
-            if (owner != null && (all || owner is TextEdit or LineEdit or IOwnKeys or PartLines) && (body == owner || body.IsAncestorOf(owner))) field = owner;
+            if (owner != null && (all || owner is TextEdit or LineEdit or IOwnKeys or PartLines or IPartList) && (body == owner || body.IsAncestorOf(owner))) field = owner;
             foreach (ScrollContainer scroll in body.FindChildren("*", nameof(ScrollContainer), true, false).OfType<ScrollContainer>().Concat(body is ScrollContainer own ? new[] { own } : Array.Empty<ScrollContainer>()))
                 if (Of(scroll) is var at && at != Vector2I.Zero) within.Add((scroll, at));
             // The scroll round it is the frame's, and is made anew.

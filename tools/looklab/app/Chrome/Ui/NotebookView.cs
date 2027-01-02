@@ -155,7 +155,7 @@ public sealed partial class NotebookView : VBoxContainer, IPartControl
 
     // ----- the cells -----
 
-    private sealed partial class Cells : Control, IKeepsKeys
+    private sealed partial class Cells : Control, IPartList
     {
         private const int Edge = 8, Most = 360, ResultLines = 12, DragFrom = 6;
         private sealed class Laid { public PageCell Cell = null!; public float Top, High, Head, Text, TextHigh, Under; public IReadOnlyList<NoteLine> Lines = []; public List<(NoteLine Line, float High)> Rows = new(); public int Hidden; }
@@ -347,7 +347,7 @@ public sealed partial class NotebookView : VBoxContainer, IPartControl
                 return;
             }
             float from = of.scroll.ScrollVertical, to = from + of.scroll.Size.Y;
-            for (int i = 0; i < laid.Count; i++) { Laid at = laid[i]; if (at.Top + at.High >= from && at.Top <= to) Draw(at, i, from, to); }
+            for (int i = 0; i < laid.Count; i++) { Laid at = laid[i]; if (at.Top + at.High >= from && at.Top <= to) Cell(at, i, from, to); }
             // The place for a new cell, where the pointer is between two.
             if (gap >= 0) Plus(gap);
             if (drag is { Goes: true } goes) DrawRect(new Rect2(Edge, Line(goes.To) - 1, Size.X - Edge, 2), Ink("accent.line"));
@@ -360,7 +360,7 @@ public sealed partial class NotebookView : VBoxContainer, IPartControl
             DrawRect(new Rect2(x - wide, y - Between / 2f, 3 * wide, Between), Ink("ground.read")); DrawRect(new Rect2(x - wide, y - Between / 2f, 3 * wide, Between), Ink(PartCell.Press), false, 1); DrawString(face.Font, new Vector2(x, y + face.Font.GetAscent(face.Size) / 2 - 1), "+", HorizontalAlignment.Left, -1, face.Size, Ink(PartCell.Press));
         }
 
-        private void Draw(Laid at, int index, float from, float to)
+        private void Cell(Laid at, int index, float from, float to)
         {
             NotebookPage page = Page!; PageCell cell = at.Cell; bool chosen = cell.Id == page.Chosen; var label = Face(TextRole.Label); float wide = Wide, x = Inset;
             // The edge says which cell is chosen, and where the keys are; by it a cell is moved.
