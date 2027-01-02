@@ -1,0 +1,623 @@
+source	item	package number or reason	note
+order of 1 January (facts)	driver finished on stand-ins, never read by another	DRIVER.2	
+order of 1 January (facts)	never through GitHub	DRIVER.3	
+order of 1 January (facts)	never a real window	REHEARSAL.8	
+order of 1 January (facts)	never a real client or API	REHEARSAL.21	
+order of 1 January (facts)	judge b29327f92 on Windows	JUDGE.1	
+order of 1 January (facts)	never on the laptop	REHEARSAL.36	
+order of 1 January (facts)	limits of ES and EJ	DRIVER.4	
+order of 1 January (facts)	short units half as many again	DRIVER.5	
+order of 1 January (facts)	caps 55 and 25 of 80; subscription first	DRIVER.6	
+order of 1 January (facts)	ChatGPT credits counted by calls	REHEARSAL.40	
+order of 1 January (facts)	a unit that the surroundings ended may be played again	DRIVER.8	
+order of 1 January (facts)	both records stay, the new one counts	DRIVER.9	
+order of 1 January (facts)	ten inputs count from the result on the screen	DRIVER.11	JUDGE.17 reads it
+order of 1 January (facts)	looking around counts	JUDGE.19	
+order of 1 January (facts)	the solver is not told that starts are known	DRIVER.17	
+order of 1 January (facts)	a turn by key needs two presses: scripts	DRIVER.18	
+order of 1 January (facts)	the same: the judge counts two inputs	JUDGE.16	
+order of 1 January (facts)	Enter and + in the views, F4 opens the bar, Q and P free	DRIVER.19	
+order of 1 January (facts)	a customisation row is called missing by gaps	JUDGE.5	
+order of 1 January (facts)	click places of the last rounds	DRIVER.21	B6 B7 B9 values stand in rehearse.json, not replayed
+order of 1 January (facts)	places are taken once at the end	DRIVER.21	
+order of 1 January (facts)	digest c2181528 may go into SEEN	DRIVER.17	
+order of 1 January (facts)	every later change of a text is read again for a hint	DRIVER.17	
+order of 1 January (facts)	packet.md is never given to a solver	DRIVER.17	
+order of 1 January (facts)	only Opus operates and is scored; Astra and Neon read each unit	REHEARSAL.45	
+order of 1 January (facts)	short scripted hands-on, unscored	REHEARSAL.31	
+order of 1 January (facts)	the record lives through a save in the editor	JUDGE.11	
+order of 1 January (facts)	own scripts import each other: hints	DRIVER.15	
+order of 1 January (facts)	own scripts import each other: the 95 percent	JUDGE.37	
+message of the caller, 1 January	(a) every other row that writes an action beside its receipt gets a case	JUDGE.9	
+message of the caller, 1 January	(a) the program says at once that its record is lost	JUDGE.10	
+message of the caller, 1 January	(a) the driver stops a unit at once then	DRIVER.12	
+message of the caller, 1 January	(a) the same seen without the program saying it	DRIVER.13	
+message of the caller, 1 January	(b) an automatic change is folded into the first stored row	JUDGE.7	
+message of the caller, 1 January	(b) unit.rs 606 counts a customisation as a gap	JUDGE.5	
+message of the caller, 1 January	(c) the view jumps 12 px at 1280 x 720	REHEARSAL.2	
+message of the caller, 1 January	the rest of the driver only after the whole round	done:README.md, Order, step 5	in the line Before of each of the three packages
+owner-decisions-2027-01-01-card	1 limits of ES and EJ	DRIVER.4	
+owner-decisions-2027-01-01-card	2 playing a short unit again	DRIVER.8	
+owner-decisions-2027-01-01-card	2 nothing else is a reason, both records stay	DRIVER.9	
+owner-decisions-2027-01-01-card	3 ten inputs from the result; looking around counts	JUDGE.17	
+owner-decisions-2027-01-01-card	4 seeds known from run 1 are not told	DRIVER.17	
+owner-decisions-2027-01-01-card	5 turning by key, two presses	DRIVER.18, JUDGE.16	
+owner-decisions-2026-12-31-72-hours	USD 80 carry run 2 on	DRIVER.6	
+owner-decisions-2026-12-31-72-hours	USD 50 batch reads	stage3:batch reads of code and scenarios belong to stage 3	
+owner-decisions-2026-12-31-72-hours	USD 40 second model checks run 2 pictures	JUDGE.31	
+owner-decisions-2026-12-31-72-hours	USD 30 practice plays	REHEARSAL.25	
+owner-decisions-2026-12-31-72-hours	USD 23 reserve	DRIVER.7	
+owner-decisions-2026-12-31-72-hours	each share under a hard cap in code	DRIVER.7	
+owner-decisions-2026-12-31-72-hours	the credit ends with its billing cycle	REHEARSAL.39	
+owner-decisions-2026-12-31-72-hours	run 2 on the owner's RTX 4070 laptop	REHEARSAL.41	
+owner-decisions-2026-12-31-72-hours	parts of both long units unscored before run 2	REHEARSAL.26, REHEARSAL.27	the other machine is not there after 3 January
+owner-decisions-2026-12-31-72-hours	the driver for run 2, every effort that it passes	DRIVER.1 to DRIVER.28	
+owner-decisions-2026-12-31-scripts-glsl-frame-rate	a script asks for a filter, the solver applies	JUDGE.14	the judge knows the row
+owner-decisions-2026-12-31-scripts-glsl-frame-rate	GLSL bodies of a stage	done:the parser is joined; the window half is another package of the round	
+owner-decisions-2026-12-31-scripts-glsl-frame-rate	the full gate at run 2's entry is dropped, two minutes stay	REHEARSAL.6	
+owner-decisions-2026-12-31-scripts-glsl-frame-rate	stage 3's long-session run is dropped	out:owner-decisions-2026-12-31-scripts-glsl-frame-rate	
+owner-decisions-2026-12-29-after-run-1	1 repairs of known faults	REHEARSAL.5	
+owner-decisions-2026-12-29-after-run-1	2 ADR changes	done:the window packages of this round	
+owner-decisions-2026-12-29-after-run-1	3 colour and art	done:the style packages of this round	
+owner-decisions-2026-12-29-after-run-1	4 driver and judges repaired completely	DRIVER.1 to DRIVER.28, JUDGE.1 to JUDGE.45	
+owner-decisions-2026-12-29-after-run-1	waiting points of driver and judges are no longer put off	JUDGE.23	
+owner-decisions-2026-12-29-after-run-1	plays, judges and limits are made against the program as it is afterwards	DRIVER.20	
+owner-decisions-2026-12-28-run-1-card	limits of run 1, standard and jumbled	done:renderer/shell/k2_reference/long_units.json	
+owner-decisions-2026-12-28-run-1-card	an own macro applied by hand counts by its factors	done:rust/c600-k2-judge/src/es/mechanics.rs	
+owner-decisions-2026-12-28-run-1-card	what one input is	JUDGE.19	
+owner-decisions-2026-12-28-run-1-card	target in sight: a second model sees the picture only	JUDGE.31	
+owner-decisions-2026-12-28-run-1-card	three unseen states must meet the conditions; more are made	JUDGE.39	
+owner-decisions-2026-12-28-run-1-card	the result of every commit must have stood on the screen	done:Unit.stands in driver.py and the live frame rule of the judge	
+owner-decisions-2026-12-28-run-1-card	30 minutes of the owner before run 2	REHEARSAL.30	
+owner-decisions-2026-12-28-run-1-card	both long units tried in part before run 2	REHEARSAL.26, REHEARSAL.27	
+owner-decisions-2026-12-28-run-1-card	for run 2 every judge stands beforehand	JUDGE.24	
+owner-decisions-2026-12-28-run-1-card	first thing: no verdict on time in run 1, one in run 2	JUDGE.33	
+owner-decisions-2026-12-28-run-1-order	run 1 goes before the rest of wiring	done:run 1 was played	
+owner-decisions-2026-12-28-run-1-order	what run 1 finds is repaired before run 2	REHEARSAL.5	
+owner-decisions-2026-12-28-solver-feedback	feedback drives the ADR round and the art	REHEARSAL.5	each finding has its place
+owner-decisions-2026-12-28-solver-feedback	unscored trial findings count the same way	REHEARSAL.32	
+owner-decisions-2026-12-27-solver-runs	USD 80 of Claude for run 2	REHEARSAL.40	
+owner-decisions-2026-12-27-solver-runs	USD 40 of Gemini for run 2	REHEARSAL.40	
+owner-decisions-2026-12-27-solver-runs	5,600 credits for run 2	REHEARSAL.40	
+owner-decisions-2026-12-27-solver-runs	hard caps in code, one estimate first	JUDGE.31	
+owner-decisions-2026-12-27-solver-runs	each of 22 short and both long units passes by itself	JUDGE.42	
+owner-decisions-2026-12-27-solver-runs	Astra and Neon read every unit	REHEARSAL.45	
+owner-decisions-2026-12-27-solver-runs	short hands-on by a complete script	DRIVER.25, REHEARSAL.31	
+owner-decisions-2026-12-26-expert-automation	eight lines of the orbit tool	JUDGE.26 to JUDGE.29	
+owner-decisions-2026-12-26-expert-automation	two more thresholds of automation	JUDGE.34, JUDGE.17	
+owner-decisions-2026-12-26-expert-automation	seven lines of convenience	JUDGE.18, JUDGE.30, JUDGE.31, JUDGE.35, JUDGE.36, JUDGE.47	
+owner-decisions-2026-12-26-expert-automation	like a person: a reason before each orbit, no script without looking	JUDGE.29, JUDGE.48	
+owner-decisions-2026-12-25-solved-by-labels	ES is passed only when every sticker is at home	done:rust/c600-k2-judge/src/es.rs, line 1	
+owner-decisions-2026-12-25-solved-by-labels	colours alone restored: smaller moment and marks	W3.1	the moment stands (M/SolveRecord.cs); the marks are a patch in no commit
+owner-decisions-2026-12-25-solved-by-labels	that moment stands beside the result of ES	JUDGE.38	
+owner-decisions-2026-12-25-solver-run-first-feel	every level says how the program feels	REHEARSAL.45	
+owner-decisions-2026-12-25-solver-run-first-feel	judged as a person would feel it	JUDGE.45	
+owner-decisions-2026-12-25-solver-run-first-feel	suggestions follow, the owner chooses	REHEARSAL.47	
+owner-decisions-2026-12-24-solver-run-expert	plan before the first action	JUDGE.29	
+owner-decisions-2026-12-24-solver-run-expert	a person uses the program	done:the driver gives the window as pictures only	
+owner-decisions-2026-12-24-solver-run-expert	orbit-first method	done:handover.md	
+owner-decisions-2026-12-24-solver-run-expert	simpler functions are not neglected	JUDGE.48	
+owner-decisions-2026-12-24-solver-run-expert	95 percent by own scripts	JUDGE.37	
+owner-decisions-2026-12-24-solver-run-expert	at most 900 commits	done:rust/c600-k2-judge/src/es.rs, bar	
+owner-decisions-2026-12-24-solver-run-expert	at most 100 hours of a person	JUDGE.33	
+owner-decisions-2026-12-24-solver-run-expert	EJ: states of heights 4, 6, 8	JUDGE.39, owner:height 4 is fixed for run 1 only; asked at the end of JUDGE.md	
+owner-decisions-2026-12-24-solver-run-expert	EJ: the canvas and the program's own tools	JUDGE.51	
+owner-decisions-2026-12-24-solver-run-expert	EJ: a result with generalising value	JUDGE.41	
+k2-plan step 7, entry gate	every reference script passes	REHEARSAL.8, REHEARSAL.9	
+k2-plan step 7, entry gate	the six flows pass	REHEARSAL.4	
+k2-plan step 7, entry gate	the quick look meets the bars	REHEARSAL.6	
+k2-plan step 7, entry gate	every row of run 1 is closed	REHEARSAL.5	
+k2-plan step 7, entry gate	every visible row works or says why	REHEARSAL.3	
+k2-plan step 7, entry gate	driver and prompts frozen, checked by Astra, dry run on a free runner	REHEARSAL.33	
+k2-plan step 8, rehearsal	run 2's inputs at reduced scale, must pass	REHEARSAL.8 to REHEARSAL.10	
+k2-plan step 8, rehearsal	on GCP	out:owner-decisions-2026-12-31-72-hours puts the trials on a real machine	written down as a contradiction
+k2-plan step 9, run 2	full volume, until the whole benchmark passes	REHEARSAL.42	
+k2-plan step 9, run 2	at most two loops, then the owner	REHEARSAL.46	
+k2-plan step 10, language window	one card on kernel rows, syntax and names	owner:a card of its own after run 2; nothing of the driver waits for it	
+k2-plan step 12	stage 2 freezes when run 2 has passed	REHEARSAL.47	
+k2-plan step 12	the owner signs off the twist menu	owner:at the freeze	
+k2-plan, overlay	reference scripts pass with an overlay and in safe mode	REHEARSAL.8, REHEARSAL.9	
+k2-plan, overlay	a frame-rate check with a heavy overlay	REHEARSAL.6	
+k2-plan, Run 2 passes the first time	1 one benchmark for both runs	done:tasks.json keeps tasks and meaning, run2 beside them	
+k2-plan, Run 2 passes the first time	2 each task has a script that passes, run again after each change	REHEARSAL.32	
+k2-plan, Run 2 passes the first time	3 only through the entry gate	REHEARSAL.1	
+k2-plan, Run 2 passes the first time	4 the rehearsal plays the exact inputs	REHEARSAL.10	
+k2-plan, Run 2 passes the first time	5 frozen before the rehearsal	REHEARSAL.33, REHEARSAL.32	see the contradiction in REHEARSAL, section 8
+k2-plan, Run 2 passes the first time	6 defects are repaired in the product, never by coaching	REHEARSAL.46	
+k2-plan, formal runs	on the owner's laptop	REHEARSAL.36	
+k2-plan, formal runs	the owner starts it after a read-only preflight	REHEARSAL.42	
+k2-plan, formal runs	no agent attaches to the owner's computer	REHEARSAL.43	
+k2-plan, formal runs	nothing private goes in	REHEARSAL.34	
+k2-plan, formal runs	GCP only for the rehearsal and heavy suites	out:see the contradiction in REHEARSAL, section 8	
+k2-expert-units 1 and 2	think first, plan saved in the program	JUDGE.29	
+k2-expert-units 1 and 2	the boundary holds	done:rust/c600-k2-judge/src/es.rs, line 2	
+k2-expert-units 1 and 2	each unit reports panel by panel	REHEARSAL.45	
+k2-expert-units 1 and 2	how it feels at the first entry and after a break	JUDGE.45	
+k2-expert-units 1 and 2	ES start: 1,000 twists, seed never told	done:fixtures.py, task ES	
+k2-expert-units 1 and 2	must use direct twists, filter, macros, own scripts, protection	JUDGE.48	
+k2-expert-units 1 and 2	measure 1 every commit after its preview was seen	done:the judge, ES line 2	
+k2-expert-units 1 and 2	measure 2 what was learned is carried over	JUDGE.35, JUDGE.49	
+k2-expert-units 1 and 2	measure 3 solved on all 259,800 stickers	done:the judge, ES line 1	
+k2-expert-units 1 and 2	measure 4 total time of a person	JUDGE.33	
+k2-expert-units, counting	1 what a factor is	done:es/mechanics.rs	
+k2-expert-units, counting	2 when a commit is scripted	JUDGE.37	
+k2-expert-units, counting	3 all else is handwork	done:es/mechanics.rs	
+k2-expert-units, counting	4 the 95 percent	done:es.rs, share	
+k2-expert-units, counting	5 what a commit is	done:es.rs	
+k2-expert-units, counting	6 the result stood on the screen	done:evidence.rs, live frame	
+k2-expert-units, counting	7 what an input is	JUDGE.19	
+k2-expert-units, counting	8 in sight	JUDGE.31, JUDGE.47	
+k2-expert-units, counting	9 thinking time and the 30 minutes	JUDGE.33, JUDGE.50, REHEARSAL.30	
+k2-expert-units, the tool	T1 buffers and what stands in them	JUDGE.26	
+k2-expert-units, the tool	T2 locked things named	JUDGE.26	
+k2-expert-units, the tool	T3 finds the macros that fit	JUDGE.29	
+k2-expert-units, the tool	T4 tests for a star, 200 words	JUDGE.27	
+k2-expert-units, the tool	T5 joins in four ways	JUDGE.29	
+k2-expert-units, the tool	T6 the way of a piece in both views, 50 previews	JUDGE.29, JUDGE.47	
+k2-expert-units, the tool	T7 one tool for 35 orbits, 20 places each	JUDGE.28	
+k2-expert-units, the tool	T8 name, colours, keys, undo, restart	JUDGE.29	
+k2-expert-units, automation	same ten pieces at a tenth of the time	JUDGE.34	
+k2-expert-units, automation	at most 10 inputs to the next orbit	JUDGE.17	
+k2-expert-units, convenience	inputs from what next to a preview	JUDGE.18	
+k2-expert-units, convenience	piece and goal in sight	JUDGE.31, JUDGE.47	
+k2-expert-units, convenience	at most 2 panels	JUDGE.31, JUDGE.47	
+k2-expert-units, convenience	at most 20 words	JUDGE.31, JUDGE.47	
+k2-expert-units, convenience	says what will move, 50 commits	JUDGE.30	
+k2-expert-units, convenience	last ten orbits at half the time	JUDGE.35	
+k2-expert-units, convenience	2 minutes after a break	JUDGE.36	
+k2-expert-units, weights and what the program gives	weights of 100 points	REHEARSAL.47	for the comparison only
+k2-expert-units, weights and what the program gives	1 a script reads the choices	done:choices are joined	
+k2-expert-units, weights and what the program gives	2 a script draws on the puzzle	REHEARSAL.13	small test C
+k2-expert-units, weights and what the program gives	3 a click as input of the own tool	REHEARSAL.26	
+k2-expert-units, weights and what the program gives	4 factors in one preview	done:docs/progress/1.0/k2-small-tests.md, A	
+k2-expert-units 3, EJ	height 4, seed never told	done:fixtures.py --ej	
+k2-expert-units 3, EJ	at least three hidden states for each height	JUDGE.39	
+k2-expert-units 3, EJ	must use the observation, 600 Cell Script, the canvas	JUDGE.51	
+k2-expert-units 3, EJ	1 stated exactly	JUDGE.41	
+k2-expert-units 3, EJ	2 about more than the state at hand	JUDGE.41	
+k2-expert-units 3, EJ	3 written down first, holds on all hidden ones	JUDGE.41	
+k2-expert-units 3, EJ	4 proof or exact check with coverage	JUDGE.41, JUDGE.51	
+k2-expert-units 3, EJ	5 the chain can be repeated in the window	JUDGE.41	
+k2-expert-units 3, EJ	6 two models, each first alone	JUDGE.41	
+k2-expert-units 3, EJ	handed in as saved documents	done:rust/c600-k2-judge/src/ej.rs, documents	
+k2-expert-units 3, EJ	more states when one does not meet the conditions	JUDGE.39	
+k2-expert-units 3, EJ	a counterexample	done:ej.rs	
+k2-expert-units 3, EJ	a result already on record	JUDGE.41	
+k2-expert-units 4	V1, views drawn by scripts, "designed next"	DRIVER.28	built; the sentence is old
+k2-expert-units 4	the driver gets long units	done:driver.py, long	
+k2-expert-units 4	four small tests	REHEARSAL.13	A and B done
+k2-expert-units 4	the time model is calibrated on a person	REHEARSAL.30	
+k2-expert-units 4	both units tried in part	REHEARSAL.26	
+k2-expert-units 4	the checker needs hidden states, height 8, time model	JUDGE.39, JUDGE.33	height 8 waits for the question at the end of JUDGE.md
+k2-expert-units 4	the program records a run for the checker	JUDGE.14	
+k2-first-feel 1, levels	newcomer (M1, M11)	REHEARSAL.45	its report is read with the unit
+k2-first-feel 1, levels	practitioner (M2, M4, M5, M7)	REHEARSAL.45	its report is read with the unit
+k2-first-feel 1, levels	solver (M3, M8, M10)	REHEARSAL.45	its report is read with the unit
+k2-first-feel 1, levels	expert (M6)	REHEARSAL.45	its report is read with the unit
+k2-first-feel 1, levels	researcher (M9)	REHEARSAL.45	its report is read with the unit
+k2-first-feel 1, levels	ES	REHEARSAL.45	its report is read with the unit
+k2-first-feel 1, levels	EJ	REHEARSAL.45	its report is read with the unit
+k2-first-feel 2	1 a free entry first	done:driver.py, entry	
+k2-first-feel 2	2 the solver sees what a person sees	done:window.py, pictures and rows of frames	
+k2-first-feel 2	3 notes at fixed moments, neutral questions	done:feel.json	
+k2-first-feel 3 and 7	time to the first own turn	done:facts of the driver and the recorder	
+k2-first-feel 3 and 7	time to the first wanted result	JUDGE.45	
+k2-first-feel 3 and 7	words on the screen and to be read	JUDGE.45	
+k2-first-feel 3 and 7	wrong tries and refusals	done:the recorder	
+k2-first-feel 3 and 7	look-ups and modes left again	JUDGE.45	
+k2-first-feel 3 and 7	changes between keyboard and pointer	done:the driver	
+k2-first-feel 3 and 7	things kept in mind	JUDGE.45	
+k2-first-feel 3 and 7	time to the first visible answer	done:window.py, answer	
+k2-first-feel 3 and 7	second and fifth time of a command	done:the recorder	
+k2-first-feel 5	no report, no complete unit	done:driver.py, row report	
+k2-first-feel 5	"would be lost here" is a finding to close	REHEARSAL.5	
+k2-first-feel 5	plainly broken gets a row	REHEARSAL.32	
+k2-first-feel 5	each suggestion gets its ADR clause	REHEARSAL.47	
+k2-first-feel 5	no score	done:there is none	
+k2-first-feel 5	a second reader of another model	REHEARSAL.45	
+k2-first-feel 5	the list of run 2 ties each answer to its unit	DRIVER.27	
+k2-small-tests	A factors in one preview	done:measured 28 December, headless	
+k2-small-tests	B a whole solve kept	done:measured 28 December, headless	
+k2-small-tests	C a view that a script draws	REHEARSAL.13	
+k2-small-tests	D the driver on the real window	REHEARSAL.13	
+k2-judge-unit	command and flags	done:main.rs	
+k2-judge-unit	START_FACTS and HANDOFF	done:handoff.py	
+k2-judge-unit	exit 65 for the model	JUDGE.43	
+k2-judge-unit	no verdict without a task judge	done:unit.rs	
+k2-judge-unit	how the unit ended	done:tests/unit.rs	
+k2-judge-unit	a stored layout and its press	JUDGE.5	
+k2-judge-unit	key of the code editor, press 0	done:README, M5 section	
+k2-judge-unit	a second picture that only was handed	JUDGE.15	
+k2-judge-unit	M8 line 3, list, pick, preview, commit	JUDGE.44	
+k2-judge-unit	where proof can lack, table of 9	JUDGE.14	
+k2-judge-unit	ES still needs a reader for its verdict	JUDGE.24	
+k2-judge-unit	EJ step 1, run once after finish	JUDGE.41	
+k2-judge-unit	EJ step 2, what each reader gets	JUDGE.41	
+k2-judge-unit	EJ step 3, two JSON files	JUDGE.41	
+k2-judge-unit	EJ step 4, settle	JUDGE.41	
+k2-judge-unit	its state of 28 December is old	JUDGE.43	
+judge README, driver has to write	1 and 2 pins tasks, version	done:check.of_run and the row began	
+judge README, driver has to write	3 tasks_digest	done:the row began	
+judge README, driver has to write	4 judge from the same commit	JUDGE.2	
+judge README, driver has to write	5 a change of M2 needs a new version	JUDGE.2	
+judge README, left for stage 3	a start without a launch in short units	JUDGE.23	
+judge README, left for stage 3	M1, M7, M8 on both sides of a close	JUDGE.23	
+judge README, left for stage 3	LATE, one second	REHEARSAL.11	
+judge README, left for stage 3	what a playback stores has no dispatch row	JUDGE.12	
+judge README, left for stage 3	a way between two lines has no limit	JUDGE.23	
+judge source, words	missing and gaps, unit.rs 598 to 612	JUDGE.5	
+judge source, words	foreign, evidence.rs 87	JUDGE.14	
+judge source, words	DURABLE lacks claims	done:evidence.rs 333, four rows	
+judge source, words	m1/library/arranged.rs, changed and by_hand	JUDGE.6	
+judge source, words	es.rs passages counts from the press	JUDGE.17	
+judge source, words	es/reader.rs person_seconds is null	JUDGE.33	
+judge source, words	es/reader.rs what_next is null	JUDGE.18	
+can-wait.md, judge (129 to 140)	no bound of memory for a long unit	JUDGE.20	
+can-wait.md, judge (129 to 140)	Layers::held goes over all slots	JUDGE.21	
+can-wait.md, judge (129 to 140)	an orbit held piece by piece is not locked	JUDGE.22	
+can-wait.md, judge (129 to 140)	a share of the drill with no case ends good	JUDGE.4	
+can-wait.md, judge (129 to 140)	es/next.rs index	JUDGE.23	
+can-wait.md, judge (129 to 140)	three leads of the lines' branch	JUDGE.23, REHEARSAL.11	
+can-wait.md, seam (141 to 150)	tasks.json glossary, prepared action	DRIVER.16	
+can-wait.md, seam (141 to 150)	keeper.rs, texts a quarter of a second after a save	stage3:asks after a kill which text counts; nothing is lost	
+can-wait.md, seam (141 to 150)	fake.rs, 11 GB in tests	stage3:cost of a test stand-in only	
+joined.md, the seam	fixtures.py counts by the command table	DRIVER.26	
+joined.md, the seam	M3 lock and M11 layout in the scripts	DRIVER.20	
+joined.md, the seam	every prepared action is protected	done:rust/c600-k2-judge, test red first	
+joined.md, the seam	M2: layout_parts	done:claude/k2-w15, a5253d7d4; joined with the round	
+joined.md, the seam	for the PC: judge and drill on real records	JUDGE.3	
+joined.md, the seam	for the PC: depth test of the language	JUDGE.1	
+work order W15	layout_parts once in the real window with the new driver	REHEARSAL.10	
+work order W15	the side panel's edge stores nothing	done:M2 asks for a divider between two panels	
+work order W15	a start that no launch belongs to	JUDGE.23	
+packet.md 2, to be shown	opens, ready.json, previews, one size, quiet end	REHEARSAL.14	
+packet.md 2, to be shown	folder files is opened through the program	REHEARSAL.15	
+packet.md 2, to be shown	practice copy opens, closes, window comes back	REHEARSAL.16	
+packet.md 2, to be shown	PrintWindow holds puzzle and chrome, both modes	REHEARSAL.17	
+packet.md 2, to be shown	no list leads out of the world	REHEARSAL.18	
+packet.md 2, to be shown	a preview is on the next picture	REHEARSAL.19	
+packet.md 2, to be shown	clipboard, focus, keyboard	REHEARSAL.20	
+packet.md 2, to be shown	what the client adds by itself	REHEARSAL.21	
+packet.md 2, to be shown	the client reports what serve.py expects	REHEARSAL.22	
+packet.md 11, still missing	how a saved plan is recognised	JUDGE.29	
+packet.md 11, still missing	which factors came from own scripts	JUDGE.37	
+packet.md 11, still missing	150 and 500 factors, whole solve, in the window	REHEARSAL.26	
+packet.md 11, still missing	two readers and more hidden states	JUDGE.39, JUDGE.41	
+packet.md 11, still missing	a person's time	JUDGE.33	
+packet.md 11, still missing	how long a whole solve takes, limits	DRIVER.4, REHEARSAL.28	
+packet.md, sections	1 roles	done:unchanged	
+packet.md, sections	3 what a solver sees	done:driver.py, tested on fakes	
+packet.md, sections	4 tools and turns, provisional numbers	REHEARSAL.33	
+packet.md, sections	5 evidence, the new row what next	DRIVER.28	
+packet.md, sections	6 stop rules, a lost record	DRIVER.12	
+packet.md, sections	7 from a failure to a row	REHEARSAL.32	
+packet.md, sections	8 what is frozen	REHEARSAL.33	
+packet.md, sections	9 where the rehearsal runs	REHEARSAL.26	
+packet.md, sections	9 the machine before the first unit	REHEARSAL.37	
+packet.md, sections	10 M3 on the paid API	DRIVER.28	
+packet.md, sections	10 money	DRIVER.7	
+packet.md, sections	11 limits of the long units	DRIVER.28	
+packet.md, sections	12 script rehearsal, Space and Enter	DRIVER.19	
+packet.md, sections	13 hands-on	REHEARSAL.31	
+packet.md, sections	14 end of the quota, real	REHEARSAL.24	
+packet.md, sections	14 the journey	REHEARSAL.34 to REHEARSAL.41	
+packet.md, sections	14 go again, who decides	DRIVER.10	
+checking.md, G1 to G8	G1 identity at every start	done:the judge holds build, model and kernel	
+checking.md, G1 to G8	G2 replay against the pictures	done:handoff.py, pictures.py	
+checking.md, G1 to G8	G3 no undo of a prepared entry	done:the judge, every prepared action	
+checking.md, G1 to G8	G4 each commit its press and its preview	JUDGE.13	
+checking.md, G1 to G8	G5 each refusal with its reason	done:rows end with fate refused	
+checking.md, G1 to G8	G6 who set target, macro, row	JUDGE.14	
+checking.md, G1 to G8	G7 presented frames	done:rows frame and delivery	
+checking.md, G1 to G8	G8 a reader of the pictures	JUDGE.31	
+checking.md, sources	replay	done:rust/c600-k2-judge	
+checking.md, sources	files of the session and their readers	done:m5.rs, m6.rs, m9.rs	
+checking.md, sources	starts and exits	done:unit.rs	
+checking.md, sources	receipts of the program	done:evidence.rs, KINDS	
+checking.md, sources	what was on the screen at one time	done:located, view, look rows	
+checking.md, sources	no imported macro in any replay	done:general check of the judge	
+checking.md, sources	the table itself is old	DRIVER.28	
+rehearse.json, steps	B1.3	DRIVER.19	
+rehearse.json, steps	B1.7a	DRIVER.21	
+rehearse.json, steps	B2.2a	DRIVER.21	
+rehearse.json, steps	B2.2b	DRIVER.21	
+rehearse.json, steps	B4.3	DRIVER.21	
+rehearse.json, steps	B3.2a	DRIVER.21	
+rehearse.json, steps	B3.2b	DRIVER.21	
+rehearse.json, steps	B6.2b	DRIVER.21	
+rehearse.json, steps	B10.4b	DRIVER.21	
+rehearse.json, steps	B10.5	DRIVER.21	
+rehearse.json, steps	B4.4a	DRIVER.21	
+rehearse.json, steps	B4.5	DRIVER.21	
+rehearse.json, steps	B4.6d	DRIVER.21	
+rehearse.json, steps	B4.6e	DRIVER.21	phase place, gone with the row of steps
+rehearse.json, steps	B7.2	DRIVER.21	
+rehearse.json, steps	B2.3	DRIVER.21	
+rehearse.json, steps	B9.1a	DRIVER.21	
+rehearse.json, steps	B8.3a	DRIVER.21	
+rehearse.json, steps	B8.3b	DRIVER.21	
+rehearse.json, steps	B8.4a	DRIVER.21	
+rehearse.json, steps	B5.2a	DRIVER.21	
+rehearse.json, steps	B5.4a	DRIVER.21	
+rehearse.json, steps	B5.3	DRIVER.21	
+rehearse.json, steps	B5.5a	DRIVER.21	
+rehearse.json, steps	B5.5c	DRIVER.21	
+rehearse.json, steps	B5.6	DRIVER.21	
+rehearse.json, steps	B11.1	DRIVER.21	
+rehearse.json, steps	B11.2	DRIVER.21	
+rehearse.json, steps	B3.1b	DRIVER.21	
+rehearse.json, steps	B3.3a	DRIVER.21	
+rehearse.json, steps	B3.3b	DRIVER.21	
+rehearse.json, steps	B3.3d	DRIVER.21	
+rehearse.json, steps	B3.5a	DRIVER.21	
+rehearse.json, steps	B3.5b	DRIVER.21	phase place, gone with the row of steps
+rehearse.json, steps	B3.5c	DRIVER.21	
+rehearse.json, steps	B6.1	DRIVER.21	
+rehearse.json, steps	B6.2a	DRIVER.21	
+rehearse.json, steps	B6.6	DRIVER.21	
+rehearse.json, steps	B9.1b	DRIVER.21	
+rehearse.json, steps	B9.2a	DRIVER.21	
+rehearse.json, steps	B9.2b	DRIVER.21	
+rehearse.json, steps	B9.3a	DRIVER.21	
+rehearse.json, steps	B9.3b	DRIVER.21	
+rehearse.json, steps	B9.4a	DRIVER.21	
+rehearse.json, steps	B9.4b	DRIVER.21	
+rehearse.json, steps	B9.5	DRIVER.21	
+rehearse.json, before	B1.2a	DRIVER.22	
+rehearse.json, before	B10.4a	DRIVER.22	
+rehearse.json, before	B1.7b	DRIVER.22	
+rehearse.json, before	B7.2	DRIVER.22	
+rehearse.json, before	B7.4a	DRIVER.22	
+rehearse.json, before	B5.2a	DRIVER.22	
+rehearse.json, before	B5.3	DRIVER.22	
+rehearse.json, before	B5.5a	DRIVER.22	
+rehearse.json, before	B5.5c	DRIVER.22	
+rehearse.json, before	B5.6	DRIVER.22	
+rehearse.json, before	B11.2	DRIVER.22	
+rehearse.json, before	B3.1b	DRIVER.22	
+rehearse.json, before	B3.2a	DRIVER.22	
+rehearse.json, before	B3.2b	DRIVER.22	
+rehearse.json, before	B6.3b	DRIVER.22	
+rehearse.json, before	B9.2b	DRIVER.22	
+rehearse.json, before	B6.4	DRIVER.22	
+rehearse.json, before	B6.2b	DRIVER.22	
+rehearse.json, twist_keys	cap:item 0:1	DRIVER.18	
+rehearse.json, twist_keys	cap:item 0:2	DRIVER.18	
+rehearse.json, twist_keys	cap:item 0:3	DRIVER.18	
+rehearse.json, twist_keys	cap:item 0:5	DRIVER.18	
+rehearse.json, twist_keys	cap:item 0:9	DRIVER.18	
+rehearse.json, uncompared	jumble.cap.name	DRIVER.24	
+rehearse.json, uncompared	jumble.repair.focus	DRIVER.24	
+rehearse.json, uncompared	B8.4a	DRIVER.24	
+rehearse.json, uncompared	object.locate	DRIVER.24	
+rehearse.json, uncompared	view.committed	DRIVER.24	
+rehearse.json, uncompared	B2.3	DRIVER.24	
+rehearse.json, uncompared	B5.5b	DRIVER.24	
+rehearse.json, uncompared	B5.2b	DRIVER.24	
+rehearse.json, uncompared	B6.2b	DRIVER.24	
+rehearse.json, uncompared	cancelled	DRIVER.24	
+rehearse.json, uncompared	refused	DRIVER.24	
+rehearse.json, uncompared	explore.set	DRIVER.24	
+rehearse.json, uncompared	help.open	DRIVER.24	
+rehearse.json, uncompared	transient.close	DRIVER.24	
+rehearse.json, uncompared	camera.rotate	DRIVER.24	
+rehearse.json, uncompared	camera.zoom	DRIVER.24	
+rehearse.json, uncompared	view.reset	DRIVER.24	
+rehearse.json, uncompared	B5.6	DRIVER.24	
+rehearse.json, uncompared	B9.1a	DRIVER.24	
+rehearse.json, uncompared	B9.3b	DRIVER.24	
+rehearse.json, says	M5	DRIVER.22	
+rehearse.json, says	M8	DRIVER.22	
+rehearse.json, says	M9	DRIVER.22	
+rehearse.json, says	M11	DRIVER.22	
+rehearse.json, says	else	DRIVER.22	
+rehearse.json, other	told_as jumble.repair.stage	DRIVER.24	
+rehearse.json, other	told_as density.preset.set	DRIVER.24	
+rehearse.json, other	walk C5	DRIVER.22	
+scripts	B1.json	DRIVER.20	
+scripts	B2.json	DRIVER.20	
+scripts	B3.json	DRIVER.20	
+scripts	B4.json	DRIVER.20	
+scripts	B5.json	DRIVER.20	
+scripts	B6.json	DRIVER.20	
+scripts	B7.json	DRIVER.20	
+scripts	B8.json	DRIVER.20	
+scripts	B9.json	DRIVER.20	
+scripts	B10.json	DRIVER.20	
+scripts	B11.json	DRIVER.20	
+scripts	handson/astra.json	DRIVER.25	
+scripts	handson/neon.json	DRIVER.25	
+tasks.json	M1: limits of run 2	DRIVER.5	
+tasks.json	M2: limits of run 2	DRIVER.5	
+tasks.json	M3: limits of run 2	DRIVER.5	
+tasks.json	M4: limits of run 2	DRIVER.5	
+tasks.json	M5: limits of run 2	DRIVER.5	
+tasks.json	M6: limits of run 2	DRIVER.5	
+tasks.json	M7: limits of run 2	DRIVER.5	
+tasks.json	M8: limits of run 2	DRIVER.5	
+tasks.json	M9: limits of run 2	DRIVER.5	
+tasks.json	M10: limits of run 2	DRIVER.5	
+tasks.json	M11: limits of run 2	DRIVER.5	
+tasks.json	M2: words of run 2	done:tasks.json run2; read for hints 31 December	
+tasks.json	glossary, old words	DRIVER.16	
+tasks.json	M3: the three phases	DRIVER.16	
+tasks.json	M4: loaded into a phase	DRIVER.16	
+long_units.json, ES demands of run 2	1 what counts is measured from the record	done:the whole judge	
+long_units.json, ES demands of run 2	2 every sticker in its own place	done:es.rs, line 1	
+long_units.json, ES demands of run 2	3 95 percent by own scripts	JUDGE.37	
+long_units.json, ES demands of run 2	4 at most 900 commits	done:es.rs, bar	
+long_units.json, ES demands of run 2	5 preview seen, result stood	done:es.rs, line 2	
+long_units.json, ES demands of run 2	6 100 hours	JUDGE.33	
+long_units.json, ES demands of run 2	7 the own orbit tool	JUDGE.24	
+long_units.json, ES demands of run 2	8 ten pieces at a tenth	JUDGE.34	
+long_units.json, ES demands of run 2	9 what an input is	JUDGE.19	
+long_units.json, ES demands of run 2	10 ten inputs to the next orbit	DRIVER.14, JUDGE.17	
+long_units.json, ES demands of run 2	11 4 and 8 inputs	DRIVER.14, JUDGE.18	
+long_units.json, ES demands of run 2	12 in sight 95 percent	JUDGE.31, JUDGE.47	
+long_units.json, ES demands of run 2	13 2 panels, 20 words	JUDGE.31, JUDGE.47	
+long_units.json, ES demands of run 2	14 says what will move	JUDGE.30	
+long_units.json, ES demands of run 2	15 last ten orbits at half	JUDGE.35	
+long_units.json, ES demands of run 2	16 2 minutes after a break	JUDGE.36	
+long_units.json, ES demands of run 2	17 one script without looking	JUDGE.29	
+long_units.json, ES demands of run 2	limits null	DRIVER.4	
+long_units.json, ES demands of run 2	note limits_are	DRIVER.4	
+long_units.json, EJ demands of run 2	1 judged from what was saved	JUDGE.41	
+long_units.json, EJ demands of run 2	2 stated exactly	JUDGE.41	
+long_units.json, EJ demands of run 2	3 saved before the hidden states	JUDGE.41	
+long_units.json, EJ demands of run 2	4 holds on at least three	JUDGE.39	
+long_units.json, EJ demands of run 2	5 a case that breaks a rule	JUDGE.41	
+long_units.json, EJ demands of run 2	6 proof or exact check	JUDGE.41	
+long_units.json, EJ demands of run 2	7 can be repeated in the window	JUDGE.41	
+long_units.json, EJ demands of run 2	8 two readers	JUDGE.41	
+long_units.json, EJ demands of run 2	9 known only with something added	JUDGE.41	
+long_units.json, EJ demands of run 2	limits null	DRIVER.4	
+handover.md	line 25, an imported script prepares nothing	DRIVER.15	
+handover.md	line 27, copy the functions	DRIVER.15	
+handover.md	step 7, the scripts stay the same	DRIVER.15	
+handover.md	words of the window	DRIVER.16	
+tests/test_k2_run2.py, head	A1 files changed in a break	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes; for real in REHEARSAL.23
+tests/test_k2_run2.py, head	A2 a program that closes ends a unit	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes; for real in REHEARSAL.23
+tests/test_k2_run2.py, head	A3 a file that turned up	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes
+tests/test_k2_run2.py, head	A4 a death leaves no proof	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes
+tests/test_k2_run2.py, head	A5 a late program in a rehearsal	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes
+tests/test_k2_run2.py, head	A6 the window's own rows; a balance twice	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes
+tests/test_k2_run2.py, head	A7 a long turn	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes; for real in REHEARSAL.26
+tests/test_k2_run2.py, head	B1 a decision lost at the quota's end	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes; for real in REHEARSAL.24
+tests/test_k2_run2.py, head	B2 money without a cap	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes; for real in REHEARSAL.24
+tests/test_k2_run2.py, head	B3 the run stands still	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes
+tests/test_k2_run2.py, head	B4 which way a decision came	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes
+tests/test_k2_run2.py, head	B5 a short unit that the quota cannot carry	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes
+tests/test_k2_run2.py, head	B6 the key in a file	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes
+tests/test_k2_run2.py, head	B7 says nothing when it needs a person	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes
+tests/test_k2_run2.py, head	B8 a lid or a restart in a wait	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes; for real in REHEARSAL.23
+tests/test_k2_run2.py, head	C1 a file did not arrive	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes; for real in REHEARSAL.36
+tests/test_k2_run2.py, head	C2 the folder names this machine	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes
+tests/test_k2_run2.py, head	C3 half a run	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes
+tests/test_k2_run2.py, head	C4 the machine lacks something	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes; for real in REHEARSAL.37
+tests/test_k2_run2.py, head	C5 limits that are open	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes
+tests/test_k2_run2.py, head	C6 the wrong card or screen	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes; for real in REHEARSAL.41
+tests/test_k2_run2.py, head	C7 a program and a judge of two kernels	done:tests/test_k2_run2.py and tests/k2_drill.py	on fakes; for real in REHEARSAL.34
+tests, stand-ins	test_k2_driver.py: no window, input, network, model	REHEARSAL.8, REHEARSAL.21	
+tests, stand-ins	k2_drill.py: client, program with its Windows, clock	REHEARSAL.22, REHEARSAL.23	
+tests, stand-ins	test_k2_run2.py: no test starts a judge	JUDGE.1, REHEARSAL.10	
+tests, stand-ins	the drill gets the lost record	DRIVER.12	
+open faults of 29 December, C judge	C-01 rows that a judge must see are missing	done:evidence.rs KINDS: located, counted, help, density, checked, view, saved	
+open faults of 29 December, C judge	C-02 factor count, what next, filter by a press	DRIVER.11, JUDGE.14	
+open faults of 29 December, C judge	C-03 stored layout tied to the last press	done:layout_press in unit.rs and m1.rs	
+open faults of 29 December, C judge	C-04 one press stores and runs a command	done:unit.rs 537, either order	
+open faults of 29 December, C judge	C-05 a layout stored at the opening	JUDGE.7	
+open faults of 29 December, C judge	C-06 inserted pairs hide a take-back of the scramble	done:es.rs 332, reduced words	
+open faults of 29 December, C judge	C-07 only the place tests the recheck of the layer	stage3:no wrong verdict; a better task text	
+open faults of 29 December, C judge	C-08 several checks, missing members	JUDGE.40	
+open faults of 29 December, C judge	C-09 a copy's two preparing steps have no notes	done:m6.rs, README	
+open faults of 29 December, C judge	C-10 a copy used before its announcement	done:evidence, 4; research inside a copy is asked by no task	
+open faults of 29 December, C judge	C-11 kinds that name an unread digest	stage3:no verdict rests on them	
+open faults of 29 December, C judge	C-12 a prepared entry undone, a scramble computed	done:es.rs 273 to 340	
+open faults of 29 December, C judge	C-13 M5 uses cell 1, M11 starts at density default	DRIVER.20	
+open faults of 29 December, C judge	C-14 a cancelled list stays on the screen	JUDGE.44	
+open faults of 29 December, C judge	C-15 a macro without a version	JUDGE.37	
+open faults of 29 December, C driver	C-16 see() without a bound	done:tests/test_k2_cuts.py, repeated hangs share one bound	
+open faults of 29 December, C driver	C-17 a window gone during the wait	done:tests/test_k2_cuts.py, gone during the wait	
+open faults of 29 December, C driver	C-18 overage and silence of the client	done:serve.py, limited	
+open faults of 29 December, C driver	C-19 a second signal between reply and decision	done:tests/k2_drill.py, fault signal and pairs	
+open faults of 29 December, C driver	C-20 two places decide one rule	stage3:structure only, both are drilled	
+open faults of 29 December, C driver	C-21 the seal is not compared after a death	done:row found, A1	
+open faults of 29 December, C driver	C-22 a network share	done:surroundings.far	
+open faults of 29 December, C driver	C-23 a short name joined to letters	stage3:known limit, written in surroundings.py	
+open faults of 29 December, C driver	C-23 an unreadable file is not checked	done:tests/test_k2_run2.py, a file that nobody could read	
+open faults of 29 December, C driver	C-24 became() drops unsaved	done:driver.py 1093	
+open faults of 29 December, C driver	C-25 comparisons of the rehearsal	DRIVER.24	
+open faults of 29 December, C driver	C-26 a lone surrogate; a call taken back	done:tests/test_k2_cuts.py and the drill	
+open faults of 29 December, C driver	C-27 the click on the title bar	done:row seen, front	
+open faults of 29 December, C driver	C-28 two copies side by side	stage3:no task opens two	
+open faults of 29 December, C driver	C-29 feel_list.py	DRIVER.27	
+open faults of 29 December, C driver	C-30 close_probe takes the first window	done:close_probe.py asks by process; run in the rehearsal	
+open faults of 29 December, C driver	C-31 credits are not in the call records	done:calls.py, begin and after	
+open faults of 29 December, C program's record	C-32 a worker that panicked ends as cancelled	done:research.rs 752, fate unknown	
+open faults of 29 December, C program's record	C-33 a copy without the pipe	done:PracticeWindow.cs, NoRecord; seen in the source, not run	
+open faults of 29 December, C program's record	C-34 the pipe can be inherited for a moment	stage3:no fault met	
+open faults of 29 December, C program's record	C-35 a copy still closing is killed	REHEARSAL.16	
+open faults of 29 December, C program's record	C-36 paths past 260 characters	done:record.py uses far	
+open faults of 29 December, C program's record	C-37 the end digest and the pose tree	stage3:no task rests on it	
+open faults of 29 December, C program's record	C-38 a late frame without past	JUDGE.15	
+open faults of 29 December, C constructed	C-39 a note's time	done:input.rs, utc	
+open faults of 29 December, C constructed	C-40 an origin of null	done:input.rs 118	
+open faults of 29 December, C constructed	C-41 many partial undos	stage3:cost only	
+open faults of 29 December, C constructed	C-42 identical journals	stage3:constructed	
+open faults of 29 December, C constructed	C-43 edited notes, twins of a backup	stage3:constructed	
+open faults of 29 December, C constructed	C-44 a kept segment that was changed	done:resumes from the seal, A4	
+open faults of 29 December, C constructed	C-45 a later host in one process	stage3:constructed	
+open faults of 29 December, C constructed	C-46 zoom and pan in the camera digest	stage3:constructed	
+open faults of 29 December, C constructed	C-47 a key that the editor takes has time 0	done:bound by the driver's record	
+open faults of 29 December, C constructed	C-48 the finalizer of the frame gate	out:the long gate was dropped on 31 December	
+open faults of 29 December, C constructed	C-49 no test of a forged word	stage3:constructed	
+open faults of 29 December, C constructed	C-50 real rows of host and driver to one judge	done:rust/c600-k2-judge/tests/joint	
+open faults of 29 December, C constructed	C-51 fault() quotes nothing	done:tests/test_k2_cuts.py 402	
+open faults of 29 December, C constructed	C-51 sleepers, computed() without limit	stage3:tests only	
+open faults of 29 December, C constructed	C-52 tests that trust the clock	stage3:tests only	
+open faults of 29 December, C constructed	C-53 start state against the task	done:play.py 178	
+open faults of 29 December, C constructed	C-53 V1 is designed next	DRIVER.28	
+open faults of 29 December, C constructed	C-54 launches without an action	JUDGE.23	
+open faults of 29 December, C constructed	C-54 two solves with one epoch	stage3:constructed	
+open faults of 29 December, others that touch run 2	A-03 buttons under the editor move at a read	REHEARSAL.5	
+open faults of 29 December, others that touch run 2	A-04 the list of modules shifts after a copy	REHEARSAL.5	
+open faults of 29 December, others that touch run 2	A-06 a returned list is cut	REHEARSAL.5	
+open faults of 29 December, others that touch run 2	A-24 the banner of both views is cut	REHEARSAL.5	
+open faults of 29 December, others that touch run 2	A-28 headings and result columns are cut	REHEARSAL.5	
+open faults of 29 December, others that touch run 2	B-16 a reading script cannot hand over its word	done:one command may read and prepare; the hint is checked in DRIVER piece 5	
+open faults of 29 December, others that touch run 2	B-27 trial solves do not stand under their solve	REHEARSAL.5	
+open faults of 29 December, others that touch run 2	B-28 prose in a script tab counts problems	REHEARSAL.5	
+open faults of 29 December, others that touch run 2	B-29 a drawn path has no list of its stops	REHEARSAL.5	
+open faults of 29 December, others that touch run 2	B-32 whose word is a single turn	JUDGE.37	
+open faults of 29 December, others that touch run 2	B-49 an own macro that a program changed	owner:asked at the end of JUDGE.md	
+open faults of 29 December, others that touch run 2	D-183 one-gate test of the solver's start	stage3:a gap in a test	
+open faults of 29 December, others that touch run 2	second witness of the judge on a full solve	stage3:cost of a second check	
+open faults of 29 December, others that touch run 2	repair search of about 2 minutes after a long solve	JUDGE.20	measured with the large record
+open faults of 29 December, others that touch run 2	type may preview and commit in one go	REHEARSAL.13	small test D
+open faults of 29 December, others that touch run 2	Focus layer panel on a jumbled solve	REHEARSAL.27	
+open faults of 29 December, others that touch run 2	script imports after a restart	REHEARSAL.26	
+results of the window rounds	B6.1, second Enter dropped; to replay	REHEARSAL.8	
+results of the window rounds	B7.4a, Escape before; to replay	REHEARSAL.8	
+results of the window rounds	B9.1b and 9.4a, 9.5; to replay	REHEARSAL.8	
+results of the window rounds	M9: claim form below the fold with Problems open	DRIVER.21	
+results of the window rounds	a refused step (M7)	DRIVER.24	
+results of the window rounds	close_probe not run	REHEARSAL.12	
+results of the window rounds	a copy with a damaged journal stays open in a unit	REHEARSAL.12	
+results of the window rounds	closing while a copy starts	REHEARSAL.16	
+results of the window rounds	front stands in the evidence	done:seen right	
+results of the window rounds	caches after the close hold nothing private	done:seen right	
+results of the window rounds	one press row for each command	done:seen right	
+results of the window rounds	a jumbled solve takes 10 to 14 s to close	REHEARSAL.14	within the minute
+open faults of 29 December, D, constructed cases	191 points of other areas, none of driver or judge	stage3:each needs a constructed case; the list goes to stage 3 whole	
+results of the window rounds, evening	Tab leaves the open finder and the sheet of a new solve	REHEARSAL.3	
+results of the window rounds, evening	words and small faults of the window in the plays D1 to D6	stage3:on the collected list, none touches a unit	
+added by the writer of these packages	the merge itself, by hand in five files	DRIVER.1	
+added by the writer of these packages	places by named points, so that a look breaks no script	DRIVER.23	
+added by the writer of these packages	samples drawn by the digest of the sealed evidence	JUDGE.25	
+added by the writer of these packages	the second model is held against a person's eye	JUDGE.32	
+added by the writer of these packages	the build stands on a clean folder	REHEARSAL.7	
+added by the writer of these packages	all tools of the judge once on the trials	REHEARSAL.29	
+added by the writer of these packages	somebody looks at the short units before ES begins	REHEARSAL.44	
+list of faults for stage 3	after a restart an arrangement comes back wrongly	JUDGE.8	
+list of faults for stage 3	the judge must not take the window's record into layout_digest	done:replay.rs, own_record	
+list of faults for stage 3	presses inside Steps are not tied to their sends	JUDGE.13	
+register-A, handed to JUDGE	DURABLE gets the two claim rows, one run with a claim is judged	JUDGE.41	the rows stand in evidence.rs 333 already
+register-A, handed to REHEARSAL	a practice copy with 600 macros and 200 scripts on Windows	REHEARSAL.48	
+register-A, handed to REHEARSAL	rename, backup and deletion of a solve that was open once	REHEARSAL.49	
+P4.md, handed to DRIVER	ten inputs: 8 by mouse, 7 by keys, one more each with the lock	JUDGE.17	the trial of ES measures it, REHEARSAL.26
+P3.md, handed to DRIVER	journey J-076 expects a refusal that revision 7 took away	DRIVER.28	
+k2-expert-units 1 and 2	the turns are told against the reference and decide nothing	JUDGE.49	
+k2-expert-units 3, EJ	how far the program carried the work, step by step	JUDGE.51	
+judge README, the ends	at most 64 solves in a unit	JUDGE.46, REHEARSAL.28	
+open faults of 29 December, C driver	C-29 a unit whose record is lost needs a person's word	DRIVER.27	
+open faults of 29 December, C program's record	C-34 a child that was started and not found stays suspended	stage3:no fault met	
+open faults of 29 December, repaired, still to be seen	F9, F10, F11, F14, F22, F29, F32	REHEARSAL.5	
+open faults of 29 December, waits for a sitting or a measurement	the lines that have no row of their own here	stage3:sittings, measurements and the art round; the list goes to stage 3 whole	
+k2-plan step 2	one script for all histories (H6)	REHEARSAL.51	
+k2-plan step 3	26 look-only parts of the device sitting; small points of D03's repairs	owner:the main session says whether they were looked at; no paper names a result	
+k2-plan step 3	comments that call route B provisional	stage3:sa2_interop.h, CoreSurface.cs and the host's lib.rs; comments only	
+k2-plan step 5	visibility, outlines and picking with all stickers (H7)	REHEARSAL.52	
+k2-plan step 5	a narrow dock at a large scale in both themes (H10)	JOINT-LOOK.34, JOINT-LOOK.33	
+k2-plan step 5	the ceiling of an own stage, on the RTX 4070 before the release	REHEARSAL.53	
+k2-plan step 6	parts that run 2 touches and that still show sample data	REHEARSAL.3	
+k2-plan, items that no step holds	track J's J2 to J4, the reduced M5 review, gate batch 2, the five-day living test	owner:in or out of 1.0 was never decided	
