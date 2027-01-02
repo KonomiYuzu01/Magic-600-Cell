@@ -244,6 +244,8 @@ public static class ShellStyle
                 if (moving[piece] != 0) outline[piece] = Hovered;
         }
         var (hovered, selected) = PieceMarks(outline);
+        // ADR-D01.65: what holds a turn or a word back, over the state in which it was refused and not ahead to the next one.
+        if (ShellPreview.Back is { } back) StyleSends.Marks(outline, null, null, back.Outlined);
         var heights = stateStyle && counted == null ? _tintFill : null;
         var lines = stateStyle ? _lines : null;
         var cut = stateStyle ? _cut : null;
@@ -255,6 +257,10 @@ public static class ShellStyle
         bool same = global == local;
         global = WithFilter(global, filter, counted);
         local = same ? global : WithFilter(local, filter, counted);
+        // ADR-D01.10: what the preview moves is bright, and the rest dimmed, in both views.
+        global = ShellPreview.Over(global, revision);
+        local = same ? global : ShellPreview.Over(local, revision);
+        ShellPreview.Counted(global, local);
         var styleOutline = outline;
         byte[]? fill = null, styleFill = null;
         if (heights != null || lines != null || cut != null || preview != null || global.Outside != null || local.Outside != null)

@@ -17,6 +17,8 @@ public sealed class JustMoved
     private (string Opening, ulong Revision, Letter Turn, int[] Pieces)? turn;
     private string opening = "";
     private long last = -1;
+    // The engine's revision that the last act left.
+    private ulong made;
     private int[] pieces = None;
 
     public event Action? Changed;
@@ -38,7 +40,7 @@ public sealed class JustMoved
         if (!other && receipt.Sequence <= last) return;
         bool lost = receipt.Sequence > last + 1;
         (opening, last) = (receipt.Opening, receipt.Sequence);
-        if (receipt.Moved && receipt.Outcome is CommandOutcome.Committed or CommandOutcome.Unknown) Set(Noted(receipt));
+        if (receipt.Moved && receipt.Outcome is CommandOutcome.Committed or CommandOutcome.Unknown) { made = receipt.EngineRevision; Set(Noted(receipt)); }
         else if (other || lost) Set(None);
     }
 
@@ -54,6 +56,10 @@ public sealed class JustMoved
     /// <summary>The pieces for <see cref="StatusPatterns.Encode"/>, or null where nothing is to be drawn. stands: a preview or a loose step stands
     /// in the views (<see cref="PreviewPair.Stands"/>), and what it moves is what is bright there.</summary>
     public int[]? Shown(bool stands) => stands || pieces.Length == 0 ? null : pieces;
+
+    /// <summary>The same for one picture. drawn: the engine's revision of it. The picture before the commit, which the views keep for some frames, has nothing
+    /// that just moved.</summary>
+    public int[]? Shown(bool stands, ulong drawn) => drawn < made ? null : Shown(stands);
 
     private void Set(int[] now)
     {
