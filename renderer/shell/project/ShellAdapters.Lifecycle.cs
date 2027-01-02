@@ -239,7 +239,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         lifecycle.Changed = () => Switched(seat, lifecycle);
         lifecycle.ModeChanged += OnModeChanged;
         lifecycle.Listed = ShellAdapters.Solves.Folder;
-        (lifecycle.Damaged, lifecycle.Known) = (ShellAdapters.Solves.Whole, ShellAdapters.Solves.Reads);
+        lifecycle.Damaged = ShellAdapters.Solves.Whole;
         lifecycle.Mixer = new MixHost(seat, () => Mixes(seat, lifecycle));
         seat.Feed.Received += receipt => lifecycle.Mix?.Take(receipt);
         _sheet = new SolveQuestionSheet(() => seat.Frame.Tokens, Bodies, lifecycle.Choose);

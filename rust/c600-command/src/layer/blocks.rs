@@ -170,13 +170,20 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Refuses `places` for the home block where a member that a word carried along stands in the way: it has one of them, or
-    /// its piece is at home at one of them. The one would go without a word, and the other would list a piece twice.
+    /// its piece is at home at one of them. The one would go without a word, and the other would list a piece twice. A word can
+    /// also turn a piece in its place: a home says so by its slots.
     fn at_their_homes(&self, members: &BTreeMap<u64, BlockMember>, places: &BTreeSet<u64>) -> Result<(), Error> {
         let carried = |member: &&BlockMember| {
-            member.place != member.piece && (places.contains(&member.place) || places.contains(&member.piece))
+            (member.place != member.piece || member.slots.is_some())
+                && (places.contains(&member.place) || places.contains(&member.piece))
         };
         let Some(member) = members.values().find(carried) else { return Ok(()) };
         let (piece, place) = (self.place_words(member.piece as i64), self.place_words(member.place as i64));
+        if member.place == member.piece {
+            return Err(invalid(format!(
+                "The block home has the piece of {piece} in its place as a word turned it. Take that one out first."
+            )));
+        }
         Err(invalid(format!(
             "The block home has the piece of {piece} at {place}, where a word carried it. Take that one out first."
         )))

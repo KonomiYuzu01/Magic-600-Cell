@@ -43,6 +43,12 @@ fn read(call: impl Fn(*mut u8, u32, &mut u32) -> i32) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
+/// The bytes that this thread read so far, from whatever file; 0 where the system does not say.
+fn read_so_far() -> u64 {
+    let told = fs::read_to_string("/proc/thread-self/io").unwrap_or_default();
+    told.lines().find_map(|line| line.strip_prefix("rchar: ")?.parse().ok()).unwrap_or(0)
+}
+
 /// One host over an empty folder of solves. The folder is the process's, so one test has it at a time.
 struct Desk {
     host: *mut ShellHost,
@@ -411,6 +417,13 @@ fn a_damaged_solve_says_how_far_it_is_whole_and_comes_back() {
         ("says", text(&says)),
     ]);
     assert_eq!((why(solve), whole.canonical()), (Some("damaged"), expected.canonical()));
+    // The question about it has the same from that look, and reads no journal on the thread that asks.
+    let inspect = json::object([("inspect", field(solve, "folder").clone()), ("whole", Value::Bool(true))]);
+    let from = read_so_far();
+    let told = desk.lifecycle(inspect);
+    let spent = read_so_far() - from;
+    assert_eq!(field(&told, "whole").canonical(), expected.canonical());
+    assert!(spent * 10 < journal.len() as u64, "{spent} bytes are read, of a journal of {}", journal.len());
     for more in ["", "-2"] {
         let yes = [
             ("from", field(solve, "folder").clone()),

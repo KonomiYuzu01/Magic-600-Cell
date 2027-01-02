@@ -73,14 +73,21 @@ fn closed_and_opened_again() {
     let solve = full(&tmp.0);
     let host = resumed(&solve);
     another_day(&host);
-    let live = seen(&host);
-    host.close().unwrap();
-    let first = Stand::of(&solve);
-    let mut opened = first.seen.clone();
-    let refused = opened.remove("a turn against a closed layer").unwrap();
-    assert_eq!(at(&refused, "code"), &text("KN2:protection.piece_would_move"));
-    assert_eq!(lost(&live, &opened), NOTHING);
-    assert_eq!(first.lost(&Stand::of(&solve)), NOTHING);
+    let stands = |host: Host| {
+        let live = seen(&host);
+        host.close().unwrap();
+        let first = Stand::of(&solve);
+        let mut opened = first.seen.clone();
+        let refused = opened.remove("a turn against a closed layer").unwrap();
+        assert_eq!(at(&refused, "code"), &text("KN2:protection.piece_would_move"));
+        assert_eq!(lost(&live, &opened), NOTHING);
+        assert_eq!(first.lost(&Stand::of(&solve)), NOTHING);
+    };
+    stands(host);
+    // And with a Target that goes to another place than the home of its piece, which has no frame yet.
+    let host = resumed(&solve);
+    another_target(&host);
+    stands(host);
 }
 
 /// A backup that is brought back is the same solve in every record, and the solve that it was made of stays as it is.

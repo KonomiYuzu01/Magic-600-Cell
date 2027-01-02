@@ -45,7 +45,7 @@ pub(crate) use import::Imports;
 use openings::Ground;
 pub(crate) use openings::Openings;
 pub use openings::{OpeningStep, Watch};
-pub(crate) use rescue::told;
+pub(crate) use rescue::{looked, told, Stamp};
 use rescue::Rescue;
 
 const INVENTORY: &str = "workspace.json";
@@ -577,14 +577,16 @@ fn copied_objects(source: &Path, fresh: &Fresh, objects: &str) -> Result<(), Fai
 /// The solve that `disk` holds, read once; a journal whose end is torn only where `torn` allows it. A damaged one is refused
 /// with the steps that are whole, and where the solve `at` was to be opened, the window's next look at it has them from here.
 fn intact(disk: &SessionDisk, at: Option<&Path>, torn: bool) -> Result<Reading, Failure> {
-    let stamp = at.and_then(rescue::Stamp::of);
+    let stamp = at.and_then(Stamp::of);
     let read = disk.read_once(torn).map_err(store_error)?;
     if let Some(e) = read.damaged() {
         let whole = read.whole().map_err(store_error)?;
-        rescue::seen(stamp, whole.as_ref());
+        looked(stamp, whole.as_ref());
         let whole = whole.map_or_else(String::new, |whole| format!(". {}", whole.says()));
         return Err(fail(format!("{}: {}{whole}", e.code, e.detail)));
     }
+    // A damage that only the replay finds leaves no whole steps to ask about.
+    looked(stamp, None);
     if read.genesis().profile != Profile::Solving {
         return Err(fail("the session profile is not solving"));
     }
@@ -2390,10 +2392,10 @@ fn worth(whole: Option<&Whole>) -> Value {
     whole.filter(|whole| whole.worth()).map_or(Value::Null, told)
 }
 
-/// What stays of the solve in `folder`, without what its journal says. An opening that found the damage has read it, and this
-/// reads the journal again only where it is another one since: a window asks on the frame's thread.
+/// What stays of the solve in `folder`, without what its journal says. The list, an opening or a rescue that found the damage
+/// has read it, and this reads the journal again only where it is another one since: a window asks on the frame's thread.
 fn whole_of(folder: &Path) -> Result<Value, Failure> {
-    if let Some(told) = rescue::Stamp::of(folder).and_then(|stamp| rescue::told_before(&stamp)) {
+    if let Some(told) = Stamp::of(folder).and_then(|stamp| rescue::told_before(&stamp)) {
         return Ok(told);
     }
     let Value::Object(mut all) = inspect(folder)? else { unreachable!("an inspection is an object") };

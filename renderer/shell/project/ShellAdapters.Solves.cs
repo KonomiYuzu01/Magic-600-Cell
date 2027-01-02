@@ -15,9 +15,6 @@ internal interface ISolvesAdapter : IShellAdapter
 
     /// <summary>What stays of a solve that the list has as damaged, by its name, or null.</summary>
     WholeSteps? Whole(string name);
-
-    /// <summary>Whether the list has read the journal of the solve of this name, and so would know of a damage.</summary>
-    bool Reads(string name);
 }
 
 internal static partial class ShellAdapters
@@ -36,7 +33,6 @@ internal sealed class SolvesAdapter : ISolvesAdapter
     public string? Missing => null;
     public string? Folder(string name) => _solves.Folder(name);
     public WholeSteps? Whole(string name) => _solves.Whole(name);
-    public bool Reads(string name) => _solves.Reads(name);
 
     public void Attach(AdapterSeat seat)
     {

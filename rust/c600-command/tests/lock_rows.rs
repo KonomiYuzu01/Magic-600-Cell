@@ -1819,6 +1819,68 @@ fn a_home_listed_after_a_carry_loses_no_member() {
     f.reopened();
 }
 
+/// The same where the word turns a piece in its place: its home listed again would forget that turn.
+#[test]
+fn a_home_listed_after_a_turn_in_its_place_keeps_that_turn() {
+    let (k, on) = (kernel(), kernel().slot_positions().to_vec());
+    let in_place = |letter: i64| {
+        let (from, to) = k.letter_pairs(letter as i32)?;
+        let turned = from.iter().zip(to).find(|(from, to)| from != to && on[**from as usize] == on[**to as usize])?;
+        Some((letter, on[*turned.0 as usize] as u64))
+    };
+    let (letter, place) = (1..=120).find_map(in_place).unwrap();
+    let mut f = Solve::new();
+    f.done(ADD_HOME, places_as(&[place], "exact"));
+    let args = f.carry("block/home", &[letter]);
+    f.done(CARRY, args);
+    f.turn(&[letter]);
+    let before = (f.stands(), f.layer.record("block/home").unwrap().payload.canonical());
+    assert!(f.right("home"));
+    for mode in ["exact", "position"] {
+        let receipt = f.press(ADD_HOME, places_as(&[place], mode));
+        assert!(refusal(&receipt).detail.contains("as a word turned it"), "{:?}", receipt.status);
+        assert_eq!((f.stands(), f.layer.record("block/home").unwrap().payload.canonical()), before);
+    }
+    assert!(f.reopened().right("home"));
+}
+
+/// Never: a journal opens in which a home was listed over a member that a word had carried, which no press does.
+#[test]
+fn a_home_over_a_carried_member_stops_the_opening() {
+    let mut f = Solve::new();
+    let first = moved_places(3)[0];
+    f.done(ADD_HOME, places_as(&[first], "exact"));
+    let args = f.carry("block/home", &[3]);
+    f.done(CARRY, args);
+    f.done(ADD_HOME, places_as(&[5], "exact"));
+    let opens = |home: u64| {
+        let mut store = f.layer.store().clone();
+        let last = store.log.last_mut().unwrap();
+        let value = last.records[0].value.as_mut().unwrap();
+        let Value::Object(mut block) = value.payload.clone() else { panic!("a block") };
+        let Some(Value::Array(members)) = block.get_mut("members") else { panic!("members") };
+        for member in members.iter_mut() {
+            let Value::Object(fields) = member else { panic!("a member") };
+            if fields["place"] == number(5) {
+                fields.insert("place".into(), number(home));
+                fields.insert("piece".into(), number(home));
+            }
+        }
+        members.sort_by_key(|member| member.get("place").and_then(Value::as_i64));
+        let payload = Value::Object(block);
+        last.result = Some(c600_digest::sha256_hex(payload.canonical().as_bytes()));
+        *value = RecordValue { payload, provenance: value.provenance.clone() };
+        let menu = (ctx(), read_menu());
+        let layer = CommandLayer::open_with_menu(kernel(), Table::h08(), secret(), store, menu.0, menu.1).unwrap();
+        layer.recovery().is_none()
+    };
+    let orbit = kernel().position_orbits().to_vec();
+    let other = (6..orbit.len() as u64).find(|&at| at != first && orbit[at as usize] == orbit[5]).unwrap();
+    assert!(opens(5), "as it was pressed");
+    assert!(opens(other), "another home that a press could list");
+    assert!(!opens(first), "the piece that was carried is listed twice");
+}
+
 /// A press that carries nothing, a block that was shown earlier, a closed layer, a run, a word that is none and a puzzle with
 /// Jumble on: each is refused and changes nothing.
 #[test]

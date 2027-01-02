@@ -348,9 +348,19 @@ fn a_look_at_a_damaged_solve_does_not_grow_with_it() {
         bytes[at] ^= 1;
         fs::write(folder.join("journal"), bytes).unwrap();
     };
+    // An opening whose journal is whole has read it too: a replay can still find a damage, of which nothing can be told.
     let [short, long] = [SHORT, LONG].map(|actions| {
         let folder = tmp.0.join(actions.to_string());
         solve(&folder, actions);
+        let other = Run::new();
+        other.stands(&folder);
+        let (steps, spent) = look(&folder);
+        assert_eq!(steps, None, "a whole solve is told as damaged");
+        spent
+    });
+    alike("a look at a whole solve", short, long, 1);
+    let [short, long] = [SHORT, LONG].map(|actions| {
+        let folder = tmp.0.join(actions.to_string());
         damage(&folder, 100);
         assert!(!run.ends(&folder).1, "a damaged solve opens");
         let (steps, spent) = look(&folder);
@@ -359,6 +369,25 @@ fn a_look_at_a_damaged_solve_does_not_grow_with_it() {
     });
     // The numbers in the sentence have more digits.
     alike("a look at a damaged solve", short, long, 1);
+    // The rescue that is refused since another step is damaged by now has read the journal too.
+    let [short, long] = [SHORT, LONG].map(|actions| {
+        let folder = tmp.0.join(actions.to_string());
+        damage(&folder, 900);
+        let args = [
+            ("from", path(&folder)),
+            ("session", path(&tmp.0.join("made"))),
+            ("menu", path(&menu())),
+            ("steps", Value::Int(actions as i64 - 1)),
+            ("confirm", Value::Bool(true)),
+        ];
+        let request = json::object([("row", text("session.rescue")), ("args", json::object(args))]).canonical();
+        assert_ne!(unsafe { m6h_lifecycle(run.0, request.as_ptr(), request.len()) }, M6H_OK);
+        let (steps, spent) = look(&folder);
+        assert!(run.error().contains(&format!("whole up to step {}.", steps.unwrap())), "{}", run.error());
+        assert!(steps.unwrap() < actions as i64 - 1);
+        spent
+    });
+    alike("a look after a rescue that was refused", short, long, 1);
     // In the solve that was looked at last an earlier step is damaged now, and the look says so. A full inspection says the same.
     let folder = tmp.0.join(LONG.to_string());
     damage(&folder, 3_000);

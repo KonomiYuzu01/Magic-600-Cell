@@ -19,6 +19,7 @@ internal static partial class Program
         ("K2ResumeOpensBesideTheFrame", K2ResumeOpensBesideTheFrame),
         ("K2ResumeLetsNothingElseSwitch", K2ResumeLetsNothingElseSwitch),
         ("K2ResumeAsksAboutWhatCameMeanwhile", K2ResumeAsksAboutWhatCameMeanwhile),
+        (nameof(K2ResumeATextGoesOnceTheSolveStands), K2ResumeATextGoesOnceTheSolveStands),
         ("K2ResumeThatFailsChangesNothing", K2ResumeThatFailsChangesNothing),
         ("K2ResumeReadsTheHostsJobs", K2ResumeReadsTheHostsJobs),
     };
@@ -115,6 +116,24 @@ internal static partial class Program
             if (more != "") { Check(life.Question!.Lines.Any(line => line.EndsWith(more, StringComparison.Ordinal)), "the new word is not named"); Equal(life.Run(SessionLifecycle.Resume, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Switched)); }
             Equal((life.Open.Folder, host.Begun.Count), (K2ResumeTwo, 1));
         }
+    }
+
+    // Never: a text that the solver agreed to lose goes before the other solve stands, for a solve that does not open or is stopped.
+    private static void K2ResumeATextGoesOnceTheSolveStands()
+    {
+        static (K2P2Window Window, K2ResumeHost Host, SessionLifecycle Life, string Id) agreed()
+        {
+            (K2P2Window window, K2ResumeHost host, SessionLifecycle life) = K2ResumeOpen(); string id = window.Text("let a = 1;");
+            Equal(K2ResumeRun(life), new SolveCall(SolveEnd.Asked)); Equal(host.Begun.Count, 0); Equal(life.Run(SessionLifecycle.Resume, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Opens));
+            Equal((K2LastSteps(life), window.Closes, host.Begun.Count), (null, 0, 1), "the text goes while the solve is read"); return (window, host, life, id);
+        }
+        var (window, host, life, id) = agreed(); host.Stands = true; Equal(K2LastSteps(life), new SolveCall(SolveEnd.Switched)); Equal((window.Closes, life.Open.Folder), (1, K2ResumeTwo));
+        (window, host, life, id) = agreed(); host.Ends = "KN7:cancelled.by_user: the opening was stopped"; Equal(K2LastSteps(life)?.End, SolveEnd.Refused); Equal((window.Closes, window.Docs.Texts, life.Open.Folder), (0, "let a = 1;", @"C:\solves\one"), "a stop or a refusal takes the text");
+        // The text went on meanwhile: it is another one than the solver agreed to lose, and they are told why they are asked again.
+        (window, host, life, id) = agreed(); window.Docs.Put(id, "let a = 2;"); host.Stands = true; Equal(K2LastSteps(life), new SolveCall(SolveEnd.Asked, SolveTexts.Stale)); Equal((window.Closes, life.Question!.Texts[0].Text), (0, "let a = 2;"));
+        Equal(life.Run(SessionLifecycle.Resume, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Switched)); Equal((window.Closes, life.Open.Folder, host.Begun.Count), (1, K2ResumeTwo, 1));
+        // It was closed meanwhile: nothing is asked about it.
+        (window, host, life, id) = agreed(); Equal(window.Docs.Run("file.document.close", id + ":discard"), null); int closed = window.Closes; host.Stands = true; Equal(K2LastSteps(life), new SolveCall(SolveEnd.Switched)); Equal(window.Closes, closed);
     }
 
     private static void K2ResumeThatFailsChangesNothing()
