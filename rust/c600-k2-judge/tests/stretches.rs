@@ -134,6 +134,52 @@ fn a_playback_of_one_is_of_it() {
     assert!(!plays.is_empty() && plays.iter().all(|play| v(play, "recording") == v(take, "recording")));
 }
 
+/// A macro that an import brought does not lose its mark by being recorded, saved again and used under another name.
+#[test]
+fn an_imported_macro_keeps_its_mark_through_one() {
+    let copy = Copy::new("stretch-import");
+    let mut s = Solve::new(&copy.folder);
+    let import = object([
+        ("author", text("imported")),
+        ("block", text("fp17/1")),
+        ("declassified", ints(&[])),
+        ("depends", object([("read_state", text("no"))])),
+        ("legacy", Value::Null),
+        ("parts", ints(&[])),
+        ("pick", Value::Null),
+        ("producer", object([("kind", text("import"))])),
+        ("profile", text("none")),
+    ]);
+    let stored = [("record", text("stored/in")), ("payload", ints(&[1, 2])), ("provenance", text(&(import.canonical() + "\n")))];
+    s.send("workspace.set", object(stored));
+    s.save("brought", object([("record", text("stored/in"))]));
+    marks(&mut s, CORNER, |s| {
+        s.turn(5);
+        s.play_saved("brought");
+    });
+    s.convert(CORNER, "draft");
+    s.save("m", draft(CORNER));
+    s.play_saved("m");
+    let expect = s.close();
+    // The program notes the mark beside each action. Without its notes the journal alone leads to it.
+    let path = copy.folder.join("notes");
+    let bare: String = fs::read_to_string(&path).unwrap().lines().map(|line| {
+        let Value::Object(mut note) = json::parse(line.as_bytes()).unwrap() else { panic!() };
+        note.remove("import");
+        Value::Object(note).canonical() + "\n"
+    }).collect();
+    fs::write(&path, bare).unwrap();
+    let report = copy.judge(&expect, 0);
+    assert_eq!(v(takes(&report, "recording")[0], "steps"), &ints(&[5, 1, 2]));
+    let marks: Vec<_> = ["recording.convert", "macro.save"].map(|row| {
+        let last = actions(&report).into_iter().rfind(|action| v(action, "row") == &text(row)).unwrap();
+        last.get("import").cloned()
+    }).into();
+    assert!(marks.iter().all(|mark| mark.as_ref().is_some_and(|mark| mark != &Value::Null)), "{marks:?}");
+    let word = actions(&report).into_iter().rfind(|row| v(row, "kind") == &text("word")).unwrap();
+    assert!(word.get("import").is_some_and(|mark| mark != &Value::Null), "{}", word.canonical());
+}
+
 /// A journal whose stretch has an end that is no step, or whose last step does not follow the first, proves nothing.
 #[test]
 fn ends_that_do_not_follow_each_other_are_refused() {
