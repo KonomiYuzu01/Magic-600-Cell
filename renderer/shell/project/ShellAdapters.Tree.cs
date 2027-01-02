@@ -37,6 +37,7 @@ internal sealed partial class HistoryAdapter
         _hand = new TreeHand(Tree, new TreeHost(this))
         {
             Clip = DisplayServer.ClipboardSet, Shelve = (word, letters) => ShellAdapters.Macros.Name(word, letters),
+            Refers = (first, last) => ShellAdapters.Macros.Refer(first, last, UserEvent.Click("history")),
             Compares = entry => _seat?.Run(entry is null ? HistoryViews.CloseRow : HistoryViews.OpenRow, entry is { } step ? PastView.Argument(step) : null, UserEvent.Click("history")),
             Compared = () => ShellAdapters.Past.Compared, Places = () => _history.Marks, Runs = (row, argument) => _seat?.Run(row, argument, UserEvent.Click("history")),
             Writes = step => { ShellAdapters.Record.Choose(step); _seat?.Run(SolveRecord.Row, null, UserEvent.Click("history")); },
