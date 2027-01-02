@@ -18,7 +18,7 @@ internal static partial class Program
         AdrP7WAnUnknownKindLeavesTheOthers, AdrP7WTheRowsKnowANotebook, AdrP7WTheBoxLooksOnce, AdrP7WTheBoxSaysOneWord, AdrP7WTheBoxesPresses,
         AdrP7WAnOpenNotebookIsTheSessions, AdrP7WANoteBeginsWithAText, AdrP7WNoTypedTextOfANotebookIsLost, AdrP7WAnotherTextOfTheSessionKeepsThePlace,
         AdrP7WTheKeysOfTheCells, AdrP7WAScriptHasOneCell, AdrP7WTheNames, AdrP7WTheWordsUnderACell,
-        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads, AdrP7WWhatAnAnswerSaysOfANotebook, AdrP7WTheLibrarySaysItsVersions, AdrP7WTheLibrarysPresses, AdrP7WAForeignTextAsksFirst, AdrP7WAToolIsFoundByItsName, AdrP7WTheOldWordsAreGone, AdrP7WAStageAndAPauseFromTheFinder, AdrP7WPicturesComeIn, AdrP7WAPictureIsLookedFor,
+        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads, AdrP7WWhatAnAnswerSaysOfANotebook, AdrP7WTheLibrarySaysItsVersions, AdrP7WTheLibrarysPresses, AdrP7WAForeignTextAsksFirst, AdrP7WAToolIsFoundByItsName, AdrP7WTheOldWordsAreGone, AdrP7WACloseNamesAnUnsavedNotebook, AdrP7WAStageAndAPauseFromTheFinder, AdrP7WPicturesComeIn, AdrP7WAPictureIsLookedFor,
     }.Select(test => (test.Method.Name, test)));
 
     // ----- documents (P7.1, P7.2) -----
@@ -442,5 +442,12 @@ internal static partial class Program
         // P7.46: one delegate, at a stage's text and in the finder. P7.30: the finder's pause is the page's own switch.
         Check(modules.Contains("ThirdView { get; set; } = (name, text) => ShellAdapters.Own.Show(name, text);", StringComparison.Ordinal) && Regex.Matches(modules, @"ThirdView\(").Count == 1, "a stage has two ways"); Check(panel.Contains("popup.AddItem(OwnTools.StageWord, 5)", StringComparison.Ordinal) && panel.Contains("ShellAdapters.Modules.Stage()", StringComparison.Ordinal), "not at the text");
         K2P4InOrder(runs.Split("public bool? Paused")[1], "the pause", "_field?.Now?.Page.Runs.Paused", "page.Runs.Paused = now;", "_view?.Again();"); Equal(string.Join(" ", OwnTools.Rows.Select(row => row.Id)), "work.script.run work.tool.show work.stage.show work.notebook.pause");
+    }
+
+    // P7.10: the question at a close has an unsaved notebook in the same list as a script, each with its "Save as".
+    private static void AdrP7WACloseNamesAnUnsavedNotebook()
+    {
+        var (host, box, field) = P7Desk("fn a"); field.Now!.Page.Choose("s0", true); host.Services.Settle(); box.Type("fn a1"); host.Show("solves/a.6cs"); box.Type("alone2"); host.Writes("solves/n.6nb", "another's");
+        host.Refuses = "the lane is full"; host.Leaves(); host.Decides(); Equal(string.Join(" | ", host.Question!.Losses.Select(loss => $"{loss.Words}, saved as: {loss.SaveAs}")), "n.6nb, saved as: solves/n.6nb | a.6cs, saved as: solves/a.6cs");
     }
 }
