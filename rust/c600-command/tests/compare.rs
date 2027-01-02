@@ -965,6 +965,47 @@ fn a_kept_macro_is_the_version_that_was_named() {
     assert_eq!(at(&f.kept(), "refusal"), &Value::Null);
 }
 
+/// Never: the reference, a variant or its check is at odds with itself since undo and redo gave the same macro another
+/// version: what is told is a word that the rows take.
+#[test]
+fn the_same_macro_at_another_version_is_the_same_reference() {
+    let mut f = fixture();
+    f.saved("m", &[1, 3]);
+    f.saved("r", &[5, -8]);
+    f.done(SET, word(revision("r", 1)));
+    f.done(CREATE, variant(revision("m", 1), reference(revision("r", 1))));
+    for direction in [Direction::Undo, Direction::Redo] {
+        (0..3).for_each(|_| f.step(direction));
+    }
+    let stands = f.layer.records()[&macro_record("r")].version as i64;
+    assert!(stands > 1);
+    let kept = f.kept();
+    assert_eq!((at(&kept, "word"), at(&kept, "refusal")), (&revision("r", stands), &Value::Null));
+    f.done(SET, word(at(&kept, "word").clone()));
+    assert_eq!(f.kept(), kept);
+    let made = f.layer.records()[&macro_record("m reference")].version as i64;
+    let (status, named, ..) = told(&mut f, revision("m reference", made), reference(at(&kept, "word").clone()));
+    assert_eq!((status.as_str(), named), ("passed", true));
+    // Another word that gives other turns is another reference still.
+    f.saved("r2", &[5, 8]);
+    let (status, named, ..) = told(&mut f, revision("m reference", made), reference(revision("r2", 1)));
+    assert_eq!((status.as_str(), named), ("failed", false));
+}
+
+/// Never: turns that somebody else made are kept as the solver's own, whichever way they come.
+#[test]
+fn turns_of_somebody_else_are_kept_as_their_macro_alone() {
+    let mut f = fixture();
+    f.program("tool", &[9, 11, -14], Author::BuiltIn);
+    f.layer.run_handed_out(vec![literal_digest(Alphabet::Full, &[9, 11, -14])], &program(Author::BuiltIn), None);
+    let typed = json::object([("text", text("word[+9, +11, -14]"))]);
+    for theirs in [recipe(&[9, 11, -14]), typed] {
+        f.refused(SET, word(theirs), code::NAMED_OBJECT_INVALID);
+    }
+    f.done(SET, word(revision("tool", 1)));
+    f.done(SET, word(recipe(&[9, 11])));
+}
+
 /// The turns of a stretch of the history, in their order, stand in the record. What somebody else had a part in comes as a
 /// macro instead.
 #[test]

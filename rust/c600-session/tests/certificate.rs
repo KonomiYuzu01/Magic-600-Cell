@@ -304,11 +304,15 @@ fn a_certificate_says_whose_the_macro_is() {
     let told = f.certificate(revision("tool", 1), FILE);
     let makers = at(&told, "makers").as_str().expect("the makers are named").to_owned();
     assert!(at(&told, "source").as_str().unwrap().contains(&makers), "the program says it too");
-    // The solver types them in from the file.
+    // The program's word and the macro are gone. The solver types the turns in from the file.
+    let args = [("payload", letters(&[1])), ("provenance", text(&program(Author::BuiltIn))), ("record", text("tool"))];
+    let tool = f.layer.record("macro/tool").unwrap().provenance.clone();
+    f.done("workspace.set", json::object(args));
+    f.saved("tool", &[1]);
     f.saved("typed", &TURNS);
     let blocks = |f: &Fixture, name: &str| f.layer.record(&format!("macro/{name}")).unwrap().provenance.clone();
     let typed = blocks(&f, "typed");
-    assert_eq!(f.layer.makers(&typed), f.layer.makers(&blocks(&f, "tool")), "{typed}");
+    assert_eq!(f.layer.makers(&typed), f.layer.makers(&tool), "{typed}");
     f.saved("own", &[6, -114]);
     assert_eq!(f.layer.makers(&blocks(&f, "own")), None);
 }

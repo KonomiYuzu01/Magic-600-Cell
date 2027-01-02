@@ -66,6 +66,20 @@ pub(super) struct Variant {
 }
 
 impl Variant {
+    /// Whether `other` has the same transform. A macro in it is the same one at every version that has its record, as undo and
+    /// redo give it another version.
+    pub(super) fn same_transform(&self, other: &Variant) -> bool {
+        let pins = |of: &Variant| {
+            let mut parts = only(&of.transform, REFERENCE)?.as_array()?.to_vec();
+            for part in &mut parts {
+                let Value::Object(fields) = part else { continue };
+                fields.remove("version");
+            }
+            Some(parts)
+        };
+        self.transform == other.transform || pins(self).is_some_and(|own| pins(other) == Some(own))
+    }
+
     /// The variant of the macro `of` under `transform` in the source's form.
     fn new(of: RecordRead, transform: Value) -> Option<Variant> {
         let pin = of.to_json();

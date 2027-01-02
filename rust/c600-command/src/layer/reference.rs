@@ -57,6 +57,11 @@ pub(super) fn read(name: &str, held: &RecordValue) -> Option<Vec<Value>> {
     (word.iter().all(is_part) && value(word) == *held).then(|| word.to_vec())
 }
 
+fn theirs() -> Error {
+    let detail = "somebody else had a part in these turns: save them as a macro, and take that as the reference";
+    Error::new(code::NAMED_OBJECT_INVALID, detail)
+}
+
 impl<S: Store> CommandLayer<S> {
     /// The turns are those of 600-cell-Full.
     pub(super) fn reference_gate(&self) -> Result<(), Error> {
@@ -72,9 +77,7 @@ impl<S: Store> CommandLayer<S> {
         let parts = if let Some(bounds) = only("history") {
             let run = self.entries_word(bounds)?;
             if !run.blocks.is_empty() {
-                let detail =
-                    "somebody else had a part in these turns: save them as a macro, and take that as the reference";
-                return Err(Error::new(code::NAMED_OBJECT_INVALID, detail));
+                return Err(theirs());
             }
             if run.letters.is_empty() {
                 Vec::new()
@@ -86,6 +89,10 @@ impl<S: Store> CommandLayer<S> {
         } else {
             self.word_part(word)?.into_iter().collect()
         };
+        // Typed turns are another's too when they were handed out. What stands in the record would not say so.
+        if parts.iter().any(|part| entered(part).is_some()) && !self.parts_word(&parts, true)?.1.is_empty() {
+            return Err(theirs());
+        }
         self.refers(&parts, true)?;
         Ok(value(&parts))
     }
@@ -121,13 +128,28 @@ impl<S: Store> CommandLayer<S> {
         self.transact(adoption)
     }
 
+    /// The `MacroRevisionRef` of a part that pins a macro: at the version that stands, when the macro is the pinned one, else
+    /// as it was pinned.
+    fn standing(&self, part: &Value) -> Option<Value> {
+        let mut named = asked(part)?;
+        let record = part.get("record")?.as_str()?;
+        let stands = RecordRead::of(record, self.records.get(record));
+        if let Value::Object(fields) = &mut named {
+            if part.get("digest")?.as_str() == Some(&*stands.digest) {
+                fields.insert("version".to_owned(), Value::Int(stands.version as i64));
+            }
+        }
+        Some(named)
+    }
+
     /// The kept reference, `{"reference": null | {"word", "turns", "refusal"}}`. `word` is what a transform takes as
-    /// `{"reference": word}`: a macro at its version, or a recipe, empty for the identity. `refusal` is null, or `{"code",
+    /// `{"reference": word}`: a macro, at the version that has the pinned record now, since undo and redo give the same one
+    /// another version; or a recipe, empty for the identity. `refusal` is null, or `{"code",
     /// "message"}` of a word that no row would take now, as of a macro that has another version since; then `turns` is null.
     pub fn reference_word(&self) -> Value {
         let kept = self.record(RECORD).and_then(|held| read(RECORD, held));
         let told = kept.map(|parts| {
-            let word = parts.first().and_then(asked).unwrap_or_else(|| {
+            let word = parts.first().and_then(|part| self.standing(part)).unwrap_or_else(|| {
                 let turns = parts.first().and_then(entered).unwrap_or_default();
                 let moves = Value::Array(turns.into_iter().map(Value::Int).collect());
                 let step = json::object([("kind", Value::String("word".into())), ("moves", moves)]);

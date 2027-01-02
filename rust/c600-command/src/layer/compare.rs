@@ -531,7 +531,7 @@ impl<S: Store> CommandLayer<S> {
             subject,
             of: MacroRevisionRef { record: source.of().record.clone(), version: source.of().version },
             transform: claimed.transform().clone(),
-            named: claimed.transform() == source.transform(),
+            named: claimed.same_transform(source),
             rotation: claimed.rotation(),
             from: words(),
             exact: self.twists.as_ref().map(|twists| Arc::clone(&twists.context)),
