@@ -193,15 +193,19 @@ public sealed class RepairPreview
     // made once that one stands on the screen takes them away. The answer is why this one did not, or null.
     public string? Cancel()
     {
-        if (back is { } since && Foreign == null && !Model.Done)
-        {
-            // The host counts the frames of a preview that it holds. One that it refused is in the window alone.
-            bool unseen = Model.Pending is { Status: PreviewStatus.Ready } ? Model.CommitRefusal(now()) is { } why && (PreviewWords.Settles(why) || why == HostPreview.KeysFirst)
-                : now() - since < PreviewModel.Settle;
-            if (unseen) return PreviewModel.JustChanged;
-        }
+        if (Unseen() is { } why) return why;
         Close();
         return null;
+    }
+
+    // Why a press takes nothing away yet: the staged letters have only just come back behind another word's preview. Null otherwise.
+    public string? Unseen()
+    {
+        if (back is not { } since || Foreign != null || Model.Done) return null;
+        // The host counts the frames of a preview that it holds. One that it refused is in the window alone.
+        bool unseen = Model.Pending is { Status: PreviewStatus.Ready } ? Model.CommitRefusal(now()) is { } why && (PreviewWords.Settles(why) || why == HostPreview.KeysFirst)
+            : now() - since < PreviewModel.Settle;
+        return unseen ? PreviewModel.JustChanged : null;
     }
 
     // The shown preview goes. Staged letters behind another word's have their own again, also after that word's commit: a build and no

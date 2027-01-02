@@ -1725,6 +1725,45 @@ void run_cpu(Suite& suite, const Options& options) {
         panes[1].flags |= SA2_PANE_PREVIEW_BEFORE;
         expect(plan().panes[1].shape.turn == 0, "the Before pane applied a transform");
         panes[1].flags = SA2_PANE_PREVIEW;
+        // Never: a view that shows a preview shows other pieces, or another part of the puzzle, than it does of the state.
+        {
+            sa2::ViewShape local;
+            const sa2_view_focus focus{sizeof(sa2_view_focus), SA2_PROJECTION_ORTHOGRAPHIC, 7, 0.9f, 1.5f, 0};
+            sa2::view_focus(&focus, local);
+            product.set_shape(2, local);
+            sa2_view_style slot{sizeof(sa2_view_style)};
+            slot.tint_mode = SA2_STYLE_TINT_OUTLINE;
+            slot.outline_width = 0.1f;
+            slot.dim_mode = SA2_STYLE_HIDE_MARKED;
+            slot.matrix[0] = slot.matrix[4] = slot.matrix[8] = 1;
+            slot.slice_mode = SA2_SLICE_BOTH; slot.slice_shrink = 0.8f; slot.shell_max = 0.6f; slot.ghost[3] = 0.5f;
+            product.set_view_style(2, &slot);
+            std::vector<uint8_t> fill(SA2_PIECES, 0), line(SA2_PIECES, 0);
+            fill[3] = SA2_STYLE_DIM; line[4] = 2;
+            product.set_style(1, fill.data(), SA2_STYLE_CHANNEL_FILL);
+            product.set_style(1, line.data(), SA2_STYLE_CHANNEL_OUTLINE);
+            panes[1].style = 2;
+            const auto seen = plan();
+            const auto& shape = seen.panes[1].shape;
+            expect(shape.focus_cell == 7 && shape.focus_cos == 0.9f && shape.spread == 1.5f && shape.projection == SA2_PROJECTION_ORTHOGRAPHIC
+                && shape.turn == 0.25f && shape.by_place, "a preview left its view's focus");
+            expect(seen.panes[1].styled && seen.panes[1].view_style.dim_mode == SA2_STYLE_HIDE_MARKED && seen.panes[1].view_style.ghost[3] == 0,
+                "a preview left its view's style");
+            const auto& words = seen.preview->style;
+            expect(words[0] == (0x10000u | 15u << 8) && words[3] == SA2_STYLE_DIM && words[4] == 2u << 8 && words[5] == 0,
+                "a preview left out what the solver marks or hides");
+            // What is marked later reaches a preview that stands.
+            fill[3] = 0; fill[5] = SA2_STYLE_DIM;
+            product.set_style(1, fill.data(), SA2_STYLE_CHANNEL_FILL);
+            const auto later = plan();
+            expect(later.preview->style[3] == 0 && later.preview->style[5] == SA2_STYLE_DIM && later.preview->words != 0, "a preview kept an older filter");
+            product.set_style(1, nullptr, SA2_STYLE_CHANNEL_FILL);
+            product.set_style(1, nullptr, SA2_STYLE_CHANNEL_OUTLINE);
+            expect(plan().preview->style[5] == 0 && plan().preview->style[0] == (0x10000u | 15u << 8), "a cleared style stayed on a preview");
+            product.set_view_style(2, nullptr);
+            product.set_shape(2, sa2::ViewShape{});
+            panes[1].style = 0;
+        }
         PreparationArrays arrays(2, 1, 1);
         arrays.value.device_epoch = input.device_epoch;
         arrays.value.base_revision = input.engine_revision;
@@ -1732,13 +1771,36 @@ void run_cpu(Suite& suite, const Options& options) {
         const uint8_t stamp[32]{};
         product.activate(prepared.second, stamp);
         panes[1].resource_set = prepared.second;
-        product.commit(input, plan(), 1, 0);
+        const auto first = plan();
+        product.commit(input, first, 1, 0);
         product.produced(1, 100, 1);
+        // A pick reads the poses that the preview pane drew: the preview's with its turn, or the adopted ones at Before.
+        // No drawn frame pays for it.
         const auto pick = product.pick_plan(1, 180, 10);
-        expect(!pick.pass && pick.state == SA2_PICK_READY && pick.pane == 1, "the preview pane could be picked");
-
+        expect(pick.pass && pick.pane == 1 && pick.input.preview && pick.input.preview->poses.pose_index[0] == 1 && !pick.input.before
+            && pick.input.pose_count == 2 && pick.input.shape.turn == 0.25f && pick.input.set_ticket == first.panes[1].set_ticket,
+            "a pick in a preview pane does not read the preview");
+        expect(product.counters().id_passes == 0, "drawing a preview ran an ID pass");
+        panes[1].flags |= SA2_PANE_PREVIEW_BEFORE;
         input.sequence = 2;
+        product.commit(input, plan(), 2, 1);
+        product.produced(2, 100, 1);
+        const auto at_before = product.pick_plan(2, 180, 10);
+        expect(at_before.pass && at_before.input.preview && at_before.input.before && at_before.input.pose_count == 1 && at_before.input.shape.turn == 0,
+            "a pick at Before does not read the adopted poses");
+        // Without a set nothing can be named, and a preview that another one has replaced is no longer what the frame showed.
+        set(1, SA2_PIECES);
+        const auto replaced = product.pick_plan(1, 180, 10);
+        expect(!replaced.pass && replaced.state == SA2_PICK_STALE && replaced.stale == SA2_PICK_STALE_ENGINE, "a pick reads another preview than its frame");
+        panes[1].flags = SA2_PANE_PREVIEW;
         panes[1].resource_set = 0;
+        input.sequence = 3;
+        product.commit(input, plan(), 3, 0);
+        product.produced(3, 100, 1);
+        const auto unnamed = product.pick_plan(3, 180, 10);
+        expect(!unnamed.pass && unnamed.state == SA2_PICK_READY && unnamed.pane == 1, "a preview pane without a set answered a pick");
+
+        input.sequence = 4;
         panes[1].flags = 0;
         const auto plain = plan();
         expect(!plain.preview && plain.panes[0].shape.turn == -0.5f && plain.panes[1].shape.turn == -0.5f,

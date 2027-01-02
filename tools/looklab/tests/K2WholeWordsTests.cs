@@ -118,7 +118,7 @@ internal static partial class Program
     {
         Equal(HiddenEffect.Line(0, true), "Moved pieces can lie outside this view", "the warning before a commit");
         string preview = Repo("renderer/shell/project/D02/ShellPreview.cs"), own = Repo("renderer/shell/project/D02/ShellOwnView.cs"), map = Read("app/Chrome/Ui/JumbleSurface.cs"), keeper = Read("app/Chrome/Ui/NumberKeeper.cs");
-        K2P4InOrder(preview, "the warning is cut", "note.Name = \"PreviewHidden\"; NumberKeeper.Wrap(note,", "view.Tools.AddChild(note);"); K2P4InOrder(keeper, "a chip that wraps", "public static void Wrap(PanelContainer chip, float least)", "TextServer.AutowrapMode.WordSmart");
+        K2P4InOrder(preview, "the warning is cut", "note.Name = \"PreviewHidden\";", "NumberKeeper.Wrap(note,", "view.Marks.AddChild(note);"); K2P4InOrder(keeper, "a chip that wraps", "public static void Wrap(PanelContainer chip, float least)", "TextServer.AutowrapMode.WordSmart");
         K2P4InOrder(own, "a wide table is out of sight", "VerticalScrollMode = ScrollContainer.ScrollMode.Disabled", "across.AddChild(_sheet);", "_GetMinimumSize() => new(Math.Max(160, (float)Needs().Sum()), 160)", "press.ShiftPressed && view.Drawing is { Table: true }) done = false;");
         K2P4InOrder(map, "the lines beside the cap map", "counts.AutowrapMode = status.AutowrapMode = TextServer.AutowrapMode.WordSmart;", "legend.AutowrapMode = TextServer.AutowrapMode.WordSmart;");
         K2P4InOrder(Read("app/Live/K2NumbersUi.cs"), "the panels are not looked at in the engine", "await K2WordsUi.Run(frame);"); Check(Repo("tools/looklab/lane_d03.py").Contains("LOOKLAB_K2_WORDS_PASS", StringComparison.Ordinal), "the lane does not ask for it");

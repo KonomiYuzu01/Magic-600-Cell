@@ -41,6 +41,7 @@ internal static class ShellParts
     {
         new(Parts.Piece, chrome => ShellAdapters.Piece.Pages(chrome.Frame), "palette.pin"), new(Parts.Locks, chrome => ShellAdapters.Piece.Locks(chrome.Frame), "lock"),
         new(Parts.Steps, chrome => ShellAdapters.Steps.Part(chrome.Frame, chrome.Registry), "command.bar"),
+        new(Parts.Stops, chrome => ShellPreview.PartsOf(chrome.Frame)?.Stops), new(Parts.Commit, chrome => ShellPreview.PartsOf(chrome.Frame)?.Commit, PreviewWords.CommitRow),
     };
 
     /// <summary>The parts of the packages go into the frame, after everything that the shell hands over itself.</summary>

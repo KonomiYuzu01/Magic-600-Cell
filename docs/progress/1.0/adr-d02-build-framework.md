@@ -1649,7 +1649,9 @@ own pane; the main pair keeps the committed state.
 - Core (ABI 10, no new number, as B18 and B22 added theirs): `sa2_preview_poses_set` binds a preview pose set (pose index,
   poses, lattice, outline) to the adopted revision and `sa2_preview_transform_set` the current step's motion. A pane with
   `SA2_PANE_PREVIEW` draws them through the existing shaders by re-binding the pose path's buffers (no shader change);
-  `SA2_PANE_PREVIEW_BEFORE` draws the adopted poses with both transforms off. Preview panes answer no picks; the set survives
+  `SA2_PANE_PREVIEW_BEFORE` draws the adopted poses with both transforms off. A preview pane answers a pick with the piece drawn
+  there, and keeps the layout, the focus and the style slot of its view, with a slice's inside layer by place (both since K2 P2-F;
+  the identity pass runs only for an asked pick); the set survives
   recovery and is dropped by a newer adoption or a scene unload. Panes without the flags draw as before.
 - Host (version 14, no new number; `renderer/bridge/host/src/preview.rs`): `m6h_preview_bind`, `_build`, `_scrub`, `_clear`,
   `_args`, `_moved` and `_report`. The build replays each letter on a copy of the head's poses, gives the exact digest at

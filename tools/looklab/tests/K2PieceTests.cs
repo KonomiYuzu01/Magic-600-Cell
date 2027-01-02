@@ -52,7 +52,7 @@ internal static partial class Program
         Equal((places.Of(7)!.Revision, places.Of(7)!.Home, places.Of(7)!.SlotOf(7001)), (6UL, false, (int?)7434));
         // The window takes no place but at the revision that it asks for, for each of the things that it shows.
         string pick = Repo(K2P4Shell + "D02/ShellPick.cs"), jumble = Repo(K2P4Shell + "D02/ShellJumble.cs"), cards = Repo(K2P4Shell + "D02/ShellCards.cs"), status = Repo(K2P4Shell + "D02/ShellStatus.cs");
-        K2P4InOrder(pick, "the selection of now", "public static Picked? NowAt(ulong revision) => Selection is not { } picked ? null", ": picked.Revision == revision ? picked", "is { } place && place.Revision == revision", ": null;");
+        K2P4InOrder(pick, "the selection of now", "public static Picked? NowAt(ulong revision) => Selection is not { } picked ? null", ": picked.Revision == revision && !picked.InPreview ? picked", "is { } place && place.Revision == revision", ": null;");
         Equal(jumble.Split("ShellPick.NowAt((ulong)Feed.State.Revision) is not { } picked").Length - 1, 2, "the inspector and the Target take the selection of now");
         Check(cards.Contains("var place = placed(piece) is { } stands && stands.Revision == revision() ? PinnedCards.Followed(stands, (int?)pick?.Sticker)", StringComparison.Ordinal), "the card takes a place of another revision");
         Check(status.Contains("ShellPick.NowAt(lastFrame.EngineRevision) is not { } picked)", StringComparison.Ordinal), "the protection takes a place of another revision");

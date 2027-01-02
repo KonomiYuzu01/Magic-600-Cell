@@ -474,9 +474,10 @@ void Product::set_style(uint64_t revision, const uint8_t* bytes, uint32_t channe
     if (channel == SA2_STYLE_CHANNEL_FILL) style_->dim = dim;
     if (channel == SA2_STYLE_CHANNEL_OUTLINE) style_->error = error;
     if (channel == SA2_STYLE_CHANNEL_STATUS) style_->role = role;
-    if (!style_->original() && !style_->any[SA2_STYLE_CHANNEL_STATUS] && !style_->role) { style_.reset(); return; }
+    if (!style_->original() && !style_->any[SA2_STYLE_CHANNEL_STATUS] && !style_->role) { style_.reset(); preview_words(); return; }
     style_->version = ++style_version_;
     if (channel != SA2_STYLE_CHANNEL_STATUS) style_->pick_version = style_->original() ? style_->version : 0;
+    preview_words();
 }
 static void validate_transform(const float* u, const float* v, float angle, const uint8_t* mask, float phase) {
     argument(u != nullptr && v != nullptr, "a transform's plane is NULL");
@@ -532,6 +533,19 @@ void Product::turn(ViewShape& shape) const {
     shape.turn_u = transform_->u; shape.turn_v = transform_->v; shape.turn = transform_->angle;
 }
 
+// D01.10: a preview stands in a view of the solver, so what the solver hides, dims or marks is so in it too. The moving bits are
+// its own; its outline gives way to one that the piece has already (the selection, the hover).
+void Product::preview_words() {
+    if (!preview_) return;
+    auto& preview = *preview_;
+    preview.style = preview.own;
+    if (style_) for (uint32_t piece = 0; piece < SA2_PIECES; ++piece) {
+        const uint32_t base = style_->packed[piece] & ~0x10000u;
+        preview.style[piece] = base | (preview.own[piece] & (base & 0xf00u ? ~0xf00u : ~0u));
+    }
+    preview.words = ++style_version_;
+}
+
 void Product::set_preview_poses(uint64_t revision, const int32_t* index, uint32_t pieces, const float* poses,
                                 const int32_t* lattice, uint32_t count, const uint8_t* outlined) {
     state(image_.has_value(), "no engine image adopted");
@@ -547,12 +561,12 @@ void Product::set_preview_poses(uint64_t revision, const int32_t* index, uint32_
     PreviewImage next;
     validate_poses(index, poses, lattice, count);
     copy_poses(next.poses, index, poses, lattice, count);
-    next.style.resize(SA2_PIECES);
+    next.own.resize(SA2_PIECES);
     if (outlined) {
         for (uint32_t piece = 0; piece < SA2_PIECES; ++piece) {
             argument(outlined[piece] <= 1, "an outline byte is not 0 or 1");
             if (outlined[piece]) {
-                next.style[piece] = 15u << 8;
+                next.own[piece] = 15u << 8;
                 next.outlined = true;
             }
         }
@@ -560,6 +574,7 @@ void Product::set_preview_poses(uint64_t revision, const int32_t* index, uint32_
     next.version = ++style_version_;
     preview_ = std::move(next);
     preview_turn_.reset();
+    preview_words();
 }
 
 void Product::set_preview_transform(uint64_t revision, const float* u, const float* v, float angle,
@@ -577,11 +592,11 @@ void Product::set_preview_transform(uint64_t revision, const float* u, const flo
     bool changed = false;
     for (uint32_t piece = 0; piece < SA2_PIECES; ++piece) {
         const uint32_t bit = mask && mask[piece] ? 0x10000u : 0u;
-        auto& packed = preview_->style[piece];
+        auto& packed = preview_->own[piece];
         changed = changed || (packed & 0x10000u) != bit;
         packed = (packed & ~0x10000u) | bit;
     }
-    if (changed) preview_->version = ++style_version_;
+    if (changed) { preview_->version = ++style_version_; preview_words(); }
     if (mask) {
         Turn t; std::copy(u, u + 4, t.u.begin()); std::copy(v, v + 4, t.v.begin()); t.angle = phase * angle;
         preview_turn_ = t;
@@ -893,18 +908,17 @@ FramePlan Product::plan_panes(const sa2_frame_input& input, const sa2_pane* pane
             // No revision-bound motion, chart channel, style, hatch or status. Keep the view's projection and pan.
         } else if (pane.flags & SA2_PANE_PREVIEW) {
             out.preview = &*preview_;
-            // The preview shows the whole state in the projection chain, including when Global uses a Hopf chart.
-            made.shape.layout = SA2_LAYOUT_CHAIN;
-            made.shape.focus_cell = SA2_FOCUS_NONE;
-            made.shape.spread = 1.0f;
-            if (made.shape.projection == SA2_PROJECTION_STEREOGRAPHIC) made.shape.projection = SA2_PROJECTION_PERSPECTIVE;
+            // The preview stands in the pane's own view and keeps its layout, focus and style (D01.10, D02.10); the motion is its own.
             if (!(pane.flags & SA2_PANE_PREVIEW_BEFORE) && preview_turn_ && preview_turn_->angle != 0.0f) {
                 made.shape.turn_u = preview_turn_->u; made.shape.turn_v = preview_turn_->v; made.shape.turn = preview_turn_->angle;
             }
-            if (preview_->outlined && pane.style && view_styles_[pane.style - 1]) {
+            made.styled = pane.style != 0 && styled(pane.style, made.view_style);
+            if (!made.styled && preview_->outlined && pane.style && view_styles_[pane.style - 1]) {
                 made.view_style = *view_styles_[pane.style - 1];
                 made.styled = (made.view_style.tint_mode & SA2_STYLE_TINT_OUTLINE) != 0;
             }
+            made.view_style.ghost[3] = 0.0f; // the ghost is of a twist held over the state
+            made.shape.by_place = made.styled && made.view_style.slice_mode != SA2_SLICE_OFF;
         } else {
             // ADR-D02 B18; B20: a frame with a ghost pane turns the pieces only in its ghost panes.
             if (!ghost_frame || ghosts(pane.style)) turn(made.shape);
@@ -1000,7 +1014,7 @@ void Product::stage_plan(const sa2_frame_input& input, FramePlan& plan, uint64_t
         found = true;
         row.pane = uint32_t(i);
         draw.allowance = uint64_t(p.pane.width) * p.pane.height * b.overdraw;
-        run->pickable = !(p.pane.flags & SA2_PANE_PREVIEW) && (p.source.slot || p.set_ticket);
+        run->pickable = p.source.slot || p.set_ticket;
     }
     run->display = input;
     if (!shown_elsewhere) {
@@ -1075,6 +1089,7 @@ void Product::commit(const sa2_frame_input& input, const FramePlan& plan, uint64
     record.view_style = plan.view_style;
     record.style_version = plan.pick_style_version;
     record.charts_version = plan.charts_version; // ADR-D02 B22 item 1
+    record.preview_version = plan.preview ? plan.preview->version : 0;
     for (const auto& pane : plan.panes)
         record.panes.push_back(PaneRecord{pane.source, pane.pane, pane.set_ticket, 0, pane.publication_generation, pane.shape, pane.styled, pane.view_style});
     frames_.push_back(record);
@@ -1232,10 +1247,6 @@ PickPlan Product::pick_pane(const Frame& record, PickPlan out) const {
         const auto& pane = record.panes[i].pane;
         if (x < uint32_t(pane.x) || y < uint32_t(pane.y) || x >= uint32_t(pane.x) + pane.width || y >= uint32_t(pane.y) + pane.height) continue;
         out.pane = int32_t(i);
-        if (pane.flags & SA2_PANE_PREVIEW) {
-            out.state = SA2_PICK_READY;
-            return out;
-        }
         const auto binding = pane_binding(record, out.pane);
         if (const uint32_t reason = stale(binding, record.target_generation)) {
             out.state = SA2_PICK_STALE;
@@ -1262,10 +1273,12 @@ PickPlan Product::pick_pane(const Frame& record, PickPlan out) const {
             return out;
         }
         const Copy& copy = copies_[record.copy];
+        // D01.10: a preview pane's outline, moving mask and poses are the preview's own, and it reads no chart.
+        const bool preview = pane.flags & SA2_PANE_PREVIEW;
         const bool styled = record.panes[i].styled; // ADR-D02 B17 (ABI 10)
         const bool bound = styled || record.panes[i].shape.turn != 0.0f; // B18-03: a turning pane's moving mask
-        if (!source.slot && (!copy.valid || copy.revision != record.input.engine_revision || (bound && copy.pick_style != record.style_version)
-            || copy.charts != record.charts_version)) { // C3/C4 F4: a chart pane's pick reads the copy's charts, as pick_plan's
+        if (!source.slot && (!copy.valid || copy.revision != record.input.engine_revision || (preview ? !preview_ || preview_->version != record.preview_version
+            : (bound && copy.pick_style != record.style_version) || copy.charts != record.charts_version))) { // C3/C4 F4: a chart pane's pick reads the copy's charts, as pick_plan's
             out.state = SA2_PICK_STALE;
             out.stale = SA2_PICK_STALE_ENGINE;
             return out;
@@ -1283,7 +1296,9 @@ PickPlan Product::pick_pane(const Frame& record, PickPlan out) const {
         out.input.view_width = pane.width;
         out.input.view_height = pane.height;
         out.input.copy = record.copy;
-        out.input.pose_count = source.pose_count;
+        out.input.preview = preview ? &*preview_ : nullptr;
+        out.input.before = pane.flags & SA2_PANE_PREVIEW_BEFORE;
+        out.input.pose_count = preview && !out.input.before ? preview_->poses.pose_count : source.pose_count;
         out.input.set_ticket = record.panes[i].set_ticket;
         out.input.shape = record.panes[i].shape;
         return out;

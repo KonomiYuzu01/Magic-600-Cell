@@ -933,7 +933,7 @@ internal static partial class Program
         Check(!shell.Contains("KeysFor(\"operation.preview.commit\"", StringComparison.Ordinal), "the shell hints the one-press row's keys");
         // The frame decides which key a pending preview takes (ChromeFrame.PreviewKey, which the d03-ui lane drives);
         // the shell names the rows.
-        Check(shell.Contains("internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;", StringComparison.Ordinal)
+        Check(shell.Contains("internal static bool PreviewRow(string command) => ShellPreview.Handles(command);", StringComparison.Ordinal)
             && shell.Contains("if (Frame.PreviewKey(name, PreviewRow) is not { } binding) return false;", StringComparison.Ordinal), "the shell's preview keys do not take the commit key");
     }
 

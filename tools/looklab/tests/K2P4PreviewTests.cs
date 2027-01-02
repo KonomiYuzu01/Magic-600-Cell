@@ -26,7 +26,7 @@ internal static partial class Program
         ("K2P4EscEndsTheWorkFirst", K2P4EscEndsTheWorkFirst),
         ("K2P4APreviewStaysInItsSolve", K2P4APreviewStaysInItsSolve),
         ("K2P4OnlyTheSolverCommits", K2P4OnlyTheSolverCommits),
-        ("K2P4APreviewPaneLiesInTheWindow", K2P4APreviewPaneLiesInTheWindow),
+        ("K2P4AFurtherPaneLiesInTheWindow", K2P4AFurtherPaneLiesInTheWindow),
         ("K2P4ACancelledRepairLetsItsRowGo", K2P4ACancelledRepairLetsItsRowGo),
         ("K2P4TheProtectionLineIsReadWhole", K2P4TheProtectionLineIsReadWhole),
     };
@@ -73,7 +73,7 @@ internal static partial class Program
         run.Host = K2P4State(7, true); Check(!run.Model.Settling(0), "the window's own clock holds a commit back");
         run.Host = "nothing that reads"; Equal(run.Refusal, HostPreview.Unread, "an answer that does not read"); Equal(HostPreview.Read("[]"), null); Equal(HostPreview.Read("{}"), null);
         string truth = Repo(K2P4PreviewSource);
-        Check(truth.Contains("Model.Truth = () => waits() ? HostPreview.KeysFirst : HostPreview.Refusal(HostNow(), preview.Facts?.Id ?? 0, Away());", StringComparison.Ordinal), "a commit is not judged by the host");
+        Check(truth.Contains("model.Truth = () => pair.Waits ? null : pair.Refusal;", StringComparison.Ordinal), "the record has a judgement of its own");
         Check(truth.Contains("library.PreviewState(host) == HostLibrary.Ok ? HostPreview.Read(library.Answer(host)) : null;", StringComparison.Ordinal), "the host's answer is not read anew");
         foreach (string words in new[] { HostPreview.NotShown, HostPreview.Unread, HostPreview.KeysFirst, HostPreview.OutOfDate, HostPreview.Committed, HostPreview.WorkEnded, HostPreview.AtWork(500), HiddenEffect.Line(3, true)!, HiddenEffect.Line(0, true)! })
             Equal(RowWords.Plain(words), words, "the window's words");
@@ -100,7 +100,7 @@ internal static partial class Program
         foreach (string part in new[] { "value.id", "effect.preview" }) Equal(HostWord.Read(K2P4Result(9, (part, 8)), 9), null, "one half of another preview: " + part);
         // A word that would move a protected orbit is shown and not committed.
         run.Preview.Take(HostWord.Read(K2P4Result(9, ("effect.conflicts", new[] { 3 })), 9)!); Check(run.Refusal!.Contains("orbit 3", StringComparison.Ordinal), "a conflict that the host found is committed");
-        K2P4InOrder(K2P4Method("private void Commit(UserEvent? asked)"), "a commit", "preview.CommitRefusal(asked)", "CommitWord(preview.CommitArgs(), asked)", "facts.AfterDigest.Length > 0 && actual != facts.AfterDigest");
+        string made = K2P4Method("private SentCall? Make(HostWord word, Func<SentCall?> go)"); K2P4InOrder(made, "a commit", "string before = HeadDigest();", "SentCall? sent = go();", "expected.Length > 0 && actual != expected");
     }
 
     // Line 3: a second commit from one press: an echo, a double click, a key and a button together, a press that waited.
@@ -117,8 +117,8 @@ internal static partial class Program
         host.Session = host.Screen with { Revision = 21, Preview = 0 }; Check(presses.Refusal(waited) is { Length: > 0 }, "a press that waited commits again");
         string take = Repo(K2P4Shell + "ShellChrome.cs").Split("internal bool TakePreviewKey(InputEventKey key)")[1].Split("\n    }\n")[0];
         K2P4InOrder(take, "a held key", "if (_previewKeys.ContainsKey(key.PhysicalKeycode)) return true;", "_previewKeys.Add(key.PhysicalKeycode, binding);", "if (!key.Echo) _ownKey?.Invoke(key, name, binding);");
-        string commit = K2P4Method("private void Commit(UserEvent? asked)");
-        Equal(System.Text.RegularExpressions.Regex.Matches(Repo(K2P4PreviewSource), @"\bCommitWord\(").Count, 2, "a commit is sent from two places"); K2P4InOrder(commit, "a commit", "CommitWord(", "Model.MarkDone();");
+        string commit = K2P4Method("private SentCall? Make(HostWord word, Func<SentCall?> go)");
+        Equal(System.Text.RegularExpressions.Regex.Matches(commit, @"\bgo\(\)").Count, 1, "a commit is sent twice"); K2P4InOrder(commit, "a commit", "go();", "Model.MarkDone();");
         foreach (string end in new[] { WordCommit.Runs, WordCommit.Lost }) Check(end.Contains("the history shows it", StringComparison.Ordinal), "an end that nobody knows");
         Check(commit.Contains("Model.MarkStale(error);", StringComparison.Ordinal), "a commit without an answer can be sent again");
     }
@@ -139,9 +139,9 @@ internal static partial class Program
         Check(panels.Contains("Commit.Disabled = refusal != null && refusal != HostPreview.KeysFirst;", StringComparison.Ordinal), "a click beside a key on its way is lost without a word");
         string route = chrome.Split("void ExecuteAt(string command, string? argument, Vector2? pointer, UserEvent? asked = null)")[1].Split("// The console's echo of a call")[0];
         K2P4InOrder(route, "a refused press", "if ((turns?.Held(command) ?? presses.Old(press)) is { } old)", "preview?.Refused(command, old);", "if (gated(command, argument) is { } why)", "preview?.Refused(command, why);");
-        Check(preview.Contains("case ScrubRow when asked != null: if (preview.Scrub(argument, asked) is { } still) Refuse(ScrubRow, still); break;", StringComparison.Ordinal), "a scrub that does nothing is silent");
+        K2P4InOrder(K2P4Method("internal void Execute(string command, string? argument, UserEvent? asked)"), "a press that did nothing", "parts.Run(command, argument, asked)", "if (why != null) Refuse(command, why);");
         K2P4InOrder(K2P4Method("private void Changed()"), "a cancel that the host refuses", "!leaves && !Clear()", "Refuse(CancelRow,");
-        Check(K2P4Method("internal void Tick()").Contains("Model.MarkStale(RowWords.Plain(library.LastError(host)) ?? HostPreview.OutOfDate);", StringComparison.Ordinal), "a scrub that the host refuses is silent");
+        Check(K2P4Method("private void Draw()").Contains("Model.MarkStale(RowWords.Plain(library.LastError(host)) ?? HostPreview.OutOfDate);", StringComparison.Ordinal), "a scrub that the host refuses is silent");
     }
 
     // Line 5: an out-of-date, dropped or committed preview that still looks like the pending one.
@@ -167,8 +167,8 @@ internal static partial class Program
         // What the views and the bar call it.
         run = new K2P4Preview(); Equal(PreviewWords.Of(run.Model).Text, "Preview ready"); run.Model.Work(new WordAtWork(9, 500)); Equal(PreviewWords.Of(run.Model).Text, "Older preview");
         run.Model.Work(null); run.Model.MarkDone(); Equal(PreviewWords.Of(run.Model).Text, "Preview committed"); run = new K2P4Preview(); run.Model.MarkStale("old"); Equal(PreviewWords.Of(run.Model).Text, "Preview out of date");
-        string dress = K2P4Method("private void Dress()"); Check(dress.Contains("PreviewWords.Of(Model)", StringComparison.Ordinal) && !dress.Contains("\"Preview ready\"", StringComparison.Ordinal), "the views call an old preview pending");
-        K2P4InOrder(K2P4Method("internal void Tick()"), "a frame", "if (!waits() && HostNow() is { } now) Take(now);", "bar.FollowSettle();", "library.ScrubPreview(");
+        string dress = K2P4Method("private void Dress()"); K2P4InOrder(dress, "the mark of the views", "said == PairMark.OutOfDate", "\"state.stale\"", "\"Preview out of date\"");
+        K2P4InOrder(K2P4Method("internal void Tick()"), "a step", "bool keys = waits();", "receipts();", "HostNow()", "Take(now);", "pair.Follow(", "parts.Step(", "if (!keys) Draw();");
         Check(Read("app/Chrome/Ui/SessionPanels.cs").Contains("if (Model.Pending is not { Status: PreviewStatus.Ready }) yield break;", StringComparison.Ordinal), "an old preview keeps its picture");
     }
 
@@ -179,9 +179,7 @@ internal static partial class Program
         order.Frame(); Check(!order.Result, "a frame without the outline counts"); order.Outline(); Check(!order.Result, "the result comes with the outline"); order.Frame(); Check(order.Result, "the result does not come");
         order.Begin(); Check(!order.Result, "the next preview's result comes before its outline"); order.Frame(); Check(!order.Result, "an older frame counts for it");
         string source = Repo(K2P4PreviewSource), shell = Repo(K2P4Shell + "Shell.cs");
-        K2P4InOrder(K2P4Method("internal IEnumerable<PaneSpec> Openings(int mainPanes)"), "the panes", "if (!order.Result) yield break;", "panel.DrawnOpenings()");
-        K2P4InOrder(K2P4Method("private void SetOverlay(bool movementChanged = true)"), "the outline", "library.PreviewMoved(host, facts.Id, mask) == HostLibrary.Ok", "order.Outline();");
-        K2P4InOrder(shell, "a frame", "repairPreview?.Tick();", "var (area, layout) = Openings(global);", "D02.ShellStatus.Apply(library, _host,", "library.Frame(_host, out var frame)", "repairPreview?.Follow();");
+                K2P4InOrder(shell, "a frame", "repairPreview?.Tick();", "var (area, layout) = Openings(global);", "D02.ShellStatus.Apply(library, _host,", "library.Frame(_host, out var frame)", "repairPreview?.Follow();");
         Equal(System.Text.RegularExpressions.Regex.Matches(source, @"\bmoved = mask\b").Count, 1, "the moved pieces come from two places");
         // The effect is the host's own rows, whole; a word that changes nothing says so.
         string none = K2P4Result(9, ("effect.moved.orbits", Array.Empty<int>()), ("effect.moved.pieces", 0));
@@ -196,12 +194,8 @@ internal static partial class Program
         Check(HiddenEffect.Line(0, true) is { Length: > 0 } && HiddenEffect.Line(2, true)!.StartsWith("2 moved pieces are not in this view", StringComparison.Ordinal), "a slice says nothing");
         string preview = Repo(K2P4PreviewSource), tint = Repo(K2P4Shell + "D02/ShellTint.cs");
         string hides = K2P4Method("internal static void Hides(JumbleHost host, FocusLayers? global, FocusLayers? local)");
-        K2P4InOrder(hides, "what is hidden", "current.moved", "JumbleOverlay.Hidden(null, layers, host.FocusMember(layers), moving, ShellStatus.Conflict)", "ShellStyle.SliceSent", "current.Dress();");
+        K2P4InOrder(hides, "what is hidden", "current.moved", "current.global, current.local", "PairView.Global(global, Member(global), moving, ShellStatus.Conflict)", "PairView.Local(local, Member(local), moving, ShellStatus.Conflict)");
         Check(K2P4Between(tint, "public static void RefreshFocus()", "\n    }\n").Contains("ShellPreview.Hides(host, global, local);", StringComparison.Ordinal), "a changed filter leaves the old number");
-        Check(K2P4Method("internal void Tick()").Contains("if (moved != null && sliced != ShellStyle.SliceSent) ShellTint.RefreshFocus();", StringComparison.Ordinal), "a slice that starts later says nothing");
-        // The preview's own panes leave nothing out: their style slot has no filter and no slice (line 14 for the slot).
-        string style = Repo(K2P4Shell + "D02/ShellStyle.cs"); string own = style.Split("PreviewStyle(Rgb")[1].Split("\n    }")[0];
-        Check(!own.Contains("Slice", StringComparison.Ordinal) && !own.Contains("Hide", StringComparison.Ordinal), "the preview's panes take a filter or a slice");
     }
 
     // Line 8: a commit up to step k that takes another part than the one shown, or one that the host did not check as a word of
@@ -220,16 +214,11 @@ internal static partial class Program
         run.Model.SetScrub(100); run.Model.Work(new WordAtWork(12, 40)); Equal(run.Preview.PartRefusal(100), HostPreview.AtWork(40), "a part of an older preview"); run.Model.Work(null);
         run.Model.MarkDone(); Equal(run.Preview.PartRefusal(100), HostPreview.Committed); run.Model.MarkStale("old"); Equal(run.Preview.PartRefusal(100), "old"); run.Preview.Leave(); Equal(run.Preview.PartRefusal(100), RepairPreview.NoPreview);
         Equal((PreviewWords.FirstOf(PreviewWords.First(100)), PreviewWords.FirstOf("macro:first:3"), PreviewWords.FirstOf("first:-3"), PreviewWords.FirstOf(null)), ((int?)100, (int?)null, (int?)null, (int?)null));
-        // The cut is one call with the solver behind it, and it commits nothing.
-        string cut = K2P4Method("private void Cut(string? argument, UserEvent? asked)"); K2P4InOrder(cut, "a cut", "if (asked == null)", "return;", "if (preview.PartRefusal(first) is { } why)", "return;", "send(PreviewWords.BuildRow, preview.PartArgs(first), asked)");
-        Check(!cut.Contains("Commit(", StringComparison.Ordinal) && !cut.Contains("CommitWord", StringComparison.Ordinal), "the cut commits");
         // A cut changes nothing in the puzzle, so it ends well as committed or as no effect; any other end is said at the hand.
         SentCall Ended(string outcome) => new(SentState.Ended) { Receipt = K2P4Told(outcome) };
         foreach (string good in new[] { "committed", "no_effect" }) Equal(PreviewWords.NotBuilt(Ended(good)), null, good); Equal(PreviewWords.NotBuilt(new SentCall(SentState.Running, 4)), null, "a part that is still built");
         foreach (string bad in new[] { "refused", "cancelled", "unknown" }) Check(PreviewWords.NotBuilt(Ended(bad)) is { Length: > 0 }, bad + " says nothing");
         Equal(PreviewWords.NotBuilt(null), WordCommit.NotOpen); Equal(PreviewWords.NotBuilt(new SentCall(SentState.NotSent, Why: SessionRows.NoSession)), SessionRows.NoSession); Check(PreviewWords.NotBuilt(new SentCall(SentState.Ended)) is { Length: > 0 }, "a cut without an answer says nothing");
-        Check(cut.Contains("PreviewWords.NotBuilt(sent) is { } error", StringComparison.Ordinal), "a refused cut is silent");
-        string chrome = Repo(K2P4Shell + "ShellChrome.cs"); Equal(System.Text.RegularExpressions.Regex.Matches(chrome, @"ShellPreview\.Cuts\(").Count, 2, "the cut's gate or its handler is missing");
         Check(Read("app/Chrome/Ui/SessionPanels.cs").Contains("Send(PreviewWords.BuildRow, PreviewWords.First(Model.Scrub))", StringComparison.Ordinal), "the bar's button takes another part than the one shown");
     }
 
@@ -240,9 +229,8 @@ internal static partial class Program
         Equal((run.Model.Pending!.Status, run.Model.Done), (PreviewStatus.Ready, true), "the preview's picture goes at the commit"); run.Head = 301; run.Model.Follow(); Equal(run.Model.Pending!.Status, PreviewStatus.Ready, "the new head takes the picture away before its own is drawn");
         run.Follow(K2P4State(null, end: K2P4End(7, "committed"))); Check(run.Model.Pending != null, "the host's answer takes the picture away before the new one is drawn");
         run.Model.SetScrub(1); Equal(run.Model.Scrub, 3, "the picture leaves the preview's end");
-        string commit = K2P4Method("private void Commit(UserEvent? asked)"), follow = K2P4Method("internal void Follow()");
-        K2P4InOrder(commit, "a commit", "preview.Close();", "return;", "Model.MarkDone();", "closing = revision;"); Check(!commit.Split("Model.MarkDone();")[1].Contains("Close()", StringComparison.Ordinal), "the pane goes at the commit"); K2P4InOrder(follow, "the frame after it", "closing is { } awaited && revision() >= awaited", "leaves = true;", "preview.Close();", "leaves = false;");
-        Check(K2P4Method("internal void Tick()").Contains("if (Model.Done ||", StringComparison.Ordinal), "a scrub is drawn after the commit");
+        string commit = K2P4Method("private SentCall? Make(HostWord word, Func<SentCall?> go)"), follow = K2P4Method("internal void Follow()");
+        K2P4InOrder(commit, "a commit", "closing = now;", "Model.MarkDone();"); Check(!commit.Contains("Close()", StringComparison.Ordinal), "the picture goes at the commit"); K2P4InOrder(follow, "the frame after it", "closing is { } awaited && revision() >= awaited", "leaves = true;", "preview.Close();", "leaves = false;");
         Check(K2P4Between(Repo(K2P4PreviewSource), "internal static StatusPatterns.PreviewFeed StatusAt(ulong revision)", ";").Contains("current.Model.Done && (ulong)done.Head != revision ? default", StringComparison.Ordinal), "the new state's first frame marks the moved pieces as out of date");
     }
 
@@ -274,9 +262,8 @@ internal static partial class Program
         host.Screen = new Sight(10, 20, 7); host.Session = host.Screen with { Working = 9 }; Equal(presses.Refusal(presses.Take(cancel, null)), Presses.Replaced, "an Esc for the older preview ends a work that nobody saw");
         host.Session = host.Screen; Equal(presses.Refusal(presses.Take(cancel, null)), null, "the second Esc");
         Equal(PreviewWords.Named(9), "{\"preview\":9}");
-        string source = Repo(K2P4PreviewSource), end = K2P4Method("private void EndWork(WordAtWork word, UserEvent? asked)");
-        K2P4InOrder(source, "the cancel row", "case CancelRow when Model.Working is { } word: EndWork(word, asked); break;", "case CancelRow: if (preview.Cancel() is");
-        K2P4InOrder(end, "the end of a work", "send(CancelRow, PreviewWords.Named(word.Id), asked)", "Take(now)", "frame.Say("); Check(!end.Contains("ClearPreview", StringComparison.Ordinal) && !end.Contains(".Cancel()", StringComparison.Ordinal), "the first Esc drops the older preview");
+        string source = Repo(K2P4PreviewSource), end = K2P4Method("private string? Cancel(UserEvent? asked)");
+        K2P4InOrder(end, "the end of a work", "WordAtWork? work = Model.Working;", "parts.Run(CancelRow, null, asked)", "frame.Say(HostPreview.Ended("); Check(!end.Contains("ClearPreview", StringComparison.Ordinal), "the first Esc drops the older preview");
         // The host's clear drops the word at work along with the preview, so it is called in one place, which says so.
         Equal(System.Text.RegularExpressions.Regex.Matches(source, @"\.ClearPreview\(").Count, 1, "a clear that ends a work without a word"); K2P4InOrder(K2P4Method("private bool Clear()"), "a clear", "Model.Working", "library.ClearPreview(host)", "frame.Say(HostPreview.EndedToo(");
         string chrome = Repo(K2P4Shell + "ShellChrome.cs"), seen = Repo(K2P4Shell + "Shell.Presses.cs");
@@ -298,7 +285,7 @@ internal static partial class Program
         run = new K2P4Preview(); run.Preview.Take(HostWord.Read(K2P4Result(9), 9)!); Check(run.Stage.Word.Letters.Count > 0, "the staged word"); run.Preview.Forget(); Equal((run.Stage.Word.Letters.Count, run.Preview.Foreign), (0, (HostWord?)null), "the earlier solve's staged word stays");
         string switched = Repo(K2P4Shell + "Shell.Results.cs").Split("private void Switched(ulong revision)")[1].Split("\n    }")[0]; K2P4InOrder(switched, "a switch", "repairPreview?.Forget();", "_openRevision = revision;");
         Check(!switched.Contains("Run?.Invoke(", StringComparison.Ordinal), "the switch asks the solve that is open now to drop a preview");
-        string forget = K2P4Method("internal void Forget()"); K2P4InOrder(forget, "the end of a solve", "leaves = true;", "preview.Forget();", "leaves = false;", "unread = 0;", "closing = null;");
+        string forget = K2P4Method("internal void Forget()"); K2P4InOrder(forget, "the end of a solve", "leaves = true;", "preview.Forget();", "leaves = false;", "pair.Follow(");
         Check(K2P4Method("private void Changed()").Contains("if (!leaves && !Clear())", StringComparison.Ordinal), "the earlier solve's end drops a preview of this one");
         // The numbers of the previews start again in each solve: the host answers for the solve that is open, so nothing of an earlier one is kept.
         foreach (string kept in new[] { @"\bmade\s*=", @"\.Received\b", @"\bDigest\)\?" }) Check(!System.Text.RegularExpressions.Regex.IsMatch(Repo(K2P4PreviewSource), kept), "a result of the earlier solve can be shown for this one's preview: " + kept);
@@ -349,22 +336,16 @@ internal static partial class Program
         string source = Repo(K2P4PreviewSource);
         foreach (string method in new[] { "internal void Tick()", "internal void Follow()", "private void Take(HostPreview now)", "private void Changed()", "internal void Forget()" })
             foreach (string act in new[] { "send(", "CommitWord(", "Commit(", "SetScrub(", "BuildPreview(", ".Invoke(" }) Check(!K2P4Method(method).Contains(act, StringComparison.Ordinal), method + " acts by itself: " + act);
-        Check(K2P4Method("private void Commit(UserEvent? asked)").TrimStart().StartsWith("{\n            if (asked == null)", StringComparison.Ordinal), "a commit without the solver");
-        K2P4InOrder(K2P4Method("private void EndWork(WordAtWork word, UserEvent? asked)"), "the end of a work", "if (asked == null)", "return;", "send(");
+        K2P4InOrder(K2P4Method("private string? Cancel(UserEvent? asked)"), "the end of staged letters", "if (asked == null) return RepairPreview.NeedsSolver;", "preview.Close();");
     }
 
-    // Line 14: a preview pane without style slot 4, or outside the viewport.
-    private static void K2P4APreviewPaneLiesInTheWindow()
+    // Line 14: a pane outside the viewport. A preview has none of its own (ADR-D01.10).
+    private static void K2P4AFurtherPaneLiesInTheWindow()
     {
         var window = new PaneRect(0, 0, 1920, 1080);
         foreach (PaneRect inside in new[] { new PaneRect(0, 0, 1920, 1080), new PaneRect(1500, 700, 420, 380) }) Check(ViewPanes.Inside(window, inside), "inside: " + inside);
         foreach (PaneRect outside in new[] { new PaneRect(-1, 0, 10, 10), new PaneRect(0, -1, 10, 10), new PaneRect(1911, 0, 10, 10), new PaneRect(0, 1071, 10, 10), new PaneRect(5, 5, 0, 10) }) Check(!ViewPanes.Inside(window, outside), "outside: " + outside);
-        // The preview asks with all of its openings, in style slot 4; where it gets none, outside the window or for another reason, the bar says so (ViewSeats, K0T5).
-        string openings = K2P4Between(Repo(K2P4PreviewSource), "private void SeatPreview()", "\n        }\n");
-        Check(openings.Contains("HostLibrary.View, p.Rect, PreviewSlot,", StringComparison.Ordinal) && Repo(K2P4PreviewSource).Contains("private const uint PreviewSlot = 4;", StringComparison.Ordinal), "a preview's pane has another style");
-        Check(openings.Contains("preview.Room(AskFor(D02.ShellPreview.Pane, \"Preview\", extras) == SeatAnswer.Taken);", StringComparison.Ordinal), "a preview outside the window says nothing");
-        Check(Repo(K2P4Shell + "D02/ShellStyle.cs").Contains("library.SetViewStyle(host, 4, PreviewStyle(", StringComparison.Ordinal), "style slot 4 is not the preview's");
-        Check(Repo(K2P4Shell + "Shell.Unit.cs").Contains("bool hasAfter = _seats.Shows(\"Preview after\");", StringComparison.Ordinal), "an empty pane counts as a shown preview");
+        Check(Repo(K2P4Shell + "Shell.Unit.cs").Contains("bool hasAfter = _seats.PairFlags == Magic600.Chrome.PairFlags.After;", StringComparison.Ordinal), "a preview at another stop counts as its end");
         // A long word's list of letters shows a part around the place, and says how many it leaves out.
         Equal(PreviewWords.Rows(3, 3), (0, 3)); Equal(PreviewWords.Rows(500, 500), (460, 500)); Equal(PreviewWords.Rows(500, 0), (0, 40)); Equal(PreviewWords.Rows(500, 100), (80, 120));
     }

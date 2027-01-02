@@ -40,6 +40,10 @@ public sealed record MenuTurn(int Cap, int Item, string? Revision, UserEvent Ask
 public readonly record struct MotionKey(string Code, string Chord, bool Pressed, bool Echo, long Qpc, PressFacts Facts = default, string? Row = null)
 {
     public OwnPress? Own { get; init; }
+    /// <summary>A turning key that was pressed while a click was on its way turns the cap of that click: how many clicks there were.</summary>
+    public int? OfClick { get; init; }
+    /// <summary>The press takes what a click on its way will pick, so it waits for that click's answer.</summary>
+    public bool Picks => Own is { Picks: true } || OfClick != null;
     /// <summary>The second key of the session's group (<see cref="KeyGroup"/>).</summary>
     public bool Second { get; init; }
 }
@@ -93,7 +97,7 @@ public sealed class MotionQueue
 
     public bool TryQueue(MotionKey key, double queuedSeconds, double elapsed = 0, float drawnPhase = 0)
     {
-        if (key is { Pressed: true, Own.Picks: true })
+        if (key is { Pressed: true, Picks: true })
         {
             pending.Enqueue(key);
             Enqueued++;
@@ -147,7 +151,7 @@ public sealed class MotionQueue
 
     public void Drain(Action<MotionKey> send)
     {
-        while (Active is null && !Waiting && pending.TryPeek(out var next) && !(Clicking && next.Own is { Picks: true })) Send(pending.Dequeue(), send);
+        while (Active is null && !Waiting && pending.TryPeek(out var next) && !(Clicking && next.Picks)) Send(pending.Dequeue(), send);
         if (Active is null && !Waiting) lastQueuedSeconds = null;
     }
 
@@ -184,7 +188,7 @@ public sealed class MotionQueue
         for (int i = 0; i < waiting.Length; i++)
         {
             MotionKey key = waiting[i];
-            if (!key.Pressed || key.Own is { Picks: true } || waiting.Skip(i + 1).Any(later => !later.Pressed && later.Code == key.Code)) pending.Enqueue(key);
+            if (!key.Pressed || key.Picks || waiting.Skip(i + 1).Any(later => !later.Pressed && later.Code == key.Code)) pending.Enqueue(key);
             else if (!key.Echo) dropped.Add(key);
         }
         return dropped;

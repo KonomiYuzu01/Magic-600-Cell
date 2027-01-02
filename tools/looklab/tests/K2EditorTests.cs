@@ -165,23 +165,22 @@ internal static partial class Program
         model.Activate("editor"); Equal(asks(), "", "a script that is shown by its tab in Solve"); model.Close("editor"); Equal((K2EditorTree(model.Centre), asks()), ("pair", ""), "a script that is closed by its tab");
     }
 
-    // The same for a log, the preview and the steps of solving with the draft: opened, moved and taken away by the window, also in a
+    // The same for a log, a view of an earlier state and the steps of solving with the draft: opened, moved and taken away by the window, also in a
     // layout that has a place for the pane, which keeps it.
     private static void K2EditorNoPaneOfTheWindowsIsLostWork()
     {
-        foreach (string pane in new[] { "document:a.m6", SolvingSteps.Preview })
+        foreach (string pane in new[] { "document:a.m6", HistoryViews.Pane })
         {
             var (window, model, asks) = K2EditorOpened(); model.Bring(pane); Equal(asks(), "", pane + " opens"); model.Itself(() => model.Close(pane)); Equal((K2EditorTree(model.Centre), asks()), ("pair", ""), pane + " goes");
         }
         // One log in the place of another.
         var (_, log, logs) = K2EditorOpened(); log.Bring("document:a.m6"); log.Itself(() => { log.Close("document:a.m6"); log.Bring("document:b.m6"); }); Equal((K2EditorTree(log.Centre), logs()), ("(pair | document:b.m6)", ""), "another log");
-        // Analyse has a place for the preview: a preview that ends takes the pane, and the layout has its place all the same.
-        var (at, own, ends) = K2EditorOpened(); at.Pick("analyse"); own.Bring(SolvingSteps.Preview); own.Itself(() => own.Close(SolvingSteps.Preview)); Check(!own.IsOpen(SolvingSteps.Preview), "the preview stays"); Equal(ends(), "", "a preview that ends in Analyse");
-        own.Bring(SolvingSteps.Preview); Equal(ends(), "", "the next preview in Analyse"); at.Pick("solve"); Equal(ends(), "", "Analyse, left");
-        // The steps stand in each layout, and a preview goes beside them.
-        var (all, model2, steps) = K2EditorOpened(); var column = new SolvingSteps(model2); model2.Changed += column.Follow; column.Show(); model2.Bring(SolvingSteps.Preview);
-        Equal((K2EditorTree(model2.Centre), steps()), ("(pair | (preview | steps))", ""), "the steps with a preview"); all.Pick("script"); column.Show(); Equal(steps(), "", "the steps in Script"); all.Pick("solve");
-        model2.Itself(() => model2.Close(SolvingSteps.Preview)); Equal((K2EditorTree(model2.Centre), steps()), ("(pair | steps)", ""), "the steps alone");
+        // Analyse has a place for the sample's preview: one that ends takes the pane, and the layout has its place all the same.
+        var (at, own, ends) = K2EditorOpened(); at.Pick("analyse"); own.Bring("preview"); own.Itself(() => own.Close("preview")); Check(!own.IsOpen("preview"), "the preview stays"); Equal(ends(), "", "a preview that ends in Analyse");
+        own.Bring("preview"); Equal(ends(), "", "the next preview in Analyse"); at.Pick("solve"); Equal(ends(), "", "Analyse, left");
+        // The steps stand in each layout.
+        var (all, model2, steps) = K2EditorOpened(); var column = new SolvingSteps(model2); column.Show(); Equal(steps(), "", "the steps"); all.Pick("script"); column.Show(); Equal(steps(), "", "the steps in Script"); all.Pick("solve");
+        column.Show(); Equal((K2EditorTree(model2.Centre), steps()), ("(pair | steps)", ""), "the steps alone");
     }
 
     // What the solver's own hand does is told as before, beside a pane of the window's and with it. Only the hand's part is written.

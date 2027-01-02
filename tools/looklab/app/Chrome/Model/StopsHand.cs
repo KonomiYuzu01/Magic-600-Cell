@@ -35,11 +35,12 @@ public sealed class StopsHand
 
     public void Drag(IPartForm form, PartSize size, float x, float y, UserEvent asked)
     {
-        if (!Drags) { held = null; return; }
+        if (!Drags) { Release(); return; }
         pair.Drag(Stops.Place(form, size, pair.Slider!.Value, x, y), asked);
     }
 
-    public void Release() { if (Drags) pair.Rests(); held = null; }
+    /// <summary>The hand lets go. What came meanwhile may have taken the slider away, and the grip is between two stops no more all the same.</summary>
+    public void Release() { pair.Rests(); held = null; }
 
     public string? Wheel(bool down, UserEvent asked) => pair.Move(Stops.Wheel(down), asked);
 
