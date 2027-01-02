@@ -405,12 +405,21 @@ impl<'p> Walker<'p> {
                     Some(t) => t,
                 }
             }
-            Expr::Let { name, value, body } => {
-                let v = self.at(0, value)?;
-                self.env.push((name.clone(), v));
-                let b = self.at(1, body);
-                self.env.pop();
-                b?
+            // A chain of lets is walked in a loop, as the ordinary checker walks one, so a long body does not deepen the
+            // recursion. An error ends the whole check, so the chain's path and names are put back only without one.
+            Expr::Let { .. } => {
+                let (depth, bound) = (self.path.len(), self.env.len());
+                let mut node = e;
+                while let Expr::Let { name, value, body } = node {
+                    let v = self.at(0, value)?;
+                    self.env.push((name.clone(), v));
+                    self.path.push(1);
+                    node = body;
+                }
+                let b = self.expr(node)?;
+                self.path.truncate(depth);
+                self.env.truncate(bound);
+                b
             }
             Expr::DisplayIf { cond, then, els } => {
                 self.expect(0, cond, &STy::Bool, "a `display_if` condition")?;
@@ -828,7 +837,7 @@ pub fn admit_stage(
             cur: (mi, fi),
             path: Vec::new(),
         };
-        counted = counter.function(mi, fi);
+        counted = counter.count((mi, fi));
         counter.found.sort_by(|a, b| a.key.cmp(&b.key));
         diagnostics.extend(counter.found.into_iter().map(|f| f.diagnostic));
         let ops = match decl.kind {
@@ -958,11 +967,68 @@ impl Counter<'_> {
         }
     }
 
+    /// The weighted count of `entry`. The functions that a function calls are walked before it, in the order of a walk that
+    /// went into each call, so no walk goes down the native stack from one function into another. No function reaches
+    /// itself: a stage that recurses has a structural finding.
+    fn count(&mut self, entry: (usize, usize)) -> u64 {
+        let mut pending = vec![(entry, 0, false)];
+        while let Some((of, depth, called)) = pending.pop() {
+            if self.memo.contains_key(&(of.0, of.1, depth)) {
+                continue;
+            }
+            if called {
+                self.depth = depth;
+                self.function(of.0, of.1);
+                self.depth = 0;
+            } else {
+                pending.push((of, depth, true));
+                let calls = self.calls(of);
+                pending.extend(calls.into_iter().rev().map(|(to, loops)| (to, self.kept(depth + loops), false)));
+            }
+        }
+        self.function(entry.0, entry.1)
+    }
+
+    /// The functions that `of` calls, in the order of the walk, each with the number of the loops of `of` around the call.
+    fn calls(&self, of: (usize, usize)) -> Vec<((usize, usize), u32)> {
+        enum Step<'p> {
+            Walk(&'p Expr),
+            Call((usize, usize)),
+        }
+        let mut found = Vec::new();
+        let mut stack = vec![(Step::Walk(&self.program.modules[of.0].functions[of.1].body), 0)];
+        while let Some((step, loops)) = stack.pop() {
+            match step {
+                Step::Call(to) => found.push((to, loops)),
+                Step::Walk(e) => {
+                    if let Expr::Call { callee: Callee::Fn { module, name }, .. } = e {
+                        stack.push((Step::Call(self.callee(of.0, module.as_deref(), name)), loops));
+                    }
+                    let inside = loops + u32::from(matches!(e, Expr::Repeat { .. }));
+                    stack.extend(e.children().into_iter().rev().map(|child| (Step::Walk(child), inside)));
+                }
+            }
+        }
+        found
+    }
+
+    /// The function that a call in the module `from` names.
+    fn callee(&self, from: usize, module: Option<&str>, name: &str) -> (usize, usize) {
+        let modules = &self.program.modules;
+        let mi = module.and_then(|m| modules.iter().position(|x| x.name == m)).unwrap_or(from);
+        (mi, modules[mi].functions.iter().position(|f| f.name == name).unwrap_or(0))
+    }
+
+    /// The number of loops that [`Counter::memo`] keeps a count by.
+    fn kept(&self, loops: u32) -> u32 {
+        loops.min(self.limits.max_loop_depth)
+    }
+
     fn function(&mut self, mi: usize, fi: usize) -> u64 {
         // The count is the same everywhere, and what is refused depends only on how many loops enclose the call. So a
         // function is walked once for each number of loops, and where the bound is reached already, where each of its
         // own loops is refused, once for all. Every refusal stands once at its place, so a later walk would add none.
-        let key = (mi, fi, self.depth.min(self.limits.max_loop_depth));
+        let key = (mi, fi, self.kept(self.depth));
         if let Some(&n) = self.memo.get(&key) {
             return n;
         }
@@ -997,12 +1063,7 @@ impl Counter<'_> {
             }
             Expr::Field { value, .. } => self.at(0, value),
             Expr::Call { callee: Callee::Fn { module, name }, args } => {
-                let program = self.program;
-                let mj = match module {
-                    None => self.cur.0,
-                    Some(m) => program.modules.iter().position(|x| &x.name == m).unwrap_or(self.cur.0),
-                };
-                let fj = program.modules[mj].functions.iter().position(|f| &f.name == name).unwrap_or(0);
+                let (mj, fj) = self.callee(self.cur.0, module.as_deref(), name);
                 let a = args.iter().enumerate().fold(0u64, |n, (i, a)| n.saturating_add(self.at(i as u32, a)));
                 a.saturating_add(self.function(mj, fj))
             }

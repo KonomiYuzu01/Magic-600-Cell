@@ -505,3 +505,28 @@ fn a_helper_is_refused_at_the_depth_of_any_of_its_calls() {
         assert_eq!(admission_codes(&p, "v", "main", &three), vec![]);
     }
 }
+
+/// A stage of many lines is checked on a small stack, and so is one of many helpers in a row under a loop: neither the lines
+/// of a body nor the helpers that call one another go down it.
+#[test]
+fn a_long_stage_is_checked_on_a_small_stack() {
+    const LONG: usize = 2_000;
+    let long = || {
+        let lines = (0..LONG).fold(var("x"), |body, _| let_("x", add(var("x"), var("x")), body));
+        let lines = program(vec![vertex(lines)]);
+        assert_eq!(findings(&lines), vec![]);
+        // The text itself is taken apart by the native stack, which is not what is tested here.
+        std::mem::forget(lines);
+
+        let helper_of = |i: usize| {
+            let body =
+                if i + 1 == LONG { add(var("x"), var("x")) } else { call(&format!("h{}", i + 1), vec![var("x")]) };
+            helper(&format!("h{i}"), vec![param("x", f32())], f32(), body)
+        };
+        let mut row = vertex(repeat(nat(2), var("x"), "b", f32(), call("h0", vec![var("b")])));
+        row.functions.extend((0..LONG).map(helper_of));
+        let admission = admit_stage(&program(vec![row]), "v", "main", &limits()).unwrap();
+        assert_eq!(admission.stage.expect("admitted").counted_ops(), 2);
+    };
+    std::thread::Builder::new().stack_size(1 << 20).spawn(long).expect("a thread").join().expect("no overflow");
+}
