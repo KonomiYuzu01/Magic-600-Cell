@@ -444,7 +444,7 @@ public sealed class ShellChrome
         // help; its List button opens the list, and the key sets are the keymaps folder's presets.
         if (sample == null)
         {
-            keyMap = new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys, Refuses = (row, argument) => gated(row, argument) is { } why && why != HostPreview.KeysFirst ? why : null, SeatsTurn = () => ShellJumble.Host?.Naming.Named != null };
+            keyMap = new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys, Refuses = (row, argument) => gated(row, argument) is { } why && why != HostPreview.KeysFirst ? why : null, SeatsTurn = () => ShellJumble.Host?.Naming.Named != null, Copy = () => ShellAdapters.Overlay.Copy };
             keyMap.List += sheet.Open;
             frame.Overlays.AddChild(keyMap);
             keySets = KeySets.Load(Path.Combine(folder, "keymaps"), registry, keymap);
