@@ -213,7 +213,7 @@ internal sealed class NotebookField(SessionServices services)
         : $"cell {sheet.Page.Cells.ToList().FindIndex(one => one.Id == sheet.Page.Held[0]) + 1} of {sheet.Name} has text for which the notebook has no room";
 
     /// <summary>The same for whatever is open: why a step that leaves them all waits.</summary>
-    public string? Held() { Read(); return _open.Values.Select(sheet => sheet.Refused is { Copied: false } ? sheet.Why : null).FirstOrDefault(why => why != null); }
+    public string? Held() { Read(); return _open.Values.Select(sheet => sheet.Refused is { Copied: false } ? sheet.Why : null).FirstOrDefault(why => why != null) ?? Coming?.Invoke(); }
 
     /// <summary>The solver copies a text that is only here. False where it is none of a notebook.</summary>
     public bool Copy(string text, Action<string> clipboard)
@@ -231,6 +231,33 @@ internal sealed class NotebookField(SessionServices services)
         if (sheet.Refused == null) return;
         sheet.Refused = null;
         if (services.Set.Documents.FirstOrDefault(document => document.Held is { } held && Key(held) == Key(sheet.Of))?.Held is { } now) { sheet.Of = now; Anew(sheet); }
+    }
+
+    // ----- a new picture -----
+
+    /// <summary>Why a picture is not in its notebook yet, or null (<see cref="NotebookPictures.Waits"/>).</summary>
+    public Func<string?>? Coming { get; set; }
+
+    /// <summary>Whether text of this page is still on its way to the session.</summary>
+    public bool Waits(Sheet sheet) => services.Unsent.Of(sheet) != null;
+
+    /// <summary>The host put a picture's cell into the notebook's text. The page does the same as a step of its own, and its text goes over the host's. The
+    /// new cell, or null where the page is made anew of the session's text.</summary>
+    public string? Landed(Sheet sheet, string edited, int at, string name, string sha256, long bytes)
+    {
+        if (!sheet.Stops && !sheet.Dropped && services.Unsent.Of(sheet) == null && ServiceAnswers.Edited(edited)?.Made is { Unreadable: null } made && made.Is(sheet.Of))
+        {
+            sheet.Of = sheet.Of.At(made, null);
+            if (sheet.Page.InsertPicture(Math.Clamp(at, 0, sheet.Page.Cells.Count), name, sha256, bytes) == null)
+            {
+                string cell = sheet.Page.Chosen!;
+                Give(sheet);
+                return cell;
+            }
+        }
+        services.Look();
+        Bind();
+        return null;
     }
 
     /// <summary>Once a frame: the cells whose time has come, and what was edited.</summary>

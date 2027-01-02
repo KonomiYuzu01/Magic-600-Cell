@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Linq;
+using Godot;
 using Magic600.Chrome;
 using Magic600.Shell.Editor;
 
@@ -26,12 +27,14 @@ internal sealed partial class NotebookAdapter
         seat.Feed.Received += Turned;
         seat.Feed.Closed += NoSolve;
         ShellAdapters.Overlay.Session.Changed += Imports;
+        Pictures(panel, field);
         Imports();
         if (seat.Feed.Last is { } last) Turned(last);
     }
 
     private void RunsNoMore()
     {
+        PicturesNoMore();
         if (_runner is { } runner)
         {
             runner.Ended -= Ended;
@@ -87,6 +90,7 @@ internal sealed partial class NotebookAdapter
     /// <summary>One step of the window: a cell that the solver edited and that nobody knows of is asked about.</summary>
     public void Step(ulong adopted)
     {
+        _pictures?.Step();
         if (_runner is not { } runner || _field is not { } field || ShellAdapters.Services.Held() != null) return;
         foreach (var sheet in field.All)
         {
@@ -101,6 +105,73 @@ internal sealed partial class NotebookAdapter
     public CellAsks? Asks(string cell) => _runner?.Asks(cell);
     public void More(string cell) { if (_runner?.Share(cell) is { } why) Say(RowWords.Plain(why) ?? why, true); }
 
-    public void Picture(int at) => Say("A picture cannot be added in this window yet.", true);
-    public CellPicture Look(PageCell cell) => new(null, NotebookDesk.MissingPicture);
+    // ----- the pictures (P7.22) -----
+
+    private NotebookPictures? _pictures;
+
+    private void Pictures(EditorPanel panel, NotebookField field)
+    {
+        var pictures = _pictures = new NotebookPictures(panel.Pictures(), field, Decoded, Say);
+        field.Coming = () => pictures.Waits;
+        pictures.Came += Told;
+        ((SceneTree)Engine.GetMainLoop()).Root.FilesDropped += Dropped;
+    }
+
+    private void PicturesNoMore()
+    {
+        if (_pictures is not { } pictures) return;
+        _pictures = null;
+        if (_field is { } field) field.Coming = null;
+        pictures.Came -= Told;
+        pictures.Close();
+        ((SceneTree)Engine.GetMainLoop()).Root.FilesDropped -= Dropped;
+    }
+
+    // Beside the window: the kind is the bytes' own. A picture wider than any page is made smaller here, not in each frame.
+    private static object? Decoded(byte[] bytes)
+    {
+        var image = new Image();
+        var read = bytes switch
+        {
+            [0x89, 0x50, 0x4e, 0x47, ..] => image.LoadPngFromBuffer(bytes),
+            [0xff, 0xd8, ..] => image.LoadJpgFromBuffer(bytes),
+            [0x52, 0x49, 0x46, 0x46, ..] => image.LoadWebpFromBuffer(bytes),
+            [0x42, 0x4d, ..] => image.LoadBmpFromBuffer(bytes),
+            _ => Error.FileUnrecognized,
+        };
+        if (read != Error.Ok || image.IsEmpty()) return null;
+        int most = System.Math.Max(image.GetWidth(), image.GetHeight());
+        if (most > 2048) image.Resize(System.Math.Max(1, image.GetWidth() * 2048 / most), System.Math.Max(1, image.GetHeight() * 2048 / most), Image.Interpolation.Lanczos);
+        return image;
+    }
+
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Image, Texture2D> _textures = new();
+
+    public CellPicture Look(PageCell cell)
+    {
+        if (_pictures is not { } pictures || _field?.Now is not { } sheet) return new(null, NotebookDesk.MissingPicture);
+        var (picture, why) = pictures.Look(sheet, cell);
+        return new(picture is Image image ? _textures.GetValue(image, ImageTexture.CreateFromImage) : null, why);
+    }
+
+    public void Picture(int at)
+    {
+        if (_seat is not { } seat || _field?.Now is not { } sheet) return;
+        FileDialogs.Ask(seat, OpenRow, new FileQuestion(FileAsk.OpenMany, "Pictures for the notebook", null, new FileKind("Pictures", NotebookPictures.Ends)), files => Add(sheet, at, files));
+    }
+
+    // The answer comes later: the solver may have another notebook in hand by then, and the files were for this one.
+    private void Add(NotebookField.Sheet sheet, int at, System.Collections.Generic.IReadOnlyList<string> files)
+    {
+        if (_field is not { } field || _pictures is not { } pictures) return;
+        if (!field.All.Contains(sheet)) { Say($"{sheet.Name} was closed, so nothing was added.", true); return; }
+        if (sheet.Why is { } why) { Say(why, true); return; }
+        pictures.Add(sheet, at, files);
+    }
+
+    private void Dropped(string[] files)
+    {
+        if (_view is not { } view || _field?.Now is not { } sheet || view.PlaceUnder(view.GetGlobalMousePosition()) is not { } at) return;
+        Add(sheet, at, files);
+    }
 }

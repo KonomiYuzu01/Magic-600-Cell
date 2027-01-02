@@ -76,8 +76,8 @@ internal sealed partial class NotebookAdapter : INotebookAdapter, INotebookSeat
     private void End()
     {
         if (_field is not { } field) return;
-        _field = null;
         RunsNoMore();
+        _field = null;
         field.Changed -= Told;
         field.Edited -= ShellAdapters.Lifecycle.ScriptEdited;
         field.Close();
@@ -86,7 +86,7 @@ internal sealed partial class NotebookAdapter : INotebookAdapter, INotebookSeat
     private void Told()
     {
         if (_view is not { } view || !GodotObject.IsInstanceValid(view) || _desk is not { } desk) return;
-        if (!ReferenceEquals(_was, _field?.Now)) { _was = _field?.Now; desk.Forget(); }
+        if (!ReferenceEquals(_was, _field?.Now)) { _was = _field?.Now; desk.Forget(); _pictures?.Again(); }
         if (_goes is { } goes && _field?.Now is { } now && ShellAdapters.Services.Set.Active.Path == goes.File) { _goes = null; now.Page.Choose(goes.Cell); }
         view.Again();
     }

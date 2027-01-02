@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using LookLab.App.Live;
@@ -16,7 +17,7 @@ internal static partial class Program
         AdrP7WAnUnknownKindLeavesTheOthers, AdrP7WTheRowsKnowANotebook, AdrP7WTheBoxLooksOnce, AdrP7WTheBoxSaysOneWord, AdrP7WTheBoxesPresses,
         AdrP7WAnOpenNotebookIsTheSessions, AdrP7WANoteBeginsWithAText, AdrP7WNoTypedTextOfANotebookIsLost, AdrP7WAnotherTextOfTheSessionKeepsThePlace,
         AdrP7WTheKeysOfTheCells, AdrP7WAScriptHasOneCell, AdrP7WTheNames, AdrP7WTheWordsUnderACell,
-        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads,
+        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads, AdrP7WPicturesComeIn, AdrP7WAPictureIsLookedFor,
     }.Select(test => (test.Method.Name, test)));
 
     // ----- documents (P7.1, P7.2) -----
@@ -280,5 +281,61 @@ internal static partial class Program
         page.Type("s0", "cmd COUNT 2", 10); Ticks(10.1); Ticks(10.2); Equal(bench.Did.Count, did, "it runs before the solver let go"); Ticks(10.7); Ticks(10.8); Equal(bench.Did[^1], "tool.m.COUNT", "it did not run again"); says("tool.m.COUNT", "completed", "2"); did = bench.Did.Count;
         // One that prepares waits for the press, also where the text before only read.
         page.Type("s0", "cmd count 3", 20); for (double at = 20; at < 23; at += .2) Ticks(at); Equal(bench.Did.Count, did, "a cell that does more ran by itself"); page.Runs.Run("s0"); runner.Step(); Equal(bench.Did[^1], "tool.m.count"); says("tool.m.count", "completed", "3"); page.Type("s0", "cmd count 4", 30); for (double at = 30; at < 33; at += .2) Ticks(at); Equal(bench.Did[^1], "tool.m.count"); Equal(bench.Did.Count, did + 2); page.Dispose();
+    }
+
+    // ----- the pictures (P7.22) -----
+
+    // The host's pictures: what they are is in Bytes, by a number. Landing puts the cell into the host's text in the call itself, as the host does.
+    private sealed class P7Pictures(K2P3Host host) : IPictureCalls
+    {
+        private readonly Dictionary<IntPtr, byte[]> held = new(); private int made; private ulong ticket; public readonly List<(ulong Ticket, bool Add, JsonElement Of, byte[]? Bytes)> Asked = new(); public readonly Dictionary<string, (string State, byte[]? Bytes)> Files = new(); public string? No, AtOnce; public bool Hold; public int Open { get { lock (held) return held.Count; } }
+        public IntPtr Make(byte[] bytes) { lock (held) { held[++made] = bytes; return made; } } public byte[] Bytes(IntPtr picture) { lock (held) return held[picture]; } public void Free(IntPtr picture) { lock (held) if (!held.Remove(picture)) throw new InvalidOperationException("freed twice"); }
+        private (ulong, string?) Ask(string request, byte[]? bytes) { if (AtOnce is { } no) return (0, no); Asked.Add((++ticket, bytes != null, JsonDocument.Parse(request).RootElement, bytes)); return (ticket, null); }
+        public (ulong Ticket, string? Why) Read(string request) => Ask(request, null); public (ulong Ticket, string? Why) Add(string request, IntPtr picture) => Ask(request, Bytes(picture));
+        public (string? Answer, IntPtr Picture) Take()
+        {
+            if (Hold || Asked.Count == 0) return (JsonSerializer.Serialize(new { ticket = (ulong?)null, waits = Asked.Count > 0 }), 0);
+            var (ticket, add, of, bytes) = Asked[0]; Asked.RemoveAt(0); string name = of.GetProperty("name").GetString()!; bool waits = Asked.Count > 0; if (No is { } no) return (JsonSerializer.Serialize(new { ticket, waits, of = add ? "add" : "read", code = "KN5:input.argument_form", message = no }), 0);
+            if (!add) { var (state, file) = Files.GetValueOrDefault(name, ("missing", null)); return (JsonSerializer.Serialize(new { ticket, waits, of = "read", code = (string?)null, message = (string?)null, state, kind = "png" }), file == null ? 0 : Make(file)); }
+            string id = of.GetProperty("document").GetString()!; K2P3Doc doc = host.Docs[id]; using var page = new NotebookPage(P7Reader.Of(doc.Text), new P7Host(), new RerunSetting()); string? after = of.GetProperty("after").GetString(); int at = page.Cells.ToList().FindIndex(cell => cell.Id == after) + 1; string sha = Document.Hash(bytes!);
+            Equal(page.InsertPicture(at, name, sha, bytes!.Length), null); PageCell cell = page.Find(page.Chosen)!; HeldDocument now = host.Set.Documents.Single(one => one.Id == id).Held!; var (took, edited, _) = host.Edit(Expect.Document(now), page.Text!); Check(took, "the host's own edit");
+            return ($$"""{"ticket":{{ticket}},"waits":{{(waits ? "true" : "false")}},"of":"add","code":null,"message":null,"edited":{{edited}},"at":{{at}},"cell":{"id":"{{cell.Id}}","name":"{{name}}","sha256":"{{sha}}","bytes":{{bytes.Length}} } }""", 0);
+        }
+    }
+    private static void P7Until(Func<bool> done, Action step) { var clock = System.Diagnostics.Stopwatch.StartNew(); while (!done()) { step(); Check(clock.Elapsed.TotalSeconds < 10, "it does not end"); System.Threading.Thread.Sleep(1); } }
+
+    private static void AdrP7WPicturesComeIn()
+    {
+        var (host, box, field) = P7Desk("fn a", "fn b"); NotebookPage page = field.Now!.Page; var calls = new P7Pictures(host); var said = new List<string>(); var pictures = new NotebookPictures(calls, field, bytes => bytes, (words, _) => said.Add(words)); field.Coming = () => pictures.Waits; void Step() { pictures.Step(); host.Services.Settle(); }
+        string folder = Directory.CreateTempSubdirectory("p7").FullName;
+        try
+        {
+            string File(string name, int size) { string file = Path.Combine(folder, name); System.IO.File.WriteAllBytes(file, new byte[size]); return file; }
+            string[] Cells() => page.Cells.Select(cell => cell.Kind == PageCellKind.Picture ? cell.Name : cell.Id).ToArray(); string was = string.Join(" ", Cells()); int at = page.Cells.ToList().FindIndex(cell => cell.Id == "s0") + 1;
+            // Two files stand one after the other where they were dropped. What is typed while they are on their way is in the session's text too.
+            calls.Hold = true; pictures.Add(field.Now, at, [File("a.png", 3), File("b.PNG", 4)]); P7Until(() => calls.Asked.Count == 1, Step); Check(host.Services.Leave(UserEvent.Click("close"), Array.Empty<Loss>()).Losses.Count >= 0 && field.Held()!.Contains("a.png is on its way into n.6nb", StringComparison.Ordinal), "a close loses the picture: " + field.Held());
+            page.Choose("s0", true); host.Services.Settle(); box.Type("fn a typed"); calls.Hold = false; P7Until(() => pictures.Waits == null, Step); Equal(string.Join(" ", Cells()), was.Replace("s0", "s0 a.png b.PNG")); Check(ReferenceEquals(field.Now.Page, page), "the page lost its way back"); Check(!field.Now.Stops, field.Now.Why ?? "");
+            Equal((page.Text, P7Kept(host, "solves/n.6nb", "s0"), field.Held(), said.Count, calls.Open), (host.Docs["solves/n.6nb"].Text, "fn a typed", null, 0, 0), "the session's text");
+            // The way back takes the last one out, and no typed text with it.
+            page.StepBack(); host.Services.Settle(); Equal(string.Join(" ", Cells()), was.Replace("s0", "s0 a.png")); Equal(P7Kept(host, "solves/n.6nb", "s0"), "fn a typed");
+            // What is none, is too large, is not there or is refused says so, and the next one comes.
+            pictures.Add(field.Now, 0, [File("notes.txt", 1), File("big.png", (16 << 20) + 1), Path.Combine(folder, "gone.png"), File("c.jpg", 5)]); P7Until(() => pictures.Waits == null, Step);
+            Equal(string.Join("\n", said), "notes.txt is no picture that a notebook takes: .png, .jpg, .jpeg, .webp, .bmp.\nbig.png did not come into n.6nb: it has 16.1 MiB, and a picture of a notebook has at most 16.\ngone.png did not come into n.6nb: its file is not there."); Equal(Cells()[0], "c.jpg");
+            calls.No = "the notebook has 64 pictures"; pictures.Add(field.Now, 0, [File("d.png", 1)]); P7Until(() => pictures.Waits == null, Step); Equal(said[^1], "d.png did not come into n.6nb: the notebook has 64 pictures."); calls.No = null;
+            // A text that cannot go yet: the answer that changes the notebook waits for it.
+            pictures.Add(field.Now, 0, [File("e.png", 1)]); calls.Hold = true; P7Until(() => calls.Asked.Count == 1, Step); calls.Hold = false; host.Act = "a mix"; page.Type("t", "typed while it waits", 9); for (int n = 0; n < 5; n++) Step(); Equal(calls.Asked.Count, 1, "the answer came over typed text"); host.Act = null; P7Until(() => pictures.Waits == null, Step); Equal((Cells()[0], P7Kept(host, "solves/n.6nb", "t")), ("e.png", "typed while it waits"));
+            // A notebook that closes meanwhile.
+            calls.Hold = true; pictures.Add(field.Now, 0, [File("f.png", 1)]); pictures.Close(); P7Until(() => calls.Open == 0, () => { });
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    private static void AdrP7WAPictureIsLookedFor()
+    {
+        var (host, _, field) = P7Desk("fn a"); var calls = new P7Pictures(host); int came = 0; var pictures = new NotebookPictures(calls, field, bytes => bytes.Length == 0 ? null : bytes, (_, _) => { }); pictures.Came += () => came++; var sheet = field.Now!; Equal(sheet.Page.InsertPicture(0, "ring.png", Document.Hash([1]), 1), null); PageCell cell = sheet.Page.Cells[0];
+        Equal(pictures.Look(sheet, cell).Why, "loading"); pictures.Look(sheet, cell); Equal(calls.Asked.Count, 1, "it is asked for in each frame"); pictures.Step(); Equal((pictures.Look(sheet, cell).Why, came), ("missing", 1)); Equal(sheet.Page.Cells[0].Name, "ring.png", "the cell went");
+        calls.Files["ring.png"] = ("changed", null); pictures.Again(); pictures.Look(sheet, cell); pictures.Step(); Equal(pictures.Look(sheet, cell).Why, NotebookPictures.Changed); calls.Files["ring.png"] = ("whole", [1]); pictures.Again(); pictures.Look(sheet, cell); P7Until(() => pictures.Look(sheet, cell).Picture != null, pictures.Step); Equal((pictures.Look(sheet, cell).Why, calls.Open), (null, 0));
+        // Bytes that no decoder reads, and a request that is refused at once.
+        cell = cell with { Sha256 = Document.Hash([2]) }; calls.Files["ring.png"] = ("whole", []); pictures.Look(sheet, cell); P7Until(() => pictures.Look(sheet, cell).Why != NotebookPictures.Coming, pictures.Step); Equal(pictures.Look(sheet, cell).Why, NotebookPictures.NoPicture); calls.AtOnce = "KN7:busy.lane_full: 64 wait already"; Check(pictures.Look(sheet, cell with { Name = "other.png" }).Why!.Contains("64 wait already", StringComparison.Ordinal), "the reason");
     }
 }

@@ -129,6 +129,8 @@ public sealed partial class NotebookView : VBoxContainer, IPartControl
     private static void Takes(LineEdit field, bool all) => Callable.From(() => { if (!IsInstanceValid(field) || !field.IsVisibleInTree()) return; field.GrabFocus(); field.Edit(); if (all) field.SelectAll(); }).CallDeferred();
     /// <summary>The keys go to the cells, or into the one that they are in.</summary>
     public void Keys() => cells.Keys();
+    /// <summary>The place in the notebook for what is dropped here, or null where the part is not.</summary>
+    public int? PlaceUnder(Vector2 at) => IsVisibleInTree() && GetGlobalRect().HasPoint(at) && seat.Page is { Problem: null } ? cells.PlaceOf(at.Y - cells.GlobalPosition.Y) : null;
 
     // A control changes its parent, and its field keeps the keys.
     private static void Keeps(Control held, Control to)
@@ -419,6 +421,7 @@ public sealed partial class NotebookView : VBoxContainer, IPartControl
         // ----- the pointer -----
 
         private Laid? Over(float y) => laid.FirstOrDefault(one => y >= one.Top && y < one.Top + one.High);
+        public int PlaceOf(float y) { for (int i = 0; i < laid.Count; i++) if (y < laid[i].Top + laid[i].High / 2) return i; return Page?.Cells.Count ?? 0; }
         private int GapAt(float y) { if (Page == null) return -1; for (int i = 0; i <= laid.Count; i++) { if (laid.Count == 0) return -1; if (Math.Abs(y - Line(i)) <= Between / 2f) return i; } return -1; }
 
         public override string _GetTooltip(Vector2 at) => gap >= 0 ? "A new cell here" : at.X < Edge && Over(at.Y) != null ? "Drag to move this cell (Alt+Up, Alt+Down)" : Over(at.Y) is { Cell.Kind: PageCellKind.Picture } one ? one.Cell.Name : "";

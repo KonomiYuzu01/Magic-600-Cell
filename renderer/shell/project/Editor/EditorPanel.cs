@@ -585,6 +585,21 @@ public sealed class EditorPanel : IShellModule
     /// <summary>Who runs the cells of the notebooks. They go by the panel's library and host, as its own scripts do.</summary>
     internal CellRunner? Cells { get; private set; }
 
+    /// <summary>The host's pictures, for the page of cells.</summary>
+    internal IPictureCalls Pictures() => new HostPictures(this);
+
+    private sealed class HostPictures(EditorPanel panel) : IPictureCalls
+    {
+        private readonly HostLibrary _host = panel.Context.Host;
+        public IntPtr Make(byte[] bytes) => _host.PictureNew(bytes, out var made) == HostLibrary.Ok ? made : IntPtr.Zero;
+        public byte[] Bytes(IntPtr picture) => _host.PictureBytes(picture, out var bytes) == HostLibrary.Ok ? bytes.ToArray() : [];
+        public void Free(IntPtr picture) => _host.PictureFree(picture);
+        public (ulong Ticket, string? Why) Read(string request) => (_host.PictureRead(panel.Context.HostHandle, request, out var ticket) == HostLibrary.Ok) ? (ticket, null) : (0, _host.LastError(panel.Context.HostHandle));
+        public (ulong Ticket, string? Why) Add(string request, IntPtr picture) => picture == IntPtr.Zero ? (0, "there is no room for it")
+            : _host.PictureAdd(panel.Context.HostHandle, request, picture, out var ticket) == HostLibrary.Ok ? (ticket, null) : (0, _host.LastError(panel.Context.HostHandle));
+        public (string? Answer, IntPtr Picture) Take() => _host.PictureTake(panel.Context.HostHandle, out var picture) == HostLibrary.Ok ? (_host.Answer(panel.Context.HostHandle), picture) : (null, picture);
+    }
+
     /// <summary>Which text each import uses now.</summary>
     internal string Stands => Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.Ask) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
 

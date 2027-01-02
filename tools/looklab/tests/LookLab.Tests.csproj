@@ -35,6 +35,7 @@
     <Compile Include="../../../renderer/shell/project/ServiceAnswers.cs" Link="ServiceAnswers.cs" />
     <Compile Include="../../../renderer/shell/project/ScriptField.cs" Link="ScriptField.cs" />
     <Compile Include="../../../renderer/shell/project/NotebookField.cs" Link="NotebookField.cs" />
+    <Compile Include="../../../renderer/shell/project/NotebookPictures.cs" Link="NotebookPictures.cs" />
     <Compile Include="../../../renderer/shell/project/Editor/EditorModel.cs" Link="EditorModel.cs" />
     <Compile Include="../../../renderer/shell/project/Editor/ScriptInputs.cs" Link="ScriptInputs.cs" />
     <Compile Include="../../../renderer/shell/project/Editor/CellRunner.cs" Link="CellRunner.cs" />
