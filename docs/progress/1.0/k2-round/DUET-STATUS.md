@@ -4,11 +4,11 @@ What the builder in the cloud has done of [DUET.md](DUET.md). It stands on `duet
 
 ## Go on from here
 
-State of 1 January 2027, 20:30 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
+State of 1 January 2027, 22:00 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
 
 1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`.
-2. The five pieces below are joined in `duet/joined`; nothing waits to be joined. `claude/k2-round` is merged in up to `1a70d7df` (1 January, 20:25 Pacific); it did not hold the five pieces yet. Merge it in again at the start of each day.
-3. **In work, none finished:** `p6-desk`, `p6-compare`, `p11-kept` and `w12-host`; see "In work" below. After them `w3-marks` and on, in the order of DUET.md, then its second queue, the controls of the windows.
+2. The five pieces below are joined in `duet/joined`; the integrator has taken them into `claude/k2-round` too. `claude/k2-round` is merged in up to `2589e6cd` (1 January, 21:20 Pacific). Two pieces are built and wait for a repair before they can be joined ("In work" below). Merge it in again at the start of each day.
+3. **In work:** `p6-desk` and `p11-kept` in repair, `p6-compare`, `w12-host` and `w3-marks` being built; see "In work" below. After them `w4-copy` and on, in the order of DUET.md, then its second queue, the controls of the windows.
 4. Left from the joined pieces, each with its place below: what the window still needs, and what is marked open.
 
 Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
@@ -51,10 +51,11 @@ What the builders say of their branches; the joining task has pushed them as the
 
 | Piece | Branch | So far |
 | --- | --- | --- |
-| `p6-desk` | `duet/p6-desk`, `8f3b48bb`, on `84dad278` | P6.1, P6.2 and the models of P6.11 to P6.13 and P6.19 to P6.21 are committed; the tests are being proved |
-| `p6-compare` | nothing pushed yet | 18 tests green; the tests of certificates are being written |
-| `p11-kept` | `duet/p11-kept`, `4ae00baf`, on `84dad278` | P11.14 and the kept models are committed; one older test is newly red and its cause is being looked for |
-| `w12-host` | `duet/w12-host`, `8fa0f7a7`, on `19361cf6` | the host half of W12.7 and W12.1 to W12.3 without the window are committed; W12.25 is in test |
+| `p6-desk` | `duet/p6-desk`, `faaa50ed`, on `84dad278` | built, read three times, **not joined**. The third reading found that a press can act on the macro chosen before, when another part chooses one while the shelf is out of sight; back with its builder, with three smaller findings |
+| `p11-kept` | `duet/p11-kept`, `4b0583e1`, on `84dad278` | built, read three times, **not joined**. The third reading found two ways in which closing the page of the day still writes over the stored line for tomorrow, and two near them; back with its builder. A trial join at `bd7a1c39`: only `K2InsteadTests.cs` conflicts, 2625 window tests with the 12 known red, the shell compiles |
+| `p6-compare` | `duet/p6-compare`, `f384e9ae`, on `4ac96c31` | the engine's comparison and certificates and the host's computing of them are committed; not read |
+| `w12-host` | `duet/w12-host`, `124673aa`, on `19361cf6` | the host halves of W12.7 and W12.25 and W12.1 to W12.3 without the window are committed; not read. It conflicts with the joined tree in `layer.rs`, `documents.rs`, `passing.rs` and the language inventory |
+| `w3-marks` | nothing pushed yet | begun |
 
 ### `p7-notebook`: joined (branch `duet/p7-notebook`, 7ee61aaa)
 
@@ -108,7 +109,8 @@ On Linux, each join after the one before, on `claude/k2-round` up to `001744d3`:
 - `c600-shell-editor` whole, with `p7-notebook` and `p3-tree` joined: 1 red, `mixed_answers`, whose kept answer holds how far a computation had come when it was asked (`done` 0 against 379). Run alone it passed three times: it depends on how busy the machine is.
 - The Rust tests of the five changed crates in the joined tree at `4ac96c31`, all 234 programs (branch `duet/handover-tests`, `d33011fe`): `c600-kernel` 102 passed; `c600-session` 624 passed, 2 red; `c600-command` 1201 passed; `c600-shell-host` 1130 passed, 12 red; `c600-shell-editor` 261 passed, 1 red. Of the 15 red, 14 are red on the base too, with the causes told under "The failures"; the fifteenth is `strip_answers`, repaired above. The tests marked `#[ignore]` did not run.
 - `claude/k2-round` at `1a70d7df` was merged in after that (pages of preparation and two Python lists): `test_d03_a` 119 and `test_shared_chrome` 18 green, `renew.py`, `check.py` and `lint.py` green. No C# and no Rust came with it, so the window tests were not run again.
-- The crates that use the kernel, the session or the command layer and did not change themselves: being run in the joined tree.
+- The 23 crates of `rust/` that use the kernel, the session or the command layer and did not change themselves, in the joined tree at `b6b01e97`: 287 test programs, 2,184 passed, none red.
+- `claude/k2-round` at `2589e6cd` was merged in after that (`88ef9859`, no conflict; the preview in the program, GRAPHITE 1c, the five pieces): 2578 window tests, the same 12 red; the shell compiles; `test_renderer_shell` the 2 known errors; `test_language_scans` green; the host's library 142 passed, 2 red as on the base, `preview_commit` and `view` green; `renew.py` took out `RepairsAdapter._owner`, `--answers` up to date. The core's C++ and its shaders came with it and were not built or run here.
 
 ## The reading of the day's change
 
