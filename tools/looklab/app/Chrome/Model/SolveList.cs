@@ -10,13 +10,27 @@ namespace Magic600.Chrome;
 // K2 gap package 18: the list of the user's solves, as the host read it (m6h_solve_list). This file draws nothing and calls no host:
 // while the list is open the shell sends Request once a frame and gives what comes back to Take. A folder stays in here. What is
 // shown, and what a row is run with, is its name, because the Console and the record of a run repeat both.
+// What stays of a damaged solve (K2 W12): it is whole up to the step Steps, Lost steps after it are known to be lost, and Least says
+// that more may be. Says is the host's sentence, the only one that a question of it has: nothing here promises more.
+public sealed record WholeSteps(long Steps, long Lost, bool Least, string Says)
+{
+    public static WholeSteps? Read(JsonElement whole) => whole.ValueKind != JsonValueKind.Object ? null
+        : new(whole.GetProperty("steps").GetInt64(), whole.GetProperty("lost").GetInt64(), whole.GetProperty("least").GetBoolean(), whole.GetProperty("says").GetString()!);
+}
+
 public sealed record ListedSolve(string Folder, DateTime? Written, long Size, bool? Practice, string? Puzzle, bool InUse, string? Why)
 {
+    // Whether the host read the whole journal. Where it did not, a solve without a reason may still be damaged, and its opening says so.
+    public bool Checked { get; init; }
+    // What can go into a new solve, or null: of a solve that is not damaged, and of one without a whole step.
+    public WholeSteps? Whole { get; init; }
     public string Name => SolveFolders.NameOf(Folder);
     // Whether it stands with the practice copies: its journal says so, or its name where the journal says nothing.
     public bool Copy => Practice ?? Regex.IsMatch(Name, @"(^|-)practice-\d+$");
     // Whether its row can be pressed. The opening itself still reads the whole solve, and may refuse it.
     public bool Opens => Why == null && !InUse;
+    // Whether a press of its row asks for a new solve of its whole steps.
+    public bool Rescues => Why == "damaged" && Whole != null && !InUse;
     public override string ToString() => Name;
 }
 
@@ -106,7 +120,7 @@ public sealed class SolveFolders
     private static ListedSolve Read(JsonElement one) => new(one.GetProperty("folder").GetString()!,
         one.GetProperty("written") is { ValueKind: JsonValueKind.Number } at ? DateTime.UnixEpoch.AddMilliseconds(at.GetInt64()) : null, one.GetProperty("size").GetInt64(),
         one.GetProperty("practice").ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null }, one.GetProperty("puzzle").GetString(),
-        one.GetProperty("open").ValueKind == JsonValueKind.True, one.GetProperty("why").GetString());
+        one.GetProperty("open").ValueKind == JsonValueKind.True, one.GetProperty("why").GetString()) { Checked = one.GetProperty("checked").GetBoolean(), Whole = WholeSteps.Read(one.GetProperty("whole")) };
 
     // The host names a solve with 64 digits, of which the first eight tell it from the others.
     public static string Short(string name) => Regex.Replace(name, "^([0-9a-f]{8})[0-9a-f]{56}", "$1");
@@ -125,6 +139,10 @@ public sealed class SolveFolders
     // The folder of a name, or null where the list has none.
     public string? Folder(string name) => picked != null && NameOf(picked) == name ? picked : solves.FirstOrDefault(solve => solve.Name == name)?.Folder;
 
+    // What stays of a damaged solve that the list has under this name, or null. A folder that the solver picked beside the list is not
+    // read before it is opened.
+    public WholeSteps? Whole(string name) => picked != null && NameOf(picked) == name ? null : solves.FirstOrDefault(solve => solve.Name == name) is { Rescues: true } solve ? solve.Whole : null;
+
     // A row's words. `here` is the folder of the solve that this window has open.
     public static string Words(ListedSolve solve, string? here, TimeZoneInfo zone) => string.Join(", ", new[]
     {
@@ -137,7 +155,8 @@ public sealed class SolveFolders
             null => !solve.InUse ? null : solve.Folder == here ? "open in this window" : "open in another window",
             "unfinished" => "its creation was not finished",
             "missing" => "its journal is missing",
-            "damaged" => "its journal is damaged",
+            "damaged" when solve.Whole is { } whole => whole.Steps == 1 ? "damaged, 1 step is whole" : FormattableString.Invariant($"damaged, {whole.Steps:N0} steps are whole"),
+            "damaged" => solve.Checked ? "damaged, and no whole step was found to go on from" : "damaged where its journal begins, so nothing of it can be read",
             "version" => "made by another version of the program",
             "other" => "not a solve",
             "link" => "a link to another place, which the list does not follow",

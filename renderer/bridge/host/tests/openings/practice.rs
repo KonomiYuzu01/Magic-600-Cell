@@ -465,12 +465,61 @@ fn a_way_without_its_mark_in_the_copy_is_not_noted_as_typed() {
     };
     let notes = [commit_draft(&practice), changed("core", "Core", &[7, -8]), changed("side", "Cleanup", &[]), {
         // A turn of the solver's own before the way stands in Prepare. Without it the phase is the way alone.
-        let way = phases[0].0.as_array().unwrap()[1..].iter().map(|letter| letter.as_i64().unwrap()).collect::<Vec<_>>();
+        let way =
+            phases[0].0.as_array().unwrap()[1..].iter().map(|letter| letter.as_i64().unwrap()).collect::<Vec<_>>();
         changed("alone", "Prepare", &way)
     }];
     for note in notes {
         assert!(note.contains("\"origin\"") && !note.contains("typed"), "{note}");
     }
+}
+
+/// Never 7: the frame of the Target is another one in the copy than in the solve. The one at home comes along, and so does
+/// a captured one while the piece stands in it. Otherwise the copy has none: it does not pass the state of the capture.
+#[test]
+fn a_copy_has_the_frame_of_the_target_or_none() {
+    let (tmp, run) = (Temp::new("framed"), Run::new());
+    let solve = tmp.0.join("solve");
+    run.create(&solve);
+    run.close();
+    // The turn 1 takes the piece 431 to the place 115.
+    commit(&solve, [vec![1]]);
+    run.resume(&solve);
+    run.invoke("orbit.switch", json::object([("orbit", number(33))]));
+    let pair = |piece: u64, place: u64| json::object([("piece", number(piece)), ("destination", number(place))]);
+    let frame = |place: u64, name: &str| json::object([("position", number(place)), ("frame", text(name))]);
+    let told = |run: &Run| {
+        let frame = at(&reading(run, "solve.roles"), "target/frame").clone();
+        frame.as_object().is_some().then(|| [at(&frame, "frame"), at(&frame, "stands")].map(Value::canonical))
+    };
+    let stands_at = |run: &Run| {
+        let asked = br#"{"read":"solve.roles"}"#;
+        run.ok(unsafe { m6h_solve_read(run.0, asked.as_ptr(), asked.len()) });
+        at(&run.answer(), "value/target/wanted_at").clone()
+    };
+    let mut copies = 0;
+    let mut in_a_copy = |run: &Run| {
+        copies += 1;
+        let stood = stands_at(run);
+        let copied = run.request(copy(&tmp.0.join(format!("copy-{copies}")), false));
+        assert_eq!(stands_at(run), stood);
+        let there = told(run);
+        run.request(back(&copied));
+        there
+    };
+    run.invoke("target.current.set", pair(431, 115));
+    run.invoke("target.frame.set", frame(115, "captured"));
+    let captured = |stands: &str| Some(["\"captured\"".to_owned(), stands.to_owned()]);
+    assert_eq!((told(&run), in_a_copy(&run)), (captured("true"), captured("true")));
+    run.close();
+    commit(&solve, [vec![-1, 7]]);
+    run.resume(&solve);
+    assert_eq!((told(&run), in_a_copy(&run)), (captured("false"), None));
+    run.invoke("target.current.set", pair(431, 431));
+    run.invoke("target.frame.set", frame(431, "home"));
+    let home = |stands: &str| Some(["\"home\"".to_owned(), stands.to_owned()]);
+    assert_eq!((told(&run), in_a_copy(&run)), (home("false"), home("false")));
+    run.close();
 }
 
 /// Never 7: a scramble that stands in the draft is the same scramble in the copy, before its commit and after it, and never
@@ -693,7 +742,10 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
             let [(row, args), _] = ways(step);
             other.invoke(row, args);
             assert_eq!(at(&other.status(), "revision/digest"), at(state, "revision/digest"), "{name}: to {step}");
-            assert!(ways(0).into_iter().all(|(row, args)| refused(&other, row, args).contains(START)), "{name}: {step}");
+            assert!(
+                ways(0).into_iter().all(|(row, args)| refused(&other, row, args).contains(START)),
+                "{name}: {step}"
+            );
         }
         let [_, (row, args)] = ways(made);
         other.invoke(row, args);

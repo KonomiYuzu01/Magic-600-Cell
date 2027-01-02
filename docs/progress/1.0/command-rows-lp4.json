@@ -115,8 +115,8 @@
    "id": "file.log.export",
    "expect": {"kind": "file", "job": true},
    "set": {
-    "note": "Writes the live session as a log file in the format named: the 1.0 log (ADR-D01.80), or 0.4's C600 proof log and an MPUlt v1 log of 600-cell-Full as interchange (ADR-D01.84). A 1.0 log takes the notebooks of the box with their pictures, unless notebooks is false; the answer counts them and names each one that stays behind, with why. It changes no live state.",
-    "arguments": {"history": "JournalRangeRef", "format": "LogFormat", "destination": "FileRef", "notebooks": "Bool?"}
+    "note": "Writes the live session as a log file in the format named: the 1.0 log (ADR-D01.80), or 0.4's C600 proof log and an MPUlt v1 log of 600-cell-Full as interchange (ADR-D01.84). A 1.0 log takes the notebooks of the box with their pictures only where notebooks is true, and the notes at the orbits of the plan with its line for tomorrow only where plan_notes is true (owner, 1 January 2027, answer 11); the answer counts both, those that stay behind too, and names each such notebook, with why. It changes no live state.",
+    "arguments": {"history": "JournalRangeRef", "format": "LogFormat", "destination": "FileRef", "notebooks": "Bool?", "plan_notes": "Bool?"}
    },
    "source": "ADR-D01.82 (ADR-D01-rev5-documents.md; owner, 23 Nov 2026): export follows the redesigned log rows"
   },

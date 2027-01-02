@@ -59,6 +59,33 @@ fn seen(step: &Step) -> (&str, Source, Outcome, bool) {
     (step.row.as_deref().unwrap_or("-"), step.source, step.outcome, step.head.is_some())
 }
 
+/// Never: a text goes with the solve of which the solver was not told. The keeper can open one that an earlier exit kept, on
+/// its own thread, between the host's last look at the texts and the end of the session.
+#[test]
+fn only_the_texts_that_were_named_are_given_up() {
+    let (mut turns, folder) = open("gives-up");
+    for _ in 0..2 {
+        turns.invoke("file.document.new", json::object([("kind", text("script"))])).expect("a script");
+    }
+    let documents = crate::services::shared_documents(Some(&mut turns)).expect("the documents");
+    let edit = |id: &str| documents.with(|store| store.edit(id, b"let a = 1;")).expect("an edit");
+    let marks = || documents.with(|store| store.unsaved_marks());
+    edit("untitled-1");
+    let agreed = |opening: &str| json::object([("opening", text(opening)), ("unsaved", marks())]);
+    let (yes, other) = (agreed("this"), agreed("another"));
+    edit("untitled-2");
+    let services = turns.services();
+    assert_eq!((services.unsaved_but("this", &yes), services.unsaved_but("this", &other)), (1, 2));
+    services.give_up("this", &other);
+    assert_eq!(services.unsaved(), 2, "a yes for another session gives these up");
+    services.give_up("this", &yes);
+    let stays = marks();
+    let stays: Vec<_> = stays.as_array().unwrap().iter().map(|mark| mark.get("document").unwrap().clone()).collect();
+    assert_eq!(stays, [text("untitled-2")], "a text that nobody named goes");
+    drop(turns);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 fn a_layout_step_is_in_its_own_history_and_moves_nothing() {
     let (mut turns, folder) = open("layout");
