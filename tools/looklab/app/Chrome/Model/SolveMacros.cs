@@ -261,6 +261,8 @@ public sealed class SolveMacros
     // The records that the solver marked, in the order of the marks.
     public IReadOnlyList<string> Marked => marked;
     public void ToggleMark(string record) { if (!marked.Remove(record)) marked.Add(record); Safe.Raise(Changed); }
+    // The marks of macros that the library, read whole, has no more. Whether there were any.
+    internal bool DropMarks() => List.Whole && marked.RemoveAll(record => List.Shown!.Macros.All(macro => macro.Record != record)) > 0;
     public string JumbleWhy() => Draft.Shown?.Prepare.Refusal?.Code == SolveCrossing.NeedsOffCode ? Draft.Shown.Prepare.Refusal.Why : MacroFiles.JumbleOn;
 
     public (IReadOnlyList<SolveMacro> Macros, string? Why) ExportTargets()

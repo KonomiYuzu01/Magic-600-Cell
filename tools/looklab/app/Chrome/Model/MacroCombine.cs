@@ -16,7 +16,7 @@ public sealed record CombineQuestion(CombineOffer Offer, string Text, bool Drawn
 public static class MacroCombine
 {
     public const string Row = "macro.compose", NoOther = "Mark the second macro first: Space marks the one that is chosen.", OneOther = "This takes two macros: the chosen one and one that is marked.",
-        NotThere = "A marked macro is not on the shelf any more. Mark them again.", Many = "At most 64 macros go into one word.";
+        Many = "At most 64 macros go into one word.";
     public const int Most = 64;
     private static readonly IReadOnlyDictionary<Composition, string> Engine = new Dictionary<Composition, string> { [Composition.InARow] = "concat", [Composition.Around] = "conjugate", [Composition.Commutator] = "commutator", [Composition.Inverse] = "inverse" };
 
