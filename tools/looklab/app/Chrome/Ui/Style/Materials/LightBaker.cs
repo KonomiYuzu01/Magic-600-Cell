@@ -55,7 +55,8 @@ public sealed partial class LightBaker : Node
     public int Count => pictures.Count;
     public bool Busy => jobs.Count > 0 || Pace.Open > 0 || waiting > 0;
 
-    private RenderingDevice? card; private bool looked, closed, awake; private LitMachine? machine; private Task<LitMachine>? making; private LitRoom? room; private LitPlan? plan; private ulong go, stampsOf = ulong.MaxValue; private int waiting; private long touched;
+    private RenderingDevice? card; private bool looked, awake; private volatile bool closed; private LitMachine? machine; private Task<LitMachine>? making; private LitRoom? room; private LitPlan? plan; private ulong go, stampsOf = ulong.MaxValue; private int waiting; private long touched;
+    private readonly List<Task> running = new();
     private readonly List<LitPicture> pictures = new(), jobs = new(); private readonly Queue<(ulong Id, ulong Frame)> goes = new(); private readonly Queue<(ulong Frame, Action Free)> bin = new(); private readonly ConcurrentQueue<Action> came = new();
     private readonly Dictionary<string, Shader?> live = new(StringComparer.Ordinal); private readonly Stopwatch cpu = new();
 
@@ -88,13 +89,13 @@ public sealed partial class LightBaker : Node
     {
         RenderingDevice on = card!; int turn = hold.Turn; Func<LitSet> build = hold.Wanted!; hold.Building = true; waiting++; Rise(); string folder = Folder; if (machine == null && making == null) making = Task.Run(() => new LitMachine(on, name => Text(folder, name)));
         // The bodies are built, and their corners sent to the card, beside the window.
-        Task.Run(() =>
+        Track(Task.Run(() =>
         {
             try
             {
                 LitSet set = build(); string key = set.Digest(); var plain = LitHold.Drawn(set); came.Enqueue(() =>
                 {
-                    waiting--; hold.Building = false; if (hold.Gone) return;
+                    waiting--; hold.Building = false; if (hold.Gone || closed) return;
                     if (Gone != null)
                     {
                         Func<LitSet>? next = hold.Turn != turn ? hold.Wanted : null; hold.Wanted = null;
@@ -109,11 +110,15 @@ public sealed partial class LightBaker : Node
                     picture.Touched = ++touched; picture.Users.Add(hold); if (hold.Now is { } before) { if (before.Stands && hold.Old == null) hold.Old = before; else Drop(hold, before); } hold.Now = picture; if (picture.Stands) { Drop(hold, hold.Old); hold.Old = null; } hold.Tell();
                 });
             }
-            catch (Exception ex) { came.Enqueue(() => { waiting--; hold.Building = false; Safe.Report(ex); if (hold.Gone || hold.Turn == turn) return; if (Gone != null) { Func<LitSet>? next = hold.Wanted; hold.Wanted = null; Bare(hold); if (next != null) try { hold.Lay(next()); } catch (Exception more) { Safe.Report(more); } hold.Tell(); return; } Start(hold); }); }
-        });
+            catch (Exception ex) { came.Enqueue(() => { waiting--; hold.Building = false; Safe.Report(ex); if (closed || hold.Gone || hold.Turn == turn) return; if (Gone != null) { Func<LitSet>? next = hold.Wanted; hold.Wanted = null; Bare(hold); if (next != null) try { hold.Lay(next()); } catch (Exception more) { Safe.Report(more); } hold.Tell(); return; } Start(hold); }); }
+        }));
     }
 
     internal void Later(Action work) => came.Enqueue(work);
+    internal void Track(Task task) => running.Add(task);
+    internal bool Closed => closed;
+    internal void Wait() { waiting++; Rise(); }
+    internal void Done() => waiting--;
     internal void Drop(LitHold hold, LitPicture? picture)
     {
         if (picture == null || !picture.Users.Remove(hold) || picture.Users.Count > 0) return;
@@ -155,6 +160,7 @@ public sealed partial class LightBaker : Node
     public override void _Process(double delta)
     {
         while (came.TryDequeue(out Action? work)) try { work(); } catch (Exception ex) { Safe.Report(ex); }
+        running.RemoveAll(one => one.IsCompleted);
         ulong frame = Engine.GetProcessFrames(); Hear(frame); while (bin.TryPeek(out var old) && old.Frame + 3 <= frame) { bin.Dequeue(); old.Free(); }
         if (making is { IsCompleted: true }) { LitMachine? made = making.IsCompletedSuccessfully ? making.Result : null; making = null; Learning += made?.Took ?? 0; if (made?.Fault == null && made != null) machine = made; else { string why = made?.Fault ?? "the light baker's own shaders cannot be made"; made?.Free(); Stop(why); } }
         // What is only needed for the work goes when there is none.
@@ -233,9 +239,16 @@ public sealed partial class LightBaker : Node
     private void Close()
     {
         if (closed) return;
-        try { making?.Wait(2000); } catch (AggregateException) { }
-        if (making is { IsCompletedSuccessfully: true }) making.Result.Free();
-        foreach (LitPicture one in pictures) one.Free(this); pictures.Clear(); jobs.Clear(); if (room != null) room.Free(); machine?.Free(); closed = true; Sleep(); while (bin.TryDequeue(out var old)) old.Free(); live.Clear(); if (ReferenceEquals(now, this)) now = null;
+        closed = true; Sleep();
+        // Work on a thread that never ends must not keep the window open: after ten seconds what it may still touch is left to the end of the process.
+        Task[] all = making != null ? running.Append(making).ToArray() : running.ToArray(); running.Clear(); bool rests; try { rests = Task.WaitAll(all, 10000); } catch (AggregateException) { rests = all.All(one => one.IsCompleted); }
+        if (!rests) { if (ReferenceEquals(now, this)) now = null; return; }
+        if (making is { IsCompletedSuccessfully: true }) making.Result.Free(); making = null;
+        foreach (LitPicture one in pictures) one.Free(this); pictures.Clear(); jobs.Clear();
+        while (came.TryDequeue(out Action? work)) try { work(); } catch (Exception ex) { Safe.Report(ex); }
+        if (room != null) { room.Free(); room = null; }
+        if (machine != null) { machine.Free(); machine = null; }
+        while (bin.TryDequeue(out var old)) old.Free(); live.Clear(); if (ReferenceEquals(now, this)) now = null;
     }
 }
 
@@ -263,17 +276,29 @@ internal sealed class LitPicture
 {
     public LitPicture(LitSet set, string key) { Set = set; Key = key; }
     public readonly LitSet Set; public readonly string Key; public readonly List<LitHold> Users = new(); public bool Stands; public int Passes; public ulong Asked; public long Touched; public readonly Dictionary<string, (Rid Card, Rid Window, long Bytes)> Pictures = new(StringComparer.Ordinal); public readonly LitTiles?[] Tiles = new LitTiles?[LitSet.MostLayers + 1];
-    public (Rid Buffer, Rid[] Arrays)? Corners; private bool gone;
+    public (Rid Buffer, Rid[] Arrays)? Corners; private volatile bool gone;
     public long Bytes => Pictures.Values.Sum(one => one.Bytes);
 
     public void Load(RenderingDevice card, LightBaker baker)
     {
-        LitSet set = Set; Task.Run(() =>
+        LitSet set = Set; baker.Wait(); baker.Track(Task.Run(() =>
         {
-            int layers = set.Layers + 1, all = 0; for (int i = 0; i < layers; i++) all += set.Corners(i).Length; byte[] bytes = new byte[Math.Max(1, all) * LitCorner.Bytes]; var from = new int[layers]; int at = 0;
-            for (int i = 0; i < layers; i++) { from[i] = at; MemoryMarshal.AsBytes(set.Corners(i)).CopyTo(bytes.AsSpan(at * LitCorner.Bytes)); at += set.Corners(i).Length; }
-            Rid buffer = card.VertexBufferCreate((uint)bytes.Length, bytes); baker.Later(() => { if (gone) { card.FreeRid(buffer); return; } Corners = (buffer, from.Select((first, i) => LitMachine.Corners(card, buffer, first, set.Corners(i).Length)).ToArray()); });
-        });
+            try
+            {
+                int layers = set.Layers + 1, all = 0; for (int i = 0; i < layers; i++) all += set.Corners(i).Length; byte[] bytes = new byte[Math.Max(1, all) * LitCorner.Bytes]; var from = new int[layers]; int at = 0;
+                for (int i = 0; i < layers; i++) { from[i] = at; MemoryMarshal.AsBytes(set.Corners(i)).CopyTo(bytes.AsSpan(at * LitCorner.Bytes)); at += set.Corners(i).Length; }
+                if (gone || baker.Closed) { baker.Later(baker.Done); return; }
+                Rid buffer = card.VertexBufferCreate((uint)bytes.Length, bytes); if (!buffer.IsValid) throw new InvalidOperationException("the card gives no room for the light baker's corners");
+                baker.Later(() =>
+                {
+                    baker.Done();
+                    if (gone || baker.Closed) { if (buffer.IsValid) RenderingServer.GetRenderingDevice()?.FreeRid(buffer); return; }
+                    try { Corners = (buffer, from.Select((first, i) => LitMachine.Corners(card, buffer, first, set.Corners(i).Length)).ToArray()); }
+                    catch (Exception ex) { if (buffer.IsValid) RenderingServer.GetRenderingDevice()?.FreeRid(buffer); baker.Stop("the light baker stopped: " + ex.Message); }
+                });
+            }
+            catch (Exception ex) { baker.Later(() => { baker.Done(); if (!baker.Closed) baker.Stop("the light baker stopped: " + ex.Message); }); }
+        }));
     }
 
     public Rid Put(RenderingDevice card, LightBaker baker, string name, int width, int height, RenderingDevice.DataFormat format, int bytes, byte[]? data = null)
@@ -362,7 +387,7 @@ public sealed partial class LitPane : Control
 
     internal void Fill(LitPicture? other)
     {
-        picture = other; if (picture == null || material == null) return;
+        bool had = picture != null; picture = other; if (picture == null || material == null) { if (had && material != null) QueueRedraw(); return; }
         foreach (var (name, one) in picture.Pictures) Put(name, one.Window);
         LitSet set = picture.Set; Put("set_layers", set.Layers); Put("set_size", new Vector2(set.Width, set.Height)); Put("set_unit", (float)set.Unit); Put("pane_size", Size); Put("openings", set.Openings.Count); var open = new Vector4[LitSet.MostOpenings]; for (int i = 0; i < set.Openings.Count; i++) { LitOpening o = set.Openings[i]; open[i] = new Vector4((float)o.X, (float)o.Y, (float)o.Radius, o.Round ? 1 : 0); } Put("open_at", open); QueueRedraw();
     }

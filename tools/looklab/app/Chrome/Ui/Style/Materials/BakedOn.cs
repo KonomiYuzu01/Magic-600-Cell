@@ -11,25 +11,41 @@ namespace Magic600.Chrome;
 // seen is drawn at the change, and one that is not wishes its pictures again when it is shown.
 public static class BakedOn
 {
-    private sealed class Set { public readonly List<Baked> Holds = new(); public readonly List<ulong> Asked = new(); }
+    private sealed class Set { public readonly List<Baked> Holds = new(); public readonly List<ulong> Asked = new(); public ulong Redrawn; }
     private static readonly ConditionalWeakTable<CanvasItem, Set> sets = new();
-    private static ulong changed; private static bool waits;
+    private static ulong turn; private static bool waits;
     static BakedOn() => PartStyles.Changed += Changed;
 
     public static Baked Of(CanvasItem on, int number)
     {
         Set set = sets.GetOrCreateValue(on); while (set.Holds.Count <= number) { set.Holds.Add(new Baked(on)); set.Asked.Add(0); }
-        set.Asked[number] = Engine.GetProcessFrames(); return set.Holds[number];
+        set.Asked[number] = turn; return set.Holds[number];
     }
 
     private static void Changed()
     {
-        changed = Engine.GetProcessFrames(); if (waits || Engine.GetMainLoop() is not SceneTree tree) return;
+        turn++; Later();
+    }
+
+    private static void Later()
+    {
+        if (waits || Engine.GetMainLoop() is not SceneTree tree) return;
         waits = true; tree.CreateTimer(.1, true, false, true).Timeout += Sweep;
     }
 
     private static void Sweep()
     {
-        waits = false; foreach (var (_, set) in sets) for (int i = 0; i < set.Holds.Count; i++) if (set.Asked[i] < changed) set.Holds[i].Ask(null);
+        waits = false; bool again = false; ulong now = turn;
+        foreach (var (on, set) in sets)
+        {
+            bool stale = false; for (int i = 0; i < set.Holds.Count; i++) if (set.Asked[i] < now) { stale = true; break; }
+            if (!stale) continue;
+            if (GodotObject.IsInstanceValid(on) && on.IsVisibleInTree() && set.Redrawn < now)
+            {
+                set.Redrawn = now; on.QueueRedraw(); again = true; continue;
+            }
+            for (int i = 0; i < set.Holds.Count; i++) if (set.Asked[i] < now) set.Holds[i].Ask(null);
+        }
+        if (again) Later();
     }
 }
