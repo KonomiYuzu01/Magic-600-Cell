@@ -18,7 +18,7 @@ public static class Instead
         ["jumble.scramble"] = "choose Mixed in \"New solve\"",
         ["session.branch.select"] = "mark the place with \"Save checkpoint\"; \"Restore checkpoint\" goes back to it from any branch",
         ["solve.open"] = "use \"Resume\"",
-        ["file.session.backup"] = "use \"Export C600 or MPUlt log\": the file holds the whole solve",
+        ["file.session.backup"] = "use \"Export C600 or MPUlt log\": the file holds the steps of the solve, and no notebook",
         ["file.proof.export"] = "use \"Export C600 or MPUlt log\" and choose the 0.4 proof log",
         ["jumble.checkpoint.check"] = "\"Restore checkpoint\" checks the state itself",
         ["jumble.word.commit"] = "use \"Preview\", then Commit on its bar",

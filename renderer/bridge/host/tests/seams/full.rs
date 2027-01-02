@@ -388,6 +388,8 @@ pub fn another_day(host: &Host) {
         ("solve.goal.begin", r#"{"done": "", "name": "the third ring"}"#.into()),
         ("solve.plan.set", r#"{"plan": [{"set": "order", "to": [7, 4, 9]}, {"orbit": 7, "set": "note", "to": "last"}]}"#.into()),
         ("target.next.set", format!(r#"{{"destination": {}, "piece": {}}}"#, far[12], far[13])),
+        // A Target with another destination than the home of its piece.
+        ("target.current.set", format!(r#"{{"destination": {}, "piece": {}}}"#, places(4)[3], places(4)[2])),
         ("operation.phase.edit", r#"{"phase": "Cleanup", "word": {"recipe": [{"kind": "word", "moves": [-9, -5]}]}}"#.into()),
         ("solve.record.note", r#"{"record": {"entry": null, "solve": SOLVE}, "text": "went on"}"#.into()),
         ("work.layout.set", r#"{"layout": {"hand1": "AAAAZGVm"}}"#.into()),

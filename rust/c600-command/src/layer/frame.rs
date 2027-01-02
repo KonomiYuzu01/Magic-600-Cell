@@ -7,7 +7,8 @@
 //! - The solver alone sets it, and nothing here fills it in: a Target has no frame until the row was pressed for it. It moves
 //!   nothing, locks nothing and finishes nothing.
 //! - It is of the Target as it was named then ([`super::solving`]) and of its solve. Another Target has none of its own yet,
-//!   and a step back to the one before brings its frame back with it.
+//!   and a step back to the one before brings its frame back with it. The same pair named again before another
+//!   turn is the same Target.
 //! - `home` is refused for a piece with another destination than its home, where no turn is the one at home. `captured` is
 //!   refused while the piece is not at the destination as a whole. Both need Jumble off.
 //! - The record is one act of the desk's history. Before this row the name was free: what another row wrote there stays and

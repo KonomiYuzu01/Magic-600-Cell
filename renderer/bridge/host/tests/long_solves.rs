@@ -326,6 +326,49 @@ impl Run {
 
 const VIEW: &str = "past";
 
+// ---------- W12: a damaged solve ----------
+
+/// The question about a damaged solve, which an opening found, costs the frame's thread the same for a long solve as for a
+/// short one, and a journal that is another one since is read again.
+#[test]
+fn a_look_at_a_damaged_solve_does_not_grow_with_it() {
+    let (tmp, run) = (Temp::new("damaged"), Run::new());
+    let look = |folder: &Path| {
+        let asked = json::object([("inspect", path(folder)), ("whole", Value::Bool(true))]).canonical();
+        let (code, spent) = cost(|| unsafe { m6h_lifecycle(run.0, asked.as_ptr(), asked.len()) });
+        run.ok(code);
+        let Value::Object(answer) = run.answer() else { panic!("an object") };
+        let told: Vec<&str> = answer.keys().map(String::as_str).collect();
+        assert_eq!(told, ["opening", "whole"], "it answers what was asked and no more");
+        (answer["whole"].get("steps").and_then(Value::as_i64), spent)
+    };
+    let damage = |folder: &Path, back: usize| {
+        let mut bytes = fs::read(folder.join("journal")).unwrap();
+        let at = bytes.len() - back;
+        bytes[at] ^= 1;
+        fs::write(folder.join("journal"), bytes).unwrap();
+    };
+    let [short, long] = [SHORT, LONG].map(|actions| {
+        let folder = tmp.0.join(actions.to_string());
+        solve(&folder, actions);
+        damage(&folder, 100);
+        assert!(!run.ends(&folder).1, "a damaged solve opens");
+        let (steps, spent) = look(&folder);
+        assert_eq!(steps, Some(actions as i64 - 1));
+        spent
+    });
+    // The numbers in the sentence have more digits.
+    alike("a look at a damaged solve", short, long, 1);
+    // An earlier step is damaged now, and the look says so. A full inspection says the same.
+    let folder = tmp.0.join(SHORT.to_string());
+    damage(&folder, 3_000);
+    let steps = look(&folder).0.unwrap();
+    assert!(steps < SHORT as i64 - 1, "the look is of an earlier journal: {steps}");
+    let asked = json::object([("inspect", path(&folder))]).canonical();
+    run.ok(unsafe { m6h_lifecycle(run.0, asked.as_ptr(), asked.len()) });
+    assert_eq!(run.answer().get("whole").unwrap().get("steps"), Some(&Value::Int(steps)));
+}
+
 // ---------- W16: a solve that is taken over ----------
 
 /// Never: the taking over of a solve that the worker opened costs the frame more, the longer the solve is.

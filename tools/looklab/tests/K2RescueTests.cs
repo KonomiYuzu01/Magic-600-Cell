@@ -28,6 +28,7 @@ internal static partial class Program
         (nameof(K2RescueWhatCameMeanwhileIsAskedAbout), K2RescueWhatCameMeanwhileIsAskedAbout),
         (nameof(K2RescueTheStartWithADamagedLastSolveAsks), K2RescueTheStartWithADamagedLastSolveAsks),
         (nameof(K2RescueAnOpeningThatFindsDamageAsks), K2RescueAnOpeningThatFindsDamageAsks),
+        (nameof(K2RescueAnOpeningTakesNoTextForADamagedSolve), K2RescueAnOpeningTakesNoTextForADamagedSolve),
         (nameof(K2RescueNothingElseIsCalledDamage), K2RescueNothingElseIsCalledDamage),
         (nameof(K2RescueTheWindowTakesTheFirstAnswerAsTheYes), K2RescueTheWindowTakesTheFirstAnswerAsTheYes),
     };
@@ -56,7 +57,9 @@ internal static partial class Program
             JsonElement root = JsonDocument.Parse(request).RootElement;
             if (root.TryGetProperty("inspect", out JsonElement folder))
             {
-                Equal((folder.GetString(), root.EnumerateObject().Count()), (K2RescueFolder, 1), "another folder is looked at"); Looks++;
+                bool whole = root.TryGetProperty("whole", out JsonElement only); Equal((folder.GetString(), root.EnumerateObject().Count(), whole && only.GetBoolean()), (K2RescueFolder, whole ? 2 : 1, whole), "another folder is looked at"); Looks++;
+                Check(whole || Copy, "a question has the whole journal read and told on the window's thread");
+                if (whole) return (true, JsonSerializer.Serialize(new { whole = Whole ? K2RescueWhole(Steps) : null }), "");
                 return (true, JsonSerializer.Serialize(new { session = "s", records = Copy ? new[] { new { row = SessionLifecycle.Practice } } : Array.Empty<object>(), damage = Opening, whole = Whole ? K2RescueWhole(Steps) : null }), "");
             }
             string? row = root.TryGetProperty("row", out JsonElement named) ? named.GetString() : null;
@@ -83,7 +86,9 @@ internal static partial class Program
             return (jobs, last ? JsonSerializer.Serialize(new { last = Last }) : "", null);
         }
 
-        public (bool Stands, ulong Done, ulong Total)? At(ulong of) => job?.Job == of ? (Stands, 1, 2) : null;
+        public (bool Stands, ulong Done, ulong Total)? At(ulong of) => job?.Job == of && !Refuses ? (Stands, 1, 2) : null;
+        // An opening of the damaged solve has ended with its refusal, as the host says it, and stands at no moment.
+        private bool Refuses => job?.Request is { } request && !request.Contains(SessionLifecycle.RescueRow, StringComparison.Ordinal);
 
         public (string? Answer, string? Why) Take(ulong of)
         {
@@ -106,7 +111,7 @@ internal static partial class Program
     {
         var window = new K2P2Window(); var host = new K2RescueHost(window.Host) { Beside = beside };
         SolveFolders list = K2SolvesList(new { folder = K2RescueFolder, written = K2SolvesTime, size = 100, practice = false, puzzle = "jumble-off", open = false, why = listed == null ? null : "damaged", @checked = listed != null, whole = listed is { } steps ? K2RescueWhole(steps) : null });
-        var life = new SessionLifecycle(host, @"C:\menu.json") { Label = row => "[" + row + "]", Texts = () => window.Docs.Solve, Listed = list.Folder, Damaged = list.Whole };
+        var life = new SessionLifecycle(host, @"C:\menu.json") { Label = row => "[" + row + "]", Texts = () => window.Docs.Solve, Listed = list.Folder, Damaged = list.Whole, Known = list.Reads };
         life.Changed = () => { if (life.Open.Session is { } now && now != window.Docs.Name && now != "s0") window.Docs.Switch(now); };
         Equal(life.Follow(), null); host.Asked.Clear();
         return (window, host, life);
@@ -133,8 +138,9 @@ internal static partial class Program
         Sequence(list.Solves.Where(solve => solve.Rescues).Select(solve => solve.Name), new[] { "many", "one" }, "another row can be pressed for a rescue"); Sequence(list.Solves.Where(solve => solve.Opens).Select(solve => solve.Name), new[] { "good", "unread" });
         Sequence(list.Solves.Where(solve => solve.Checked).Select(solve => solve.Name), new[] { "many", "one", "none", "newer", "good", "held" });
         Equal(list.Whole("many"), new WholeSteps(4998, 2, false, K2RescueSays(4998, 2))); foreach (string name in new[] { "none", "begins", "newer", "good", "held", "another" }) Equal(list.Whole(name), null, name);
+        Sequence(list.Solves.Select(solve => solve.Name).Where(list.Reads), new[] { "many", "one", "none", "newer", "good", "held" }, "the list says that it read another journal"); Equal(list.Reads("another"), false);
         // A folder that the solver picks has its name until the next look, and nothing is known of it.
-        list.Pick(@"D:\kept\many"); Equal(list.Whole("many"), null, "what the list knows is told of another folder");
+        list.Pick(@"D:\kept\many"); Equal(list.Whole("many"), null, "what the list knows is told of another folder"); Equal(list.Reads("many"), false, "nobody has read the folder that was picked");
     }
 
     private static void K2RescueOnlyTheYesToThisNumberMakesOne()
@@ -249,12 +255,27 @@ internal static partial class Program
         foreach (bool beside in new[] { true, false })
         {
             // The list read no journal of that size, so it says nothing of a damage.
-            (K2P2Window window, K2RescueHost host, SessionLifecycle life) = K2RescueOpen(listed: null, beside: beside);
-            SolveCall? call = K2RescuePress(life); if (beside) { Equal(call!.End, SolveEnd.Opens); window.Text("let a = 1;"); window.Docs.Act = null; call = K2LastSteps(life, 60); }
-            if (beside) { Equal(call, new SolveCall(SolveEnd.Asked)); Equal(life.Question!.Texts.Count, 1, "the text that came meanwhile is not named"); Equal(K2RescueYes(life).End is SolveEnd.Asked or SolveEnd.Opens, true); if (life.Question == null) K2LastSteps(life, 60); }
-            K2RescueIsAsked(life, 4998); Equal((life.Open.Folder, host.Made.Count, life.Opening, host.Waits), (@"C:\solves\one", 0, null, false), "the open solve is left for a question");
+            (_, K2RescueHost host, SessionLifecycle life) = K2RescueOpen(listed: null, beside: beside);
+            SolveCall? call = K2RescuePress(life); if (beside) { Equal(call!.End, SolveEnd.Opens); call = K2LastSteps(life, 60); }
+            Equal(call, new SolveCall(SolveEnd.Asked)); K2RescueIsAsked(life, 4998); Equal((life.Open.Folder, host.Made.Count, life.Opening, host.Waits), (@"C:\solves\one", 0, null, false), "the open solve is left for a question");
             Equal(K2LastSteps(life, 60), null, "the question is taken for the job's"); SolveCall? end = K2RescueYes(life); if (beside) end = K2LastSteps(life, 60);
             Equal((end?.End, host.Made.Count), (SolveEnd.Switched, 1));
+        }
+    }
+
+    // A text that stood before the press, or came while the solve was opened, is there after every question that the solver leaves, and
+    // goes with the yes to the rescue alone.
+    private static void K2RescueAnOpeningTakesNoTextForADamagedSolve()
+    {
+        foreach (bool before in new[] { true, false }) foreach (int leaves in new[] { 1, 2, 3 })
+        {
+            (K2P2Window window, K2RescueHost host, SessionLifecycle life) = K2RescueOpen(listed: null);
+            if (before) window.Text("let a = 1;");
+            Equal(K2RescuePress(life).End, SolveEnd.Opens, "a text is asked about for a solve that nobody has read"); if (!before) window.Text("let a = 1;");
+            Equal(K2LastSteps(life, 60), new SolveCall(SolveEnd.Asked)); Equal((life.Question!.Texts.Count, life.Question.Loses, window.Closes), (1, true, 0), "the text is not named");
+            if (leaves > 1) { Equal(K2RescueYes(life), new SolveCall(SolveEnd.Asked)); K2RescueIsAsked(life, 4998); Equal(window.Closes, 0, "the yes to the first question takes the text"); }
+            if (leaves == 3) { Equal(K2RescueYes(life).End, SolveEnd.Opens); Equal(K2LastSteps(life, 60)?.End, SolveEnd.Switched); Equal((window.Closes, host.Made.Count), (1, 1)); continue; }
+            life.Decline(); Equal(K2LastSteps(life, 60), null); Equal((window.Closes, window.Docs.Texts, life.Open.Folder, host.Made.Count, host.Waits), (0, "let a = 1;", @"C:\solves\one", 0, false), "Cancel loses the text");
         }
     }
 
@@ -274,7 +295,7 @@ internal static partial class Program
     {
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), solves = Repo(K2P2Source + "ShellAdapters.Solves.cs"), panel = Repo("tools/looklab/app/Chrome/Ui/SolveListPanel.cs");
         Check(adapter.Contains("case SolveAsks.Row when word == question.Answers[0]:", StringComparison.Ordinal) && adapter.Contains("(question.Answers[0], UserEvent.Click(SessionLifecycle.QuestionInput))", StringComparison.Ordinal), "the yes of a rescue is taken for a no");
-        Check(adapter.Contains("lifecycle.Damaged = ShellAdapters.Solves.Whole;", StringComparison.Ordinal) && solves.Contains("_solves.Whole(name)", StringComparison.Ordinal), "the lifecycle does not know what the list knows");
+        Check(adapter.Contains("(lifecycle.Damaged, lifecycle.Known) = (ShellAdapters.Solves.Whole, ShellAdapters.Solves.Reads);", StringComparison.Ordinal) && solves.Contains("_solves.Whole(name)", StringComparison.Ordinal) && solves.Contains("_solves.Reads(name)", StringComparison.Ordinal), "the lifecycle does not know what the list knows");
         Check(panel.Contains("(!solve.Opens && !solve.Rescues, ", StringComparison.Ordinal), "the row of a damaged solve cannot be pressed");
         // The start's question is shown, and where it is left without a solve the list stands.
         Check(Regex.IsMatch(adapter, @"if \(started\.End == SolveEnd\.Asked\)\s*\{\s*Callable\.From\(\(\) => Ask\(seat, lifecycle\)\)"), "nobody sees the question of the start"); Check(Regex.IsMatch(adapter, @"question\.Rescue is not null && !lifecycle\.Open\.IsOpen\)\s*\{\s*Callable\.From\(\(\) => ShellAdapters\.Solves\.Show\(\)\)"), "a start without a solve ends at an empty window");

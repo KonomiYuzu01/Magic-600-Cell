@@ -337,6 +337,9 @@ internal sealed class SessionLifecycle
     public Func<string, string?>? Listed { get; set; }
     /// <summary>What stays of a damaged solve in that list, by its name there, or null where the list knows of no damage.</summary>
     public Func<string, WholeSteps?>? Damaged { get; set; }
+    /// <summary>Whether that list has read the journal of a solve, by its name there, so that it would know of a damage. Null: nobody
+    /// says, and a solve is taken for a whole one.</summary>
+    public Func<string, bool>? Known { get; set; }
     /// <summary>The whole change of the window to <see cref="Open"/>, made before anything else is done for that solve: another
     /// opening, no solve, or a reset in the open one.</summary>
     public Action Changed { get; set; } = () => { };
@@ -586,8 +589,8 @@ internal sealed class SessionLifecycle
     }
 
     // The question of a damaged solve, where that is why it did not open or why the rescue was refused, or null. The list may not have
-    // known: it reads no journal beyond a size, and a damage may be newer than it. An opening's reading is done by now, and this one
-    // reads the journal once more, without replaying it.
+    // known: it reads no journal beyond a size, and a damage may be newer than it. The opening has read
+    // the journal by now, and the host tells from that reading what stays.
     private SolveCall? Hurt(string given, Func<string?> folder, string why, IReadOnlyList<Loss> agreed, Rescue? of)
     {
         // A copy's window opens its copy and nothing else.
@@ -598,7 +601,7 @@ internal sealed class SessionLifecycle
     // What stays of the damaged solve in this folder now, or null: for one that is whole, that a newer version wrote or that does not read.
     private WholeSteps? Look(string folder)
     {
-        (bool taken, string answer, _) = Ask(Json(json => json.WriteString("inspect", folder)));
+        (bool taken, string answer, _) = Ask(Json(json => { json.WriteString("inspect", folder); json.WriteBoolean("whole", true); }));
         if (!taken) return null;
         using JsonDocument document = JsonDocument.Parse(answer);
         return document.RootElement.TryGetProperty("whole", out JsonElement whole) ? WholeSteps.Read(whole) : null;
@@ -915,7 +918,10 @@ internal sealed class SessionLifecycle
     private SolveCall Send(string command, string? given, IReadOnlyList<Loss>? named = null, bool start = false)
     {
         (SolveOpening of, IReadOnlyList<Loss> agreed) = (Open.Opening, named ?? Array.Empty<Loss>());
-        if (Leaving(command, given, agreed) is { } stops) return stops;
+        // Nobody knows yet whether a solve opens whose journal the list has not read. So it is opened first, and only what stands then is
+        // asked about: no text goes for a solve that turns out to be damaged.
+        bool first = command == Resume && !start && named == null && resumes == null && host != null && Known?.Invoke(given!) == false;
+        if (!first && Leaving(command, given, agreed) is { } stops) return stops;
         // The host ends the keys on their way before it takes a row, and one of them may leave the solve that the row was asked
         // for in. A solve that cannot be read now is the row's to judge.
         if (Follow() == null && Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
@@ -930,6 +936,7 @@ internal sealed class SessionLifecycle
             (ulong job, _, string? cannot) = window.Begin(Request(command, given));
             if (job != 0) { Opens((job, SolveFolders.Short(SolveFolders.NameOf(given!))), given, agreed); return new SolveCall(SolveEnd.Opens); }
             if (cannot != null) return Fails(command, given, of, cannot, agreed);
+            if (first && Leaving(command, given, agreed) is { } asks) return asks;
         }
         (bool taken, string answer, string why) = Ask(Request(command, given));
         if (!taken) return Fails(command, given, of, why, agreed);

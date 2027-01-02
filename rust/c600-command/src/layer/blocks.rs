@@ -158,12 +158,28 @@ impl<S: Store> CommandLayer<S> {
         if new.iter().filter(|place| !members.contains_key(place)).count() + members.len() > MEMBERS {
             return Err(invalid(format!("A block has at most {MEMBERS} places.")));
         }
+        if block == HOME {
+            self.at_their_homes(&members, &new)?;
+        }
         let new: Vec<BlockMember> = match block {
             HOME => new.into_iter().map(|place| BlockMember { place, piece: place, mode, slots: None }).collect(),
             _ => self.as_they_stand(new, mode)?,
         };
         members.extend(new.into_iter().map(|member| (member.place, member)));
         Ok(write_of(row, block, members))
+    }
+
+    /// Refuses `places` for the home block where a member that a word carried along stands in the way: it has one of them, or
+    /// its piece is at home at one of them. The one would go without a word, and the other would list a piece twice.
+    fn at_their_homes(&self, members: &BTreeMap<u64, BlockMember>, places: &BTreeSet<u64>) -> Result<(), Error> {
+        let carried = |member: &&BlockMember| {
+            member.place != member.piece && (places.contains(&member.place) || places.contains(&member.piece))
+        };
+        let Some(member) = members.values().find(carried) else { return Ok(()) };
+        let (piece, place) = (self.place_words(member.piece as i64), self.place_words(member.place as i64));
+        Err(invalid(format!(
+            "The block home has the piece of {piece} at {place}, where a word carried it. Take that one out first."
+        )))
     }
 
     /// The pieces that stand on `places` now, each as it is turned when `mode` asks for that.
@@ -295,7 +311,12 @@ impl<S: Store> CommandLayer<S> {
         let one_mode = new.windows(2).all(|pair| pair[0].mode == pair[1].mode);
         let fits = match &*stored.row {
             TAKE_OUT => new.is_empty() && left == 1,
-            ADD_HOME => name == HOME && new.iter().all(|member| member.piece == member.place && member.slots.is_none()),
+            ADD_HOME => {
+                let places = new.iter().map(|member| member.place).collect();
+                name == HOME
+                    && new.iter().all(|member| member.piece == member.place && member.slots.is_none())
+                    && self.at_their_homes(&before, &places).is_ok()
+            }
             _ => {
                 let asked = |member: &&BlockMember| member.slots.is_some() == (member.mode == BlockMode::Exact);
                 name == CURRENT && new.iter().all(asked)

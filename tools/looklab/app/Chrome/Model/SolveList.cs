@@ -143,6 +143,10 @@ public sealed class SolveFolders
     // read before it is opened.
     public WholeSteps? Whole(string name) => picked != null && NameOf(picked) == name ? null : solves.FirstOrDefault(solve => solve.Name == name) is { Rescues: true } solve ? solve.Whole : null;
 
+    // Whether the list has read the whole journal of the solve of this name. It reads none beyond a size, and a folder that the solver
+    // picked is not in it.
+    public bool Reads(string name) => (picked == null || NameOf(picked) != name) && solves.Any(solve => solve.Name == name && solve.Checked);
+
     // A row's words. `here` is the folder of the solve that this window has open.
     public static string Words(ListedSolve solve, string? here, TimeZoneInfo zone) => string.Join(", ", new[]
     {

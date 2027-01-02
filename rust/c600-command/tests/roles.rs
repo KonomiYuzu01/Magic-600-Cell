@@ -960,6 +960,13 @@ fn a_frame_is_the_solvers_and_of_its_target_alone() {
         (&*digest, 0),
         "it moves and locks nothing"
     );
+    // The same pair named again before another turn is the same Target.
+    let other = (0..PIECES as i64).find(|&at| at != piece && f.orbit_of(at) == f.orbit_of(piece)).unwrap();
+    f.done(TARGET, target(other, other));
+    f.done(TARGET, target(piece, piece));
+    assert_eq!(f.frame(), Some(("home", Some(true))));
+    f.undo();
+    f.undo();
     f.turn(&[1]);
     assert_eq!(f.frame(), Some(("home", Some(false))), "the piece left");
     f.turn(&[-1]);
@@ -971,7 +978,6 @@ fn a_frame_is_the_solvers_and_of_its_target_alone() {
     assert_eq!(frame_of(&f.reopened()), f.frame());
 
     // Another Target begins without one, and the step back brings the one of before.
-    let other = (0..PIECES as i64).find(|&at| at != piece && f.orbit_of(at) == f.orbit_of(piece)).unwrap();
     f.done(TARGET, target(other, other));
     assert_eq!(f.frame(), None, "the frame of another Target");
     f.undo();

@@ -1794,6 +1794,31 @@ fn a_block_goes_there_and_back() {
     assert_eq!(last(&f), Value::Null);
 }
 
+/// A home that is listed after the block was carried takes no member away and lists no piece twice: that is refused in words.
+#[test]
+fn a_home_listed_after_a_carry_loses_no_member() {
+    let mut f = Solve::new();
+    f.done(ADD_HOME, places_as(&[moved_places(3)[0]], "exact"));
+    let args = f.carry("block/home", &[3]);
+    f.done(CARRY, args);
+    let listed = members(&f, "block/home");
+    let [(place, piece, _)] = listed[..] else { panic!("one member") };
+    assert_ne!(place, piece);
+    let before = f.stands();
+    for places in [vec![place], vec![piece], vec![5, piece]] {
+        let receipt = f.press(ADD_HOME, places_as(&places, "exact"));
+        assert!(refusal(&receipt).detail.contains("where a word carried it"), "{:?}", receipt.status);
+        assert_eq!((f.stands(), members(&f, "block/home")), (before.clone(), listed.clone()));
+    }
+    // Another home goes in beside it, and once the carried one is out its home does too.
+    f.done(ADD_HOME, places_as(&[5], "exact"));
+    let out = object([("position", number(place)), ("block", text("home"))]);
+    f.done(TAKE_OUT, object([("requirement", out)]));
+    f.done(ADD_HOME, places_as(&[piece], "exact"));
+    assert_eq!(members(&f, "block/home").len(), 2);
+    f.reopened();
+}
+
 /// A press that carries nothing, a block that was shown earlier, a closed layer, a run, a word that is none and a puzzle with
 /// Jumble on: each is refused and changes nothing.
 #[test]

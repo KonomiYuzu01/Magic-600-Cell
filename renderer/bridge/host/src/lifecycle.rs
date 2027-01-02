@@ -549,7 +549,7 @@ fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
             fresh.file(&inner(file), &bytes).map_err(storage)?;
         }
     }
-    intact(&fresh.view(name), false).map(drop)
+    intact(&fresh.view(name), None, false).map(drop)
 }
 
 /// Copies the objects of the solve `source` whose bytes are what their names say into the new folder `objects`.
@@ -575,11 +575,14 @@ fn copied_objects(source: &Path, fresh: &Fresh, objects: &str) -> Result<(), Fai
 }
 
 /// The solve that `disk` holds, read once; a journal whose end is torn only where `torn` allows it. A damaged one is refused
-/// with the steps that are whole.
-fn intact(disk: &SessionDisk, torn: bool) -> Result<Reading, Failure> {
+/// with the steps that are whole, and where the solve `at` was to be opened, the window's next look at it has them from here.
+fn intact(disk: &SessionDisk, at: Option<&Path>, torn: bool) -> Result<Reading, Failure> {
+    let stamp = at.and_then(rescue::Stamp::of);
     let read = disk.read_once(torn).map_err(store_error)?;
     if let Some(e) = read.damaged() {
-        let whole = read.whole().map_err(store_error)?.map_or_else(String::new, |whole| format!(". {}", whole.says()));
+        let whole = read.whole().map_err(store_error)?;
+        rescue::seen(stamp, whole.as_ref());
+        let whole = whole.map_or_else(String::new, |whole| format!(". {}", whole.says()));
         return Err(fail(format!("{}: {}{whole}", e.code, e.detail)));
     }
     if read.genesis().profile != Profile::Solving {
@@ -753,7 +756,7 @@ fn prepare(
     allow_torn: bool,
 ) -> Result<Box<Ready>, Failure> {
     let seen = seen(folder, menu);
-    let read = intact(&disk, allow_torn)?;
+    let read = intact(&disk, Some(folder), allow_torn)?;
     let recorded = Recorded::of(&read);
     if recorded.session.is_empty() {
         return Err(fail("missing session identity"));
@@ -1459,7 +1462,7 @@ fn fill(
         ground.part(0, parts.1);
         let checked_fixture = prepare(ground, &directory, menu, disk, false)?;
         ground.part(steps, parts.1);
-        let history = intact(&checked_fixture.place.disk, false)?;
+        let history = intact(&checked_fixture.place.disk, None, false)?;
         if checked_fixture.turns.puzzle() != fixture.puzzle
             || checked_fixture.head.digest() != fixture.digest
             || !history.genesis().orbits.is_empty()
@@ -1553,7 +1556,7 @@ fn fill(
     }
     let (digest, kept) = (head_digest(&layer), layer.things(things::ALL));
     drop(layer);
-    intact(&fresh.view(""), false)?;
+    intact(&fresh.view(""), None, false)?;
     Ok(Filled { receipt, puzzle, digest, kept, own, things: things.map(things::Told::answer) })
 }
 
@@ -2377,9 +2380,24 @@ fn inspect(folder: &Path) -> Result<Value, Failure> {
         ("initial", text(&genesis.digest)),
         ("records", Value::Array(records)),
         ("damage", read.damaged().map_or(Value::Null, |e| text(&store_error(e.clone()).1))),
-        // As in the list of the solves: where no step of the solver's own is whole there is nothing to ask about.
-        ("whole", read.whole().map_err(store_error)?.filter(Whole::worth).as_ref().map_or(Value::Null, told)),
+        ("whole", worth(read.whole().map_err(store_error)?.as_ref())),
     ]))
+}
+
+/// What stays of a damaged solve, for a question about it. As in the list of the solves: where no step of the solver's own is
+/// whole there is nothing to ask about.
+fn worth(whole: Option<&Whole>) -> Value {
+    whole.filter(|whole| whole.worth()).map_or(Value::Null, told)
+}
+
+/// What stays of the solve in `folder`, without what its journal says. An opening that found the damage has read it, and this
+/// reads the journal again only where it is another one since: a window asks on the frame's thread.
+fn whole_of(folder: &Path) -> Result<Value, Failure> {
+    if let Some(told) = rescue::Stamp::of(folder).and_then(|stamp| rescue::told_before(&stamp)) {
+        return Ok(told);
+    }
+    let Value::Object(mut all) = inspect(folder)? else { unreachable!("an inspection is an object") };
+    Ok(all.remove("whole").unwrap_or(Value::Null))
 }
 
 /// The row, its arguments and the files of a request `{row?, args?, files?}`.
@@ -2474,10 +2492,16 @@ pub unsafe extern "C" fn m6h_lifecycle(handle: *mut ShellHost, request: *const u
                 .ok_or_else(|| invalid("expected a session request"))?;
             let object = value.as_object().ok_or_else(|| invalid("expected a session request"))?;
             if object.contains_key("inspect") {
+                let short = object.get("whole") == Some(&Value::Bool(true));
                 let folder = field(&value, "inspect")
-                    .filter(|_| object.len() == 1)
+                    .filter(|_| object.len() == 1 + usize::from(short))
                     .ok_or_else(|| invalid("expected only a session folder to inspect"))?;
-                answer(shell, inspect(Path::new(folder))?, None);
+                let folder = Path::new(folder);
+                answer(
+                    shell,
+                    if short { json::object([("whole", whole_of(folder)?)]) } else { inspect(folder)? },
+                    None,
+                );
                 return Ok(());
             }
             let (asked, files) = parts(&value)?;
