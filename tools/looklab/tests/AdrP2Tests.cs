@@ -12,7 +12,7 @@ using Magic600.Chrome;
 // Program.cs registers this list once.
 internal static partial class Program
 {
-    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) { tests.AddRange(AdrP2All()); tests.AddRange(AdrP2Models()); tests.AddRange(AdrP2Repairs()); }
+    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) { tests.AddRange(AdrP2All()); tests.AddRange(AdrP2Models()); tests.AddRange(AdrP2Repairs()); tests.AddRange(AdrP2Slider()); }
 
     private static IEnumerable<(string Name, Action Run)> AdrP2All() => new (string, Action)[]
     {
@@ -63,6 +63,7 @@ internal static partial class Program
         private JsonNode? origin;
         private string? ended;
         private int shown, turning = 24;
+        private float turned;
         private bool wasShown;
         private Action? job;
         private PairDrawn? drawn;
@@ -235,7 +236,8 @@ internal static partial class Program
             }
             if (Pair.Picture is not { } at || !Current) return;
             Check(at.Id == Pending && at.Step >= 0 && at.Step <= letters.Length && origin?["kind"]!.GetValue<string>() != "scramble", $"the host cannot draw {at}");
-            if (shown != at.Step) (shown, Presented) = (at.Step, false);
+            Check(Pair.Phase is >= 0 and <= 1 && (Pair.Phase == 0 || at.Step < letters.Length), $"the host refuses the phase {Pair.Phase} of {at}");
+            if (shown != at.Step) (shown, Presented) = (at.Step, false); turned = Pair.Phase;
         }
         public void Frame(IReadOnlyDictionary<string, uint> flags)
         {
@@ -243,7 +245,7 @@ internal static partial class Program
             if (flags.Values.Any(flag => flag != 0) && !Current) { if (Adopted == At.Revision - 1) return; Check(false, "a view with a preview's flag and no preview is not drawn"); }
             drawn = new PairDrawn(++sequence, Adopted, flags.Values.Any(flag => flag != 0) ? Pending : 0, shown, flags.Values.Count(flag => flag == 2), flags.Values.Count(flag => flag == 6));
             // The host counts one view that leaves nothing out.
-            bool whole = Current && shown == letters.Length && Views.Any(view => !view.Part && !view.Filtered && flags.GetValueOrDefault(view.Name) == 2);
+            bool whole = Current && shown == letters.Length && turned == 0 && Views.Any(view => !view.Part && !view.Filtered && flags.GetValueOrDefault(view.Name) == 2);
             if (!whole) Presented = false;
             if (!Confirms) return;
             confirmed = sequence;

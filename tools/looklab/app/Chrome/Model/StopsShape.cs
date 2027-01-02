@@ -81,6 +81,33 @@ public static class Stops
         return !drags && Far(form.Point(StopsShape.Hub, size)) < Of(best) ? null : best;
     }
 
+    /// <summary>Where the hand is between the stops, in turns, for PreviewPair.Drag: the nearest place on the way from stop to stop.</summary>
+    public static double Place(IPartForm form, PartSize size, PairSlider slider, float x, float y)
+    {
+        int stop = Meant(form, size, slider, x, y, true) ?? slider.At;
+        if (!slider.Stops) return stop;
+        double place = stop, least = double.MaxValue;
+        foreach (int first in new[] { stop - 1, stop })
+        {
+            if (first < 0 || first >= slider.Steps) continue;
+            PartPoint from = form.Point(Point(slider, first), size), to = form.Point(Point(slider, first + 1), size);
+            double over = to.X - from.X, down = to.Y - from.Y, length = over * over + down * down; if (length <= 0) continue;
+            double part = Math.Clamp(((x - from.X) * over + (y - from.Y) * down) / length, 0, 1), dx = from.X + over * part - x, dy = from.Y + down * part - y;
+            if (dx * dx + dy * dy < least) (least, place) = (dx * dx + dy * dy, first + part);
+        }
+        return place;
+    }
+
+    /// <summary>What a stop is, for the pointer over it. whole: why a word is committed whole only (HostWord.Whole), or null.</summary>
+    public static string Tip(PairSlider slider, int at, string? whole)
+    {
+        string end = at <= 0 ? "Before" : "After";
+        if (!slider.Stops) return slider.Steps > 1 ? end + ". " + Sentence(PreviewPair.TwoEndsOnly) : end;
+        if (at <= 0 || at >= slider.Steps) return end;
+        return string.Format(CultureInfo.InvariantCulture, "Turn {0:N0} of {1:N0}", at, slider.Of) + (whole == null ? "" : ". " + Sentence(whole));
+    }
+    private static string Sentence(string words) => words.Length == 0 ? words : char.ToUpperInvariant(words[0]) + words[1..];
+
     /// <summary>The wheel over the slider: down goes on, up goes back, as it does in a list of the turns.</summary>
     public static string Wheel(bool down) => down ? "forward" : "back";
 

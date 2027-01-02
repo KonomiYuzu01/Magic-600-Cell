@@ -105,7 +105,7 @@ public sealed class PreviewPair
         OneViewOnly = "the two views have not both shown the whole preview yet, so nothing was committed; press again once it stands there",
         PartsOnly = "every view leaves pieces out, so none shows the whole preview; let one view show all pieces",
         LooseStep = "a loose step stands in the views; keep it or drop it first", RowBeginning = "only the beginning of the row stands in the views; put it away, and the next press shows the whole row", TooLate = "both views did not show the beginning in time, so nothing was committed; press again",
-        LetGo = "the commit was let go before it was made; press again to commit what the slider shows";
+        HandOn = "the slider is between two turns; let it go at a stop first", LetGo = "the commit was let go before it was made; press again to commit what the slider shows";
 
     // What a press asked for and still waits: the turns it has, of how many in the whole word, and at what. Parent: the preview that it is cut
     // from. Id: it stands. Own: it is of the row of steps, and the row makes it. Name: the words of the button that was pressed. Left: for how many
@@ -141,6 +141,8 @@ public sealed class PreviewPair
     // The first frame that drew the whole preview in every view, since something else was drawn; 0 for none.
     private ulong both;
     private bool committed, old, flipped;
+    // Where the hand holds the slider between two stops, in turns; null where it stands at one.
+    private double? between;
 
     public PreviewPair(IPairCalls calls, BoundaryLedger ledger) => (this.calls, this.ledger) = (calls, ledger);
 
@@ -175,8 +177,8 @@ public sealed class PreviewPair
     // The frame counts only while both views still have the preview.
     private bool Seen => both != 0 && now.Confirmed >= both && calls.Flags == PairFlags.After;
     private int Steps => Word?.Steps ?? 0;
-    // While the flip is held the views show the other end.
-    private int Shown => !flipped ? At : At == 0 ? Steps : 0;
+    // While the flip is held the views show the other end. Between two stops they show the turns that are done and a part of the next.
+    private int Shown => flipped ? At == 0 ? Steps : 0 : between is { } place ? (int)Math.Floor(place) : At;
 
     // ----- what the views draw -----
 
@@ -186,7 +188,7 @@ public sealed class PreviewPair
         && (committed || now.Report.Head == of.Revision && now.Host?.Id == Id);
 
     /// <summary>What both views are to draw (Shell.PairWish). Whether they do is another matter (<see cref="Sight"/>).</summary>
-    public uint Wish => !Drawn ? PairFlags.State : Shown == 0 ? PairFlags.Before : PairFlags.After;
+    public uint Wish => !Drawn ? PairFlags.State : Shown == 0 && Phase == 0 ? PairFlags.Before : PairFlags.After;
 
     /// <summary>What both views draw and carry now. Where the host refused them the preview they have the committed state, and no mark.</summary>
     public PairSight Sight => new(calls.Flags,
@@ -194,7 +196,13 @@ public sealed class PreviewPair
 
     /// <summary>The turn at which the host is to draw the preview (m6h_preview_scrub), or null where it has nothing to be told: "before" is
     /// drawn by the flags alone, and a scramble has no turn that can be drawn.</summary>
-    public (ulong Id, int Step)? Picture => Drawn && !committed && !old && !Word!.TwoEnds && Shown > 0 ? (Id, Shown) : null;
+    public (ulong Id, int Step)? Picture => Drawn && !committed && !old && !Word!.TwoEnds && (Shown > 0 || Phase > 0) ? (Id, Shown) : null;
+
+    /// <summary>How much of the turn after that one is done, from 0 to 1 (the phase of m6h_preview_scrub). A turn moves only while the hand holds the
+    /// slider between two stops; a key, a press and the wheel go from stop to stop.</summary>
+    public float Phase => !flipped && between is { } place ? (float)(place - Math.Floor(place)) : 0;
+    /// <summary>Where the grip stands, in turns.</summary>
+    public double Place => between ?? At;
 
     /// <summary>The slider, or null where no preview stands. A loose step has none.</summary>
     public PairSlider? Slider => Word == null || committed || Step ? null : new(At, Steps, !Word.TwoEnds && Steps > 1, Word.Length);
@@ -276,6 +284,8 @@ public sealed class PreviewPair
             if (Stray) return RowBeginning;
             // The whole can be held back where its beginning is not, and the host judges the beginning anew. A word from nowhere is refused in both.
             if (Word.Refusal is { } held && (At == Steps || held == HostWord.UnknownSource)) return held;
+            // No word ends there, so there is nothing that a press could name.
+            if (between != null) return HandOn;
             if (At == 0) return RepairPreview.AtTheStart;
             if (flipped) return new PreviewPlace(true, true, PreviewSide.Before, true, At, Steps).Away;
             if (At < Steps && Word.Whole is { } whole) return whole;
@@ -331,9 +341,33 @@ public sealed class PreviewPair
         if (!ledger.Record("scrub", "preview", asked)) return Say(RepairPreview.NeedsSolver);
         bool let = waiting != null;
         if (!Let(LetGo, asked)) return Say(WordCommit.Runs);
-        (At, both) = (step, 0);
+        (At, both, between) = (step, 0, null);
         Say(let ? LetGo : null);
         return null;
+    }
+
+    /// <summary>The hand holds the slider at this place, in turns: the next stop is where the slider stands, and the turn between is drawn as far as
+    /// it is done. A word with two ends has nothing between them.</summary>
+    public string? Drag(double place, UserEvent? asked)
+    {
+        place = Math.Clamp(place, 0, Steps);
+        if (Word is { TwoEnds: true }) place = place * 2 < Steps ? 0 : Steps;
+        int stop = (int)Math.Round(place, MidpointRounding.AwayFromZero);
+        if ((stop != At || Word == null || committed || making || old || Step) && Move(stop.ToString(CultureInfo.InvariantCulture), asked) is { } no) return no;
+        if (place == stop) { Rests(); return null; }
+        if (asked == null) return Say(RepairPreview.NeedsSolver);
+        if (!Let(LetGo, asked)) return Say(WordCommit.Runs);
+        (between, both) = (place, 0);
+        Safe.Raise(Changed);
+        return null;
+    }
+
+    /// <summary>The hand lets the slider go: it stands at the stop that is next to it.</summary>
+    public void Rests()
+    {
+        if (between == null) return;
+        (between, both) = (null, 0);
+        Safe.Raise(Changed);
     }
 
     /// <summary>The rows of the sides: they put the slider to its ends.</summary>
@@ -513,7 +547,7 @@ public sealed class PreviewPair
         return true;
     }
 
-    private void Leave() => (Word, At, both, committed, old, making, unread, flipped, ofRow) = (null, 0, 0, false, false, false, null, false, false);
+    private void Leave() => (Word, At, both, committed, old, making, unread, flipped, ofRow, between) = (null, 0, 0, false, false, false, null, false, false, null);
 
     private string? Say(string? why)
     {
