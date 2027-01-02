@@ -252,14 +252,15 @@ internal static partial class Program
     {
         var views = new MarkedViews();
         object global = new(), local = new(), other = new();
-        Check(views.Anew(global, local), "views that nobody marked");
-        views.Marked(global, local);
-        Check(!views.Anew(global, local), "the same two views are not dressed again in each step");
-        Check(views.Anew(other, local), "another room has a new Global");
-        Check(views.Anew(global, other), "a part that opens makes Local anew");
-        Check(views.Anew(global, null), "Local is hidden");
-        views.Marked(global, null);
-        Check(views.Anew(global, local), "Local comes back");
+        Check(views.Anew(global, local, PairMark.Preview), "views that nobody marked");
+        views.Marked(global, local, PairMark.Preview);
+        Check(!views.Anew(global, local, PairMark.Preview), "the same two views are not dressed again in each step");
+        Check(views.Anew(other, local, PairMark.Preview), "another room has a new Global");
+        Check(views.Anew(global, other, PairMark.Preview), "a part that opens makes Local anew");
+        Check(views.Anew(global, null, PairMark.Preview), "Local is hidden");
+        // The frame dresses the views as soon as it has made them, and they have no pane then.
+        views.Marked(other, local, PairMark.None);
+        Check(views.Anew(other, local, PairMark.Preview), "the views were marked with nothing while they had no pane");
     }
 
     private static void AdrP2FAKeyTurnsTheCapThatIsShown()

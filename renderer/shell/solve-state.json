@@ -503,7 +503,7 @@
   "MacroBlocksView": "cell gap size t",
   "MacroFilesSheet": "measured tall",
   "MacrosAdapter": "_macros",
-  "MarkedViews": "_global _local",
+  "MarkedViews": "_global _local _mark",
   "ModuleDesk": "List asked",
   "ModuleRow": "Words",
   "ModulesAdapter": "_desk _seat",

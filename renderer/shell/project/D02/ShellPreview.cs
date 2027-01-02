@@ -460,7 +460,7 @@ namespace Magic600.Shell.D02
             parts.Step(stands());
             if (!keys) Draw();
             // The window takes every mark off a view at each new state, and it makes the views anew.
-            if (marked.Anew(frame.Global, frame.Local) || marks.Exists(mark => !GodotObject.IsInstanceValid(mark) || mark.IsQueuedForDeletion())) Dress();
+            if (marked.Anew(frame.Global, frame.Local, pair.Sight.Mark) || marks.Exists(mark => !GodotObject.IsInstanceValid(mark) || mark.IsQueuedForDeletion())) Dress();
         }
 
         // The turn that the views are to have. Nothing moves here by itself: between two stops the hand is (PreviewPair.Phase).
@@ -571,9 +571,9 @@ namespace Magic600.Shell.D02
             foreach (var mark in marks)
                 if (GodotObject.IsInstanceValid(mark)) { ChromeWidgets.Detach(mark); mark.QueueFree(); }
             marks.Clear();
-            marked.Marked(frame.Global, frame.Local);
             frame.States.Say(Special.Unread, StateBand.Unread(pair.Unread, NotReadMark.Text, NotRead, NotReadMark.Colour), () => frame.RunRow(CancelRow));
             PairMark said = pair.Sight.Mark;
+            marked.Marked(frame.Global, frame.Local, said);
             if (said == PairMark.None || !PartStyles.Stands) return;
             var hidden = pair.Hidden;
             foreach (var (view, part, name) in new[] { (frame.Global, Parts.Global, "Global"), (frame.Local, Parts.Local, "Local") })
