@@ -95,7 +95,7 @@ public sealed partial class NotebookColumn : VBoxContainer
             edit.AcceptEvent();
             if (at < Cells.Count && Cells[at].Cell.Runs) Safe.Raise(Run, at);
         };
-        block.AddChild(edit);
+        ScriptMargin.On(edit, _ => PartStates.Rest); block.AddChild(edit);
         Label result = ChromeWidgets.Text(""); result.Name = ResultName(name); result.AutowrapMode = TextServer.AutowrapMode.WordSmart; result.Visible = false;
         block.AddChild(result);
         blocks.Add((edit, kind, state, result));

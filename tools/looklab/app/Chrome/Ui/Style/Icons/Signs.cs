@@ -37,7 +37,8 @@ public static class Signs
         // In plain the box of a button says that it is on, as before the styles.
         if (!PartStyles.Stands || PartStyles.IsPlain(PartStyles.Now)) states &= ~PartStates.Chosen;
         Rgb role(string name) => PartStyles.Stands ? PartStyles.Now.Ink(Parts.Bar, name) : Of(ink);
-        SignWear wear = SignWear.Of(sign.Kind, states, Of(ink), own || !PartStyles.Stands ? null : role, tokens?.HighContrast ?? false, still, Time.GetTicksMsec() / 1000.0, dimmed, size < SignBook.FullFrom);
+        bool keyed = look?.Form("icon.command") is IControlForm { TintsPart: true };
+        SignWear wear = SignWear.Of(sign.Kind, states, Of(ink), own || !PartStyles.Stands ? null : role, tokens?.HighContrast ?? false, still, Time.GetTicksMsec() / 1000.0, dimmed, size < SignBook.FullFrom, keyed, keyed && !own && sign.Shapes.Any(one => one.Ink == SignInk.Part));
         at = at.Round() + new Vector2(0, wear.Down); foreach (SignTone tone in wear.Tones) Lay(to, at, sign, size, wear.Cut, tone.Ink, new Color((float)tone.Colour.R, (float)tone.Colour.G, (float)tone.Colour.B, ink.A * (float)tone.Cover));
         if (wear.Lamp is { } lamp)
         {

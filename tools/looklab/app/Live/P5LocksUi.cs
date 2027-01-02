@@ -15,9 +15,9 @@ internal static partial class P5LocksUi
 {
     public const string Mode = "p5-locks", UnaskedFault = "p5-locks-unasked";
 
-    private sealed class Kept(int number) { public readonly int Number = number; public int Version = 1; public string Name = ""; public bool On; public JsonObject Holds = new(); public JsonObject Ref => new() { ["record"] = "lock/" + Number, ["version"] = Version }; }
+    internal sealed class Kept(int number) { public readonly int Number = number; public int Version = 1; public string Name = ""; public bool On; public JsonObject Holds = new(); public JsonObject Ref => new() { ["record"] = "lock/" + Number, ["version"] = Version }; }
 
-    private sealed class Solve : IRailHost
+    internal sealed class Solve : IRailHost
     {
         public readonly List<Kept> Layers = new(); public readonly List<string> Sent = new(), Said = new(); public LockLayers? Locks; public PiecePages? Pages; public string Opening = "o1"; private int protection; private long sequence;
         private JsonObject Revision => new() { ["session"] = "solve", ["epoch"] = 1, ["identity"] = "full", ["mode"] = "jumble_off", ["head"] = "e1", ["state"] = 1, ["workspace"] = 1, ["protection"] = protection, ["digest"] = "d1" };
@@ -58,7 +58,7 @@ internal static partial class P5LocksUi
         }
     }
 
-    private sealed partial class Each(Action step) : Node { public override void _Process(double delta) => step(); }
+    internal sealed partial class Each(Action step) : Node { public override void _Process(double delta) => step(); }
 
     public static async Task Run(Node host, string root, string scratch, string fault)
     {

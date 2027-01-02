@@ -93,6 +93,7 @@ public sealed partial class SixCsEditor : VBoxContainer
         var notes = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, Name = "DiagnosticsScroll" }; notes.AddChild(Notes);
         AddLower("diagnostics", "panel.problems", "Diagnostics of this program", notes);
         Code.AddChild(notesOverlay); notesOverlay.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); notesOverlay.Draw += DrawNotes;
+        ScriptMargin.On(Code, line => Diagnostics.Any(one => one.Line == line + 1 && one.Severity == Severity.Error) ? PartStates.Wrong : Open is { } open && Results.Results.Any(one => one.Program == open.Id && one.Since == null && Region(one.Line) is var (a, b) && line + 1 >= a && line + 1 <= b) ? PartStates.Locked : PartStates.Rest);
         Code.AddGutter(); marks = Code.GetGutterCount() - 1;
         Code.SetGutterType(marks, TextEdit.GutterType.Custom); Code.SetGutterDraw(marks, true); Code.SetGutterClickable(marks, true);
         Code.SetGutterCustomDraw(marks, Callable.From<int, int, Rect2>(DrawGutter));

@@ -42,7 +42,7 @@ public sealed partial class StepsRowView : VBoxContainer, IPartControl
     // it the part would stand in the drawer of its seat, and the tab would say that the steps are not open.
     public static void Place(ChromeFrame frame) => frame.AddPane(Parts.Steps, "Steps", new Control { Name = "StepsPlace" });
 
-    private static Button Tool(string name, string text, string tip) => new() { Name = name, Text = text, TooltipText = tip, ThemeTypeVariation = "ToolButton" };
+    private static Button Tool(string name, string text, string tip) => new() { Name = name, Text = text, TooltipText = tip, ThemeTypeVariation = ControlSlots.SmallKey };
     public override void _Notification(int what) { if (what == NotificationPredelete) { model.Changed -= Tell; PartStyles.Changed -= Dress; } }
 
     public Control Body => this;

@@ -15,7 +15,7 @@ namespace LookLab.App.Live;
 internal static class K2HistoryUi
 {
     // A solve of the host's own record: 58 entries, of which the solver stands at entry 55.
-    private sealed class Reader : ISolveReader
+    internal sealed class Reader : ISolveReader
     {
         private readonly JsonNode told;
         public Reader(string root) => told = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "renderer/bridge/host/tests/data/solve-readings.json")))!["cases"]!.AsArray().Single(one => (string)one!["name"]! == "lived first")!;

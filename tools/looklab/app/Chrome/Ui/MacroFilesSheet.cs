@@ -14,7 +14,7 @@ public sealed partial class MacroFilesSheet : ChromeOverlay
     private readonly MacroFiles model;
     private readonly VBoxContainer rows = new() { Name = RowsName, SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly ScrollContainer scroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, SizeFlagsVertical = SizeFlags.ExpandFill };
-    private readonly Label title = ChromeWidgets.Text("", "TitleLabel", true), problem = ChromeWidgets.Text("", "AccentLabel", true), status = ChromeWidgets.Text("", "MicroLabel", true);
+    private readonly Label title = ChromeWidgets.Text("", "SheetTitle", true), problem = ChromeWidgets.Text("", "AccentLabel", true), status = ChromeWidgets.Text("", "MicroLabel", true);
     private Button? importBtn;
     private float tall;
     private TokenSet? measured;

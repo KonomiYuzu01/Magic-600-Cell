@@ -15,7 +15,7 @@ internal static class AdrP1Ui
     public const string Mode = "p1-steps", DrawerFault = "p1-steps-drawer";
 
     // No solve is open: what is asked for here is the place of the part and the ring.
-    private sealed class Closed : IStepsSession
+    internal sealed class Closed : IStepsSession
     {
         public string? Prepare() => SessionRows.NoSession;
         public SentCall Send(string row, string args, UserEvent? asked) => new(SentState.NotSent, Why: SessionRows.NoSession);
