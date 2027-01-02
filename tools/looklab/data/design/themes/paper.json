@@ -191,6 +191,7 @@
     "mark.jumble": "violet.8",
     "mark.preview": "orange.8",
     "step.loose": "violet.9", "step.kept": "neutral.11", "step.bracket.there": "neutral.9", "step.bracket.act": "neutral.9", "step.bracket.back": "neutral.9", "corner.pair": "neutral.9",
+    "macro.socket.target": "blue.8", "macro.socket.buffer_a": "teal.8", "macro.socket.buffer_b": "teal.9", "macro.socket.target_frame": "neutral.9", "macro.socket.value": "neutral.11", "stencil.lies": "accent.9", "stencil.held_role": "neutral.11",
     "tile.1": "magenta.9", "tile.2": "teal.10", "tile.3": "amber.10", "tile.4": "blue.9",
     "slot.tool.empty": "neutral.7",
     "slot.tool.pending": "violet.9",

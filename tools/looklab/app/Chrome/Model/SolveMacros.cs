@@ -126,8 +126,8 @@ public sealed class SolveMacros
     public const int PageSize = 50;
     public const string OpenRow = "macro.base.open", SelectRow = "macro.select", AddRow = "macro.add", PhaseRow = "operation.phase.select", EmptyRow = "operation.phase.edit";
     public const string PhasePrefix = "phase:", EmptyPrefix = "empty:";
-    public const string Again = "the library is being read again", Shut = "the Library was closed", NeedsMacro = "choose a macro in the Library", NoMacro = "the library has no such macro",
-        NamesUnread = "the names in the library are still being read", NoPhase = "choose Prepare, Core or Cleanup", NeedsPhase = "choose in the Library which phase to save",
+    public const string Again = "the shelf is being read again", Shut = "the shelf was closed", NeedsMacro = "choose a macro on the shelf", NoMacro = "the shelf has no such macro",
+        NamesUnread = "the names on the shelf are still being read", NoPhase = "choose Prepare, Core or Cleanup", NeedsPhase = "choose on the shelf which phase to save",
         Empty = "this phase is empty", NoDraft = "the draft is empty", NotAsked = "look at the question again", DraftMoved = "the draft changed; look at what would be saved again",
         WentOn = "the solve went on; choose again in the History what to save",
         BadWord = "That text is not a word; select a word such as word[+1, +8, -1]", NoWordTurns = "There are no turns to save";
@@ -628,14 +628,14 @@ public sealed class SolveMacros
 
 public static class SolveMacroWords
 {
-    public const string NoSolve = "No session is open", Reading = "Reading the library", None = "No macro yet", NoMatch = "No macro has that in its name", Searching = "Still reading the library", NoMatchSoFar = "No macro read so far has that in its name",
+    public const string NoSolve = "No session is open", Reading = "Reading the shelf", None = "No macro yet", NoMatch = "No macro has that in its name", Searching = "Still reading the shelf", NoMatchSoFar = "No macro read so far has that in its name",
         ReadAgain = "Read again", Stay = "Stay", NoneChosen = "No macro chosen", ReadingDraft = "Reading the draft",
         Tile = "Tile", Copy = "Copy"; // On the presses of the narrow dock.
     public static string Failed(SolveRefusal why) => "The library cannot be read: " + why.Why;
-    public static string RestFailed(SolveRefusal why) => "The rest of the library cannot be read: " + why.Why;
+    public static string RestFailed(SolveRefusal why) => "The rest of the shelf cannot be read: " + why.Why;
     public static string ChosenFailed(SolveRefusal why) => "The chosen macro cannot be read: " + why.Why;
     public static string DraftFailed(SolveRefusal why) => "The draft cannot be read: " + why.Why;
-    public static string Saved(string name) => $"Saved {name} in the library";
+    public static string Saved(string name) => $"Saved {name} on the shelf";
     public static string Goes(string phase) => $"Macros are added to {phase}";
     public static string Number(long n) => n.ToString(CultureInfo.InvariantCulture);
     private static string Turns(long n) => SolveHistory.Counted(n, "turn");

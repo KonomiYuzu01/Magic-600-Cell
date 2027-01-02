@@ -3103,7 +3103,7 @@ class D02Repair(unittest.TestCase):
         # and of a button, PageRows in the press of each button of a page, the sockets in the keys of their fields, and the
         # layer of the hand in the press, the wheel and the keys that it takes.
         self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CheckLine.cs", "CommitPart.cs", "HeldLineUi.cs", "JumbleHost.cs",
-                                  "JumbleLists.cs", "P6MacrosUi.cs", "PageRows.cs", "PieceFilterUi.cs", "ShelfPages.cs",
+                                  "JumbleLists.cs", "MakePages.cs", "P6MacrosUi.cs", "PageRows.cs", "PieceFilterUi.cs", "ShelfPages.cs",
                                   "ShelfView.cs", "SocketsPage.cs", "StencilLayer.cs", "StepsRowView.cs"])
         taken = re.search(r"^LIVE_FILES = \((.*?)\)$", text(SHELL / "build_shell.py"), re.M).group(1)
         self.assertIn('"LabSolve.cs"', taken)

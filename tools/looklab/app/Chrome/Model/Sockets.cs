@@ -199,7 +199,7 @@ public sealed class Sockets(Func<string, int?> placeOf)
     public void Follow(SolveMacro? now)
     {
         if (Macro is not { } macro) return;
-        string? gone = now == null || now.Record != macro.Record ? $"{macro.Name} is not in the library any more."
+        string? gone = now == null || now.Record != macro.Record ? $"{macro.Name} is not on the shelf any more."
             : now.Version == macro.Version ? null : $"{macro.Name} is at version {SolveMacroWords.Number(now.Version)} now, not {SolveMacroWords.Number(macro.Version)}. Open it again.";
         bool others = gone == null && now!.Sockets != macro.Sockets;
         if (gone == Gone && !others) return;
@@ -308,7 +308,7 @@ public sealed class Sockets(Func<string, int?> placeOf)
     // A value stays plugged into the socket that it was typed for. A socket of the same name and another type is empty.
     private Plugged? In(SocketForm of) => Here!.In.TryGetValue(of.Name, out Plugged? plugged) && plugged.Into == of ? plugged : null;
     private StripPlace? Role(SocketKind kind) => kind switch { SocketKind.Target => roles?.Target?.Place, SocketKind.BufferA => roles?.A, SocketKind.BufferB => roles?.B, _ => null };
-    private static string? Mark(SocketKind kind) => kind switch { SocketKind.Target => "mark.target", SocketKind.BufferA => "mark.buffer_a", SocketKind.BufferB => "mark.buffer_b", SocketKind.Frame => "ink.sign", _ => null };
+    private static string Mark(SocketKind kind) => kind switch { SocketKind.Target => "macro.socket.target", SocketKind.BufferA => "macro.socket.buffer_a", SocketKind.BufferB => "macro.socket.buffer_b", SocketKind.Frame => "macro.socket.target_frame", _ => "macro.socket.value" };
 
     private (string Words, bool ByRole, string? Script) Stands(SocketForm of)
     {

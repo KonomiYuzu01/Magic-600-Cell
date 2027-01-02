@@ -36,12 +36,7 @@ public static class Instead
         ["structure.find"] = "\"Locate named object\" finds a piece or a place by its name",
         ["structure.select"] = "select a sticker: Local shows its cell",
         ["structure.filter.compose"] = "choose the parts with \"Edit focus layer\"",
-        ["macro.compose"] = "use \"Add selected macro to the steps\" for each",
-        ["macro.operand.set"] = "use \"Add selected macro to the steps\" for each",
         ["macro.replace"] = "take the step out of the row, then \"Add selected macro to the steps\"",
-        ["macro.filter"] = "search by name in the Library",
-        ["macro.variant.create"] = "open the macro's blocks in the Library, change them and save under a new name",
-        ["macro.metadata.set"] = "choose the macro in the Library: its tile is set there",
         ["type.scale.set"] = "set Display scale in the Appearance panel",
         ["history.dock.mode"] = "use \"History: show moves or layout\"",
         ["list.move"] = "the arrow keys move in a list",
@@ -64,18 +59,10 @@ public static class Instead
     {
         ["target.frame.set"] = "\"Set Target\" takes a piece to its home",
         ["intent.set"] = "note it with \"Write the record's words\"",
-        ["reference.set"] = "keep a word with \"Save as macro\"",
         ["block.reference.set"] = "\"Add to Home block\" puts a place in with the piece that belongs there",
         ["worksheet.save"] = "keep the turns with \"Save as macro\"",
         ["worksheet.load"] = "bring kept turns back with \"Add selected macro to the steps\"",
-        ["worksheet.compare"] = LibraryShows,
-        ["macro.compare"] = LibraryShows,
-        ["macro.library.check"] = Alone,
-        ["macro.reference.check"] = Alone,
-        ["endgame.configure"] = "build it as a macro of your own",
-        ["endgame.choices"] = "build it as a macro of your own",
-        ["endgame.check"] = "keep the turns as steps and use \"Check full effect\"",
-        ["file.certificate.export"] = "\"Save the record as a file\" keeps what the solve recorded",
+        ["worksheet.compare"] = ShelfShows,
         ["file.keymap.export"] = Keys,
         ["file.keymap.check"] = Keys,
         ["keymap.edit"] = Keys,
@@ -110,10 +97,9 @@ public static class Instead
         ["jumble.nu"] = "\"Focus: one alignment domain\" shows the pieces of a domain",
         ["jumble.correction.lookup"] = Try,
         ["jumble.corrections.check"] = Try,
-        // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P3, P5, P6, P9, P12).
+        // The rows of the ADR round whose engine half is here before the window's: each line goes with its package (P3, P5, P9, P12).
         ["solve.goal.begin"] = Place, ["solve.goal.name"] = Place, ["solve.goal.end"] = Place,
         ["session.branch.open"] = Branch, ["session.branch.take"] = Branch, ["session.branch.name"] = Branch, ["session.branch.drop"] = Branch,
-        ["macro.socket.set"] = "open the macro's blocks in the Library, change them and save under a new name",
         ["recording.stretch.set"] = "\"Save the record as a file\" keeps what the solve recorded",
         ["research.claim.make"] = Run, ["research.claim.edit"] = Run,
         ["file.box.set"] = "open the file with \"Open document\"", ["file.log.summary"] = "open the log with \"Open document\"",
@@ -134,7 +120,7 @@ public static class Instead
 
     private const string Place = "mark the place with \"Save checkpoint\"", Run = "\"Read research record\" shows what the run recorded",
         Branch = "mark the place with \"Save checkpoint\"; \"Restore checkpoint\" goes back to it from any branch";
-    private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", LibraryShows = "the Library shows the effect of each macro", Alone = "preview the macro alone from the Library",
+    private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", ShelfShows = "the shelf shows the effect of each macro",
         Script = "take turns out with \"Copy history entries as script\"", Keys = "choose a set with \"Key set\"", Grip = "turn with the keys", Cell = "select a sticker: Local shows its cell",
         Scene = "use \"Set scene look\"", Motion = "use \"Set reduced motion\"", Surface = "each one is a pane of this window", Slot = "a program's panel opens in Script panel 1";
 

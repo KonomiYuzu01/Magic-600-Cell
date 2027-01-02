@@ -527,7 +527,6 @@ FOCUS_ALLOWLIST = {
     "RunLine.cs": 1,  # a line that holds no result; one that holds a result is reached by Tab
     "SessionPanels.cs": 1,
     "ShortcutSheet.cs": 1,
-    "StencilLayer.cs": 1,  # it lies on the views and takes no pointer and no keys but with a macro in hand, whose keys the desk has
     "StyleLayers.cs": 1,  # what a style draws round the parts holds no control of the window
     "SolvingSurface.cs": 2,  # a role of the open solve is reached by Tab; only under the pointer it takes no keyboard, so a click leaves that where it is
 }

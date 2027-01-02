@@ -19,6 +19,10 @@ public interface IMacroDeskHost : ISolveReader
     bool Loose { get; }
     // The place of the piece that the solver chose last, or null.
     int? Chosen { get; }
+    // The typed result of a job of the engine, by the command and the request that asked for it and its digest, as JSON text, or null.
+    string? Result(string command, string request, string digest) => null;
+    // Whether this piece is home, each sticker where it belongs, as the engine's labels say. Null: not known now.
+    bool? Home(int piece) => null;
 }
 
 // What the keys do while a macro is in hand or copies are shown. Next and Before: PgDn and PgUp. Rub: Backspace.
@@ -59,14 +63,15 @@ public sealed class MacroDesk
     private string? passing;
     // A press was refused for something that is not read, perhaps with the shelf out of sight: it is then read once.
     private bool needed;
-    private (MacroCopy Copy, ulong? Preview, ulong? Job)? previewed;
+    // Without a copy it is a preview of a construction of the last buffer.
+    private (MacroCopy? Copy, ulong? Preview, ulong? Job)? previewed;
     private bool syncing;
 
     public MacroDesk(IMacroDeskHost host, StencilPlaces places, Func<string, int?> placeOf, Func<long> clock, int limit = StencilRequests.PageLimit)
     {
         (this.host, this.clock, this.placeOf, once) = (host, clock, placeOf, new(host));
-        Macros = new(clock: clock); Sockets = new(placeOf); Stencil = new(places, () => roles.Shown?.Target?.Place.Position, limit); Copies = new(places.Orbit, limit);
-        foreach (Action<Action> heard in new Action<Action>[] { on => Macros.Changed += on, on => Shelf.Changed += on, on => Sockets.Changed += on, on => Stencil.Changed += on }) heard(() => Safe.Raise(Changed));
+        Macros = new(clock: clock); Sockets = new(placeOf); Stencil = new(places, () => roles.Shown?.Target?.Place.Position, limit); Copies = new(places.Orbit, limit); Checks = new(host); Last = new(host, placeOf);
+        foreach (Action<Action> heard in new Action<Action>[] { on => Macros.Changed += on, on => Shelf.Changed += on, on => Sockets.Changed += on, on => Stencil.Changed += on, on => Checks.Changed += on, on => Last.Changed += on }) heard(() => Safe.Raise(Changed));
     }
 
     public SolveMacros Macros { get; }
@@ -76,6 +81,8 @@ public sealed class MacroDesk
     public SocketCopies Copies { get; }
     public MacroKeeps Keeps { get; } = new();
     public MacroSource Source { get; } = new();
+    public MacroChecks Checks { get; }
+    public LastBuffer Last { get; }
     public SolveMoment? Present { get; private set; }
     // Who hears it draws, and neither presses nor calls Step.
     public event Action? Changed;
@@ -120,7 +127,7 @@ public sealed class MacroDesk
             if (Refusal(receipt) is { } none) (choosing, Why) = (null, none);
         }
         if (Keeps.Take(receipt) is { } refused) Why = refused;
-        Macros.Take(receipt); Stencil.Take(receipt); Sockets.Take(now); Follow();
+        Macros.Take(receipt); Stencil.Take(receipt); Sockets.Take(now); Checks.Take(receipt); Last.Take(receipt); Follow();
         Safe.Raise(Changed);
     }
 
@@ -129,7 +136,7 @@ public sealed class MacroDesk
     private void Forget()
     {
         (Why, Told, Asked, Typed, Socket, previewed, held, setting, choosing, selecting, passing, needed) = (null, null, null, "", null, null, null, false, null, null, null, false);
-        roles.Forget(); Copies.Close(); Keeps.Forget(); Source.Forget();
+        roles.Forget(); Copies.Close(); Keeps.Forget(); Source.Forget(); Checks.Forget(); Last.Forget();
     }
 
     // No solve is open any more.
@@ -160,6 +167,8 @@ public sealed class MacroDesk
         Macros.Step(once, seen, waits || once.Asked);
         Follow();
         if (source && !waits && !once.Asked && Present is { } present && Source.Step(once, present, now)) Safe.Raise(Changed);
+        // What the engine answered about the macros, the reference, and what the solver opened of the last buffer, of which nothing is asked while Jumble is on.
+        if (shelf && !waits && !once.Asked && Present is { } stands && !Checks.Step(once, stands) && !Off) Last.Step(once, stands);
     }
 
     private void Save()
@@ -189,7 +198,7 @@ public sealed class MacroDesk
     }
 
     // Sends a preview. Why it did not run, which is this one's own reason and never one of an older preview.
-    private string? Sent(string? why, string args, UserEvent by, MacroCopy copy)
+    private string? Sent(string? why, string args, UserEvent by, MacroCopy? copy)
     {
         string? opening = Present?.Opening;
         if (why == null)
@@ -574,6 +583,8 @@ public sealed class MacroDesk
             // A word of the Jumble menu is none of these, and how many turns it has is the engine's to say.
             return why != null ? (null, why) : typed.TrimStart().StartsWith("word", StringComparison.Ordinal) ? (MacroKeeps.After(macro, word!, turns), null) : (null, BadReference);
         }
+        // The word that the solver keeps as their reference comes first, and then the one marked macro.
+        if (Checks.Reference is { } kept) return kept.Why is { } unfit ? (null, unfit) : (MacroKeeps.After(macro, kept.Word, kept.Turns ?? 0), null);
         (IReadOnlyList<SolveMacro> others, string? not) = Others(macro);
         return not != null ? (null, not) : others is [{ Refusal: null, Word: { } of } one] ? (MacroKeeps.After(macro, one.Reference, of.Length), null) : (null, BadReference);
     }
@@ -662,9 +673,36 @@ public sealed class MacroDesk
         return Carry(why);
     }
 
+    // ----- what the engine says of the macros, and the reference -----
+
+    // Why "Compare" has nothing to compare, or null; the other one is the one marked macro.
+    public string? NoCompare => Unread ?? Sockets.Gone ?? (Sockets.Macro is { } first ? Others(first) is var (others, why) && why != null ? why : others.Count == 1 ? null : MacroChecks.OneOther : SolveMacroWords.NoneChosen);
+    public string? Compare(UserEvent by) => Of((macro, press) => NoCompare is { } not ? not : Checks.Compare(macro, Others(macro).Others[0], press), by);
+    public string? Check(UserEvent by) => Of((macro, press) => Checks.Check([macro], press), by);
+    public string? HoldAgainst(UserEvent by) => Of(Checks.Hold, by);
+    public string? Refer(UserEvent by) => Of((macro, press) => macro.Refusal?.Why ?? Checks.Keep(macro.Reference, press), by);
+    // The turns of the history from one entry to another, as the history names them.
+    public string? Refer(long first, long last, UserEvent by) => Not(Ready() ?? Checks.Keep($"{{\"history\":{{\"first\":{first},\"last\":{last}}}}}", by));
+    // All macros of the shelf, a filter or not, in the order of their names.
+    public string? CheckShelf(UserEvent by) => Ready() is { } not ? Not(not) : Macros.List is { Whole: true, Shown: { } all } ? Not(Checks.Check(all.Macros, by)) : Lacks(Macros.List.Untold?.Why ?? SolveMacros.NamesUnread);
+    private string? Of(Func<SolveMacro, UserEvent, string?> does, UserEvent by) => (Ready() ?? Current()) is { } not ? Lacks(not) : Sockets.Gone is { } gone ? Not(gone) : Sockets.Macro is { } macro ? Not(does(macro, by)) : Not(SolveMacroWords.NoneChosen);
+
+    // ----- the last buffer -----
+
+    // Previews the construction that the solver named, from the stars that its check gave.
+    public string? PreviewLast(UserEvent by)
+    {
+        if (Ready() is { } not) return Not(not);
+        if (Last.Recipe is not { } recipe) return Not(LastBuffer.CheckFirst);
+        string? before = Drop();
+        return Not(Both(before, Sent(null, $"{{\"draft\":{{\"recipe\":{recipe}}}}}", by, null)));
+    }
+    public string? CheckLast(UserEvent by) => Not(Ready() ?? Last.Check(by));
+    public string? KeepLast(UserEvent by) => Not(Ready() ?? Last.Keep(by));
+
     // ----- the source -----
 
     // Where the slider of the views stands in the source, or null where the preview there is not of what the source shows.
-    public SourceSpot? Live(ulong preview, int turn) => previewed is { Preview: { } id } last && id == preview && last.Copy.Is(Source.Of) ? Source.At(turn) : null;
+    public SourceSpot? Live(ulong preview, int turn) => previewed is { Preview: { } id } last && id == preview && last.Copy?.Is(Source.Of) == true ? Source.At(turn) : null;
 }
 public enum KeepWay { Copy, Inverse, Reference }

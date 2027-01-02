@@ -67,7 +67,7 @@ internal static partial class P6MacrosUi
             b.Solve.Frame = frame; b.Window = b.Solve.Shelves(() => frame.Tokens); MacroWindow window = b.Window; StepsRowView.Place(frame);
             b.Steps = new StepsRowView(new StepsModel(new AdrP1Ui.Closed()), () => frame.Tokens, () => (false, null)) { Drops = (data, by) => b.Desk.Macros.Lifted(data) is { } macro ? b.Solve.Add(macro, by) : SolveMacros.NoMacro };
             frame.Put(window.Shelf, "panel.library"); frame.Put(window.Source, "glyph.macro"); frame.Put(b.Steps, "command.bar"); frame.OnViews.AddChild(window.Hand); frame.OnLook(window.Dress);
-            var step = new P5LocksUi.Each(() => { Still(); window.Step(false); }); host.AddChild(step);
+            var step = new P5LocksUi.Each(() => { Still(); b.Solve.Pump(); window.Step(false); }); host.AddChild(step);
             frame.ShowPart(Parts.Shelf); await b.Rest();
 
             // "1280" and "1920" are one size alone, and "1280-hand" one part of it.
@@ -76,12 +76,72 @@ internal static partial class P6MacrosUi
             if (Part("sockets")) await Sockets(b);
             if (Part("hand")) await Hand(b);
             if (Part("source")) await Source(b);
+            if (Part("make")) await Make(b);
+            if (Part("say")) await Say(b);
+            if (Part("last")) await Last(b);
 
             Check(Safe.Failures == 0, $"{b.At}: a part failed: " + Safe.Log.FirstOrDefault()); frame.OffLook(window.Dress); step.QueueFree(); session.QueueFree(); await b.Frames(3);
         }
         PlaceNames.Take(null);
         if (wrong.Count > 0) throw new Exception($"{(fault.Length > 0 ? fault : Mode)}: {wrong.Count} wrong, first: {wrong[0]}");
         GD.Print($"LOOKLAB_P6_MACROS_PASS looked={looked}");
+    }
+
+    private static string Words(ShelfView shelf) => string.Join(" | ", shelf.FindChildren("*", nameof(Label), true, false).OfType<Label>().Where(one => one.IsVisibleInTree()).Select(one => one.Text));
+    private static async Task Page(Bench b, ShelfView.Page page) { if (b.Shelf.Front != page) await b.Push("ShelfPage" + page); await b.Frames(4); }
+    private static async Task Pick(Bench b, string name) { await b.Click(b.Tile(name)); await b.Read(() => b.Desk.Sockets.Macro?.Name == name); }
+    // A button lower on the page is scrolled to first.
+    private static async Task Reach(Bench b, string name) { if (b.Seen(name) is { } button) { ((ScrollContainer)b.Shelf.FindChild("ShelfLower", true, false)).EnsureControlVisible(button); await b.Frames(2); } await b.Push(name); await b.Frames(4); }
+
+    // P6.19 and P6.20: a copy as a macro of its own, and macros as one word in the steps.
+    private static async Task Make(Bench b)
+    {
+        void Check(bool good, string what) => b.Check(good, $"{b.At}: {what}"); P6Solve solve = b.Solve; ShelfView shelf = b.Shelf;
+        await Pick(b, "corner swap"); await Page(b, ShelfView.Page.Keep); b.Whole(shelf, "keep"); Check(Words(shelf).Contains(MacroDesk.NoCopy.TrimEnd('.'), StringComparison.Ordinal), "nothing says that there is no copy: " + Words(shelf)); await b.Shot("40-keep");
+        int had = solve.Library.Count; await Reach(b, "KeepInverse"); await b.Read(() => solve.Library.Count == had + 1 && !b.Desk.Keeps.Runs); Check(solve.Library.ContainsKey("corner swap inverse 2") && b.Desk.Shelf.At?.Macro.Name == "corner swap inverse 2", $"the inverse is kept as {solve.Library.Count - had} macros, chosen is {b.Desk.Shelf.At?.Macro.Name}"); await b.Shot("41-kept-inverse");
+        await Pick(b, "corner swap"); var field = b.Seen("KeepWordText"); Check(field != null, "no field for the reference word"); if (field != null) { ((ScrollContainer)shelf.FindChild("ShelfLower", true, false)).EnsureControlVisible(field); await b.Frames(2); await b.Click(field.GetGlobalRect().GetCenter()); } await b.Type("word[+5, -8]"); await b.Frames(4);
+        Check(Words(shelf).Contains("26 turns", StringComparison.Ordinal), "the copy after a word does not say its 26 turns: " + Words(shelf)); await b.Shot("42-after-word"); had = solve.Library.Count; await b.Press(Key.Enter); await b.Read(() => solve.Library.Count == had + 1 && !b.Desk.Keeps.Runs); Check(solve.Library.Count == had + 1, "Enter in the field keeps nothing: " + b.Desk.Why);
+
+        await Pick(b, "corner cycle"); await Page(b, ShelfView.Page.Combine); Check(Words(shelf).Contains("Mark the second macro first", StringComparison.Ordinal), "nothing says that a second macro is missing"); b.Whole(shelf, "combine, none marked");
+        await Pick(b, "corner swap"); shelf.Tiles.GrabFocus(); await b.Press(Key.Space); await Pick(b, "corner cycle"); await b.Frames(4); Check(Words(shelf).Contains("not R^-1 M R", StringComparison.Ordinal) && Words(shelf).Contains("72 turns", StringComparison.Ordinal), "the ways do not say what they make: " + Words(shelf)); await b.Shot("43-combine"); b.Whole(shelf, "combine");
+        solve.Sent.Clear(); await Reach(b, "CombineAround"); Check(solve.Sent.Count(one => one.StartsWith("macro.compose", StringComparison.Ordinal)) == 1, "the combination sent " + string.Join(", ", solve.Sent)); await b.Shot("44-combined");
+        // What stands in the row is asked for first, and Stay leaves it.
+        solve.RowTurns = 6; solve.Workspace++; solve.Tell(); await b.Read(() => b.Desk.Macros.Draft.Stands); solve.Sent.Clear(); await Reach(b, "CombineRow"); Check(b.Desk.Asked != null && solve.Sent.Count == 0 && Words(shelf).Contains("has 6 turns", StringComparison.Ordinal), "what stands in the steps goes without a question: " + Words(shelf)); b.Whole(shelf, "the question of a combination"); await b.Shot("45-combine-question");
+        await Reach(b, "CombineStay"); Check(b.Desk.Asked == null && solve.Sent.Count == 0, "Stay did something"); await Reach(b, "CombineRow"); await b.Rest(); await b.Rest(); await Reach(b, "CombineYes"); Check(solve.Sent.Count(one => one.StartsWith("macro.compose", StringComparison.Ordinal)) == 1, $"the yes sent {string.Join(", ", solve.Sent)}: {b.Desk.Why}"); solve.RowTurns = 0; solve.Workspace++; solve.Tell(); await b.Read();
+        foreach (string record in b.Desk.Macros.Marked.ToArray()) b.Desk.Macros.ToggleMark(record);
+    }
+
+    // P6.22 to P6.25: what the engine says of the macros, the reference and the certificate.
+    private static async Task Say(Bench b)
+    {
+        void Check(bool good, string what) => b.Check(good, $"{b.At}: {what}"); P6Solve solve = b.Solve; ShelfView shelf = b.Shelf; MacroChecks checks = b.Desk.Checks;
+        await Pick(b, "corner swap"); await Page(b, ShelfView.Page.Check); b.Whole(shelf, "check"); await b.Shot("50-check"); Check(b.Seen("CheckCompare") is BaseButton { Disabled: true }, "Compare runs without a second macro");
+        shelf.Tiles.GrabFocus(); await b.Press(Key.Space); await Pick(b, "corner swap inverse"); await b.Frames(4); await Reach(b, "CheckCompare"); Check(checks.Compared.Runs, "a comparison does not run: " + b.Desk.Why); await b.Shot("51-compares"); await b.Read(() => checks.Compared.Answer != null);
+        Check(Words(shelf).Contains("Not the same effect: each undoes the other", StringComparison.Ordinal) && !Words(shelf).Contains("| The same effect", StringComparison.Ordinal), "the comparison says " + Words(shelf)); b.Whole(shelf, "compared"); await b.Shot("52-compared");
+        await Reach(b, "CheckThis"); await b.Read(() => checks.Checked.Answer != null); Check(Words(shelf).Contains("corner swap inverse: passed", StringComparison.Ordinal), "the check says " + Words(shelf));
+        await Reach(b, "CheckShelf"); await b.Read(() => checks.Checked.Answer is { Macros.Count: > 1 }); Check(Words(shelf).Contains("1 failed, 1 unchecked", StringComparison.Ordinal) && Words(shelf).Contains("lift: failed", StringComparison.Ordinal), "the shelf's check says " + Words(shelf)); await b.Shot("53-shelf-checked");
+        await Reach(b, "CheckHold"); await b.Read(() => checks.Held.Answer != null); Check(checks.Held.Answer?.Of.Status == MacroStatus.Passed, "a copy is not held against its source: " + checks.Held.Says);
+        await Pick(b, "ring a"); await Reach(b, "CheckRefer"); await b.Read(() => checks.Reference != null); Check(checks.Reference?.Name == "ring a" && Words(shelf).Contains("Kept reference: ring a", StringComparison.Ordinal), "the reference is " + checks.Reference?.Name); await b.Shot("54-reference");
+        // The kept reference is offered first, before the marked macro.
+        await Pick(b, "corner cycle"); Check(b.Desk.Offer(KeepWay.Reference).Offer?.Args.Contains("ring a", StringComparison.Ordinal) == true, "the kept reference is not offered first"); solve.Sent.Clear(); await Reach(b, "CheckCertificate"); Check(solve.Sent.SequenceEqual([MacroChecks.CertificateRow + "()"]), "the certificate sent " + string.Join(", ", solve.Sent));
+        Check(Words(shelf).Contains("does not say that the macro solves anything", StringComparison.Ordinal), "the page does not say what a certificate leaves open"); foreach (string record in b.Desk.Macros.Marked.ToArray()) b.Desk.Macros.ToggleMark(record);
+    }
+
+    // P6.27: the constructions of the last buffer.
+    private static async Task Last(Bench b)
+    {
+        void Check(bool good, string what) => b.Check(good, $"{b.At}: {what}"); P6Solve solve = b.Solve; ShelfView shelf = b.Shelf; LastBuffer last = b.Desk.Last; int[] corners = solve.Of(34);
+        b.Desk.Shelf.Put(ShelfKind.LastBuffer, LastBuffer.Families.Select(one => new ShelfThing(one.Id, one.Name, one.Does)).ToArray()); await b.Frames(4); shelf.Show(LastBuffer.ConfigureRow); await b.Frames(4); Check(shelf.Front == ShelfView.Page.Last && last.Family == null, "the page opens with a construction"); await b.Shot("60-last"); b.Whole(shelf, "the last buffer");
+        await Reach(b, "Lasttransfer"); Check(last.Family?.Id == "transfer" && last.Place("x") == null && last.Turn("q") == null, "a value stands before the solver named it"); await Reach(b, "LastValuex"); var field = b.Seen("LastPlaceText"); Check(field != null, "no field for a place");
+        if (field != null) { ((ScrollContainer)shelf.FindChild("ShelfLower", true, false)).EnsureControlVisible(field); await b.Frames(2); await b.Click(field.GetGlobalRect().GetCenter()); } await b.Type("nowhere"); await b.Press(Key.Enter); await b.Frames(4); Check(Words(shelf).Contains(LastBuffer.NoPlace, StringComparison.Ordinal), "a name of no place is taken"); await b.Shot("61-last-no-place");
+        solve.Chosen = corners[9]; solve.Away.Add(corners[1]); await Reach(b, "LastChosen"); await b.Read(() => last.Choices != null); await b.Frames(8); Check(last.Place("x") == corners[9] && last.Choices?.Elements.Count > 1, $"x is {last.Place("x")}: {last.Why ?? last.ChoicesWhy}");
+        Check(Words(shelf).Contains(": home, Buffer B", StringComparison.Ordinal) && Words(shelf).Contains(": not home", StringComparison.Ordinal), "where the buffers stand: " + Words(shelf));
+        await Reach(b, "LastValueq"); await b.Shot("62-last-turnings"); b.Whole(shelf, "the turnings"); Check(last.Turn("q") == null && shelf.FindChildren("LastTurn*", "", true, false).OfType<BaseButton>().All(one => !one.ButtonPressed && !one.Disabled), "a turning is marked before the press");
+        await Reach(b, "LastTurn3"); await b.Read(() => last.Word != null); Check(last.Turn("q") != null && Words(shelf).Contains("72 turns: word[", StringComparison.Ordinal), "no word: " + Words(shelf)); await Reach(b, "LastValueq"); await b.Shot("63-last-word"); Check(b.Seen("LastPreview") is BaseButton { Disabled: true }, "a preview before the check");
+        solve.Sent.Clear(); await Reach(b, "LastCheck"); await b.Read(() => last.Checked != null); Check(Words(shelf).Contains("It moves no other orbit", StringComparison.Ordinal), "the check says " + Words(shelf) + last.CheckSays); await b.Shot("64-last-checked"); b.Whole(shelf, "checked");
+        await Reach(b, "LastPreview"); Check(solve.Sent.Count(one => one.StartsWith("operation.preview", StringComparison.Ordinal) && one.Contains("\"recipe\"", StringComparison.Ordinal) && one.Contains("star", StringComparison.Ordinal)) == 1, "Preview sent " + string.Join(", ", solve.Sent));
+        await Reach(b, "LastKeep"); Check(solve.Values.ContainsKey("transfer"), "the values are not kept"); await Reach(b, "Lastfinalb"); Check(last.Checked == null && last.Place("x") == null, "another construction has the values of the one before"); await b.Shot("65-last-four-values"); b.Whole(shelf, "four values");
+        await Reach(b, "Lasttransfer"); await b.Read(() => last.Keeps); Check(last.Place("x") == null, "the kept values stand without a press"); await Reach(b, "LastTake"); await b.Read(() => last.Word != null); Check(last.Place("x") == corners[9] && last.Turn("q") != null, "the kept values do not come back"); await b.Push("ShelfPageLast"); Check(shelf.Front == ShelfView.Page.None, "the page stays open");
     }
 
     // P6.1 to P6.10: what the shelf shows and what its keys and buttons do.
@@ -115,7 +175,7 @@ internal static partial class P6MacrosUi
 
         // The pages of the chosen macro.
         await b.Click(b.Tile("corner cycle")); await b.Read(() => b.Desk.Sockets.Macro?.Name == "corner cycle");
-        foreach (ShelfView.Page page in Enum.GetValues<ShelfView.Page>().Where(page => page != ShelfView.Page.None)) { await b.Push("ShelfPage" + page); await b.Frames(30); Check(shelf.Front == page, $"the page {page} is not open"); b.Whole(shelf, "the page " + page); await b.Shot("09-page-" + page.ToString().ToLowerInvariant()); }
+        foreach (ShelfView.Page page in Enum.GetValues<ShelfView.Page>().Where(page => page is not (ShelfView.Page.None or ShelfView.Page.Last))) { await b.Push("ShelfPage" + page); await b.Frames(30); Check(shelf.Front == page, $"the page {page} is not open"); b.Whole(shelf, "the page " + page); await b.Shot("09-page-" + page.ToString().ToLowerInvariant()); }
         if (shelf.Front != ShelfView.Page.None) await b.Push("ShelfPage" + shelf.Front);
 
         // The question for a name, and what was typed of it.
@@ -202,7 +262,7 @@ internal static partial class P6MacrosUi
     private static async Task Source(Bench b)
     {
         void Check(bool good, string what) => b.Check(good, $"{b.At}: {what}"); SourceView source = b.Window.Source;
-        b.Frame.ShowPart(Parts.Source); await b.Rest(); await b.Read(() => b.Desk.Source.Text != null); Check(source.Seen, "the source is not seen"); b.Whole(source, "the source"); await b.Shot("20-source");
+        if (b.Desk.Sockets.Macro == null) await Pick(b, "corner cycle"); b.Frame.ShowPart(Parts.Source); await b.Rest(); await b.Read(() => b.Desk.Source.Text != null); Check(source.Seen, "the source is not seen"); b.Whole(source, "the source"); await b.Shot("20-source");
         await b.Push("SourceWrite"); Check(b.Solve.Written.Count == 1, "no text went to Write"); b.Frame.ShowPart(Parts.Shelf); await b.Rest();
     }
 }

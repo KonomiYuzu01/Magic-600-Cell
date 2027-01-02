@@ -23,6 +23,10 @@ internal interface IMacrosAdapter : IShellAdapter
     (string Name, string Of)? Recording { get; }
     /// <summary>Asks for the name of a macro from entries of the history: the args and the turns that the host gave.</summary>
     void Name(string args, long letters);
+    /// <summary>Keeps the turns from one entry of the history to another as the reference word (P6.24). Why not, or null.</summary>
+    string? Refer(long first, long last, UserEvent by);
+    /// <summary>The macro that a certificate is asked for, or why there is none.</summary>
+    (SolveMacro? Macro, string? Why) Certified();
     /// <summary>Opens the shelf's naming question filled with a literal word, or returns one sentence why it is not one.</summary>
     string? NameWord(string? text, string? emptyWhy = null);
     (IReadOnlyList<SolveMacro> Macros, string? Why) ExportTargets();
@@ -47,6 +51,9 @@ internal sealed class MacrosAdapter : IMacrosAdapter, IMacroWindow
     private readonly SolveOne<SolveMark[]> _marks = new(SolveRequests.Marks);
     private (SolveMark[]? Marks, LockList? Locks, ModuleList? Modules, string? Opening) _put;
     private bool _asked;
+    private bool? _jumble;
+    // The revision of the picture that is shown.
+    private ulong _adopted;
 
     public string? Missing => null;
 
@@ -72,6 +79,8 @@ internal sealed class MacrosAdapter : IMacrosAdapter, IMacroWindow
 
     public SolveMacro? Macro(string record) => Model?.Macro(record);
     public (IReadOnlyList<SolveMacro> Macros, string? Why) ExportTargets() => Model?.ExportTargets() ?? (Array.Empty<SolveMacro>(), SessionRows.NoSession);
+    public string? Refer(long first, long last, UserEvent by) => _desk is { } desk ? desk.Refer(first, last, by) : SessionRows.NoSession;
+    public (SolveMacro? Macro, string? Why) Certified() => _desk?.Shelf.At?.Macro is not { } macro ? (null, _desk?.Present == null ? SessionRows.NoSession : SolveMacroWords.NoneChosen) : macro.Refusal?.Why is { } why ? (null, why) : (macro, null);
     public IEnumerable<string> KnownNames() => Model?.List.Shown?.Macros.Select(m => m.Name) ?? Array.Empty<string>();
 
     /// <summary>The rail has another order, which the rows of the shelf follow.</summary>
@@ -161,23 +170,26 @@ internal sealed class MacrosAdapter : IMacrosAdapter, IMacroWindow
     {
         _change?.Forget();
         _marks.Forget();
-        (_put, _asked) = (default, false);
+        (_put, _asked, _jumble) = (default, false, null);
         _window?.Forget();
     }
 
     public (string Name, string Of)? Recording => Model?.Unstopped(this);
 
     public bool Handles(string command, string? argument) =>
-        _desk != null && (SolveMacros.Handles(command, argument) || (command == SolveCrossing.OnRow && Model!.Recordings.Capturing != null));
+        _desk != null && (SolveMacros.Handles(command, argument) || argument == null && ShelfView.Shows(command) || (command == SolveCrossing.OnRow && Model!.Recordings.Capturing != null));
 
     public string? Unavailable(string command, string? argument) => _seat is null || Model is not { } macros ? SessionRows.NoSession
         : command == SolveCrossing.OnRow && macros.Recordings.Capturing != null ? ShellAdapters.Crossing.Unavailable(command, argument)
+        : Page(command, argument) ? macros.Present == null ? SessionRows.NoSession : null
         : macros.Why(command, argument);
+    private static bool Page(string command, string? argument) => argument == null && ShelfView.Shows(command) && !SolveMacros.Handles(command, argument);
 
     /// <summary>At most one reading, after the frame is submitted, and none while the parts are out of sight, a turn moves or a
     /// key is on its way or waits for its turn.</summary>
     public void Step(ulong adopted)
     {
+        if (_adopted != adopted) { _adopted = adopted; _desk?.Last.Seen(); }
         if (_seat is not { } seat || _window is not { } window || !GodotObject.IsInstanceValid(window.Shelf)) return;
         var waits = D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;
         window.Step(waits);
@@ -197,6 +209,12 @@ internal sealed class MacrosAdapter : IMacrosAdapter, IMacroWindow
     // What stands there is what the parts know that have it: the groups that a layer holds, the marked places of the history and the modules.
     private void Further(MacroDesk desk)
     {
+        // The constructions of the last buffer are of 600-cell-Full alone, in the order in which the engine names them.
+        if (_jumble != (desk.Present?.Mode != SolveCrossing.JumbleOff))
+        {
+            _jumble = desk.Present?.Mode != SolveCrossing.JumbleOff;
+            desk.Shelf.Put(ShelfKind.LastBuffer, _jumble == true ? [] : LastBuffer.Families.Select(one => new ShelfThing(one.Id, one.Name, one.Does)).ToArray());
+        }
         if (!_asked && desk.Present != null) { _asked = true; ShellAdapters.Modules.Look(); }
         var now = (_marks.Shown, ShellAdapters.Piece.Locked, ShellAdapters.Modules.List, desk.Present?.Opening);
         if (now == _put) return;
@@ -236,6 +254,16 @@ internal sealed class MacrosAdapter : IMacrosAdapter, IMacroWindow
         var sent = seat.Send(row, args, by);
         seat.Follow();
         return sent;
+    }
+
+    public string? Result(string command, string request, string digest) => _seat is { Library: { } library } seat && library.JobResult(seat.Host, command, request, digest) == HostLibrary.Ok ? library.Answer(seat.Host) : null;
+
+    /// <summary>The labels of the picture that is shown, which a moment later is of the newest state; the desk asks again then.</summary>
+    public bool? Home(int piece)
+    {
+        if (_seat is not { Library: { } library } seat) return null;
+        var answer = library.PiecePlaces(seat.Host, _adopted, [piece]) == HostLibrary.Ok ? library.Answer(seat.Host) : null;
+        return seat.Follow() || answer is null || PiecePlaces.Read(answer, _adopted, [piece])?.Places is not [var place] ? null : place.Home;
     }
 
     public bool Loose => ShellAdapters.Steps.Model?.HasLoose == true;
@@ -324,6 +352,11 @@ internal sealed class MacrosAdapter : IMacrosAdapter, IMacroWindow
         if (command == SolveMacros.OpenRow)
         {
             ShellAdapters.Reveal(seat, command, () => _window?.Shelf, Open, window.Shelf.Take);
+            return;
+        }
+        if (Page(command, argument))
+        {
+            ShellAdapters.Reveal(seat, command, () => _window?.Shelf, Open, () => window.Shelf.Show(command));
             return;
         }
         if (command == SolveMacros.PhaseRow)

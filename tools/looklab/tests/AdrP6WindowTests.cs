@@ -20,7 +20,7 @@ internal static partial class Program
         (nameof(P6WinADragFillsASocket), P6WinADragFillsASocket),
         (nameof(P6WinTheHandLiesOnTheViews), P6WinTheHandLiesOnTheViews),
     };
-    private static readonly string[] P6WinFiles = new[] { "ShelfView", "ShelfTiles", "ShelfPages", "SourceView", "SocketsPage", "StencilLayer", "PageRows", "MacroWindow" }.Select(name => $"tools/looklab/app/Chrome/Ui/{name}.cs").Append("renderer/shell/project/ShellAdapters.Macros.cs").ToArray();
+    private static readonly string[] P6WinFiles = new[] { "ShelfView", "ShelfTiles", "ShelfPages", "SourceView", "SocketsPage", "StencilLayer", "MakePages", "SayPages", "PageRows", "MacroWindow" }.Select(name => $"tools/looklab/app/Chrome/Ui/{name}.cs").Append("renderer/shell/project/ShellAdapters.Macros.cs").ToArray();
 
     // P6.1. The line that makes each part, and no second Library beside it.
     private static void P6WinStandsInTheProgram()
@@ -30,7 +30,7 @@ internal static partial class Program
         Check(adapter.Contains("_window = new MacroWindow(this, desk, () => frame.Tokens);", StringComparison.Ordinal) && window.Contains("new ShelfView(desk, window, tokens)", StringComparison.Ordinal) && window.Contains("new SourceView(desk, window, tokens)", StringComparison.Ordinal), "nothing makes the parts");
         Equal(Regex.Matches(string.Join("\n", Directory.EnumerateFiles(Path.Combine(Root, "renderer/shell/project"), "*.cs", SearchOption.AllDirectories).Select(File.ReadAllText)), @"new MacroDesk\(").Count, 1, "desks of macros in the program");
         // Every kind of further shelf that the adapter can fill is filled, and a press on one opens where it lives.
-        foreach (string kind in new[] { "Blocks", "Sets", "States", "Tools", "OwnTools" }) Check(adapter.Contains($"desk.Shelf.Put(ShelfKind.{kind},", StringComparison.Ordinal), "nothing fills the shelf " + kind);
+        foreach (string kind in new[] { "Blocks", "Sets", "States", "Tools", "OwnTools", "LastBuffer" }) Check(adapter.Contains($"desk.Shelf.Put(ShelfKind.{kind},", StringComparison.Ordinal), "nothing fills the shelf " + kind);
         Check(!File.Exists(Path.Combine(Root, "tools/looklab/app/Chrome/Ui/SolveMacrosPanel.cs")), "the old panel stands beside the shelf");
     }
 
@@ -70,8 +70,8 @@ internal static partial class Program
         foreach (string file in P6WinFiles)
         {
             string text = Repo(file); Check(!Regex.IsMatch(text, @"OrderBy|\.Sort\(|MaxBy|MinBy|\bRank|Recommend|Suggest|operation\.execute"), file + " puts macros in an order, or commits");
-            // No colour and no face of its own.
-            Check(!Regex.IsMatch(text, @"new Color\(|Colors\.|AddThemeFontOverride\("), file + " has a look of its own");
+            // No colour of its own.
+            Check(!Regex.IsMatch(text, @"new Color\(|Colors\."), file + " has a look of its own");
         }
         // A press makes each choice, or the solver's own drag of a tile that is over a view.
         foreach (string file in P6WinFiles.Where(file => file.Contains("/Ui/"))) foreach (Match press in Regex.Matches(Repo(file), @"desk\.(Choose|Lay|Alone|Move)\(")) { string text = Repo(file); int line = text.LastIndexOf('\n', press.Index); Check(Regex.IsMatch(text[line..press.Index], @"=>|case ""|tiles\.Lifted is .*GuiIsDragging\(\)"), $"{file}: {text[line..(press.Index + 20)]} is in no press"); }

@@ -93,19 +93,71 @@ internal sealed class P6Solve : IMacroWindow
                 string after = (string?)asked["after"] ?? ""; int limit = (int)asked["limit"]!; string[] rest = Library.Keys.Where(name => string.CompareOrdinal("macro/" + name, after) > 0).ToArray(), page = rest.Take(limit).ToArray();
                 return new JsonObject { ["macros"] = new JsonArray(page.Select(Macro).ToArray()), ["next"] = rest.Length > limit ? "macro/" + page[^1] : null };
             case "draft.phases":
-                return new JsonObject { ["phases"] = new JsonArray(new[] { "Prepare", "Core", "Cleanup" }.Select(one => (JsonNode)new JsonObject { ["phase"] = one, ["record"] = "solving/draft/" + one.ToLowerInvariant(), ["notice"] = null, ["turns"] = 0, ["letters"] = new JsonArray(), ["refusal"] = null, ["parts"] = new JsonArray() }).ToArray()) };
+                return new JsonObject { ["phases"] = new JsonArray(new[] { "Prepare", "Core", "Cleanup" }.Select(one => (JsonNode)new JsonObject { ["phase"] = one, ["record"] = "solving/draft/" + one.ToLowerInvariant(), ["notice"] = null, ["turns"] = one == "Core" ? RowTurns : 0, ["letters"] = Row(one), ["refusal"] = null, ["parts"] = one == "Core" && RowTurns > 0 ? new JsonArray(new JsonObject { ["letters"] = Row(one) }) : new JsonArray() }).ToArray()) };
             case "macro.word":
                 var (word, macro) = Named(asked["macro"]); int from = (int)asked["after"]!, most = (int)asked["limit"]!;
                 return new JsonObject { ["macro"] = asked["macro"]!.DeepClone(), ["alphabet"] = "full", ["length"] = macro.Turns, ["literal"] = word, ["next"] = from + most < macro.Turns ? from + most : null, ["turns"] = new JsonArray(Enumerable.Range(from, Math.Min(most, macro.Turns - from)).Select(at => Letter(0, at)).Select(letter => (JsonNode)new JsonObject { ["letter"] = letter, ["cell"] = (Math.Abs(letter) - 1) / 2, ["turn"] = letter > 0 ? "(0 1 2)" : "(0 2 1)" }).ToArray()) };
             case "solve.roles":
                 JsonNode? target = Place("target"); if (target != null) (target["wanted"], target["wanted_at"], target["current"]) = (Roles["target"], Roles["target"], true);
                 return new JsonObject { ["orbit"] = null, ["target"] = target, ["buffers"] = new JsonObject { ["a"] = Place("buffer_a"), ["b"] = Place("buffer_b") } };
+            case "reference.word": return new JsonObject { ["reference"] = Reference == null ? null : new JsonObject { ["word"] = JsonNode.Parse(Reference), ["turns"] = ReferenceWhy == null ? 3 : null, ["refusal"] = ReferenceWhy == null ? null : new JsonObject { ["code"] = SolveRequests.Stale, ["message"] = ReferenceWhy } } };
+            case "endgame.choices":
+                int at = (int)asked["position"]!; int? orbit = places.Orbit(at); if (orbit is not { } inside || Buffers(inside).Contains(at)) throw new Refused("KN2:input.named_object_invalid", "a buffer is no place of a construction");
+                return new JsonObject { ["family"] = (string)asked["family"]!, ["values"] = new JsonArray("x", "q"), ["orbit"] = inside, ["position"] = at, ["buffers"] = Numbers(Buffers(inside)), ["frames"] = "stand-in", ["frame"] = Numbers(places.Slots(at)), ["elements"] = new JsonArray(Elements(at).Select(one => (JsonNode)Numbers(one)).ToArray()) };
+            case "endgame.word":
+                JsonObject values = asked["parameters"]!.AsObject(); if (values["y"] is { } second && places.Orbit((int)second) != places.Orbit((int)values["x"]!)) throw new Refused("KN2:input.named_object_invalid", "y is in another orbit than x");
+                int count = Turns(asked); return new JsonObject { ["letters"] = Numbers(Enumerable.Range(0, Math.Min(count, (int)asked["limit"]!)).Select(i => Letter(7, i))), ["next"] = count > (int)asked["limit"]! ? (int)asked["limit"]! : null, ["turns"] = count };
+            case "endgame.values": return new JsonObject { ["values"] = new JsonArray(Values.Select(one => (JsonNode)new JsonObject { ["family"] = one.Key, ["parameters"] = JsonNode.Parse(one.Value) }).ToArray()) };
             case "macro.places": return Places(asked);
             case "macro.placed": return Placed(asked);
             case var other: return More?.Invoke(asked) ?? throw new Refused("KN5:input.argument_form", "this page has no reading " + other);
         }
     }
     public Func<JsonObject, JsonNode?>? More { get; set; }
+
+    // ----- the reference, the last buffer, and the jobs that say something of macros -----
+
+    public string? Reference, ReferenceWhy = null; public readonly SortedDictionary<string, string> Values = new(StringComparer.Ordinal); public readonly HashSet<int> Away = new();
+    private static JsonArray Numbers(IEnumerable<int> some) => new(some.Select(one => (JsonNode)one).ToArray());
+    private int[] Buffers(int orbit) => [Of(orbit)[0], Of(orbit)[1]];
+    // Rounds and mirror rounds of the stickers of a place, which are no group of the puzzle.
+    private IEnumerable<int[]> Elements(int at) { int n = places.Slots(at).Count(); return Enumerable.Range(0, n).SelectMany(k => new[] { 1, -1 }.Select(way => Enumerable.Range(0, n).Select(i => ((way * i + k) % n + n) % n).ToArray())).DistinctBy(one => string.Join(",", one)).OrderBy(one => string.Join(",", one.Select(i => i.ToString("00")))); }
+    private static int Turns(JsonObject asked) => (string)asked["family"]! switch { "placement-star" => 36, "transfer" => 72, "buffer-a" => 108, _ => 288 };
+    public bool? Home(int piece) => !Away.Contains(piece);
+
+    // A job ends some frames after its press, or at Finish.
+    public int Late = 12; private readonly List<(ulong Job, string Row, string Type, JsonNode Value, int Left)> jobs = new(); private readonly Dictionary<string, string> results = new();
+    public void Pump() { for (int i = 0; i < jobs.Count; i++) jobs[i] = jobs[i] with { Left = jobs[i].Left - 1 }; foreach (var job in jobs.Where(one => one.Left <= 0).ToArray()) End(job); }
+    public void Finish() { foreach (var job in jobs.ToArray()) End(job); }
+    private void End((ulong Job, string Row, string Type, JsonNode Value, int Left) job)
+    {
+        jobs.Remove(job); string digest = "r" + job.Job; results[digest] = new JsonObject { ["type"] = job.Type, ["stale"] = false, ["value"] = job.Value }.ToJsonString();
+        Desk.Take(Receipt() with { Row = job.Row, Job = job.Job, Command = "c" + job.Job, Request = "q" + job.Job, Result = (job.Type, digest) });
+    }
+    public string? Result(string command, string request, string digest) => results.GetValueOrDefault(digest);
+    private JsonObject Side(JsonNode? macro) { var (name, held) = Named(macro); return new() { ["macro"] = macro!.DeepClone(), ["name"] = name, ["turns"] = held.Turns, ["literal"] = name, ["net_sha256"] = name, ["moved_pieces"] = held.Shape.Length, ["moved_stickers"] = held.Shape.Length, ["support"] = Support((held.Orbit, held.Shape.Length)), ["sockets"] = JsonNode.Parse(held.Sockets) }; }
+    private static JsonArray Support(params (int Orbit, int Pieces)[] rows) => new(rows.Select(row => (JsonNode)new JsonObject { ["orbit"] = row.Orbit, ["stickers"] = row.Pieces, ["pieces"] = row.Pieces }).ToArray());
+    // Every third name did not pass, and every fifth cannot be judged.
+    private JsonObject Judged(JsonNode? macro, int i) { JsonObject side = Side(macro); string status = Library[Name(macro)!].Refusal != null ? "unchecked" : Name(macro) == "lift" ? "failed" : "passed"; (side["status"], side["code"], side["reason"]) = (status, status == "passed" ? null : "KN2:x", status == "passed" ? null : status == "failed" ? "the turns that were played are not the ones that the record names" : "it is a word of another puzzle"); return side; }
+    private (string Type, JsonNode Value)? Job(string row, JsonObject asked)
+    {
+        switch (row)
+        {
+            case MacroChecks.CompareRow:
+                var two = asked["macros"]!.AsArray().Select(Named).ToArray(); int[] moved = two.Select(one => one.Macro.Orbit).Distinct().Order().ToArray(); bool same = (two[0].Macro.Orbit, string.Join(",", two[0].Macro.Shape)) == (two[1].Macro.Orbit, string.Join(",", two[1].Macro.Shape)), undoes = same && two.Count(one => one.Name.EndsWith(" inverse", StringComparison.Ordinal)) == 1; same &= !undoes;
+                return ("macro_comparison", new JsonObject { ["macros"] = new JsonArray(asked["macros"]!.AsArray().Select(one => (JsonNode)Side(one)).ToArray()), ["same_effect"] = same, ["undoes"] = undoes, ["same_turns"] = false, ["orbits"] = new JsonArray(moved.Select(orbit => (JsonNode)new JsonObject { ["orbit"] = orbit, ["same"] = same, ["undoes"] = undoes }).ToArray()) });
+            case MacroChecks.CheckRow:
+                JsonObject[] all = asked["macros"]!.AsArray().Select(Judged).ToArray(); int Count(string status) => all.Count(one => (string)one["status"]! == status);
+                return ("macro_check", new JsonObject { ["macros"] = new JsonArray(all), ["passed"] = Count("passed"), ["failed"] = Count("failed"), ["unchecked"] = Count("unchecked") });
+            case MacroChecks.VariantRow:
+                JsonObject held = Judged(asked["macro"], 0); (held["expected_turns"], held["named"], held["of"], held["same_effect"], held["same_turns"], held["transform"]) = ((int)held["turns"]!, true, null, true, true, asked["transform"]!.DeepClone()); return ("reference_check", held);
+            case LastBuffer.CheckRow:
+                string family = (string)asked["family"]!; int orbit = places.Orbit((int)asked["parameters"]!["x"]!)!.Value;
+                return ("endgame_check", new JsonObject { ["turns"] = Turns(asked), ["recipe"] = new JsonArray(new JsonObject { ["kind"] = "star", ["orbit"] = orbit, ["node"] = 3, ["sign"] = 1 }), ["pairs"] = new JsonArray(Enumerable.Range(0, 10).Select(i => (JsonNode)new JsonArray(i, i + 1)).ToArray()),
+                    ["checks"] = new JsonObject { ["effect"] = true, ["nothing_moves"] = false, ["places_kept"] = family != "placement-star" }, ["collateral"] = family == "placement-star" ? Support((orbit - 1, 24), (-1, 2)) : Support() });
+            default: return null;
+        }
+    }
 
     // ----- the copies of a macro -----
 
@@ -151,6 +203,8 @@ internal sealed class P6Solve : IMacroWindow
     // ----- what it does -----
 
     public string? Prepare() => null;
+    // How many turns stand in the steps.
+    public int RowTurns; private JsonArray Row(string phase) => Numbers(Enumerable.Range(1, phase == "Core" ? RowTurns : 0));
     public bool Loose { get; set; }
     public int? Chosen { get; set; }
 
@@ -159,8 +213,11 @@ internal sealed class P6Solve : IMacroWindow
         Sent.Add(row + " " + args); ulong call = ++calls;
         if (Refuses is { } why) { Refuses = null; CommandReceipt refused = Receipt() with { Row = row, Outcome = CommandOutcome.Refused, Message = why, Job = call }; Desk.Take(refused); return new(SentState.Ended) { Receipt = refused }; }
         JsonObject asked = JsonNode.Parse(args)!.AsObject(); ulong? preview = null; string name = Name(asked["macro"]) ?? "";
+        if (Job(row, asked) is var (type, told)) { jobs.RemoveAll(one => one.Row == row); jobs.Add((call, row, type, told, Late)); return new(SentState.Running, call); }
         switch (row)
         {
+            case MacroChecks.KeepRow: Reference = asked["word"]!.ToJsonString(); Workspace++; break;
+            case LastBuffer.ConfigureRow: Values[(string)asked["family"]!] = asked["parameters"]!.ToJsonString(); Workspace++; break;
             case "macro.select": Taken = (name, (int)asked["macro"]!["version"]!); break;
             case "macro.socket.set": Library[name] = Library[name] with { Sockets = asked["sockets"]!.ToJsonString() }; Workspace++; break;
             case "macro.metadata.set": JsonNode data = asked["metadata"]!; Library[name] = Library[name] with { Note = (string)data["note"]!, Tile = data["tile"] is { } tile ? ((int)tile["lit"]!, (int)tile["colour"]!) : null }; Workspace++; break;

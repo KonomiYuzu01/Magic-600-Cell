@@ -10,11 +10,19 @@ namespace Magic600.Chrome;
 public sealed partial class ShelfView : VBoxContainer, IPartControl
 {
     public const string Kept = "A macro is neither removed nor renamed in this version; save a new version under the same name to take its place.";
-    public enum Page { None, Sockets, Turns, Picture, More }
+    public enum Page { None, Sockets, Turns, Picture, Keep, Combine, Check, More, Last }
     private static readonly (Page Of, string Word, string Tip)[] Pages =
     {
-        (Page.Sockets, "Sockets", "The places and values that the chosen macro takes"), (Page.Turns, "Turns", "The turns of the chosen macro, one by one"), (Page.Picture, "Picture", "The picture on its tile, and a note"), (Page.More, "New", "Record a macro, save the steps as one, or bring macros from a file"),
+        (Page.Sockets, "Sockets", "The places and values that the chosen macro takes"), (Page.Turns, "Turns", "The turns of the chosen macro, one by one"), (Page.Picture, "Picture", "The picture on its tile, and a note"), (Page.Keep, "Keep", "Keep a copy of a macro, what undoes it, or the macro after a reference word"),
+        (Page.Combine, "Combine", "The chosen macro and the marked ones as one word in the steps"), (Page.Check, "Check", "Compare, check, keep a reference, and save a certificate"), (Page.More, "New", "Record a macro, save the steps as one, or bring macros from a file"),
     };
+    // The page that a row of the command table opens when it is run without an argument, and Find for the field.
+    private static readonly IReadOnlyDictionary<string, Page> OfRows = new Dictionary<string, Page>(StringComparer.Ordinal)
+    {
+        ["macro.socket.set"] = Page.Sockets, ["macro.metadata.set"] = Page.Picture, ["macro.variant.create"] = Page.Keep, ["macro.compose"] = Page.Combine, ["macro.operand.set"] = Page.Combine, ["macro.filter"] = Page.None, ["macro.compare"] = Page.Check,
+        ["macro.library.check"] = Page.Check, ["macro.reference.check"] = Page.Check, ["reference.set"] = Page.Check, [LastBuffer.ConfigureRow] = Page.Last, [LastBuffer.ChoicesRow] = Page.Last, [LastBuffer.CheckRow] = Page.Last,
+    };
+    public static bool Shows(string row) => OfRows.ContainsKey(row);
     private readonly MacroDesk desk; private readonly IMacroWindow window; private readonly Func<TokenSet> tokens;
     private readonly HFlowContainer head = new() { Name = "ShelfHead" }; private readonly DeskBack back = new(); private Button add = null!, preview = null!, lay = null!;
     private readonly PageField find = new("ShelfFind", "", "name, orbit or note", "Show the macros that have this in their name or note, or that move this orbit (Esc empties it, then leaves)", 64) { Visible = false };
@@ -35,7 +43,7 @@ public sealed partial class ShelfView : VBoxContainer, IPartControl
         find.Entered += _ => Tiles.GrabFocus();
         naming.Field.TextChanged += _ => Mark(); naming.Entered += Save; naming.Left += desk.Macros.Stay;
         Tiles.Chosen += key => Does(desk.Choose(key, By)); Tiles.Moves += (dx, dy) => Does(desk.Move(dx, dy, UserEvent.Key("arrows"))); Tiles.Steps += key => Does(desk.Choose(key, UserEvent.Key("arrows")));
-        Tiles.Twice += key => Put(desk.Shelf.Rows.SelectMany(row => row.Tiles).FirstOrDefault(tile => tile.Key == key), By); Tiles.Menu += window.Menu; Tiles.Key += Keyed; Tiles.Opens += (kind, key) => window.Open(kind, key, By);
+        Tiles.Twice += key => Put(desk.Shelf.Rows.SelectMany(row => row.Tiles).FirstOrDefault(tile => tile.Key == key), By); Tiles.Menu += window.Menu; Tiles.Key += Keyed; Tiles.Opens += (kind, key) => { if (kind == ShelfKind.LastBuffer) { desk.Last.Choose(key); if (Front != Page.Last) Turn(Page.Last); } else window.Open(kind, key, By); };
         back.Pressed += () => window.TakeBack(By);
         below.MinimumSizeChanged += Fit; Resized += Fit;
         desk.Changed += Mark; PartStyles.Changed += Dress;
@@ -50,7 +58,7 @@ public sealed partial class ShelfView : VBoxContainer, IPartControl
     public Control Body => this;
     public string Id => Parts.Shelf;
     public string Title => "Macros";
-    public bool Filled => desk.Shelf.Any || desk.Macros.Asked != null || desk.Macros.Recordings.Capturing != null;
+    public bool Filled => desk.Shelf.Any || Front == Page.Last || desk.Macros.Asked != null || desk.Macros.Recordings.Capturing != null;
     public PartNeed Need { get; } = PartNeed.UntilReached("The first macro stands on the shelf");
     public bool MayLeave => false;
     public event Action? Changed;
@@ -108,10 +116,12 @@ public sealed partial class ShelfView : VBoxContainer, IPartControl
         note.Show(desk.Shelf.Note is not { } words ? [] : macros.List.Untold == null ? [new PageText(words, PartCell.Dim, TextRole.Hint)]
             : [new PageText(words, PartCell.Warning, TextRole.Hint), PagePresses.Of(new PagePress("ShelfReadAgain", SolveMacroWords.ReadAgain, "Ask for the macros once more", _ => macros.ReadAgain()))], fresh);
         Ask(fresh);
-        tabs.Show([new PagePresses(Pages.Select(one => new PagePress("ShelfPage" + one.Of, one.Word, one.Tip, _ => Turn(Front == one.Of ? Page.None : one.Of), On: Front == one.Of)).ToArray())], fresh);
+        tabs.Show([new PagePresses(Pages.Select(one => new PagePress("ShelfPage" + one.Of, one.Word, one.Tip, _ => Turn(Front == one.Of ? Page.None : one.Of), On: Front == one.Of)).Concat(Front == Page.Last ? [new PagePress("ShelfPageLast", "Last buffer", "Close the constructions of the last buffer", _ => Turn(Page.None), On: true)] : Array.Empty<PagePress>()).ToArray())], fresh);
         page.Show(pages.Of(Front), fresh); page.Visible = Front != Page.None; pages.Dress(Front);
     }
 
+    // The row of the table, run from the palette or a menu: the page on which it is done, for the solver's press there.
+    public void Show(string row) { if (!OfRows.TryGetValue(row, out Page to)) return; if (to == Page.None) Search(); else { if (Front != to) Turn(to); Tiles.GrabFocus(); } }
     public void Turn(Page to) { Front = to; kept = null; Mark(); Fit(); }
 
     // ----- what is asked and said -----
@@ -134,6 +144,11 @@ public sealed partial class ShelfView : VBoxContainer, IPartControl
         {
             rows.Add(new PageText(copy.Text));
             rows.Add(PagePresses.Of(new PagePress("CopyStay", SolveMacroWords.Stay, "Leave the steps as they are", _ => macros.Stay()), new PagePress("CopyYes", "Put it there", copy.Text, by => window.Run(MacroBlocks.CopyRow, copy.Argument, by))));
+        }
+        if (desk.Asked is { } combine)
+        {
+            rows.Add(new PageText(combine.Text));
+            rows.Add(PagePresses.Of(new PagePress("CombineStay", SolveMacroWords.Stay, "Leave the steps as they are", _ => desk.Stay()), new PagePress("CombineYes", "Put it there", combine.Offer.Words, by => desk.Agree(combine, by))));
         }
         // What a socket refused stands at the socket.
         string? not = Front == Page.Sockets && desk.Sockets.Rows.Any(row => row.Why == desk.Why) ? null : desk.Why;
