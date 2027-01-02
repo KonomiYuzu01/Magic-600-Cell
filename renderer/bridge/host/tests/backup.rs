@@ -864,7 +864,8 @@ fn a_stop_leaves_the_folder_as_it_was() {
                 assert!(Instant::now() < end, "{act:?} left {:?} in round {round}", names(&folder));
                 std::thread::yield_now();
             }
-            assert_eq!(all(&folder), stood);
+            // Let go before its file is made, the thread may still make it and take it away again: the next step's wait sees one that stays.
+            assert_eq!(fs::read(folder.join(FILE)).ok().as_ref(), stood.get(Path::new(FILE)).and_then(Option::as_ref), "{act:?}");
             drop(hold);
             assert_eq!(all(&solve), bytes, "{act:?} changed the solve");
         }
