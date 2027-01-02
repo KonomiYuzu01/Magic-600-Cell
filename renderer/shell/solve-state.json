@@ -198,7 +198,7 @@
   "MacroBlocksView": "shown",
   "MacroFiles": "Importing Shown checkingJob checkingOpening existing leaveOut rename",
   "MacroFilesSheet": "built",
-  "MacrosAdapter": "_asked _change _put _seat",
+  "MacrosAdapter": "_adopted _asked _change _jumble _put _seat",
   "MeetingCaps": "caps",
   "MotionQueue": "Active",
   "MoveHistory": "Asking Revision askedAt",
@@ -255,7 +255,7 @@
   "SessionFeed": "Invoked Latest Picture drawn frames lost opened unread wanted",
   "SessionJobs": "stopped",
   "SessionLifecycle": "ByHost Mix Named Open Question Runs Unasked Unread choosing copy host looks practised questioned tried unmixed",
-  "SessionServices": "Back Kept Recording _absent _asked _awaited _begin _brought _changed _failed _first _gap _keeping _logs _named _news _off _opening _pause _recordings _session _stuck _there _unread _views _viewsUnread _waits _wanted",
+  "SessionServices": "Back Kept Recording _absent _asked _awaited _begin _brought _certified _changed _failed _first _gap _keeping _logs _named _news _off _opening _pause _recordings _session _stuck _there _unread _views _viewsUnread _waits _wanted",
   "SessionServices.Grant": "Name",
   "SetupWaysView": "drawn",
   "Shell": "_act _actLine _adoptedRevision _answer _command _jobsNext _jobsRead _kept _lastDrawn _presented _queued _runs _shownRevision _submittedThisFrame _tintAdoptedAt _viewsTold",
@@ -316,7 +316,9 @@
   "SourceLines": "lines live whole",
   "SourceView": "told why",
   "MacroWindow": "said",
-  "StencilLayer": "drew made making now"
+  "StencilLayer": "drew made making now",
+  "JobQuestion": "Answer about due ended job meanwhile runs sending why",
+  "LastBuffer": "Family Open Why choices group homes homesDue places turns word"
  },
  "window": {
   "ChromeFrame.MoveGround": "now",
@@ -754,7 +756,8 @@
   "SourceView": "anew due",
   "SocketField": "came follows",
   "SocketsPage": "Roles adding",
-  "StencilLayer": "Roles pointer pressed swallowed taken tried view"
+  "StencilLayer": "Roles pointer pressed swallowed taken tried view",
+  "MakePages": "Ways"
  },
  "texts": {
   "ClaimPages": "typing",

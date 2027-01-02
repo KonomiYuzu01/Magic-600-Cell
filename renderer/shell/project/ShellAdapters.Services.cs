@@ -153,6 +153,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         var services = _services = new SessionServices(Set, seat.Feed, new ServiceHost(library, seat, _gate!), Question, ShellAdapters.Unsent);
         services.Gather = ShellAdapters.Surfaces.Settle;
         services.ExportTargets = ShellAdapters.Macros.ExportTargets;
+        services.Certified = ShellAdapters.Macros.Certified;
         services.KnownMacros = ShellAdapters.Macros.KnownNames;
         services.Macros.Changed += () => ShowMacroSheet(services, seat);
         services.Field.Edited += ShellAdapters.Lifecycle.ScriptEdited;
