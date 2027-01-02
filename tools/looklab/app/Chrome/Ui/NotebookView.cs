@@ -200,6 +200,7 @@ public sealed partial class NotebookView : VBoxContainer, IPartControl
             Live(hand is { Kind: PageCellKind.Script }); Words(page, hand is { Kind: PageCellKind.Text } && page!.Inside ? hand : null);
             Lay();
             bool enters = page?.Inside == true; if (enters != inside || enters && wasChosen != page!.Chosen) { inside = enters; if (enters) Enters(); else if (words.HasFocus() || of.live?.Code.HasFocus() == true) Keys(); }
+            if (fresh && page is { Cells.Count: 0 } && (GetViewport().GuiGetFocusOwner() is not { } had || had is BaseButton)) Keys();
             if (wasChosen != page?.Chosen || fresh) { wasChosen = page?.Chosen; if (wasChosen is { } id) Callable.From(() => { if (IsInstanceValid(this)) Show(id); }).CallDeferred(); }
         }
 
@@ -257,10 +258,12 @@ public sealed partial class NotebookView : VBoxContainer, IPartControl
         }
 
         public void Keys() => Callable.From(() => { if (!IsInstanceValid(this) || !IsVisibleInTree()) return; if (Page is { Inside: true }) Enters(); else GrabFocus(); }).CallDeferred();
-        private void Enters() => Callable.From(() =>
+        // The code field is laid a picture or two after its cell is made, so the keys are offered to it again until it stands.
+        private void Enters(int again = 20) => Callable.From(() =>
         {
             if (!IsInstanceValid(this) || Page is not { Inside: true } page || page.Find(page.Chosen) is not { } cell) return;
-            TextEdit? field = cell.Kind == PageCellKind.Text ? words : of.live?.Code; if (field != null && field.IsVisibleInTree() && !field.HasFocus()) field.GrabFocus();
+            TextEdit? field = cell.Kind == PageCellKind.Text ? words : of.live?.Code; if (field != null && field.IsVisibleInTree()) { if (!field.HasFocus()) field.GrabFocus(); }
+            else if (again > 0 && IsInsideTree()) GetTree().Connect(SceneTree.SignalName.ProcessFrame, Callable.From(() => Enters(again - 1)), (uint)ConnectFlags.OneShot);
         }).CallDeferred();
 
         // ----- the sizes -----

@@ -30,6 +30,8 @@ public interface INotebookWindow
     /// <summary>A notebook with the script in hand as its cell.</summary>
     void AsNotebook();
     void Say(string words, bool warns = false);
+    /// <summary>The solver began a script with this text: it is theirs, and the host is told so before it meets the text.</summary>
+    void Made(string text) { }
 }
 
 public enum NoteInk { Plain, Dim, Stale, Pending, Invalid }
@@ -147,7 +149,7 @@ public sealed partial class NotebookDesk(INotebookWindow window)
         if (window.Script) { window.Say(OneCell, true); return; }
         if (!Takes(out var page)) return;
         if (kind == PageCellKind.Picture) { window.Picture(at); return; }
-        string module = kind == PageCellKind.Script ? Fresh(page) : "";
+        string module = kind == PageCellKind.Script ? Fresh(page) : ""; if (kind == PageCellKind.Script) window.Made(Begin(module));
         if (Says(page.Insert(Math.Clamp(at, 0, page.Cells.Count), kind, kind == PageCellKind.Script ? Begin(module) : "", module)))
         {
             string made = page.Chosen!;
