@@ -1377,6 +1377,7 @@ impl Turns {
     pub(crate) fn begin(&mut self, bench: &programs::Bench, whose: programs::Whose) {
         self.follow();
         self.programs.begin(bench, &self.folder, whose);
+        self.services.use_modules(bench.modules());
         bench.came_back(&self.services.scripts());
         self.services.keep_texts(Pace::default());
     }

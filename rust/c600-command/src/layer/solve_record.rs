@@ -26,6 +26,11 @@
 //! - `macros` are the [`MACROS`] macros in the most commits, `{"name", "times"}`: a commit of the macro, of a part of it,
 //!   or of the draft whose phases name it. `macros_omitted` counts the others, and is 0 when all are listed.
 //! - `complete` says whether every label is at home, and `entry` is the step that did it, or `solve` where none was moved.
+//! - `finished_on` is null, or `{"line", "name", "entry", "utc"}` while the line of the record is not finished and another one
+//!   stands finished at its end: neither the one that counts nor the one where the solver is, where what is undone stands
+//!   nowhere. `name` is null without one of the solver's, and `entry` is the step that did it, with its date. Of several it is
+//!   the one that was finished first, and a hidden one only when all of them are. Null says nothing of a line whose facts are
+//!   not known.
 //! - `finished` has the steps since which orbits stand finished, in their order, `{"entry", "utc", "orbits": [{"orbit",
 //!   "pieces"}, ...], "words"}`. The entry `solve` stands for the orbits that were never mixed in it. `unfinished` counts
 //!   the other orbits.
@@ -133,6 +138,13 @@ pub mod probe {
     }
 }
 
+/// The step of the solve `solve` that finished the last of the centres and the orbits `rows`, where all of them are. One that
+/// begins with everything at home is no completion.
+fn completed(solve: u64, rows: &[Option<u64>]) -> Option<u64> {
+    rows.iter().copied().min()??;
+    rows.iter().copied().max()?.filter(|last| *last > solve)
+}
+
 /// The place that a record counts to, and the centres and the orbits 0 to 34 as they stand finished there, when known.
 pub(super) struct Counted {
     pub at: Place,
@@ -169,10 +181,7 @@ impl<S: Store> CommandLayer<S> {
         let (tree, solve) = (&self.lines.tree, at.solve);
         let here = Counted { finished: self.finished_in(solve)?.cloned(), at: tree.place_in(solve)? };
         let stands = tree.stands_in(solve)?;
-        // Finished by a step of the solve: one that begins with everything at home is no completion.
-        let complete = here.finished.as_ref().is_some_and(|rows| {
-            rows.iter().all(Option::is_some) && rows.iter().max().is_some_and(|last| *last > Some(solve))
-        });
+        let complete = here.finished.as_ref().is_some_and(|rows| completed(solve, rows).is_some());
         let (first, second) = if complete || here.at.line == stands.line {
             (here, None)
         } else {
@@ -181,6 +190,25 @@ impl<S: Store> CommandLayer<S> {
         let Some(entry) = at.entry else { return Some(first) };
         let finishes = |of: &Counted| of.finished.as_ref().is_some_and(|rows| rows[1..].contains(&Some(entry)));
         [Some(first), second].into_iter().flatten().find(|of| entry > solve && finishes(of))
+    }
+
+    /// The line of the solve `solve` that stands finished beside the one that counts and the one where the solver is, as the
+    /// record names it.
+    fn finished_on(&self, solve: u64) -> Option<Value> {
+        let tree = &self.lines.tree;
+        let own = [tree.stands_in(solve)?.line, tree.place_in(solve)?.line];
+        let others = tree.heads_in(solve).filter(|at| !own.contains(&at.line));
+        let finished = others.filter_map(|at| {
+            let entry = completed(solve, &self.completion.stood_at(at.step)?)?;
+            Some((tree.dropped(at.line), entry, at.line))
+        });
+        let (_, entry, line) = finished.min()?;
+        Some(json::object([
+            ("entry", number(entry)),
+            ("line", number(line)),
+            ("name", or_null(tree.name(line).map(text))),
+            ("utc", or_null(self.utc_of(solve, entry).map(text))),
+        ]))
     }
 
     /// When the action `order` of the solve `solve` was made: of an import its note says nothing of the solve.
@@ -310,6 +338,8 @@ impl<S: Store> CommandLayer<S> {
         let left = finished.map(|rows| rows[1..].iter().filter(|since| since.is_none()).count() as u64);
         let complete = finished.map(|rows| rows.iter().all(Option::is_some));
         let done = finished.and_then(|rows| rows.iter().max()).filter(|_| complete == Some(true)).copied().flatten();
+        let own = finished.is_some_and(|rows| completed(solve, rows).is_some());
+        let other = stands.as_ref().filter(|_| !own).and_then(|_| self.finished_on(solve));
         let elsewhere = self.worded(solve).into_iter().filter(|entry| !steps.contains_key(entry));
         let elsewhere = elsewhere.map(|entry| step(&entry, None)).collect();
 
@@ -337,6 +367,7 @@ impl<S: Store> CommandLayer<S> {
             ("last", or_null(last.map(text))),
             ("complete", or_null(complete.map(Value::Bool))),
             ("entry", or_null(done.map(|entry| number(solve.max(entry))))),
+            ("finished_on", or_null(other)),
             ("finished", or_null(finished.map(|_| Value::Array(steps.collect())))),
             ("unfinished", or_null(left.map(number))),
             ("words", or_null(self.words(&of(None)))),

@@ -268,6 +268,7 @@ dependencies = [
 name = "c600-session"
 version = "0.0.0"
 dependencies = [
+ "c600-check",
  "c600-command",
  "c600-digest",
  "c600-editor",
@@ -275,6 +276,7 @@ dependencies = [
  "c600-ir",
  "c600-kernel",
  "c600-log",
+ "c600-module",
  "c600-platform",
  "c600-run",
 ]

@@ -89,6 +89,7 @@ use c600_run::trace::KEY_CONTRACT_MISMATCH;
 use c600_run::value::Value;
 use c600_runtime::parent::RUNTIME_LOST;
 use c600_runtime::{BoundJob, Canceller, Config, Ended, Fault, Halter, JobOptions, Runtime};
+use c600_session::documents::Modules;
 use c600_tools::bridge::Bridge;
 use c600_tools::kernel_rows::{self, SetupTable};
 use c600_tools::modules::{bind_job, ModuleRun};
@@ -318,6 +319,12 @@ impl Bench {
 
     pub(crate) fn stands(&self) -> Arc<Stands> {
         self.lock().stands.clone()
+    }
+
+    /// The same for the compile of a script on the documents' thread, which asks at that moment. It does not keep the host.
+    pub(crate) fn modules(&self) -> Modules {
+        let held = Arc::downgrade(&self.0);
+        Arc::new(move || held.upgrade().map_or_else(Arc::default, |held| Bench(held).stands()))
     }
 
     fn hold(&self, stop: Option<Arc<Stop>>, thread: JoinHandle<()>) {

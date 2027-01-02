@@ -103,7 +103,7 @@ use c600_kernel::Kernel;
 use c600_session::code::DISK_FULL;
 use c600_session::documents::keeper::{Bell, Keeper, Pace};
 use c600_session::documents::{
-    Agreed, DocumentStore, DocumentWorker, Folders, FsFiles, Places, SharedDocuments, Version,
+    Agreed, DocumentStore, DocumentWorker, Folders, FsFiles, Modules, Places, SharedDocuments, Version,
 };
 use c600_session::JournalStore;
 use c600_tools::workspace::{self, Reader};
@@ -347,6 +347,13 @@ impl Services {
     /// The documents for a thread beside the frame, which does not keep them open.
     pub(crate) fn beside(&self) -> Option<DocumentWorker> {
         self.documents.as_ref().map(|(_, documents)| documents.worker(Arc::default()))
+    }
+
+    /// The compile of a script finds what its imports name by `modules` from now on.
+    pub(crate) fn use_modules(&self, modules: Modules) {
+        if let Some((_, documents)) = &self.documents {
+            documents.with(|store| store.set_modules(modules));
+        }
     }
 
     /// Every open script.
