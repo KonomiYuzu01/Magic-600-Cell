@@ -167,7 +167,7 @@ class NeverInASolve(unittest.TestCase):
         self.assertEqual(sorted(re.findall(r"Solving \? OfModel\(path, ref (\w+), (\w+)\.Read\)", switch)), [("_meets", "MeetingCaps"), ("_sheet", "CapLayout")])
         for line in switch.replace(model, "").splitlines():
             if "File.ReadAllText(" in line and "Sampled(path)" not in line:
-                self.assertRegex(line, r"Path\.Combine\((folder|folder, id), \"(jumble-words|command-rows-d02|command-labels|states|state)\.json\"\)")
+                self.assertRegex(line, r"Path\.Combine\((folder|folder, id), \"(jumble-words|command-rows-d02|command-labels|keymap|states|state)\.json\"\)")
         attach = self.body(switch, "public static void Attach(")
         watched = attach[attach.index("if (!Watched)"):]
         self.assertLess(watched.index("return;"), watched.index("LoadSamples();"))

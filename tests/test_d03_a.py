@@ -1406,7 +1406,7 @@ class A19SettingsSearch(unittest.TestCase):
 
     def test_one_list_holds_every_setting(self):
         model = text(LAB / "app" / "Chrome" / "Model" / "Settings.cs")
-        self.assertIn("public sealed record Setting(string Id, string Area, string Label, string Panel, string Control, string Value, string Default, bool ThisRun = false)", model)
+        self.assertIn("public sealed record Setting(string Id, string Area, string Label, string Panel, string Control, string Value, string Default, bool ThisRun = false, string Explanation = \"\")", model)
         self.assertIn("public bool Differs => !string.Equals(Value, Default, StringComparison.Ordinal);", model)
         self.assertIn('public const string Group = "Settings", Row = "settings.show", Mark = "*", None = "none";', model)
         for area in ('AppearanceArea = "Appearance"', 'MotionArea = "Motion"', 'KeysArea = "Keys"', 'TuningArea = "Tuning"'):

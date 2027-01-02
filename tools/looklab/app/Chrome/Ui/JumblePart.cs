@@ -48,9 +48,12 @@ internal static class PartLooks
     }
 
     public static float Wide((Font Font, int Size) type, string text) => type.Font.GetStringSize(text, HorizontalAlignment.Left, -1, type.Size).X;
-    // The text's line box begins at `top`.
-    public static void Write(CanvasItem on, (Font Font, int Size) type, Vector2 top, string text, Color ink) =>
+    // The text's line box begins at `top`. A number that the part's edge would cut is not written.
+    public static void Write(CanvasItem on, (Font Font, int Size) type, Vector2 top, string text, Color ink)
+    {
+        if (!NumberKeeper.Whole(on, type.Font, type.Size, text, top.X)) return;
         on.DrawString(type.Font, top + new Vector2(0, type.Font.GetAscent(type.Size)), text, HorizontalAlignment.Left, -1, type.Size, ink);
+    }
     public static float High((Font Font, int Size) type) => type.Font.GetHeight(type.Size);
 }
 

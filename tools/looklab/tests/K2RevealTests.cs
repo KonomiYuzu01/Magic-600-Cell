@@ -193,7 +193,7 @@ internal static partial class Program
             }
             spins += Regex.Matches(text, @"new SpinBox\b").Count; kept += Regex.Matches(text, @"PlainField\.Keep\(\w+\.GetLineEdit\(\)\);").Count;
         }
-        Sequence(made, Array.Empty<string>(), "fields that let an input method take their keys"); Equal((spins, kept), (1, 1), "the number fields with arrows");
+        Sequence(made, Array.Empty<string>(), "fields that let an input method take their keys"); Equal((spins, kept), (2, 2), "the number fields with arrows");
         foreach ((string file, string field) in new[]
         {
             ("tools/looklab/app/Chrome/Ui/DraftLine.cs", "new PlainField { Name = \"Word\" + name"), (K2FindOwn, "new PlainField { Name = \"FindField\""), ("tools/looklab/app/Chrome/Ui/CommandPalette.cs", "Query { get; } = new PlainField {"),

@@ -458,6 +458,7 @@
   "ViewRingsView.AxisButton": "_hover _pressed",
   "ViewRingsView.RingStrip": "_dragging _hover",
   "+ P11": "",
+  "SettingsPageView": "line",
   "DayPage": "IsOpen ids",
   "FinishPage": "first",
   "KeyBoardMap": "Asked ByKey Chosen Held Line Overwrite Page Pressed Preview Reading Trying View compared down query",

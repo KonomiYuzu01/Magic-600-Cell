@@ -559,7 +559,6 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
             ? line.Detail
             : $"{setting.Explanation} {line.Detail}.";
         Label detail = ChromeWidgets.Text(detailText, "DimLabel", true);
-        detail.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         col.AddChild(detail);
 
         // Live ramp strip for seed knobs (migrated from TuningPanel)
@@ -896,6 +895,7 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
                 FocusMode = FocusModeEnum.All,
                 AccessibilityName = "Pinned piece pages",
             };
+            PlainField.Keep(spin.GetLineEdit());
             spin.ValueChanged += v =>
             {
                 actions.SetPinnedCap(Math.Clamp((int)Math.Round(v), WindowSettings.MinPinnedCap, WindowSettings.MaxPinnedCap));
@@ -1209,7 +1209,6 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
             var textCol = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
             textCol.AddChild(ChromeWidgets.Text(line.Text, "", true));
             Label detail = ChromeWidgets.Text(line.Detail, "DimLabel", true);
-            detail.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             textCol.AddChild(detail);
             row.AddChild(textCol);
 

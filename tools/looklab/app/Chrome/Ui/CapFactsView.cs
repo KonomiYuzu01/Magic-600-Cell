@@ -68,7 +68,7 @@ public sealed partial class CapFactsView : VBoxContainer
         foreach (var (kind, title) in Heads)
         {
             CapFactKind captured = kind;
-            Button head = ChromeWidgets.Tool("▸ " + title, "Open or close " + title, true);
+            Button head = ChromeWidgets.Tool(title, "Open or close " + title, true);
             head.Name = "CapFactsHead_" + kind;
             head.Alignment = HorizontalAlignment.Left;
             head.SizeFlagsHorizontal = SizeFlags.ExpandFill;

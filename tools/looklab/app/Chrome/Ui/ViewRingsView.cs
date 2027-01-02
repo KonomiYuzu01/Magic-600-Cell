@@ -168,7 +168,7 @@ public sealed partial class ViewRingsView : Control
             DrawRect(pill, PartDress.Ink(StylePart, active || _hover ? "ground.control" : "ground.body"));
             float tx = Math.Max(1, (Size.X - measured.X) * 0.5f);
             float ty = (Size.Y - labelH) * 0.5f + font.GetAscent(fontSize);
-            DrawString(font, new Vector2(tx, ty), _plane.Name, HorizontalAlignment.Left, Size.X - 2, fontSize, text);
+            DrawString(font, new Vector2(tx, ty), NumberKeeper.Words(this, font, fontSize, _plane.Name, tx), HorizontalAlignment.Left, Size.X - 2, fontSize, text);
         }
 
         public override void _GuiInput(InputEvent @event)
@@ -250,7 +250,7 @@ public sealed partial class ViewRingsView : Control
             Vector2 measured = font.GetStringSize(_axis.Name, HorizontalAlignment.Left, -1, fontSize);
             float tx = Math.Max(1, (Size.X - measured.X) * 0.5f);
             float ty = (Size.Y - font.GetHeight(fontSize)) * 0.5f + font.GetAscent(fontSize);
-            DrawString(font, new Vector2(tx, ty), _axis.Name, HorizontalAlignment.Left, Size.X - 2, fontSize, text);
+            DrawString(font, new Vector2(tx, ty), NumberKeeper.Words(this, font, fontSize, _axis.Name, tx), HorizontalAlignment.Left, Size.X - 2, fontSize, text);
         }
 
         public override void _GuiInput(InputEvent @event)

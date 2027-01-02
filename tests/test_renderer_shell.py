@@ -3108,9 +3108,9 @@ class D02Repair(unittest.TestCase):
         # and Look with Close beside what holds a turn back. P6's shelf makes them in the press of a tile, of a key on it
         # and of a button, PageRows in the press of each button of a page, the sockets in the keys of their fields, and the
         # layer of the hand in the press, the wheel and the keys that it takes. P7's box makes them in the press of a file.
-        self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CheckLine.cs", "CommitPart.cs", "FileBoxPanel.cs", "HeldLineUi.cs", "JumbleHost.cs",
-                                  "JumbleLists.cs", "MakePages.cs", "P6MacrosUi.cs", "PageRows.cs", "PieceFilterUi.cs", "ShelfPages.cs",
-                                  "ShelfView.cs", "SocketsPage.cs", "StencilLayer.cs", "StepsRowView.cs"])
+        self.assertEqual(makers, ["AdrP1Ui.cs", "BeforeAfter.cs", "CapFactsView.cs", "CheckLine.cs", "ClaimPageView.cs", "CommitPart.cs", "FileBoxPanel.cs", "HeldLineUi.cs", "JumbleHost.cs",
+                                  "JumbleLists.cs", "MakePages.cs", "P6MacrosUi.cs", "PageRows.cs", "PieceFilterUi.cs", "SettingsPage.cs", "ShelfPages.cs",
+                                  "ShelfView.cs", "SocketsPage.cs", "StencilLayer.cs", "StepsRowView.cs", "TwistDialView.cs"])
         taken = re.search(r"^LIVE_FILES = \((.*?)\)$", text(SHELL / "build_shell.py"), re.M).group(1)
         self.assertIn('"LabSolve.cs"', taken)
         for check in ("AdrP1Ui.cs", "P6MacrosUi.cs", "P6Solve.cs"):
@@ -4479,7 +4479,7 @@ class D02TwistStallSF3(unittest.TestCase):
         self.assertTrue(place.splitlines()[2].strip().startswith("if (holding > 0) { placeDue = true; return; }"))
         self.assertIn("if (holding > 0 && --holding == 0 && placeDue) { placeDue = false; Place(); }", host)
         surface = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleSurface.cs")
-        self.assertEqual(surface.count("RefreshOrHold();"), 8)  # seven setters and the section counts
+        self.assertEqual(surface.count("RefreshOrHold();"), 9)  # eight setters, W5's facts of the cap too, and the section counts
         readouts = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleReadouts.cs")
         self.assertIn("if (ReferenceEquals(t, shownTokens) && SameShape(slots))", readouts)
         shell = text(PROJECT / "Shell.cs")

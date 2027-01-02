@@ -155,6 +155,7 @@ public sealed partial class JumbleHost
     public void SetLiveNu(IReadOnlyList<int>? row) { if (Samples) return; liveNu = row; BandNu(); }
     // K2 W5.4: listed straddler pieces for the named blocked cap while the Straddlers head has "Show these in both views" active.
     public Func<int, IReadOnlyCollection<int>?>? LiveStraddlers { get; set; }
+    private IReadOnlyCollection<int>? PiecesAcross(int cap) => LiveStraddlers is { } ask ? ask(cap) : null;
     private bool liveStraddlersDimmed;
     private int liveStraddlersVersion;
 
@@ -307,7 +308,7 @@ public sealed partial class JumbleHost
             {
                 PredicateLayer next = layer.Id switch
                 {
-                    JumbleFocus.Straddlers when !Samples => named is int liveCap && map.Class(liveCap) == CapClass.Blocked && LiveStraddlers?.Invoke(liveCap) is { Count: > 0 } livePieces
+                    JumbleFocus.Straddlers when !Samples => named is int liveCap && map.Class(liveCap) == CapClass.Blocked && PiecesAcross(liveCap) is { Count: > 0 } livePieces
                         ? new PredicateLayer(JumbleFocus.Straddlers, "Straddlers", Numeral.Of(livePieces.Count), true)
                         : new PredicateLayer(JumbleFocus.Straddlers, "Straddlers", Numeral.Of(0), false),
                     JumbleFocus.Straddlers => JumbleFocus.StraddlersOf(named, named is int n && RecordSource != null ? RecordSource(n) : null),

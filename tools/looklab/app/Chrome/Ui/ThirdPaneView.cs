@@ -293,7 +293,7 @@ public sealed partial class ThirdPaneView : VBoxContainer, IPartControl, IDrawnP
             if (_pane.Entries.Count == 0)
             {
                 float y = (RowHigh - value.Font.GetHeight(value.Size)) / 2f + value.Font.GetAscent(value.Size);
-                DrawString(value.Font, new Vector2(inset, y), "No views available", HorizontalAlignment.Left, Math.Max(1, Size.X - 2 * inset), value.Size, PartDress.Ink(Parts.Further, PartCell.Dim));
+                DrawString(value.Font, new Vector2(inset, y), NumberKeeper.Words(this, value.Font, value.Size, "No views available", inset), HorizontalAlignment.Left, Math.Max(1, Size.X - 2 * inset), value.Size, PartDress.Ink(Parts.Further, PartCell.Dim));
                 return;
             }
 
@@ -321,13 +321,13 @@ public sealed partial class ThirdPaneView : VBoxContainer, IPartControl, IDrawnP
                 float labelRoom = Math.Max(1, badgeX - inset - 2 * gap);
                 string label = NumberKeeper.Flow(value.Font, value.Size, entry.Words, labelRoom, 1);
                 float baseY = top + (RowHigh - value.Font.GetHeight(value.Size)) / 2f + value.Font.GetAscent(value.Size);
-                DrawString(value.Font, new Vector2(inset, baseY), label, HorizontalAlignment.Left, labelRoom, value.Size,
+                DrawString(value.Font, new Vector2(inset, baseY), NumberKeeper.Words(this, value.Font, value.Size, label, inset, labelRoom), HorizontalAlignment.Left, labelRoom, value.Size,
                     PartDress.Ink(Parts.Further, chosen ? "accent.line" : PartCell.Plain));
 
                 if (badgeX > inset + gap)
                 {
                     float hintY = top + (RowHigh - hint.Font.GetHeight(hint.Size)) / 2f + hint.Font.GetAscent(hint.Size);
-                    DrawString(hint.Font, new Vector2(badgeX, hintY), badge, HorizontalAlignment.Left, badgeW + 2, hint.Size,
+                    DrawString(hint.Font, new Vector2(badgeX, hintY), NumberKeeper.Words(this, hint.Font, hint.Size, badge, badgeX, badgeW + 2), HorizontalAlignment.Left, badgeW + 2, hint.Size,
                         PartDress.Ink(Parts.Further, ThirdPane.StateRole(entry.Binding)));
                 }
             }

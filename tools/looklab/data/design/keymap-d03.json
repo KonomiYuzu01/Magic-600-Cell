@@ -20,7 +20,7 @@
     {"key": "3", "context": "global", "command": "work.layout.set", "argument": "layout:analyse", "label": "Room: Research"},
     {"key": "4", "context": "global", "command": "work.layout.set", "argument": "layout:reference", "label": "Workspace: Learn"},
     {"key": "5", "context": "global", "command": "work.layout.set", "argument": "layout:finish-", "label": "Room: Review"},
-    {"key": "0", "context": "global", "command": "view.open", "label": "Third view"},
+    {"key": "0", "context": "global", "command": "view.open", "argument": "third", "label": "Third view"},
     {"key": "F", "context": "global", "command": "layout.focus.toggle"},
     {"key": "M", "context": "global", "command": "layout.maximise.toggle"},
     {"key": "Ctrl+B", "context": "global", "command": "file.document.compile"},

@@ -633,8 +633,8 @@ public static class ShellJumble
     private static SeatKeys? ReadSeatKeys()
     {
         if (ShellChrome.DesignFolder() is not { Length: > 0 } folder) return null;
-        var path = Path.Combine(folder, "keymap.json");
-        return File.Exists(path) ? SeatKeys.Read(File.ReadAllText(path)) : null;
+        try { return SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json"))); }
+        catch (IOException) { return null; }
     }
 
     /// <summary>P8.9-P8.15: builds the dial part (`dial`, seat `hand`) on the shared <see cref="JumbleTable"/>.</summary>
