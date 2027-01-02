@@ -456,7 +456,7 @@ def variables(world: Path, events: Path, program: Path, build: Path, listing: Pa
         {"DOTNET_ROOT": str(program / runtime)} if (program / runtime).is_dir() else {})
 
 
-def play(path: Path, program: Path, start: Path, out: Path) -> int:
+def play(path: Path, program: Path, start: Path, out: Path, times: bool = False) -> int:
     import build_product
     import facts
     import surroundings
@@ -486,7 +486,7 @@ def play(path: Path, program: Path, start: Path, out: Path) -> int:
         watcher = Watcher([sys.executable, "-I", str(Path(__file__).resolve()), "--watch", str(os.getpid())], lambda: api.end_job())
         begun = time.monotonic()
         process = api.start([str(unit.find_engine(program, build)), "--path", str(build / build_product.PROJECT), "--rendering-driver", "d3d12", "--render-thread", "safe",
-                             "--windowed", "--resolution", "1280x720", "--log-file", str(events / "godot.log")], surroundings.environment(world, added), world)
+                             "--windowed", "--resolution", "1280x720", "--log-file", str(events / "godot.log"), *(["--", "--play-times", str(out / "play-times.tsv")] if times else [])], surroundings.environment(world, added), world)
         walk = Walk(api, listing, out, process.poll, watcher.touched.is_set, float(given.get("LIMIT", 90)), say=say)
         while not (walk.list and api.windows()):
             walk.look()
@@ -539,10 +539,11 @@ def main(arguments: list[str]) -> int:
     parser.add_argument("--program", type=Path, required=True)
     parser.add_argument("--start", type=Path, required=True)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--play-times", action="store_true", help="write when each picture of a play was shown, to play-times.tsv in --out (tools/looklab/play_times.py reads it)")
     given = parser.parse_args(arguments)
     if sys.platform != "win32":
         raise SystemExit("a walk needs the program's real window on Windows")
-    return play(given.walk.resolve(), given.program.resolve(), given.start.resolve(), (given.out or Path(tempfile.mkdtemp(prefix="walk-"))).resolve())
+    return play(given.walk.resolve(), given.program.resolve(), given.start.resolve(), (given.out or Path(tempfile.mkdtemp(prefix="walk-"))).resolve(), given.play_times)
 
 
 if __name__ == "__main__":

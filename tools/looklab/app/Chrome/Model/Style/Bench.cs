@@ -155,6 +155,7 @@ public sealed class BenchTimes
     public int Runs => runs.Count;
     public int Frames => runs.Sum(run => run.Length);
     public double Median => Middle(runs.SelectMany(run => run));
+    public double Average => Frames == 0 ? 0 : runs.Sum(run => run.Sum()) / Frames;
     public double Longest => runs.SelectMany(run => run).DefaultIfEmpty().Max();
     public int Over => runs.Sum(run => run.Count(one => one > Frame));
     // The 99th percentile: of a hundred frames, one is longer.
@@ -188,6 +189,8 @@ public readonly record struct BenchDifference(int Pixels, int Most, PaneRect At)
 // `beside`: whose drawing stands there, when it is not the style's own, as for plain or a style that is only begun.
 public sealed record BenchAsks(string Style, string? Theme, IReadOnlyList<string> Parts, IReadOnlyList<double> Text, string? Out, string? Accepted, string? Drawings, string? Beside, bool Costs, bool Frame, bool Show)
 {
+    // `plays`: the page of the plays, and how fast they go there: 1, or a tenth of it (Live/K2PlaysUi.cs).
+    public double? Plays { get; init; }
     // `built`: the look that is built into the code, which the file of plain must match.
     public const string Built = "built-in";
     // A path may have spaces: a word belongs to the value before it.
@@ -195,11 +198,11 @@ public sealed record BenchAsks(string Style, string? Theme, IReadOnlyList<string
     {
         var says = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (Match one in Regex.Matches(line, @"(?<=^|\s)([a-z]+)=(.*?)(?=\s+[a-z]+=|\s*$)", RegexOptions.CultureInvariant)) if (!says.TryAdd(one.Groups[1].Value, one.Groups[2].Value)) throw new FormatException($"the bench is told {one.Groups[1].Value} twice");
-        string[] known = { "style", "theme", "parts", "text", "out", "accepted", "drawings", "beside", "costs", "frame", "show" };
+        string[] known = { "style", "theme", "parts", "text", "out", "accepted", "drawings", "beside", "costs", "frame", "show", "plays" };
         if (says.Keys.FirstOrDefault(key => !known.Contains(key)) is { } not) throw new FormatException($"the bench knows no {not}, only {string.Join(", ", known)}");
         if (line.Trim().Length > 0 && says.Count == 0) throw new FormatException($"the bench cannot read: {line.Trim()}");
         string? text(string key) => says.GetValueOrDefault(key) is { Length: > 0 } value ? value : null; string[] list(string key) => text(key)?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? Array.Empty<string>();
         double[] sizes = list("text").Select(one => double.TryParse(one, NumberStyles.Float, CultureInfo.InvariantCulture, out double size) && size is >= .5 and <= 3 ? size : throw new FormatException($"{one} is no text size")).ToArray();
-        return new BenchAsks(text("style") ?? PlainStyle.Id, text("theme"), list("parts"), sizes.Length > 0 ? sizes : new[] { 1, 1.5 }, text("out"), text("accepted"), text("drawings"), text("beside"), text("costs") == "1", text("frame") == "1", text("show") == "1");
+        return new BenchAsks(text("style") ?? PlainStyle.Id, text("theme"), list("parts"), sizes.Length > 0 ? sizes : new[] { 1, 1.5 }, text("out"), text("accepted"), text("drawings"), text("beside"), text("costs") == "1", text("frame") == "1", text("show") == "1") { Plays = text("plays") is not { } pace ? null : double.TryParse(pace, NumberStyles.Float, CultureInfo.InvariantCulture, out double fast) && fast is >= .05 and <= 1 ? fast : throw new FormatException($"{pace} is no speed of a play") };
     }
 }

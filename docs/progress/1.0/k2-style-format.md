@@ -149,6 +149,8 @@ One file for each scene, `styles/<id>/scenes/<name>.json`, in every style the sa
 - **The player** (`U/Style/Plays/Player.cs`). Committed, Redone, TurnedBack, Jumped and Refused end what runs and start their play. PiecePlaced and BlockJoined of the same revision bring their cues into it. A reward begins when that play has ended, and an action has one reward: the greatest that it earned.
   Every other event starts its one move beside what runs. A new preview, another room, style or solve, and a press on a part that plays put everything at its end in the same frame. Nothing queues.
 - **A part that plays** is `IPlayed`: it is told its cues when they begin, when to draw again and when it is at rest, and it reads the share of each cue while it draws. Who has no cue is told nothing, and while nothing plays no frame is asked for.
+- **The counter** (`U/Style/Plays/PlayTimes.cs`) notes for each picture of a play when it was handed to the screen, with the play, its event, the time since that event and where the play stood. The program counts when it is started with `launch.py … --play-times`, the bench on its page `plays=1`, and `tools/looklab/play_times.py` reads both files and sets them beside a page's.
+  It writes only when nothing has played for half a second. Its time is the machine's counter (`shown_qpc`), by which PresentMon's list can be joined; when the screen itself showed the picture is only in that list.
 
 ## 5. Wanted changes of K0
 

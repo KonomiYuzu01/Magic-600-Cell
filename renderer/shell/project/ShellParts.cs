@@ -59,6 +59,8 @@ internal static class ShellParts
         // The pace of the window, the plays of a style and the parts that come all hear of the solve here.
         // The program's own settings have brought it where they are kept, with what came before this start (OwnSettings.Parts).
         chrome.Frame.Needs ??= new Needs();
+        // S7.12: `-- --play-times <file>` writes when each picture of a play was shown.
+        Safe.Raise(() => { if (PlayTimes.Asked(OS.GetCmdlineUserArgs()) is { } file) chrome.Frame.CountPlays(file); });
         // Another solve begins a stream of its own, and what played in the one before it stands at its end.
         ShellAdapters.Lifecycle.Events.Begins(events =>
         {

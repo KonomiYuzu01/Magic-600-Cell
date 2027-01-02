@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using Godot;
 
@@ -9,16 +10,24 @@ namespace Magic600.Chrome;
 // that is IPlayed is attached when it comes; a layer, or a detail with a name of its own, attaches itself: frame.Plays.Attach("window.over", this).
 public sealed partial class ChromeFrame
 {
-    private Player? player;
+    private Player? player; private PlayClock? playClock;
     // Nobody who plays, no player: an event then costs one look at a null.
     public Player Plays
     {
         get
         {
-            if (player != null) return player; player = new Player(() => Time.GetTicksUsec() / 1e6, () => PartStyles.Now) { Where = PlaceOf };
-            AddChild(new PlayClock(this, player), false, InternalMode.Back); return player;
+            if (player != null) return player; playClock = new PlayClock(this); player = playClock.Player; AddChild(playClock, false, InternalMode.Back); return player;
         }
     }
+
+    // Counts from now on when each picture of a play is shown, into this file (S7.12). The program asks for it when it is started with `-- --play-times <file>`.
+    public PlayTimes CountPlays(string file) { _ = Plays; return playClock!.Count(new PlayTimes(file, PlayClock.Machine)); }
+    // How fast the plays go: 1, or a tenth of it on the bench. It may change at any time, and nothing jumps.
+    internal double PlayPace { get => playClock?.Pace ?? 1; set { _ = Plays; playClock!.Pace = value; } }
+    // The parts that play by themselves.
+    internal IEnumerable<string> PlayingParts => player?.Who ?? Enumerable.Empty<string>();
+    // Whether the window asks for frames because of a play.
+    internal bool PlaysAwake => playClock?.IsProcessing() == true;
 
     // What the solver pressed, before the program has done it: the key answers at once.
     public void Pressed(string part, string? point = null) => player?.Press(part, point);
@@ -39,8 +48,17 @@ public sealed partial class ChromeFrame
     // Asks for frames, and looks at presses, only while something plays.
     private sealed partial class PlayClock : Node
     {
-        private readonly ChromeFrame frame; private readonly Player player; private bool awake;
-        public PlayClock(ChromeFrame frame, Player player) { this.frame = frame; this.player = player; Name = "PlayClock"; player.Woke += Wake; }
+        private readonly ChromeFrame frame; private readonly Player player; private bool awake; private double pace = 1, since = Machine(), stood; private PlayTimes? times;
+        public Player Player => player;
+        // The clock of the machine in seconds, which PresentMon's list has too.
+        public static double Machine() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+        private double Clock() => stood + (Machine() - since) * pace;
+        public double Pace { get => pace; set { double now = Machine(); stood += (now - since) * pace; since = now; pace = value; } }
+        public PlayClock(ChromeFrame frame) { this.frame = frame; player = new Player(Clock, () => PartStyles.Now) { Where = frame.PlaceOf }; Name = "PlayClock"; player.Woke += Wake; }
+        public PlayTimes Count(PlayTimes counter) { Uncount(); times = player.Times = counter; RenderingServer.FramePostDraw += Shown; return counter; }
+        private void Uncount() { if (times == null) return; RenderingServer.FramePostDraw -= Shown; player.Times = null; times.Close(); times = null; }
+        // After the engine has handed the picture over to be shown.
+        private void Shown() => times?.Shown(player.Runs);
         private void Wake(bool on) { awake = on; SetProcess(on); SetProcessInput(on); }
         public override void _Ready() => Wake(player.Runs);
         public override void _EnterTree() 
@@ -48,7 +66,7 @@ public sealed partial class ChromeFrame
             PartStyles.Changed += player.Cut;
             frame.WorkspaceSelected += Left;
         }
-        public override void _ExitTree() { PartStyles.Changed -= player.Cut; frame.WorkspaceSelected -= Left; player.Cut(); }
+        public override void _ExitTree() { PartStyles.Changed -= player.Cut; frame.WorkspaceSelected -= Left; player.Cut(); Uncount(); }
         private void Left(string _) => player.Cut();
         public override void _Process(double delta) { if (awake) player.Tick(); }
 

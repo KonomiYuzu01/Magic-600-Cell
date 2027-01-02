@@ -169,6 +169,8 @@ CHECKS: list[list[str]] = [
     ["tests/test_style_plans.py"],
     # The plays of the seven styles: every name known, every time within its limit.
     ["tests/test_check_plays.py"],
+    # The times of the plays: what is not as smooth as the page is never told as smooth.
+    ["tests/test_play_times.py"],
     ["tests/test_walk.py"],
     # The start states of that benchmark, made twice by the shell's host from legal turns (c600-k2-fixtures).
     ["tests/test_k2_fixtures.py"],
