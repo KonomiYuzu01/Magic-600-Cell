@@ -594,8 +594,25 @@ fn hold(gap: &mut Option<Failure>, found: Result<()>) -> Result<()> {
     }
 }
 
+/// The rows of the window that a change of the customisations went by, by their launch and ID: it goes by `work.layout.set` too, and the
+/// window tells nothing of it. The journal says which action was none by hand ([`m1::stored`]); the way from an action to its row is
+/// that of [`general_commits`].
+fn customised(report: &Value, rows: &[Value]) -> BTreeSet<(u64, u64)> {
+    let mut found = BTreeSet::new();
+    let entries = list(report, "entries").unwrap_or(&[]);
+    for e in entries.iter().filter(|e| e.get("row") == Some(&text("work.layout.set")) && !m1::stored(e)) {
+        let Some(opened) = rows.iter().find(|r| is(r, "opening") && r.get("epoch") == e.get("epoch")) else { continue };
+        let (Ok(launch), Ok(order)) = (nat(opened, "launch"), nat(e, "number")) else { continue };
+        let own = || rows.iter().filter(move |r| nat(r, "launch").ok() == Some(launch));
+        let began = |act: &Value| own().find(|r| is(r, "begin") && r.get("work") == act.get("work") && r.get("id") == act.get("id")).is_some_and(|b| b.get("opening") == opened.get("opening"));
+        let act = own().find(|r| is(r, "action") && nat(r, "order").ok() == Some(order) && began(r));
+        if let Some(id) = act.filter(|act| act.get("work") == Some(&text("dispatch"))).and_then(|act| nat(act, "id").ok()) { found.insert((launch, id)); }
+    }
+    found
+}
+
 /// What the record itself shows to be missing for a judged task, beside what its judge found.
-fn gaps(task: &str, rows: &[Value], choices: &[Value]) -> Vec<String> {
+fn gaps(task: &str, rows: &[Value], choices: &[Value], report: &Value) -> Vec<String> {
     let of = |rows: &[Value], kind: &str| rows.iter().filter(|r| r.get("kind") == Some(&text(kind))).count();
     let decisions = || choices.iter().filter(|r| r.get("kind") == Some(&text("decision")));
     let unsure = decisions().filter(|r| r.get("delivery") != r.get("handed")).count();
@@ -604,7 +621,9 @@ fn gaps(task: &str, rows: &[Value], choices: &[Value]) -> Vec<String> {
     if unsure > 0 && matches!(task, "M1" | "M3" | "M4" | "M8") { said.push(format!("nobody knows that the solver had the last picture handed over ({unsure} of {} decisions)", decisions().count())); }
     if matches!(task, "M1" | "M3" | "M4" | "M8") && of(rows, "previews") > 0 && of(rows, "look") == 0 { said.push("the window never told that a preview was shown whole (no look row)".into()); }
     let stored = |r: &&Value| r.get("row") == Some(&text(&sha256_hex(b"work.layout.set"))) && r.get("kind") == Some(&text("dispatch"));
-    if task == ARRANGED && rows.iter().filter(stored).any(|r| nat(r, "layout_parts").is_err()) {
+    let customised = customised(report, rows);
+    let by_hand = |r: &&Value| !nat(r, "launch").and_then(|launch| Ok((launch, nat(r, "id")?))).is_ok_and(|at| customised.contains(&at));
+    if task == ARRANGED && rows.iter().filter(stored).filter(by_hand).any(|r| nat(r, "layout_parts").is_err()) {
         said.push("the window did not say what a stored arrangement changed (layout_parts)".into());
     }
     if task == "M10" && of(rows, "checked") == 0 { said.push("no row says which file a check read, nor what it answered (checked)".into()); }
@@ -1043,7 +1062,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                     }
                 }
                 v.missing.extend(unm);
-                v.missing.extend(gaps(asked, &sbodies, &cbodies));
+                v.missing.extend(gaps(asked, &sbodies, &cbodies, &main_rep));
             }
         }
         Ok(())
@@ -1239,10 +1258,38 @@ mod tests {
     fn m2_of_run_2_says_that_the_window_named_no_parts() {
         let row = |command: &str| object([("kind", text("dispatch")), ("row", text(&sha256_hex(command.as_bytes())))]);
         let named = |to: Value| { let mut row = row("work.layout.set"); let Value::Object(fields) = &mut row else { panic!() }; fields.insert("layout_parts".into(), to); row };
-        let said = |task: &str, rows: &[Value]| !gaps(task, rows, &[]).is_empty();
+        let said = |task: &str, rows: &[Value]| !gaps(task, rows, &[], &Value::Null).is_empty();
         assert!(said(ARRANGED, &[named(int(4)), row("work.layout.set")]));
         assert!(!said("M2", &[row("work.layout.set")]));
         assert!(!said(ARRANGED, &[named(int(4)), row("twist.apply")]));
+    }
+
+    /// A change of the customisations goes by the same row, and the window tells nothing of it: the journal says that it was none by hand,
+    /// so its row is not told. A row of an arrangement by hand that says nothing is told still.
+    #[test]
+    fn m2_tells_no_row_of_a_customisation() {
+        let kind = |kind: &str, fields: &[(&str, Value)]| {
+            let mut row = object([("kind", text(kind)), ("launch", int(7))]);
+            let Value::Object(own) = &mut row else { panic!() };
+            own.extend(fields.iter().map(|(name, value)| ((*name).to_owned(), value.clone())));
+            row
+        };
+        let opening = kind("opening", &[("epoch", int(1)), ("opening", int(1))]);
+        let went = |id: u64, order: u64| [
+            kind("begin", &[("work", text("dispatch")), ("id", int(id)), ("opening", int(1))]),
+            kind("action", &[("work", text("dispatch")), ("id", int(id)), ("order", int(order))]),
+            kind("dispatch", &[("id", int(id)), ("row", text(&sha256_hex(b"work.layout.set")))]),
+        ];
+        let entry = |number: u64, by_hand: bool| object([("number", int(number)), ("epoch", int(1)), ("row", text("work.layout.set")), ("kind", text("layout_change")),
+            ("before", text("same")), ("after", text("same")), ("stored_layout", Value::Bool(by_hand))]);
+        let customisation: Vec<Value> = std::iter::once(opening.clone()).chain(went(9, 5)).collect();
+        let report = object([("entries", Value::Array(vec![entry(5, false)]))]);
+        assert!(gaps(ARRANGED, &customisation, &[], &report).is_empty(), "a customisation is told as an arrangement that said nothing");
+        let hand: Vec<Value> = customisation.iter().cloned().chain(went(10, 6)).collect();
+        let report = object([("entries", Value::Array(vec![entry(5, false), entry(6, true)]))]);
+        assert_eq!(gaps(ARRANGED, &hand, &[], &report), ["the window did not say what a stored arrangement changed (layout_parts)"]);
+        // Where the journal does not lead to the row, it is told as before.
+        assert!(!gaps(ARRANGED, &customisation, &[], &Value::Null).is_empty());
     }
 
     /// Three rows as the program's host wrote them (its test `a_stored_arrangement_says_what_changed`): a pull at a panel, the way back, and
@@ -1257,7 +1304,7 @@ mod tests {
             rows.iter().map(|row| (evidence::foreign(row), nat(row, "layout_parts").unwrap())).collect::<Vec<_>>(),
             [(None, 4), (None, 36), (None, 0)]
         );
-        assert!(gaps(ARRANGED, &rows, &[]).is_empty());
+        assert!(gaps(ARRANGED, &rows, &[], &Value::Null).is_empty());
     }
 
     /// The window can store a layout some time after the input that changed it, and names that input then.

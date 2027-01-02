@@ -375,6 +375,8 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
             if (row is null) { Clear(seat, library); return; }
             library.SetTransform(seat.Host, row.Revision, row.Plane, -(float)(TurnWay.Degrees(row.Angle * 180 / Math.PI, way) * Math.PI / 180), row.Moving, phase);
             (_phase, Carried) = (phase, _ghost.Of is { } of ? (of.Cell, row.Moving) : null);
+            // Its commit says what it moved for as long as nothing else is done.
+            if (loose && _ghost.Of is { } step) D02.ShellPreview.TurnDrawn(step.Cell, step.Item, row.Revision, row.Moving);
         });
         if (_unread) { (_unread, _again) = (false, true); return; }
         if (none) _none = _ghost.Of; else if (_none != _ghost.Of) _none = null;
@@ -382,6 +384,10 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         if (!loose || shadow is null || aimed is null || model.State != ShadowState.Waits) return;
         if (_none is not null)
         {
+            // The host says which layers hold it, or what crosses the cut; the line and the outlines in the views are of that.
+            bool told = library.TurnHeld(seat.Host, (uint)aimed.Value.Cap, (ulong)aimed.Value.Item) == HostLibrary.Ok; string? answer = told ? library.Answer(seat.Host) : null;
+            if (seat.Follow()) return;
+            if (answer != null) D02.ShellPreview.TurnHeld(answer, StepTurns.Name(aimed.Value.Cap, aimed.Value.Item), aimed.Value.Cap);
             var (why, held) = Refusal();
             model.NotDrawn(shadow.Edition, why, held);
         }

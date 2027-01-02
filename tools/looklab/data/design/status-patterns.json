@@ -6,7 +6,8 @@
     "conflict": {"shape": "cross_hatch", "colour": "state.invalid", "spacing": 5, "width": 0.43, "angle": 0.7854},
     "unchecked_prefix": {"shape": "dots", "colour": "state.pending", "spacing": 4, "width": 0.73, "angle": 0},
     "preview": {"shape": "dashed_edge", "colour": "state.preview", "spacing": 6, "width": 0.64, "angle": 0.5236},
-    "stale": {"shape": "stripes", "colour": "state.stale", "spacing": 7, "width": 0.35, "angle": 1.5708}
+    "stale": {"shape": "stripes", "colour": "state.stale", "spacing": 7, "width": 0.35, "angle": 1.5708},
+    "just_moved": {"shape": "dashed_edge", "colour": "state.committed", "spacing": 6, "width": 0.64, "angle": 0.5236}
   },
   "marks": {
     "orbit": {"shape": "ring", "colour": "text.primary", "spacing": 0.32, "width": 0.29, "angle": 0},

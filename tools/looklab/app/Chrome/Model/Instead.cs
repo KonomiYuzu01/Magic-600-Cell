@@ -25,8 +25,6 @@ public static class Instead
         ["input.destination.set"] = "press a turn twice to make it, or + after the first press to keep it as a step",
         ["operation.cleanup.from_prepare"] = "choose There in the menu of a step: the way back follows by itself",
         ["twist.apply"] = "turn with the keys, the grips of a held cap or the ring",
-        ["view.findings"] = "use \"Check full effect\"",
-        ["view.reason"] = "\"Check full effect\" gives its reason",
         ["view.recommendations"] = "the choice is yours; \"Setup search\" looks for what you name",
         ["view.journal.delta"] = "choose the entry in the History panel, then \"Open a view\"",
         ["view.entry_slots"] = "open the orbit on the rail: it lists what is left",

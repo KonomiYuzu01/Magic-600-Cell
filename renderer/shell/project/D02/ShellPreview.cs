@@ -32,6 +32,9 @@ namespace Magic600.Shell.D02
         private readonly PreviewParts parts;
         private readonly HeldPiece held = new();
         private readonly JustMoved justMoved = new();
+        private long? locks;
+        private int? turnedCap;
+        private (string Opening, ulong Revision, int Cap, int Item) noted;
         private readonly Action<string, ulong> committed;
         // K2 P4-02: the one way to the session, or null before it stands.
         private readonly Func<string, string, UserEvent?, SentCall?> send;
@@ -52,7 +55,7 @@ namespace Magic600.Shell.D02
         private ulong? closing;
         // The host has nothing to drop: the preview is gone there already, or the solve of it is.
         private bool leaves;
-        private PairView global = PairView.Global(null, null, null, null), local = PairView.Local(null, null, null, null);
+        private PairView global = new("Global"), local = new("Local", Part: true);
         private readonly List<Control> marks = new();
         private readonly MarkedViews marked = new();
         private string[] digests = Array.Empty<string>();
@@ -103,7 +106,19 @@ namespace Magic600.Shell.D02
         private static (byte[]? Of, int[] Pieces) few = (null, []);
         internal static StatusPatterns.PreviewFeed StatusAt(ulong revision) =>
             active is not { } current || current.Model.Pending is { } done && current.Model.Done && (ulong)done.Head != revision ? default
-                : StatusPatterns.RepairFeed(current.Model.Pending, (long)revision, current.moved, current.uncheckedPrefix);
+                : StatusPatterns.RepairFeed(current.Model.Pending, (long)revision, current.moved, current.uncheckedPrefix, current.pair.Sight.Mark == PairMark.OutOfDate);
+        // What is bright in both views while the preview stands in them, also one that is out of date: what it moves, or the one cycle that the list marks.
+        private static byte[]? BrightAt(ShellPreview current, ulong revision) =>
+            current.pair.Aside || current.Model.Done || current.Model.Pending is not { } pending || (ulong)pending.Head != revision ? null : current.cycle ?? current.moved;
+        /// <summary>How a view shows its pieces once the rest is dimmed for the preview that stands in it (<see cref="PairDim"/>).</summary>
+        /// <remarks>The core's ID pass has no answer for a dimmed sticker (styledIdPs, ADR-D01.46), so beside a preview no press could take a cap that it does not
+        /// move, and no word could be made by mouse alone. Until the core tells this dimming from the solver's own, the rest is not dimmed.</remarks>
+        internal static (InactiveMode Mode, bool[]? Outside) Over((InactiveMode Mode, bool[]? Outside) view, ulong revision) =>
+            active is { } current ? PairDim.Over(view, current.pair.Sight, BrightAt(current, revision), current.held, PicksDimmed) : view;
+        /// <summary>Whether a press takes a sticker that is dimmed for a preview.</summary>
+        private static readonly bool PicksDimmed = false;
+        /// <summary>What just moved in the picture of this revision, or null. next: it is the picture that comes, and no view has it yet.</summary>
+        internal static int[]? SettledAt(ulong revision, bool next) => active is { } current ? current.justMoved.Shown(next ? current.pair.StandsNext : current.pair.Stands, revision) : null;
         internal static Rgb? PreviewColour => active is { Pending: true } current ? current.frame.Tokens.Colour("state.preview") : null;
         private static double Now() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
 
@@ -131,7 +146,36 @@ namespace Magic600.Shell.D02
             if (active is not { } current) return;
             current.pair.Take(receipt);
             current.justMoved.Follow(receipt);
-            current.held.Take(receipt, current.At, current.Id);
+            // Another lock: what was said of the closed ones may be true no more.
+            if (receipt.Moment?.Protection is { } locks) { if (current.locks != null && current.locks != locks) current.held.Forget(); current.locks = locks; }
+            if (current.held.Take(receipt, current.At, current.Id)) current.turnedCap = null;
+        }
+        /// <summary>The result of a refused word's own job. Its receipt has the sentence alone; here is every piece that crosses the cut, and every layer.</summary>
+        internal static void WordHeld(string answer)
+        {
+            if (active is { } current && current.held.TakeTurn(answer, null, current.At, current.Id)) current.turnedCap = null;
+        }
+        /// <summary>The receipt that came before the frame stood, as the one that opens a solve.</summary>
+        internal static void Opened(CommandReceipt receipt) => active?.justMoved.Follow(receipt);
+        /// <summary>The loose step has no picture: the host's answer says why (m6h_turn_held). turn: what the window calls the step.</summary>
+        internal static void TurnHeld(string answer, string turn, int cap)
+        {
+            if (active is not { } current) return;
+            current.turnedCap = cap;
+            if (!current.held.TakeTurn(answer, turn, current.At, current.Id)) current.turnedCap = null;
+        }
+        /// <summary>The cap of the turn that was held back last, for where a key's line stands.</summary>
+        internal static int? TurnedCap => active?.turnedCap;
+        /// <summary>Where a piece stands in the picture that the views have now, by its place in the puzzle: where the preview puts it at its end, else where it stands.
+        /// Between two stops of a word the host does not say where, and then whole is false.</summary>
+        internal static (int? Place, bool Whole)? Standing(int piece) => active is { pair: { Sight.Flags: PairFlags.After, Slider: var at } } current && ((ICommitHost)current).Goes(current.Id, piece) is { } goes
+            ? at is { } slider && slider.At != slider.Steps ? (goes.From, false) : (goes.To ?? goes.From, true) : null;
+        /// <summary>What the loose step moves that is drawn now, so that its commit can show it. It is noted once for each step.</summary>
+        internal static void TurnDrawn(int cap, int item, ulong revision, byte[] moving)
+        {
+            if (active is not { } current || current.stands()?.Opening is not { } opening || current.noted == (opening, revision, cap, item)) return;
+            current.noted = (opening, revision, cap, item);
+            current.justMoved.Note(opening, revision, new Letter(cap, item), moving);
         }
 
         internal ShellPreview(ChromeFrame frame, JumbleHost jumble, string keys, HostLibrary library, IntPtr host,
@@ -155,7 +199,8 @@ namespace Magic600.Shell.D02
             parts.Hand.Changed += Marked;
             model.Changed += Changed;
             pair.Changed += Followed;
-            held.Changed += ShellStyle.Invalidate;
+            held.Changed += ShellStyle.Invalidate; held.Changed += ShellStatus.Touch;
+            justMoved.Changed += ShellStatus.Touch;
             frame.Rebuilt += Dress;
             frame.Recoloured += Recoloured;
             PartStyles.Changed += Dress;
@@ -419,6 +464,7 @@ namespace Magic600.Shell.D02
             finally { leaves = false; }
             (told, report, closing, read, sent) = (null, null, null, default, default);
             pair.Follow(new PairNow(new PairStand("", 0, 0), null, null, 0, Array.Empty<PairView>()), _ => null);
+            held.Forget(); locks = null;
             parts.Step(null);
             Dress();
         }
@@ -508,7 +554,7 @@ namespace Magic600.Shell.D02
                 Model.SetSide(pair.At == 0 ? PreviewSide.Before : PreviewSide.After);
                 Model.SetScrub(pair.At);
             }
-            if (followed.Id != Id && Id != 0 && ((ICommitHost)this).Result(Id) is { } answer) held.Take(answer, At, At, Id, pair.OfRow);
+            if (followed.Id != Id && Id != 0 && ((ICommitHost)this).Result(Id) is { } answer && held.Take(answer, At, At, Id, pair.OfRow)) turnedCap = null;
             var hidden = pair.Hidden;
             var now = (Id, pair.Sight, pair.Unread, hidden.FirstOrDefault(view => view.View == "Global").Line, hidden.FirstOrDefault(view => view.View == "Local").Line);
             if (now == followed) return;
@@ -540,13 +586,12 @@ namespace Magic600.Shell.D02
             SetMoved();
         }
 
-        /// <summary>How many of the host's moved pieces each view's filter leaves out, counted at each change of a filter.</summary>
-        internal static void Hides(JumbleHost host, FocusLayers? global, FocusLayers? local)
+        /// <summary>How many of the host's moved pieces each view hides, whatever hides them, counted from what the views are sent at each send.</summary>
+        internal static void Counted((InactiveMode Mode, bool[]? Outside) global, (InactiveMode Mode, bool[]? Outside) local)
         {
             if (active is not { } current) return;
-            byte[]? moving = current.Model.Pending is { Status: PreviewStatus.Ready } ? current.moved : null;
-            Func<int, bool>? Member(FocusLayers? layers) => layers == null ? null : host.FocusMember(layers);
-            (current.global, current.local) = (PairView.Global(global, Member(global), moving, ShellStatus.Conflict), PairView.Local(local, Member(local), moving, ShellStatus.Conflict));
+            byte[]? moving = current.Model is { Done: false, Pending: not null } ? current.moved : null;
+            (current.global, current.local) = (PairView.Sent("Global", global, moving, ShellStatus.Conflict, false), PairView.Sent("Local", local, moving, ShellStatus.Conflict, true));
         }
 
         private void SetMoved()
@@ -557,7 +602,8 @@ namespace Magic600.Shell.D02
                 if (library.PreviewMoved(host, facts.Id, mask) == HostLibrary.Ok)
                 {
                     moved = mask;
-                    justMoved.Note(At.Opening, facts.Id, mask);
+                    // The receipts name the solve's own opening, and the number that the window has for it is another one.
+                    if (stands()?.Opening is { } opening) justMoved.Note(opening, facts.Id, mask);
                 }
             }
             ShellJumble.Host?.Filter?.RefreshFields();

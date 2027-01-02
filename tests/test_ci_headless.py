@@ -67,8 +67,8 @@ class SelectChecksTests(unittest.TestCase):
         cuts = "tests/test_ci_rust_cuts.py"
         rust.remove(cuts)
         player = "tests/test_stage3_player.py"
-        j1 = set(rh.HEAVY_AREAS) - {"tests/test_language_rust.py", "tests/test_language_rust_checkers.py", ffi, core,
-                                    looklab, path_b, build, k2, cuts, player}
+        j1 = set(rh.HEAVY_AREAS) - {"tests/test_language_rust.py", "tests/test_language_rust_checkers.py",
+                                    "tests/test_language_rust_judge.py", ffi, core, looklab, path_b, build, k2, cuts, player}
         self.assertEqual(heavy(["rust/c600-kernel/src/lib.rs"]), rust)
         self.assertEqual(heavy(["rust/c600-checkers/tests/kn6_s14.rs"]), rust | {cuts})
         self.assertEqual(heavy(["research/jumbling/differential/x.py"]), j1)
@@ -106,7 +106,7 @@ class SelectChecksTests(unittest.TestCase):
         # The slowest checks of the run on main are heavy.
         for path in ("tests/test_jumbling_store_j1.py", "tests/test_jumbling_j1_replay.py",
                      "tests/test_jumbling_x1_witness.py", "tests/test_language_rust.py",
-                     "tests/test_language_rust_checkers.py"):
+                     "tests/test_language_rust_checkers.py", "tests/test_language_rust_judge.py"):
             self.assertIn(path, rh.HEAVY_AREAS)
 
     def test_markdown_that_a_full_check_reads_runs_the_pull_request_checks(self):
@@ -286,6 +286,7 @@ class FastTierTests(unittest.TestCase):
             self.assertIn([path], deferred)
         for part in ("1", "2", "3"):
             self.assertIn(["tests/test_language_rust.py", "--part", part], deferred)
+            self.assertIn(["tests/test_language_rust_judge.py", "--part", part], deferred)
 
     def test_packaging_changes_run_the_packaging_suite_in_the_fast_tier(self):
         # LP6-18: the language inventory and the build-record checker run on a packaging or Rust change.
@@ -372,7 +373,8 @@ class BridgePartsTests(unittest.TestCase):
                          [["--part", str(part)] for part in range(1, self.ffi.PARTS + 1)])
         for check in listed:
             self.assertIn(" ".join(check), rh.SECONDS)
-            self.assertLess(rh.seconds_of(check), self.ffi.TIME_LIMIT_SECONDS)
+            self.assertLess(1.5 * rh.seconds_of(check), self.ffi.TIME_LIMIT_SECONDS)
+            self.assertLess(self.ffi.TIME_LIMIT_SECONDS, rh.LONG_CHECK_SECONDS[check[0]])
         changed = rh.plan(["renderer/bridge/host/src/lib.rs"], set())[2]
         homes = [part for part in rh.shards(changed, rh.FULL_SHARDS) if any(check in part for check in listed)]
         self.assertEqual(len(homes), len(listed))
@@ -395,24 +397,56 @@ class BridgePartsTests(unittest.TestCase):
 
 
 class LanguagePartsTests(unittest.TestCase):
-    """The tests of the Rust workspace run in parts by crate: together with the checker crate's own check, all of it."""
+    """The tests of the Rust workspace run in parts by crate, and the judge's by its programs: together with the checker
+    crate's own check, all of it."""
 
     def setUp(self):
         spec = importlib.util.spec_from_file_location("language_rust", rh.ROOT / "tests/test_language_rust.py")
         self.rust = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.rust)
-        self.without = frozenset({self.rust.CHECKERS})
+        self.without = self.rust.APART
+        with mock.patch.dict(sys.modules, {"test_language_rust": self.rust}):
+            spec = importlib.util.spec_from_file_location("rust_judge", rh.ROOT / "tests/test_language_rust_judge.py")
+            self.judge = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(self.judge)
 
     def test_every_part_is_a_check_with_a_time_and_a_shard_of_its_own(self):
-        listed = [check for check in rh.CHECKS if check[0] == "tests/test_language_rust.py"]
-        self.assertEqual([check[1:] for check in listed],
-                         [["--part", str(part)] for part in range(1, self.rust.PARTS + 1)])
-        for check in listed:
-            self.assertIn(" ".join(check), rh.SECONDS)
-            # A part that takes twice its recorded time still ends before its limit.
-            self.assertLess(2 * rh.seconds_of(check), self.rust.TIME_LIMIT_SECONDS)
-        homes = [part for part in rh.shards(rh.CHECKS, rh.FULL_SHARDS) if any(check in part for check in listed)]
-        self.assertEqual(len(homes), len(listed))
+        for path, script in (("tests/test_language_rust.py", self.rust), ("tests/test_language_rust_judge.py", self.judge)):
+            listed = [check for check in rh.CHECKS if check[0] == path]
+            self.assertEqual([check[1:] for check in listed],
+                             [["--part", str(part)] for part in range(1, script.PARTS + 1)])
+            for check in listed:
+                self.assertIn(" ".join(check), rh.SECONDS)
+                # A part that takes twice its recorded time still ends before its limit.
+                self.assertLess(2 * rh.seconds_of(check), script.TIME_LIMIT_SECONDS)
+                self.assertLess(script.TIME_LIMIT_SECONDS, rh.LONG_CHECK_SECONDS[path])
+            homes = [part for part in rh.shards(rh.CHECKS, rh.FULL_SHARDS) if any(check in part for check in listed)]
+            self.assertEqual(len(homes), len(listed))
+
+    @unittest.skipUnless(shutil.which("cargo"), "Cargo names the programs")
+    def test_the_judges_parts_hold_every_program_once_and_are_even(self):
+        package = {package["name"]: package for package in rh.rust_workspace().values()}[self.rust.JUDGE]
+        programs = [target["name"] for target in package["targets"] if target["kind"] == ["test"]]
+        parts = rh.crate_parts(self.rust.JUDGE, self.judge.PARTS, rh.WINDOWS_JUDGE_SECONDS)
+        words = [command for part in parts for command in part]
+        for command in words:
+            self.assertEqual(command[:2], ["-p", self.rust.JUDGE])
+        named = [name for command in words for flag, name in zip(command, command[1:]) if flag == "--test"]
+        self.assertEqual(sorted(named), sorted(programs))
+        for flag in ("--lib", "--bins", "--doc"):
+            self.assertEqual(sum(command.count(flag) for command in words), 1, flag)
+        self.assertLessEqual(set(rh.WINDOWS_JUDGE_SECONDS) - {"unit_programs"}, set(programs))
+        loads = [sum(rh.WINDOWS_JUDGE_SECONDS.get(name, 0) for command in part for name in command) for part in parts]
+        self.assertLess(max(loads), 1.25 * min(loads))
+        # A crate that Cargo does not have, and a Cargo that cannot say, are no list.
+        self.assertIsNone(rh.crate_parts("gone", 2, {}))
+        with mock.patch.object(rh, "rust_workspace", return_value=None):
+            self.assertIsNone(rh.crate_parts(self.rust.JUDGE, 2, {}))
+
+    def test_the_times_of_the_linux_parts_change_no_check(self):
+        self.assertEqual(rh.select_checks(["tools/ci/linux_rust_timings.json"], set())[0], "pr")
+        for path in ("tools/ci/run_headless.py", ".github/workflows/linux-rust.yml"):
+            self.assertEqual(rh.select_checks(["tools/ci/linux_rust_timings.json", path], set())[0], "full")
 
     @unittest.skipUnless(shutil.which("cargo"), "Cargo names the crates")
     def test_the_parts_hold_every_crate_once_and_are_even(self):
