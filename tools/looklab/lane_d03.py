@@ -16,6 +16,8 @@ CHECKS = (
     ("k0-life", r"LOOKLAB_K0_LIFE_PASS looked=(?:[89]\d|[1-9]\d{2})"),
     # P4: nothing is ordered, ticked or taken over but by the solver, in the map and the sheet as they stand in the window (app/Live/P4PlanUi.cs).
     ("p4-plan", r"LOOKLAB_P4_PLAN_PASS looked=[3-9]\d states=\d+"),
+    # W4: the sheet before a practice copy, its line, its list and its band, by keys and by a pointer (app/Live/W4CopyUi.cs).
+    ("w4-copy", r"LOOKLAB_W4_COPY_PASS looked=[3-9]\d"),
     # P5: no press and no key opens a lock unasked, in the part as it stands in its seat (app/Live/P5LocksUi.cs).
     ("p5-locks", r"LOOKLAB_P5_LOCKS_PASS looked=[3-9]\d"),
     # P2: what holds a turn back is said where the hand was, in its view and never under it (app/Live/P2HeldUi.cs).
@@ -58,6 +60,7 @@ FAULTS = (
     ("k0-over", "k0-over-box"),
     ("k0-life", "k0-life-keys"),
     ("p4-plan", "p4-plan-unasked"),
+    ("w4-copy", "w4-copy-remembered"),
     ("p5-locks", "p5-locks-unasked"),
     ("p2-held", "p2-held-over"),
     ("p6-macros", "p6-macros-unasked"),

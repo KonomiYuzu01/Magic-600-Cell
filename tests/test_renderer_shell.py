@@ -5546,7 +5546,7 @@ class PracticeCopyComesAlong(unittest.TestCase):
                      "_choice.Asked += Makes"):
             self.assertEqual(source.count(made), 1, made)
         for line in ("ButtonName", "ChooseName", "LineName", "ListName", "AgainName"):
-            self.assertEqual(source.count(f"Way(seat, {line}, "), 1, line)
+            self.assertEqual(source.count(f"Way(seat.Frame.Local.Readouts, CopyLines.{line}, "), 1, line)
         self.assertTrue("IPracticeAdapter Practice { get; } = new PracticeAdapter();" in source)
 
     def test_the_sheet_closes_only_over_a_copy_that_is_being_made(self):
