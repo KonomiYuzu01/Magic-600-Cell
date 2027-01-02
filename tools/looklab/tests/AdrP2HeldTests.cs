@@ -64,6 +64,7 @@ internal static partial class Program
         var both = new HeldPiece(); both.Take(AdrP2Blocked, AdrP2There, AdrP2There, 3, true); both.TakeTurn(AdrP2Held(AdrP2Touched), "C58", AdrP2There, 3); Equal(both.Reasons.Count, 4);
         // A refused word has the same answer: what crosses the cut is outlined, and the sentence names the turn. It is no layer, so no piece of it has the sign of one.
         both.TakeTurn(AdrP2Blocked, null, AdrP2There, 4); Equal((both.Reasons.Count, both.HoldsCap(57), both.Holds(40), both.Holds(177119), both.Reasons[0].Turn), (1, true, true, true, 2), "a word that a cut holds back outlines nothing"); Equal(both.Reasons[0].Line.Contains("C58", StringComparison.Ordinal), true);
+        Check(!both.TakeTurn(AdrP2Blocked.Replace("\"stale\":false", "\"stale\":true"), null, AdrP2There, 5) && both.Reasons.Count == 1, "the answer of another state is said of this one");
         Equal(both.Locked.Count, 0, "a piece that crosses a cut has the sign of a closed layer"); both.TakeTurn(AdrP2Held(AdrP2Touched), "C58", AdrP2There, 4); Sequence(both.Locked.Order(), new[] { 7, 9 });
     }
 
@@ -84,6 +85,9 @@ internal static partial class Program
         // What holds a preview back stays outlined while the preview stands, and the two rows bring the line back.
         held.Take(AdrP2Blocked, AdrP2There, AdrP2There, 3, true); line.Close(AdrP2Key("Esc")); Equal((line.Shown.Count, held.Holds(40), line.Reason), (0, true, null)); Check(!line.Look(0, AdrP2Key("Enter")), "a line that is not there looks"); line.Open(); Sequence(line.Shown, new[] { 0 });
         line.Close(AdrP2Key("Esc")); held.TakeTurn(AdrP2Held(AdrP2Touched), "C58", AdrP2There, 3); Equal(line.Shown.Count, 4, "a new reason is not said");
+        // A reason that goes brings back no line that the solver put away, and the two rows still do.
+        held = new HeldPiece(); line = new HeldLine(held); held.Take(AdrP2Blocked, AdrP2There, AdrP2There, 3, false); held.TakeTurn(AdrP2Held(AdrP2Touched), "C58", AdrP2There, 3); line.Close(AdrP2Key("Esc")); held.Follow(AdrP2There with { Edition = AdrP2There.Edition + 1 }, 3);
+        Equal((held.Reasons.Count, line.Shown.Count, line.Reason), (1, 0, null), "lines that were put away come back unasked"); line.Open(); Equal(line.Shown.Count, 1); held.Forget(); Equal((line.Shown.Count, line.Reason), (0, HeldLine.Nothing));
     }
 
     private static void AdrP2HManyLinesStandInTheirRoom()
@@ -134,7 +138,7 @@ internal static partial class Program
         string draw = K2P4Between(steps, "private void Draw(AdapterSeat seat", "\n    }\n"); K2P4InOrder(draw, "a turn without a picture", "if (_none is not null)", "library.TurnHeld(", "D02.ShellPreview.TurnHeld(", "model.NotDrawn(");
         K2P4InOrder(Repo(K2P4Shell + "HostLibrary.Held.cs"), "the export", "HeldExports", "\"m6h_turn_held\"", "public int TurnHeld("); Check(Repo(K2P4Shell + "HostLibrary.cs").Contains("HeldExports", StringComparison.Ordinal), "the window starts without the call");
         // A refused word is asked for in full: its receipt names one piece or none, and the answer of its own job all of them.
-        K2P4InOrder(K2P4Between(Repo(K2P4PreviewSource), "internal static void Took(CommandReceipt receipt)", "\n        }\n"), "a refused word", "held.Take(receipt", "PreviewWords.BuildRow, Job:", ".Result(job)", "held.TakeTurn(answer, null,");
+        K2P4InOrder(K2P4Between(adapter, "private void Took(CommandReceipt receipt)", "\n    }\n"), "a refused word", "ShellPreview.Took(receipt);", "CommandOutcome.Refused, Row: PreviewWords.BuildRow, Command:", "library.JobResult(", "ShellPreview.WordHeld(");
         // Both views outline the pieces: over the state that is drawn, and not ahead of a commit that ends the refusal.
         string style = Repo(K2P4Shell + "D02/ShellStyle.cs"); K2P4InOrder(K2P4Between(style, "public static int Apply(", "\n    }\n"), "the outline", "ShellPreview.Back", "library.SetPieceStyle(host, revision, HostLibrary.StyleOutline");
         Check(!K2P4Between(style, "private static void SendHeld(", "\n    }\n").Contains("Back", StringComparison.Ordinal), "the outline of an old refusal goes ahead to the next state");

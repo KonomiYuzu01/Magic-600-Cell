@@ -31,7 +31,7 @@ internal sealed class PreviewAdapter : IShellAdapter
         _seat = seat;
         // The receipt that opened the solve can be older than this frame.
         if (seat.Feed.Last is { } last) ShellPreview.Opened(last);
-        seat.Feed.Received += ShellPreview.Took;
+        seat.Feed.Received += Took;
         if (ShellPreview.Back is not { } held) return;
         _held = held;
         _line = new HeldLine(held);
@@ -43,11 +43,19 @@ internal sealed class PreviewAdapter : IShellAdapter
         seat.Frame.Rebuilt += ui.Dress;
     }
 
+    private void Took(CommandReceipt receipt)
+    {
+        ShellPreview.Took(receipt);
+        // No preview stands for a refused word, so only its job has the whole answer.
+        if (receipt is { Outcome: CommandOutcome.Refused, Row: PreviewWords.BuildRow, Command: { } command, Request: { } request } && _seat is { Library: { } library } seat
+            && library.JobResult(seat.Host, command, request, "") == HostLibrary.Ok) ShellPreview.WordHeld(library.Answer(seat.Host));
+    }
+
     public void Detach()
     {
         if (_seat is { } seat)
         {
-            seat.Feed.Received -= ShellPreview.Took;
+            seat.Feed.Received -= Took;
             if (_ui is { } ui) { seat.Frame.Recoloured -= ui.Dress; seat.Frame.Rebuilt -= ui.Dress; }
         }
         if (_held is { } held) held.Looked -= Look;

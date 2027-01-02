@@ -102,7 +102,7 @@ public sealed class HeldPiece
     /// </summary>
     public bool TakeTurn(string answer, string? turn, PairStand now, ulong stands)
     {
-        if (CommandReceipt.Tried(() => Read(answer, turn)) is not { Length: > 0 } read) return false;
+        if (CommandReceipt.Tried(() => Read(answer, turn, true)) is not { Length: > 0 } read) return false;
         Set(word.At(now, stands) ? word : Held.None, new(now, stands, true, read));
         return true;
     }
@@ -158,11 +158,11 @@ public sealed class HeldPiece
 
     // ----- the host's three forms -----
 
-    private static HeldReason[]? Read(string answer, string? turned = null)
+    private static HeldReason[]? Read(string answer, string? turned = null, bool fresh = false)
     {
         using JsonDocument document = JsonDocument.Parse(answer);
         JsonElement root = document.RootElement;
-        if (root.ValueKind != JsonValueKind.Object) return null;
+        if (root.ValueKind != JsonValueKind.Object || fresh && root.TryGetProperty("stale", out JsonElement stale) && stale.ValueKind == JsonValueKind.True) return null;
         // A preview's answer has them in its value or its effect, a receipt in itself or in its error.
         JsonElement[] parts = new[] { "error", "value", "effect" }.Select(name => root.TryGetProperty(name, out JsonElement part) ? part : default)
             .Where(part => part.ValueKind == JsonValueKind.Object).Prepend(root).ToArray();

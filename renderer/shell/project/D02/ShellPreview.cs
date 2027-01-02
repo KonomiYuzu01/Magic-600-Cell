@@ -148,10 +148,12 @@ namespace Magic600.Shell.D02
             current.justMoved.Follow(receipt);
             // Another lock: what was said of the closed ones may be true no more.
             if (receipt.Moment?.Protection is { } locks) { if (current.locks != null && current.locks != locks) current.held.Forget(); current.locks = locks; }
-            if (!current.held.Take(receipt, current.At, current.Id)) return;
-            current.turnedCap = null;
-            // The receipt has the sentence alone. The host's answer for the refused word has every piece too, and every layer.
-            if (receipt is { Row: PreviewWords.BuildRow, Job: { } job } && ((ICommitHost)current).Result(job) is { } answer) current.held.TakeTurn(answer, null, current.At, current.Id);
+            if (current.held.Take(receipt, current.At, current.Id)) current.turnedCap = null;
+        }
+        /// <summary>The result of a refused word's own job. Its receipt has the sentence alone; here is every piece that crosses the cut, and every layer.</summary>
+        internal static void WordHeld(string answer)
+        {
+            if (active is { } current && current.held.TakeTurn(answer, null, current.At, current.Id)) current.turnedCap = null;
         }
         /// <summary>The receipt that came before the frame stood, as the one that opens a solve.</summary>
         internal static void Opened(CommandReceipt receipt) => active?.justMoved.Follow(receipt);

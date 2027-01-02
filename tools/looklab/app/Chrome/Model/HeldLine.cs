@@ -26,8 +26,10 @@ public sealed class HeldLine
         this.held = held;
         held.Changed += () =>
         {
-            if (held.Reasons.Any(one => !had.Any(old => ReferenceEquals(one, old)))) Said++;
-            (next, At, from, away, had) = (new int[held.Reasons.Count], 0, 0, false, held.Reasons); Safe.Raise(Changed);
+            bool fresh = held.Reasons.Any(one => !had.Any(old => ReferenceEquals(one, old)));
+            if (fresh) Said++;
+            // What the solver put away stays away while only a reason goes.
+            (next, At, from, away, had) = (new int[held.Reasons.Count], 0, 0, away && !fresh && held.Reasons.Count > 0, held.Reasons); Safe.Raise(Changed);
         };
     }
 
