@@ -258,6 +258,9 @@ pub fn class_covers(class_rows: &BTreeSet<Row>, row: &Row) -> bool {
     class_rows.contains(row) || exceptions.iter().any(|x| class_rows.contains(x))
 }
 
+/// The effects whose operations have rows in chapter 07's grant table ([`Row`]).
+const ROWED: [Effect; 4] = [Effect::ReadSnapshot, Effect::ChangeView, Effect::ChangeWorkspace, Effect::PreparePreview];
+
 /// What a function needs, inferred through its calls (LG3.2).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
@@ -332,8 +335,7 @@ impl Summary {
         if s.effects.contains(&Effect::ReadSnapshot) {
             s.state_reads.insert(StateRead::Callable);
         }
-        let rowed = [Effect::ReadSnapshot, Effect::ChangeView, Effect::ChangeWorkspace, Effect::PreparePreview];
-        if rowed.iter().any(|e| s.effects.contains(e)) {
+        if ROWED.iter().any(|e| s.effects.contains(e)) {
             s.rows.insert(Row::Unknown);
         }
         s

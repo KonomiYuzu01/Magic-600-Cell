@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use c600_digest::sha256_hex;
-use c600_ir::{Callee, Effect, EndTest, Expr, FnKind, Function, Goal, KernelOp, Level, Program, Puzzle, Ty};
+use c600_ir::{Callee, Effect, EndTest, Expr, FnKind, Function, Goal, KernelOp, Level, Program, Puzzle, QTy, Ty};
 
 use super::{
     check, entry_fn, stage_entry, Admission, Diagnostic, Grant, IrError, Policy, Row, Separation, StateRead,
@@ -607,6 +607,17 @@ pub fn admit_on(
     for row in &unattributed {
         refuse(NOT_GRANTED, format!("read row `{row}` is not attributed by the base-tier walk (OV-5, BND.21, BND.57)"));
     }
+    // A callable known only by its type names no row. The walk reads the body of every callable that the program writes,
+    // wherever it travels, so what stays unnamed is one from outside: a job's argument may name any function of the program,
+    // also one that the walk never reached. It is refused as a row that the base tier does not list (BND.21: fail closed).
+    if summary.rows.contains(&Row::Unknown) && reached.given_callable {
+        refuse(
+            NOT_GRANTED,
+            "the entry calls a function that it is given or reads, and nobody can name what that one reads or changes: \
+             write the function in the program (OV-5, BND.21, BND.57)"
+                .into(),
+        );
+    }
     let entry =
         entry_fn(program, module, function).ok_or_else(|| IrError(format!("no function `{module}.{function}`")))?;
     if entry.kind == FnKind::Helper && summary.effects.contains(&Effect::ChangeWorkspace) {
@@ -679,6 +690,18 @@ pub fn admit_on(
                      is neither your own nor one of the built-in modules (LG3.13, BND.39, OV-9)"
                 ),
             );
+        }
+    }
+    // The base tier is the whole list of a solver's reads, and it names no declassifier, which is the built-in tools'
+    // alone (BND.54), and no outcome of a preview. Beside a preview the separation above has refused both already.
+    if !separation.prepares_previews {
+        for row in &summary.rows {
+            let what = match row {
+                Row::Declassified(id) => format!("the declassifier `{id}`"),
+                Row::Outcome => "the outcome of a preview".into(),
+                _ => continue,
+            };
+            refuse(NOT_GRANTED, format!("{what} is outside the admitted base tier (OV-5, BND.42, BND.54, BND.67)"));
         }
     }
     if (reads_restricted_row || in_portions)
@@ -761,6 +784,9 @@ struct Reachable<'a> {
     /// answers a list otherwise, a portion.
     record_reads: BTreeSet<&'a str>,
     writes_word: bool,
+    /// A callable with an effect that has a row may come from outside the program: a parameter of the entry, or a read of
+    /// any function reached, is declared to hold one. Its body is none that the walk sees.
+    given_callable: bool,
 }
 
 impl<'a> Reachable<'a> {
@@ -777,12 +803,22 @@ impl<'a> Reachable<'a> {
                 continue;
             }
             let f = entry_fn(program, module, name).ok_or_else(|| IrError(format!("no function `{module}.{name}`")))?;
+            if reached.functions.is_empty() {
+                reached.given_callable = f.params.iter().any(|p| holds_rowed_callable(&p.ty.ty));
+            }
             reached.functions.insert((module, name), f);
             let mut expressions = vec![&f.body];
             while let Some(expr) = expressions.pop() {
                 if matches!(expr, Expr::ReadSnapshotWith { query, .. } | Expr::ReadSnapshot { query, .. } if query == "choices")
                 {
                     reached.choice_readers.insert(module);
+                }
+                if let Expr::ReadSnapshotWith { ty: QTy { ty, .. }, .. }
+                | Expr::ReadSnapshot { ty: QTy { ty, .. }, .. }
+                | Expr::Declassified { ty, .. }
+                | Expr::FileRead { ty, .. } = expr
+                {
+                    reached.given_callable |= holds_rowed_callable(ty);
                 }
                 match expr {
                     Expr::Call { callee: Callee::Fn { module: called, name }, .. }
@@ -825,6 +861,25 @@ impl<'a> Reachable<'a> {
         }
         Ok(reached)
     }
+}
+
+/// Whether a value of type `ty` may hold, at any depth, a callable whose bound has an effect that a row of chapter 07's
+/// grant table names. A callable's own parameters and result count too. A declared sum type's payload never holds one.
+fn holds_rowed_callable(ty: &Ty) -> bool {
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        match ty {
+            Ty::Fn(f) => {
+                if f.effects.effects.iter().any(|effect| super::ROWED.contains(effect)) {
+                    return true;
+                }
+                pending.extend(f.params.iter().chain([&f.result]).map(|part| &part.ty));
+            }
+            Ty::Record(fields) => pending.extend(fields.iter().map(|(_, field)| &field.ty)),
+            other => pending.extend(other.parts().into_iter().map(|part| &part.ty)),
+        }
+    }
+    false
 }
 
 /// The engine row names the checker can see: the base tier's rows, the identity tower's kernel rows and the end tests'

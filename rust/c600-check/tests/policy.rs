@@ -10,7 +10,7 @@ use c600_check::{
 };
 use c600_digest::sha256_hex;
 use c600_ir::build::*;
-use c600_ir::{ChildCaps, Expr, Goal, KernelOp, Level, Lit, Program, Puzzle, ReceiptField, Ty};
+use c600_ir::{ChildCaps, Effect, Expr, Goal, KernelOp, Level, Lit, Program, Puzzle, QTy, ReceiptField, Ty};
 use support::tool;
 
 const TABLE_DIGEST: &str = "62643b3803f413241a6aa62ea06c120e27c02decf523996584840de47888882e";
@@ -1463,5 +1463,130 @@ fn v3_the_loader_refuses_a_wider_exception() {
         let changed = text.replacen(from, to, 1);
         assert_ne!(changed, text);
         assert!(PolicyTable::load(changed.as_bytes(), BASE_TIER_V2).is_err(), "{from} to {to}");
+    }
+}
+
+/// A callable that reads the state by its declared bound, and names no row.
+fn reader() -> QTy {
+    exact(fn_ty(vec![], exact(Ty::Nat), bound(&[Effect::ReadSnapshot], &[])))
+}
+
+/// The command `go`, which the one who starts it gives `f`.
+fn given(f: QTy, body: Expr) -> Program {
+    tool(vec![command("go", vec![param("f", f)], exact(Ty::Unit), let_("result", body, unit()))])
+}
+
+/// The ways in which a callable that the program did not write reaches its call.
+fn unnamed_readers() -> Vec<(&'static str, Program)> {
+    let called = || call_value(var("f"), vec![]);
+    let mut through_a_helper = given(reader(), call("run", vec![var("f")]));
+    through_a_helper.modules[0].functions.push(helper("run", vec![param("f", reader())], exact(Ty::Nat), called()));
+    let held = exact(Ty::Record(vec![("read".into(), reader())]));
+    let made = exact(fn_ty(vec![], reader(), bound(&[], &[])));
+    vec![
+        ("a parameter", given(reader(), called())),
+        ("a parameter that a helper calls", through_a_helper),
+        ("a field", given(held, call_value(field(var("f"), "read"), vec![]))),
+        ("what a given callable answers", given(made, call_value(called(), vec![]))),
+        ("a stored one", command_tool(call_value(read_snapshot("saved", reader()), vec![]))),
+        ("a keyed answer", command_tool(call_value(read_snapshot_with("positions", nat(1), reader()), vec![]))),
+    ]
+}
+
+/// A read whose row nobody can name is granted to nobody: the walk never sees the body of a callable that comes from outside
+/// the program, so it may read any row (BND.21: fail closed).
+#[test]
+fn never_a_read_through_a_callable_that_nobody_can_look_into() {
+    for (version, table) in [(2, PolicyTable::v2().unwrap()), (3, PolicyTable::v3().unwrap())] {
+        for (what, program) in unnamed_readers() {
+            let report = check(&program).unwrap();
+            assert!(report.diagnostics.is_empty(), "{what}: {report:#?}");
+            assert!(report.summary("tool", "go").unwrap().rows.contains(&c600_check::Row::Unknown), "{what}");
+            for author in TOOL_CLASSES {
+                for puzzle in [None, Some(Puzzle::Full), Some(Puzzle::Jumbling)] {
+                    let run = admit_there(puzzle, &table, &program, author, &[]);
+                    assert!(run.codes().contains(&NOT_GRANTED), "{what}, {author:?}, version {version}: {run:#?}");
+                    assert!(run.separation.reads_state, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Nor beside a preview, where version 3 lets the solver's own tool read the state by rows that it names.
+#[test]
+fn never_such_a_read_beside_a_preview() {
+    let table = PolicyTable::v3().unwrap();
+    let program = given(reader(), preview_after(call_value(var("f"), vec![])));
+    let run = admit_there(Some(Puzzle::Full), &table, &program, AuthorClass::Own, &[]);
+    assert_eq!(run.codes(), [NOT_GRANTED], "{run:#?}");
+}
+
+/// A callable that the program writes itself is looked into, however it travels: its rows are judged as its other reads.
+#[test]
+fn a_callable_of_the_programs_own_is_judged_by_the_rows_in_it() {
+    let table = PolicyTable::v3().unwrap();
+    let run = || helper("run", vec![param("f", reader())], exact(Ty::Nat), call_value(var("f"), vec![]));
+    let reads = |query: &str| closure(vec![], exact(Ty::Nat), row(query));
+    let given_to_a_helper = |query: &str| {
+        let mut program = command_tool(call("run", vec![reads(query)]));
+        program.modules[0].functions.push(run());
+        program
+    };
+    let in_a_record = |query: &str| {
+        let mut program = command_tool(call("run", vec![field(record(vec![("read", reads(query))]), "read")]));
+        program.modules[0].functions.push(run());
+        program
+    };
+    for author in TOOL_CLASSES {
+        for make in [&given_to_a_helper as &dyn Fn(&str) -> Program, &in_a_record] {
+            let named = admit_tool(&table, &make("positions"), author, &[]);
+            assert!(named.is_admitted(), "{author:?}: {named:#?}");
+            assert!(named.separation.reads_state, "{author:?}");
+            assert_eq!(admit_tool(&table, &make(OUTSIDE), author, &[]).codes(), [NOT_GRANTED], "{author:?}");
+        }
+    }
+}
+
+/// A given callable that is never called reads nothing, and neither does one that may read nothing.
+#[test]
+fn a_given_callable_that_reads_nothing_refuses_nothing() {
+    let table = PolicyTable::v3().unwrap();
+    let pure = exact(fn_ty(vec![], exact(Ty::Nat), bound(&[], &[])));
+    let called = given(pure, call_value(var("f"), vec![]));
+    for program in [given(reader(), nat(1)), given(reader(), row("positions")), called] {
+        for author in TOOL_CLASSES {
+            let run = admit_tool(&table, &program, author, &[]);
+            assert!(run.is_admitted(), "{author:?}: {run:#?}");
+        }
+    }
+}
+
+/// The base tier is the whole list of what a solver's tool may read. It names no declassifier, which serves the built-in
+/// tools alone (BND.54), and no outcome of a preview, so neither is granted without a preview either.
+#[test]
+fn never_a_declassified_read_or_an_outcome_for_a_solvers_tool() {
+    let declassified = |id: &str| Expr::Declassified { id: id.into(), ty: Ty::Nat };
+    let mut programs: Vec<_> = ["setup_search_named_target", "repair_pair", "admitted_class", "no_such_entry"]
+        .map(|id| (id, command_tool(declassified(id))))
+        .into();
+    programs.push(("an outcome", given(exact(Ty::Receipt), read_receipt(var("f"), ReceiptField::N))));
+    let mut inside = command_tool(call("run", vec![]));
+    inside.modules[0].functions.push(helper("run", vec![], exact(Ty::Nat), declassified("repair_pair")));
+    programs.push(("in a helper", inside));
+    for table in [PolicyTable::v2().unwrap(), PolicyTable::v3().unwrap()] {
+        for (what, program) in &programs {
+            for author in TOOL_CLASSES {
+                let run = admit_there(Some(Puzzle::Full), &table, program, author, &[]);
+                assert_eq!(run.codes(), [NOT_GRANTED], "{what}, {author:?}: {run:#?}");
+            }
+        }
+        // The number and the base of a receipt are no outcome (BND.42).
+        for plain in [ReceiptField::Id, ReceiptField::Base] {
+            let program = given(exact(Ty::Receipt), read_receipt(var("f"), plain));
+            for author in TOOL_CLASSES {
+                assert!(admit_there(Some(Puzzle::Full), &table, &program, author, &[]).is_admitted());
+            }
+        }
     }
 }
