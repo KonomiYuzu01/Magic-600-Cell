@@ -78,8 +78,16 @@ internal static class ServiceAnswers
     /// and read back. Nothing where none of it is so.</summary>
     public static string Without(JsonElement of) =>
         Left(of, "left_out", ", without your words on solves and macros") + Left(of, "closed_locks", ", without its closed locks") + Left(of, "unread_locks", ", with closed locks that this version cannot read")
-        + (NoLog(of) is { } none ? "; " + none : "")
+        + (NoLog(of) is { } none ? "; " + none : "") + Stays(of)
         + (of.TryGetProperty("unconfirmed", out var why) && why.ValueKind == JsonValueKind.String ? Unconfirmed : "");
+
+    // P7.11: the notebooks and their pictures that are not in the log, by their names (c600-session, documents/travel.rs).
+    private static string Stays(JsonElement of)
+    {
+        if (!of.TryGetProperty("stay", out var stay) || stay.ValueKind != JsonValueKind.Array || stay.GetArrayLength() == 0) return "";
+        var names = stay.EnumerateArray().Select(one => one.GetProperty("picture").ValueKind == JsonValueKind.String ? $"{one.GetProperty("picture").GetString()} of {one.GetProperty("notebook").GetString()}" : one.GetProperty("notebook").GetString()).ToArray();
+        return $"; not in it: {string.Join(", ", names.Take(3))}{(names.Length > 3 ? $" and {names.Length - 3} more" : "")}";
+    }
 
     private static string Left(JsonElement of, string name, string words) =>
         of.TryGetProperty(name, out var left) && left.ValueKind == JsonValueKind.Number && left.TryGetInt64(out long count) && count > 0 ? $"{words} ({count})" : "";
@@ -231,7 +239,7 @@ internal static class ServiceAnswers
             }
             else
             {
-                problems.Add(message);
+                problems.Add(Where(problem) + message);
             }
         }
         if (problems.Count + gates.Count == 0 && !root.GetProperty("passed").GetBoolean())
@@ -240,6 +248,14 @@ internal static class ServiceAnswers
         }
         return Digest(root) is { } digest ? new ToldFinding(root.GetProperty(of).GetString()!, digest, root.TryGetProperty("edit", out var edit) ? edit.GetInt64() : null, root.GetProperty("state").GetString(), problems, gates) : null;
     });
+
+    // P7.12: a problem of a notebook has its cell, and one of a text its line.
+    private static string Where(JsonElement problem)
+    {
+        string At(string name) => problem.TryGetProperty(name, out var at) && at.ValueKind == JsonValueKind.Number ? $"{name} {at.GetInt64()}" : "";
+        var at = string.Join(", ", new[] { At("cell"), At("line") }.Where(one => one.Length > 0));
+        return at.Length > 0 ? at + ": " : "";
+    }
 
     /// <summary>The file that an export wrote, with its format.</summary>
     public static (string Format, string File)? Exported(JsonElement value) =>

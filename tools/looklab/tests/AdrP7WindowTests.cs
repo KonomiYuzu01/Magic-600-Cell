@@ -17,7 +17,7 @@ internal static partial class Program
         AdrP7WAnUnknownKindLeavesTheOthers, AdrP7WTheRowsKnowANotebook, AdrP7WTheBoxLooksOnce, AdrP7WTheBoxSaysOneWord, AdrP7WTheBoxesPresses,
         AdrP7WAnOpenNotebookIsTheSessions, AdrP7WANoteBeginsWithAText, AdrP7WNoTypedTextOfANotebookIsLost, AdrP7WAnotherTextOfTheSessionKeepsThePlace,
         AdrP7WTheKeysOfTheCells, AdrP7WAScriptHasOneCell, AdrP7WTheNames, AdrP7WTheWordsUnderACell,
-        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads, AdrP7WPicturesComeIn, AdrP7WAPictureIsLookedFor,
+        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads, AdrP7WWhatAnAnswerSaysOfANotebook, AdrP7WPicturesComeIn, AdrP7WAPictureIsLookedFor,
     }.Select(test => (test.Method.Name, test)));
 
     // ----- documents (P7.1, P7.2) -----
@@ -337,5 +337,15 @@ internal static partial class Program
         calls.Files["ring.png"] = ("changed", null); pictures.Again(); pictures.Look(sheet, cell); pictures.Step(); Equal(pictures.Look(sheet, cell).Why, NotebookPictures.Changed); calls.Files["ring.png"] = ("whole", [1]); pictures.Again(); pictures.Look(sheet, cell); P7Until(() => pictures.Look(sheet, cell).Picture != null, pictures.Step); Equal((pictures.Look(sheet, cell).Why, calls.Open), (null, 0));
         // Bytes that no decoder reads, and a request that is refused at once.
         cell = cell with { Sha256 = Document.Hash([2]) }; calls.Files["ring.png"] = ("whole", []); pictures.Look(sheet, cell); P7Until(() => pictures.Look(sheet, cell).Why != NotebookPictures.Coming, pictures.Step); Equal(pictures.Look(sheet, cell).Why, NotebookPictures.NoPicture); calls.AtOnce = "KN7:busy.lane_full: 64 wait already"; Check(pictures.Look(sheet, cell with { Name = "other.png" }).Why!.Contains("64 wait already", StringComparison.Ordinal), "the reason");
+    }
+
+    private static void AdrP7WWhatAnAnswerSaysOfANotebook()
+    {
+        // What an export leaves behind is named (P7.11).
+        string Left(string stay) => ServiceAnswers.Without(JsonDocument.Parse($$"""{"notebooks":0,"pictures":0,"stay":{{stay}},"message":""}""").RootElement); string One(string book, string? picture = null) => JsonSerializer.Serialize(new { notebook = book, picture, why = "x" });
+        Equal((Left("[]"), Left($"[{One("ring.6nb")},{One("cut.6nb", "a.png")}]")), ("", "; not in it: ring.6nb, a.png of cut.6nb")); Equal(Left($"[{string.Join(",", "abcde".Select(one => One(one + ".6nb")))}]"), "; not in it: a.6nb, b.6nb, c.6nb and 2 more");
+        // A problem stands at its cell and its line (P7.12), and one of a file that is no notebook at its line alone.
+        string Found(string at) => ServiceAnswers.Found(JsonDocument.Parse($$"""{"document":"n","sha256":"{{new string('a', 64)}}","passed":false,"state":null,"problems":[{{{at}}"code":"X1:y","message":"no such word"} ]}""").RootElement, "document")!.Problems[0];
+        Equal((Found("\"cell\":2,\"line\":5,"), Found("\"cell\":null,\"line\":5,"), Found("\"cell\":3,\"line\":null,"), Found("")), ("cell 2, line 5: no such word", "line 5: no such word", "cell 3: no such word", "no such word"));
     }
 }
