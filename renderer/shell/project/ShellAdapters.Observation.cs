@@ -5,7 +5,7 @@ namespace Magic600.Shell;
 
 internal static partial class ShellAdapters
 {
-    public static IShellAdapter Observation { get; } = new ObservationAdapter();
+    public static ObservationAdapter Observation { get; } = new();
 }
 
 /// <summary>K2's package P7, what the window knows of the open jumbled solve. The host's exports are declared in
@@ -17,6 +17,9 @@ internal sealed class ObservationAdapter : IShellAdapter
     private Asked? _host;
 
     public string? Missing => null;
+
+    /// <summary>W5.8: the window's single call site into <c>m6h_jumble_observe</c>, shared with <see cref="CapFactsAdapter"/>.</summary>
+    public string? Detail(string request) => _host?.Detail(request);
 
     public void Attach(AdapterSeat seat)
     {
@@ -47,8 +50,12 @@ internal sealed class ObservationAdapter : IShellAdapter
         D02.ShellJumble.ForgetHost();
     }
 
-    private sealed class Asked(HostLibrary library, IntPtr host) : ILiveHost
+    private sealed class Asked(HostLibrary library, IntPtr host) : ICapDetailHost
     {
+        public CapFactsModel? Facts => ShellAdapters.CapFacts.Model;
+
+        public CapStraddlerFlight? Flight => ShellAdapters.CapFacts.Flight;
+
         public ulong? Ask(ulong known) => library.Observation(host, known, out var number) == HostLibrary.Ok ? number : null;
 
         public string Answer() => library.Answer(host);

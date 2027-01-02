@@ -56,32 +56,77 @@ public sealed class CapLayout
 
 // How many pieces block the named cap (its u, ADR-D02.22). The host's observation says only that a cap is blocked, so the window
 // asks for the count at the cap that the solver named, once at each state; the same question is asked until its answer is there.
+// Tracks an in-flight limit:1 straddler count query so CapFactsModel and CapStraddlers share the host's one worker
+// without cancelling each other (W5.8).
+public sealed class CapStraddlerFlight
+{
+    public (JumbleHead Head, int Cap)? Active { get; internal set; }
+    public bool Busy(JumbleHead? at, int? named) => at != null && named is int cap && Active is { } a && a.Head == at && a.Cap == cap;
+    public void Clear() => Active = null;
+}
+
+public interface ICapDetailHost : ILiveHost
+{
+    CapFactsModel? Facts { get; }
+    CapStraddlerFlight? Flight { get; }
+}
+
 public static class CapStraddlers
 {
     public const string AtLimit = "the exact check stopped at its limit";
     private const string NoReason = "the host gives no reason";
 
     // True when the named cap has its count, or the reason why it has none, from now on.
-    public static bool Follow(LiveJumble now, int? named, ILiveHost host)
+    public static bool Follow(LiveJumble now, int? named, ILiveHost host) =>
+        host is ICapDetailHost coordinated ? Follow(now, named, host, coordinated.Facts, coordinated.Flight) : Follow(now, named, host, null, null);
+
+    public static bool Follow(LiveJumble now, int? named, ILiveHost host, CapFactsModel? facts, CapStraddlerFlight? flight = null)
     {
-        if (now.Facts is not { Caps: var caps } || named is not int cap || caps.Class(cap) != CapClass.Blocked || caps.Counted(cap)) return false;
+        JumbleHead? head = now.Facts != null ? new JumbleHead(now.Opening, now.Revision, now.Digest) : null;
+        if (flight != null && (head == null || named is not int c0 || (flight.Active is { } active && (active.Head != head || active.Cap != c0))))
+            flight.Clear();
+        if (now.Facts is not { Caps: var caps } || named is not int cap || caps.Class(cap) != CapClass.Blocked || caps.Counted(cap))
+        {
+            flight?.Clear();
+            return false;
+        }
+        // W5.8: where the open Straddlers fact already holds this head and cap's count, take it without re-asking.
+        if (head != null && facts?.StraddlerCountFor(head, cap) is { } known)
+        {
+            flight?.Clear();
+            caps.Count(cap, known.U, known.Why);
+            return true;
+        }
+        bool inFlight = flight != null && head != null && flight.Busy(head, cap);
+        // W5.8: wait if CapFactsModel is in flight on any query, or wants Straddlers for this cap (unless we are already in flight).
+        if (!inFlight && head != null && facts != null && (facts.InFlight || facts.WantsStraddlers(head, cap)))
+            return false;
         (Numeral U, string? Why)? count;
-        try { count = Read(host.Detail(FormattableString.Invariant($"{{\"kind\":\"straddlers\",\"cap\":{cap},\"limit\":1}}")), now, cap); }
+        bool pending = false;
+        try { count = Read(host.Detail(FormattableString.Invariant($"{{\"kind\":\"straddlers\",\"cap\":{cap},\"limit\":1}}")), now, cap, out pending); }
         catch (Exception wrong) when (wrong is JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { count = (Num.Undefined, "the answer cannot be read"); }
-        if (count is not { } found) return false;
+        if (count is not { } found)
+        {
+            if (flight != null) flight.Active = pending && head != null ? (head, cap) : null;
+            return false;
+        }
+        flight?.Clear();
         caps.Count(cap, found.U, found.Why);
         return true;
     }
 
     // Null while the answer is on its way, or is of another cap or another state.
-    private static (Numeral U, string? Why)? Read(string? answer, LiveJumble now, int cap)
+    private static (Numeral U, string? Why)? Read(string? answer, LiveJumble now, int cap, out bool pending)
     {
+        pending = false;
         if (answer == null) return (Num.Undefined, "the host refused the question");
         using JsonDocument document = JsonDocument.Parse(answer);
         JsonElement root = document.RootElement, key = root.GetProperty("key");
         string? state = root.GetProperty("state").GetString();
-        if (state is "off" or "pending" or "cancelled" || key.GetProperty("cap").GetInt32() != cap || key.GetProperty("digest").GetString() != now.Digest
+        if (state == "off" || key.GetProperty("cap").GetInt32() != cap || key.GetProperty("digest").GetString() != now.Digest
             || root.GetProperty("revision").GetUInt64() != now.Revision) return null;
+        if (state == "pending") { pending = true; return null; }
+        if (state == "cancelled") return null;
         return state switch
         {
             "complete" => (Num.Of(root.GetProperty("result").GetProperty("total").GetInt64()), null),

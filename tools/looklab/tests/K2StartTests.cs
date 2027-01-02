@@ -139,7 +139,7 @@ internal static partial class Program
         Check(Repo(K2P4Shell + "D02/ShellJumble.cs").Contains("return Solving ? Host?.Refusal(cell) : null;", StringComparison.Ordinal), "the Target key says a cap that nothing names");
 
         Check(chrome.Contains("if (keyMap != null && ShellJumble.Watched) keyMap.Seats = ", StringComparison.Ordinal), "the solver's key map names a seat that nobody can hold");
-        Check(cards.Contains(": PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);", StringComparison.Ordinal) && cards.Contains("if (ShellJumble.Solving) return fields;", StringComparison.Ordinal), "a card awaits a sample's row");
+        Check(cards.Contains(": PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);", StringComparison.Ordinal) && cards.Contains("fields.AddRange(ShellAdapters.CapFacts.CardCovers(cap));", StringComparison.Ordinal), "a card awaits a sample's row");
         Check(filters.Contains("if (D02.ShellJumble.Host is { Samples: true, FilterEditor: { } jumble })", StringComparison.Ordinal), "the filter's dock shows the sample's editor");
     }
 }
