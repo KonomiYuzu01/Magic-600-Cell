@@ -574,7 +574,7 @@ namespace Magic600.Shell.D02
             foreach (var (view, part, name) in new[] { (frame.Global, Parts.Global, "Global"), (frame.Local, Parts.Local, "Local") })
             {
                 if (view == null || !GodotObject.IsInstanceValid(view)) continue;
-                bool old = said == PairMark.OutOfDate; Color ink = ChromeBody.Engine(PartStyles.Now.Ink(part, old ? "state.stale" : "state.preview"));
+                bool old = said == PairMark.OutOfDate; Color ink = ChromeBody.Engine(PartStyles.Now.Ink(part, old ? "state.stale" : "mark.preview"));
                 var word = SessionWidgets.Chip(old ? "Preview out of date" : "Preview", ink, old ? HostPreview.OutOfDate : "This view shows a preview and not the puzzle as it stands");
                 word.Name = "PreviewMark"; view.Tools.AddChild(word); marks.Add(word);
                 Border(view, part, ink, old);

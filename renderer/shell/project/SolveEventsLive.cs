@@ -94,6 +94,10 @@ internal sealed class SolveEventsLive : ISolveReader
         {
             _now.Route(facts.Route == 0 ? null : (facts.Route & HostLibrary.RouteDraft) != 0);
         }
+        if (ShellAdapters.Steps.Model is { } steps)
+        {
+            _now.Shadow(steps.Row, steps.State);
+        }
         // The host is asked only after a change of what the window shows of a preview, for a limited number of steps, and never
         // while a key is on its way.
         if (D02.ShellPreview.Record is { } model && !seat.Waits() && _now.AsksPreview(model.Pending?.Id, model.Pending?.Status, model.Done)

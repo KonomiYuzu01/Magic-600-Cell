@@ -237,8 +237,8 @@ public sealed class StyleLook : IPartStyle
     private Rgb Worn(string role, string token)
     {
         Rgb ink = Worn(role);
-        // K2 C5: whose a script's drawing is stays to be seen on the user's own colours.
-        if (owned && token == "script.frame" && Worn("surface.panel") is var panel && Oklch.Contrast(ink, panel) < TokenSet.LeastEdge)
+        // K2 C5: whose a script's drawing is, and that a view shows a preview, stays to be seen on the user's own colours.
+        if (owned && TokenSet.Edges.Contains(token) && Worn("surface.panel") is var panel && Oklch.Contrast(ink, panel) < TokenSet.LeastEdge)
             ink = Oklch.Contrast(new Rgb(0, 0, 0), panel) > Oklch.Contrast(new Rgb(1, 1, 1), panel) ? new Rgb(0, 0, 0) : new Rgb(1, 1, 1);
         return ink;
     }

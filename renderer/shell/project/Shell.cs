@@ -269,7 +269,7 @@ public partial class Shell : Control
                     D03.RowsD.ViewDrag = null;
                 };
                 frame.HoverName = () => D02.ShellPick.HoverAtPointer is { } hover
-                    ? new Magic600.Chrome.PieceInspection(hover.Piece, hover.Sticker, hover.Cell, D02.ShellJumble.Feed.State.Mode, null) { Awaits = false }.Line : null;
+                    ? new Magic600.Chrome.PieceInspection(hover.Piece, hover.Sticker, hover.Cell, D02.ShellJumble.Feed.State.Mode, null) { Awaits = false, InPreview = hover.InPreview }.Line : null;
                 Action refresh = frame.RefreshHover;
                 D02.ShellPick.Changed += refresh;
                 frame.TreeExiting += () => D02.ShellPick.Changed -= refresh;

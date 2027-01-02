@@ -421,14 +421,18 @@ public sealed class TokenSet
             if (value != colours[entry.Key].Value && system.Layers.Layer(role.Id) == FrameLayer.Instrument) NonStandardColours = true;
             colours[entry.Key] = new ResolvedColour(value, true);
         }
-        // K2 C5: whose a drawing is stays to be seen. Own colours that leave its frame no edge give it the host's: black or white.
+        // K2 C5: whose a drawing is stays to be seen, and that a view shows a preview (ADR-D01.10). Own colours that leave such a line no edge give
+        // it the host's: black or white.
         Rgb panel = colours["surface.panel"].Value, black = new(0, 0, 0), white = new(1, 1, 1);
-        if (overrides != null && Oklch.Contrast(colours["script.frame"].Value, panel) < LeastEdge)
-            colours["script.frame"] = new ResolvedColour(Oklch.Contrast(black, panel) > Oklch.Contrast(white, panel) ? black : white, true);
+        foreach (string line in Edges)
+            if (overrides != null && Oklch.Contrast(colours[line].Value, panel) < LeastEdge)
+                colours[line] = new ResolvedColour(Oklch.Contrast(black, panel) > Oklch.Contrast(white, panel) ? black : white, true);
         Colours = colours;
     }
 
-    /// <summary>The contrast that the frame of a script's drawing keeps against the panel that it stands on.</summary>
+    /// <summary>The lines that no colour of the user's own takes away: the frame of a script's drawing and the mark of a preview.</summary>
+    public static readonly IReadOnlyList<string> Edges = Array.AsReadOnly(new[] { "script.frame", "mark.preview" });
+    /// <summary>The contrast that each of them keeps against the panel that it stands on.</summary>
     public const double LeastEdge = 1.5;
 
     // A name no theme has never throws while the frame draws: it shows as a loud colour, or as one unit, and is

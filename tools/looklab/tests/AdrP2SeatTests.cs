@@ -20,6 +20,9 @@ internal static partial class Program
         ("AdrP2FEveryRowThatCommitsAsksForThePress", AdrP2FEveryRowThatCommitsAsksForThePress),
         ("AdrP2FARoomWithoutViewsKeepsTheRow", AdrP2FARoomWithoutViewsKeepsTheRow),
         ("AdrP2FAnotherSolveIsToldNothing", AdrP2FAnotherSolveIsToldNothing),
+        ("AdrP2FNoStyleAndNoSettingTakesTheMarkAway", AdrP2FNoStyleAndNoSettingTakesTheMarkAway),
+        ("AdrP2FAPieceInAPreviewHasNoCell", AdrP2FAPieceInAPreviewHasNoCell),
+        ("AdrP2FTheShadowIsToldOnceAndKeptOnce", AdrP2FTheShadowIsToldOnceAndKeptOnce),
     };
 
     private static void AdrP2FTheReceiptComesAfterTheNumber()
@@ -149,5 +152,57 @@ internal static partial class Program
             Equal((pair.Holds, pair.Slider, pair.Picture, pair.Wish, pair.Sight.Mark, host.Sent.Count, host.Cleared), (false, null, null, PairFlags.State, PairMark.None, sent, 0), "at " + at);
             host.Reopened(); host.Step(3); Equal((pair.Holds, pair.Sight), (false, new PairSight(PairFlags.State, PairMark.None)), "the next solve shows the earlier one's preview"); Check(pair.Commit(AdrP2Key("Enter")) != null, "it is committed there"); host.Step(3); Equal(host.Made.Count, 0);
         }
+    }
+
+    private static void AdrP2FNoStyleAndNoSettingTakesTheMarkAway()
+    {
+        // ADR-D01.10: the mark is read in each style of the program, and the user's own colours do not hide it: neither its own on the ground, nor the ground on it.
+        var styles = new StyleResolver(FileAt("data/design"), Design, Themes(), D01Motions()) { Strict = true, Report = line => throw new Exception(line) };
+        foreach (ThemeFamily theme in Themes()) foreach (bool high in new[] { false, true })
+        {
+            TokenSet With(Dictionary<string, Oklch>? own) => new(Design, theme, "compact", 1, null, own, high);
+            void Seen(TokenSet on, double least, string with)
+            {
+                double plain = Oklch.Contrast(on.Colour("mark.preview"), on.Colour("surface.panel")); Check(plain >= least, $"{theme.Id}, high contrast {high}, {with}: {plain:0.00}");
+                foreach (string id in styles.Ids)
+                {
+                    StyleLook look = styles.Look(id, on);
+                    foreach (string view in new[] { Parts.Global, Parts.Local }) { double at = Oklch.Contrast(look.Ink(view, "mark.preview"), look.Ink(view, "surface.panel")); Check(at >= least, $"{id} in {theme.Id}, {view}, high contrast {high}, {with}: {at:0.00}"); }
+                }
+            }
+            Seen(With(null), 3, "as shipped");
+            for (double light = 0; light <= 1; light += .05)
+            {
+                var ground = new Oklch(light, 0, 0);
+                Seen(With(new() { ["surface.panel"] = ground }), TokenSet.LeastEdge, "own ground " + light); Seen(With(new() { ["surface.panel"] = ground, ["mark.preview"] = ground, ["state.preview"] = ground }), TokenSet.LeastEdge, "own mark on own ground " + light);
+            }
+        }
+    }
+
+    private static void AdrP2FAPieceInAPreviewHasNoCell()
+    {
+        // At the other stops a pick takes the piece that is seen there: the cell under the pointer is not the one that it has in the puzzle, and the line says so.
+        var piece = new PieceInspection(4021, 17, null, false, null); Check(piece.Line.EndsWith(" · off lattice", StringComparison.Ordinal), piece.Line);
+        foreach (int? cell in new int?[] { null, 117 }) { string line = (piece with { Cell = cell, InPreview = true }).Line; Check(line.EndsWith(" · in a preview", StringComparison.Ordinal) && !line.Contains("cell " + CapNaming.Cell(117), StringComparison.Ordinal), line); }
+    }
+
+    private static void AdrP2FTheShadowIsToldOnceAndKeptOnce()
+    {
+        foreach (int late in new[] { 0, 3 })
+        {
+            (K2EvHost _, K2EvWindow window) = K2EvOpen(); var row = new P1Bench { Late = () => late, LatePreview = () => late };
+            string Told(int frames = 12) { for (int i = 0; i < frames; i++) { row.Frames(); window.Events.Shadow(row.Model.Row, row.Model.State); } return window.Told(); }
+            Equal(Told(), "", "a row without a step tells something");
+            Equal(row.Put(3, 5), null); window.Events.Shadow(row.Model.Row, ShadowState.Waits); Equal(window.Told(), "", "a shadow that no frame showed is told"); Equal(Told(), "ShadowShown@10"); Equal(Told(), "", "it is told in each frame");
+            Equal(row.Model.Keep(P1Press), null); Equal(Told(), "ShadowKept@10", $"kept, {late} late"); Equal(Told(), "");
+            // Another turn in its place, and an Esc: nothing was kept.
+            row.Put(3, 1); Equal(Told(), "ShadowShown@10"); row.Put(3, 10); Equal(Told(), "ShadowShown@10", "another loose step"); Check(row.Model.Drop(), "nothing to drop"); Equal(Told(), "", "a step that was dropped is kept");
+            Equal(window.All.Select(one => one.Id).Distinct().Count(), window.All.Count, "two events have one name");
+            // The next solve begins with nothing of it, and the end of these events tells nothing.
+            row.Put(3, 5); Equal(Told(), "ShadowShown@10"); window.Events.End(); row.Model.Keep(P1Press); Equal(Told(), "", "a solve that was left is told");
+        }
+        // A turn alone that is made is the puzzle's news and no kept step.
+        (K2EvHost _, K2EvWindow made) = K2EvOpen(); var bench = new P1Bench(); void Say() { for (int i = 0; i < 12; i++) { bench.Frames(); made.Events.Shadow(bench.Model.Row, bench.Model.State); } }
+        bench.Put(3, 5); Say(); bench.Put(3, 5); Say(); Equal((made.Told(), bench.Made.Count), ("ShadowShown@10", 1));
     }
 }
