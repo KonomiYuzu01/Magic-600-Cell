@@ -426,7 +426,7 @@ public sealed partial class ChromeFrame : Control
     {
         if (!IsInstanceValid(this)) return;
         bool always = Tokens.ButtonNames.Mode == ButtonNameMode.Always; if (!always) unlabelled = ButtonNames.Word(Tokens.ButtonNames.Mode);
-        if (labels != always) { labels = always; dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); }
+        if (labels != always) { labels = always; newcomer = dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); }
     }
     public event Action? LabelsChanged;
     private readonly Dictionary<string, (string Text, string Colour, string Tip)> badges = new(StringComparer.Ordinal);

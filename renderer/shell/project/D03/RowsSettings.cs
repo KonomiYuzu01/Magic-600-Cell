@@ -52,7 +52,8 @@ public sealed class RowsSettings : IShellRows
         // A slider changes the look with every step of the hand: the file gets it once the button is up.
         bool waits = false;
         static bool Held() => Input.IsMouseButtonPressed(MouseButton.Left);
-        Kept = () => { waits = Held(); Say(own.Keep(appearance.Look, !waits)); };
+        // The file is written beside the window: a disk takes longer than a picture has.
+        Kept = () => { waits = Held(); Say(own.KeepBeside(appearance.Look, !waits)); };
         appearance.Changed += (_, _) => Kept();
         appearance.Look.ButtonNames.Changed += () => Kept?.Invoke();
         frame.Sizes.Changed += () => Kept?.Invoke();
@@ -60,13 +61,13 @@ public sealed class RowsSettings : IShellRows
         // What is kept in the customisations goes from this file.
         overlay.Changed += () => Kept?.Invoke();
         SceneTree tree = frame.GetTree();
-        void Rests() { if (waits && !Held()) Kept?.Invoke(); }
+        void Rests() { if (waits && !Held()) Kept?.Invoke(); else Say(own.Told(appearance.Look, !waits)); }
         tree.ProcessFrame += Rests;
         frame.TreeExiting += () =>
         {
             tree.ProcessFrame -= Rests;
-            // The last moment for what a held slider or a file that could not be written still owes.
-            if ((waits || own.Why != null) && own.Keep(appearance.Look) is { } line) feed.Console.Log(line);
+            // The last moment for what a held slider, a write on its way or a file that could not be written still owes.
+            if ((waits || own.Owes || own.Why != null) && own.Keep(appearance.Look) is { } line) feed.Console.Log(line);
         };
         return own;
     }

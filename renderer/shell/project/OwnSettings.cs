@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Magic600.Chrome;
 
 namespace Magic600.Shell;
@@ -39,7 +40,12 @@ internal sealed class OwnSettings
     // B-40: settings changed by a script stay for this run only and are not written to settings.json.
     private readonly Dictionary<string, string> _scripted = new(StringComparer.Ordinal);
     private string? _scripting;
-    private string? _said, _aside;
+    private string? _said;
+    // The write that is on its way to the disk, what it puts there, and whether something changed since it left.
+    private Task<Written>? _writes;
+    private Asked? _sent;
+    private bool _owes;
+    private string? _told;
 
     public OwnSettings(string folder)
     {
@@ -64,6 +70,10 @@ internal sealed class OwnSettings
     public Needs? Parts { get; init; }
     /// <summary>The customisations are out of use, as in safe mode: this start comes up as the program ships it, and the file keeps what it has.</summary>
     public bool Plain { get; init; }
+    /// <summary>Carries a write to the disk beside the window. It touches the file and nothing else.</summary>
+    public Func<Func<Written>, Task<Written>> Beside { get; init; } = Task.Run;
+    /// <summary>Whether the file does not have yet what was asked of it.</summary>
+    public bool Owes => _writes != null;
     /// <summary>Whether the next start has this place of the look again, although the customisations do not have it.</summary>
     public bool Brings(string place) => Given != null && Why == null && place.StartsWith("theme.", StringComparison.Ordinal) && IsWorn(place["theme.".Length..]);
     // All of the look but the density, which goes with the arrangement, and what has a place of its own in this file.
@@ -90,6 +100,7 @@ internal sealed class OwnSettings
     /// value stands for this run only and is not written to <see cref="FileName"/>.</summary>
     public void Script(string path, Appearance look, Action edit)
     {
+        Arrives();
         string? prior = _scripting;
         _scripting = path;
         try { edit(); }
@@ -122,9 +133,57 @@ internal sealed class OwnSettings
         foreach (var (path, value) in worn) _kept.TryAdd(path, value?.ToJsonString() ?? "null");
     }
 
+    /// <summary>What a write of the file is asked: every value as it is now, and the places that changed.</summary>
+    internal sealed record Asked(Dictionary<string, string> Now, string[] Changed);
+    /// <summary>What came of it: why it is not in the file, the places that the file did not take, and the name of a damaged file put aside.</summary>
+    internal sealed record Written(string? Why, IReadOnlyList<string> Left, string? Aside);
+
     /// <summary>Writes what is another value now. What the window has to say where it could not, once, or null.
     /// <paramref name="rests"/>: no slider is being dragged; until then the look waits, and the settings do not.</summary>
     public string? Keep(Appearance look, bool rests = true)
+    {
+        Arrives();
+        _owes = false;
+        return Says(Ask(look, rests) is { } asked ? Took(asked, Put(asked)) : null);
+    }
+
+    /// <summary>The same for a window that draws meanwhile: the disk may take longer than a picture, so no press waits for it. One write
+    /// is on its way at a time; what changes meanwhile goes with the next one, which <see cref="Told"/> sends.</summary>
+    public string? KeepBeside(Appearance look, bool rests = true)
+    {
+        if (_writes != null) { _owes = true; return null; }
+        _owes = false;
+        if (Ask(look, rests) is not { } asked) return null;
+        if (asked.Changed.Length == 0) return Says(Took(asked, Put(asked)));
+        (_sent, _writes) = (asked, Beside(() => Put(asked)));
+        return null;
+    }
+
+    /// <summary>At each picture: what the window has to say of a write that has come back, or null.</summary>
+    public string? Told(Appearance look, bool rests = true)
+    {
+        if (_writes is { IsCompleted: false }) return null;
+        Arrives();
+        return Says(_owes ? KeepBeside(look, rests) : null);
+    }
+
+    // The write that is on its way has come back, or is waited for.
+    private void Arrives()
+    {
+        if (_writes is not { } writes) return;
+        Asked sent = _sent!;
+        (_writes, _sent) = (null, null);
+        _told = Took(sent, writes.GetAwaiter().GetResult());
+    }
+
+    private string? Says(string? line)
+    {
+        string said = string.Join(" ", new[] { _told, line }.OfType<string>());
+        _told = null;
+        return said.Length == 0 ? null : said;
+    }
+
+    private Asked? Ask(Appearance look, bool rests)
     {
         if (_kept == null) return null;
         Dictionary<string, string> now = Values(look, rests);
@@ -138,18 +197,21 @@ internal sealed class OwnSettings
             if (now.GetValueOrDefault(path) == _scripted[path] && _kept.TryGetValue(path, out string? kept)) now[path] = kept;
             else _scripted.Remove(path);
         }
-        string[] changed = now.Keys.Union(_kept.Keys).Where(path => now.GetValueOrDefault(path) != _kept.GetValueOrDefault(path)).ToArray();
-        var left = new List<string>();
-        Why = changed.Length == 0 ? null : Write(now, changed, left);
+        return new Asked(now, now.Keys.Union(_kept.Keys).Where(path => now.GetValueOrDefault(path) != _kept.GetValueOrDefault(path)).ToArray());
+    }
+
+    private string? Took(Asked asked, Written written)
+    {
+        Why = written.Why;
         if (Why is null or Later)
         {
             // Only what the file did not take is still as it was: anything else that goes back has to be written again.
-            foreach (string path in left) if (_kept.TryGetValue(path, out string? stays)) now[path] = stays; else now.Remove(path);
-            _kept = now;
+            foreach (string path in written.Left) if (_kept!.TryGetValue(path, out string? stays)) asked.Now[path] = stays; else asked.Now.Remove(path);
+            _kept = asked.Now;
         }
         // A file that was damaged while the program ran is said once, whether the new one was written or not.
-        string? said = string.Join(" ", new[] { _aside, Why == null || Why == _said ? null : OwnChanges.NotKept + ": " + Why }.OfType<string>());
-        (_said, _aside) = (Why, null);
+        string? said = string.Join(" ", new[] { written.Aside, Why == null || Why == _said ? null : OwnChanges.NotKept + ": " + Why }.OfType<string>());
+        _said = Why;
         return said.Length == 0 ? null : said;
     }
 
@@ -281,16 +343,24 @@ internal sealed class OwnSettings
         }
     }
 
+    // The file's part, which may run beside the window: it reads and writes the file, and none of the values above.
+    private Written Put(Asked asked)
+    {
+        var left = new List<string>();
+        string? aside = null, why = asked.Changed.Length == 0 ? null : Write(asked.Now, asked.Changed, left, ref aside);
+        return new Written(why, left, aside);
+    }
+
     // Why it is not written, or null.
     // left: the places that a later version keeps in another form.
-    private string? Write(IReadOnlyDictionary<string, string> now, IReadOnlyList<string> changed, List<string> left)
+    private string? Write(IReadOnlyDictionary<string, string> now, IReadOnlyList<string> changed, List<string> left, ref string? aside)
     {
         Found found = Read(out JsonObject root);
         if (found == Found.Held) return Held;
         if (found == Found.Damaged)
         {
             if (PutAside() is not { } name) return Damaged;
-            _aside = $"{Damaged}. It was kept as {name}.";
+            aside = $"{Damaged}. It was kept as {name}.";
         }
         bool another = found != Found.Good;
         foreach (string path in another ? now.Keys.ToArray() : changed)
