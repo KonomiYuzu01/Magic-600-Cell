@@ -553,13 +553,22 @@ fn a_stage_type_that_grows_without_measure_is_refused_in_words() {
     let doubled: fn(Expr) -> Expr = |a| record(vec![("a", a.clone()), ("b", a)]);
     let deeper: fn(Expr) -> Expr = |a| record(vec![("a", a)]);
     let of = |n: usize, line| program(vec![vertex(let_("a0", var("x"), lines(n, line)))]);
-    for (what, p) in [("twice as many fields", of(24, doubled)), ("one deeper", of(400, deeper))] {
+    // A long name is copied with every copy of its type, so few types can be as large as many.
+    let long_name = |n: usize| {
+        let first = record(vec![("n".repeat(20_000).as_str(), var("x"))]);
+        program(vec![vertex(let_("a0", first, lines(n, doubled)))])
+    };
+    for (what, p) in [
+        ("twice as many fields", of(24, doubled)),
+        ("one deeper", of(400, deeper)),
+        ("a long name, doubled", long_name(12)),
+    ] {
         let error = check(&p).expect_err(what).to_string();
         assert!(error.contains("too large a type"), "{what}: {error}");
         let error = admit_stage(&p, "v", "main", &limits()).expect_err(what).to_string();
         assert!(error.contains("v.main") && error.contains("too large a type"), "{what}: {error}");
     }
-    for p in [of(12, doubled), of(200, deeper)] {
+    for p in [of(12, doubled), of(200, deeper), long_name(4)] {
         assert_eq!(findings(&p), vec![]);
         assert_eq!(admission_codes(&p, "v", "main", &limits()), vec![]);
     }

@@ -48,6 +48,9 @@ use crate::{
 /// `LG2:type.stage_rule_violation` (LG2.24; RPI.69 to RPI.71).
 pub const STAGE_RULE_VIOLATION: &str = "LG2:type.stage_rule_violation";
 
+/// How many letters of a field's name take the room of one type ([`STy::counted`]).
+const NAME: usize = 32;
+
 /// A type a stage may hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum STy {
@@ -91,16 +94,19 @@ impl STy {
     }
 
     /// Takes the types that this one is written out of from `left`, as [`crate::counted`] does for the ordinary checker.
-    /// `false` when they are more, or nested deeper than `deep`.
+    /// `false` when they are more, or nested deeper than `deep`. The name of a field is copied with its type, so each
+    /// [`NAME`] letters of it count as one type more.
     fn counted(&self, deep: usize, left: &mut usize) -> bool {
         if deep == 0 || *left == 0 {
             return false;
         }
         *left -= 1;
-        match self {
-            STy::Record(fields) => fields.iter().all(|(_, field)| field.counted(deep - 1, left)),
-            _ => true,
-        }
+        let STy::Record(fields) = self else { return true };
+        fields.iter().all(|(name, field)| {
+            let Some(rest) = left.checked_sub(name.len() / NAME) else { return false };
+            *left = rest;
+            field.counted(deep - 1, left)
+        })
     }
 
     fn position(kind: StageKind) -> STy {
