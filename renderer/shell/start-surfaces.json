@@ -26,8 +26,8 @@
    {"at": "when ShellJumble.Solving && !ShellJumble.Feed.State.Mode", "verdict": "live", "what": "a cap's card and the reference state are of a jumbled state"},
    {"at": "\"card.reference.set\" when ShellJumble.Solving =>", "verdict": "live", "what": "a state whose facts are not known yet is no reference"},
    {"at": "NumeralKind.Pending => ShellJumble.Solving", "verdict": "live", "what": "what a card says of a number that the open solve has not given yet"},
-   {"at": "if (ShellJumble.Solving) return fields;", "verdict": "left out", "what": "the three lines of the caps that a cap covers"},
-   {"at": "if (ShellJumble.Solving)", "verdict": "live", "what": "a followed piece's cell, its slot and whether it is home as the host says, or as it was picked at this revision, and its domain and height in the open solve"},
+   {"at": "if (_shown is { } cards && ShellJumble.Solving) cards.Bind();", "verdict": "live", "what": "the cards are written again when the covers of the named cap come or go"},
+   {"at": "if (ShellJumble.Solving)", "times": 2, "verdict": "live", "what": "the three lines of the caps that a cap covers, and a followed piece's cell, its slot and whether it is home, as the host says them of the open solve, or the piece as it was picked at this revision, with its domain and height"},
    {"at": "refresh |= ShellJumble.Solving", "verdict": "live", "what": "a followed piece's card is written again when the solve stands elsewhere"}
   ],
   "renderer/shell/project/D02/ShellHopf.cs": [
@@ -175,6 +175,10 @@
   ],
   "renderer/shell/project/ShellAdapters.Third.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the third pane of the open solve in seat third"}
+  ],
+  "renderer/shell/project/ShellAdapters.CapFacts.cs": [
+   {"at": "_seat != null && D02.ShellJumble.Solving && Rows.Contains(command);", "verdict": "live", "what": "the rows that ask the facts of the named cap"},
+   {"at": "if (!D02.ShellJumble.Solving || seat.Library is null || seat.Host == IntPtr.Zero) return;", "verdict": "live", "what": "the facts of the named cap are asked of the open solve only"}
   ],
   "renderer/shell/project/ShellAdapters.Settings.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving || _appearance == null) return null;", "verdict": "live", "what": "the unified Settings page of the window"}
