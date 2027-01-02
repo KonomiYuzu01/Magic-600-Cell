@@ -41,8 +41,8 @@ use super::macro_notes::{self, MACRO_METADATA_ROW, NOTE_PREFIX};
 use super::{refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
 use crate::customisation::KeysInForce;
 use crate::documents::{
-    basis, in_a_folder, joined, Along, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap,
-    Made, Opened, Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, BRANCH_PATH_UNPROVED, DOCUMENT_CLOSE_ROW,
+    basis, in_a_folder, joined, Along, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat,
+    MacroSnap, Made, Opened, Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, BRANCH_PATH_UNPROVED, DOCUMENT_CLOSE_ROW,
     DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW,
     KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, LOG_SUMMARY_ROW,
     MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,

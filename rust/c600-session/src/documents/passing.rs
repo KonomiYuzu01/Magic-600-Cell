@@ -49,7 +49,7 @@ const OVERLAY: Goes = Goes::With(
 );
 
 /// The decision for every kind of [`c600_command::layer::record_kinds`].
-const DECIDED: [(&str, Goes); 36] = [
+const DECIDED: [(&str, Goes); 38] = [
     ("session/start", Goes::With("action session")),
     ("set/", Goes::With("kind members model name revision")),
     // A frame is the window's own, and the solver writes nothing into it.
@@ -63,6 +63,8 @@ const DECIDED: [(&str, Goes); 36] = [
     ),
     ("macro-socket/", Goes::With("sockets.*.name sockets.*.slot sockets.*.type")),
     ("block/", Goes::With("members.*.mode members.*.piece members.*.place members.*.slots")),
+    // A typed word has its turns, and a macro its name and its version.
+    ("block-reference/", Goes::With("block word.digest word.letters word.record word.version")),
     // The two last ones are the form of the earliest builds.
     ("filter.apply", Goes::With("bindings format kind members model references revision rules epoch job")),
     (
@@ -85,6 +87,7 @@ const DECIDED: [(&str, Goes); 36] = [
     ("jumble/scramble", Goes::With("base literal menu post scramble")),
     ("solving/target", Goes::With("destination digest head piece state")),
     ("solving/next", Goes::With("destination piece")),
+    ("solving/frame", Goes::With("digest frame head slots state target")),
     ("solving/orbit", Goes::With("orbit")),
     ("solving/buffer/a", Goes::With("position")),
     ("solving/buffer/b", Goes::With("position")),

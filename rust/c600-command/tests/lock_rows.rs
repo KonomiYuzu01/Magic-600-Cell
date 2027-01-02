@@ -8,6 +8,7 @@
 //! - A set or a block that a closed layer holds changes.
 //! - A lock of a place that is taken for a stronger or a weaker one than was asked for.
 //! - A block that is joined and not told, or told twice.
+//! - A block that is carried to other places than its word takes it, twice for one press, or by anybody but the solver.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1694,4 +1695,261 @@ fn a_script_saves_no_set_by_the_solver_s_press() {
     let named = Value::Array(vec![object([("kind", text("position")), ("id", number(1))])]);
     let receipt = served.press("set.save", with(&args, "members", Some(named)));
     assert_eq!(refusal(&receipt).code, code::ARGUMENT_FORM);
+}
+
+// ----- a block that is carried along by a word (W12.25) -----
+
+const CARRY: &str = "block.reference.set";
+
+/// Places about the letter `letter`: two that it moves and one that it does not touch.
+fn two_and_one(letter: i32) -> Vec<u64> {
+    let (moved, all) = (moved_places(letter), places_of(letter));
+    let still = (0..177_120).find(|at| !all.contains(at) && orbit_of(*at) < 35).unwrap();
+    vec![moved[0], moved[1], still]
+}
+
+impl Solve {
+    fn carry(&self, block: &str, letters: &[i64]) -> Value {
+        object([("block", self.at(block)), ("reference", object([("recipe", word(letters))]))])
+    }
+
+    /// The first page of a block.
+    fn block(&self, name: &str) -> Value {
+        self.block_page(name, 500, Value::Null, Value::Null)
+    }
+
+    fn block_page(&self, name: &str, limit: u64, after: Value, at: Value) -> Value {
+        let asked = [("block", text(name)), ("limit", number(limit)), ("after", after), ("at", at)];
+        self.layer.solve_block(&object(asked)).unwrap()
+    }
+
+    fn right(&self, name: &str) -> bool {
+        self.block(name).get("right") == Some(&Value::Bool(true))
+    }
+}
+
+/// A block that is carried by a word stands right after the turns of the word exactly where it stood right before them: that
+/// is what the word means for it. No sticker moves by the press, no moment is told by it, and the turn that joins it is.
+#[test]
+fn a_carried_block_stands_right_after_the_turns_of_its_word() {
+    let places = two_and_one(3);
+    let letters = [3, 8, -5];
+    for (add, block) in [(ADD_HOME, "home"), (ADD_CURRENT, "current")] {
+        for mode in ["exact", "position"] {
+            let mut f = Solve::new();
+            if block == "current" {
+                f.turn(&[3, 3]);
+            }
+            let args = places_as(&places, mode);
+            f.done(add, if block == "current" { f.now(args) } else { args });
+            assert!(f.right(block), "{block} {mode}");
+            let record = format!("block/{block}");
+            let (digest, before) = (f.layer.revision().digest.clone(), members(&f, &record));
+            let args = f.carry(&record, &letters);
+            f.done(CARRY, args);
+            assert_eq!(f.layer.revision().digest, digest, "a press on a block turned the puzzle");
+            let after = members(&f, &record);
+            let pieces = |of: &[(u64, u64, String)]| {
+                of.iter().map(|(_, piece, mode)| (*piece, mode.clone())).collect::<BTreeSet<_>>()
+            };
+            assert_eq!(pieces(&after), pieces(&before), "the same pieces in the same modes");
+            assert_ne!(after, before);
+            assert!(!f.right(block) && joined(&f).is_empty(), "{block} {mode} before the turns");
+            let turned = f.turn(&letters);
+            assert!(f.right(block), "{block} {mode}: {:?}", members(&f, &record));
+            assert_eq!(joined(&f), [(block, turned)]);
+            // One that asks for the turn of its pieces is not right where they only stand there.
+            assert_eq!(f.reopened().block(block), f.block(block));
+            f.step(Direction::Undo);
+            assert!(!f.right(block));
+        }
+    }
+}
+
+/// A word that is undone by another brings a block back to where it was, and the home block to its homes.
+#[test]
+fn a_block_goes_there_and_back() {
+    let mut f = Solve::new();
+    f.done(ADD_HOME, places_as(&two_and_one(3), "exact"));
+    let at_home = f.layer.record("block/home").unwrap().clone();
+    let there = f.carry("block/home", &[3, 8]);
+    f.done(CARRY, there);
+    let there = f.layer.record("block/home").unwrap().clone();
+    assert_ne!(there, at_home);
+    let last = |f: &Solve| f.block("home").get("reference").cloned().unwrap();
+    assert_eq!(last(&f).get("letters"), Some(&Value::Array(vec![Value::Int(3), Value::Int(8)])));
+    let back = f.carry("block/home", &[-8, -3]);
+    f.done(CARRY, back);
+    assert_eq!(f.layer.record("block/home").unwrap().payload, at_home.payload);
+    // The word is the last one alone, and one step back brings the block and its word of before.
+    assert_eq!(last(&f).get("letters"), Some(&Value::Array(vec![Value::Int(-8), Value::Int(-3)])));
+    assert!(landed(&f.desk(Direction::Undo)));
+    assert_eq!((f.layer.record("block/home").unwrap(), last(&f).get("turns")), (&there, Some(&number(2))));
+    assert!(landed(&f.desk(Direction::Undo)));
+    assert_eq!((f.layer.record("block/home").unwrap(), last(&f)), (&at_home, Value::Null));
+    assert!(landed(&f.desk(Direction::Redo)));
+    assert_eq!(f.reopened().block("home"), f.block("home"));
+    // Another member makes another block, and the word is none of it.
+    f.done(ADD_HOME, places_as(&[5], "exact"));
+    assert_eq!(last(&f), Value::Null);
+}
+
+/// A press that carries nothing, a block that was shown earlier, a closed layer, a run, a word that is none and a puzzle with
+/// Jumble on: each is refused and changes nothing.
+#[test]
+fn a_block_that_cannot_be_carried_is_refused() {
+    let mut f = Solve::new();
+    let refuses = |f: &mut Solve, args: Value, code: &str, words: &str| {
+        let before = (f.stands(), f.layer.records().clone());
+        let shown = f.layer.availability_for(CARRY, &args).expect_err("the window offers it");
+        let receipt = f.press(CARRY, args);
+        let error = refusal(&receipt);
+        assert_eq!((error.code, shown.code), (code, code), "{error:?}");
+        assert!(error.detail.contains(words), "{error:?}");
+        assert_eq!((f.stands(), f.layer.records().clone()), before);
+    };
+    let (form, named, gone) = (code::ARGUMENT_FORM, code::NAMED_OBJECT_INVALID, code::REVISION_GONE);
+    let by = |block: Value, reference: Value| object([("block", block), ("reference", reference)]);
+    let at = |record: &str, version: u64| object([("record", text(record)), ("version", number(version))]);
+    let turns = || object([("recipe", word(&[3]))]);
+    assert_eq!(f.layer.availability(CARRY).unwrap_err().detail, "No block has a member yet.");
+    refuses(&mut f, by(at("block/home", 1), turns()), named, "The block home has no member yet.");
+    let places = two_and_one(3);
+    f.done(ADD_HOME, places_as(&places, "exact"));
+    for block in [text("home"), at("block/ring", 1), at("lock/1", 1), object([("record", text("block/home"))])] {
+        refuses(&mut f, by(block, turns()), form, "");
+    }
+    refuses(&mut f, by(at("block/home", 9), turns()), gone, "The block home has changed since.");
+    refuses(&mut f, by(at("block/current", 1), turns()), named, "The block current has no member yet.");
+    for reference in [object([]), number(3), object([("text", text("")), ("recipe", word(&[3]))])] {
+        refuses(&mut f, by(at("block/home", 1), reference), form, "");
+    }
+    for reference in [
+        object([("recipe", word(&[1_201]))]),
+        object([("record", text("solving/draft/core"))]),
+        object([("record", text("nothing"))]),
+    ] {
+        let before = f.stands();
+        assert!(matches!(f.press(CARRY, by(at("block/home", 1), reference)).status, Status::Refused(_)));
+        assert_eq!(f.stands(), before);
+    }
+    let all: BTreeSet<u64> = places.iter().copied().collect();
+    let beside = object([("recipe", word(&[letter_beside(&all)]))]);
+    refuses(&mut f, by(at("block/home", 1), beside), named, "leaves every member of the block home where it is");
+
+    // The press on what was shown carries it once.
+    f.done(CARRY, by(at("block/home", 1), turns()));
+    refuses(&mut f, by(at("block/home", 1), turns()), gone, "The block home has changed since.");
+
+    let record = f.keep("Cross", holds(&[], &[], &["block/home"], &[]), true);
+    refuses(&mut f, by(at("block/home", 2), turns()), named, "Cross");
+    f.switch(&record, false);
+    let args = by(at("block/home", 2), turns());
+    let mut invocation = f.shell.prepare(&f.layer, CARRY, args.clone()).unwrap();
+    invocation.token = None;
+    let before = f.stands();
+    assert!(!landed(&f.layer.invoke(&Caller::Runtime { run: "job-1".into() }, invocation)));
+    assert_eq!(f.stands(), before);
+    let overlay = Overlay { module: "tools/own".into(), entry: "run".into() };
+    assert_eq!(Table::h08().serve_row(CARRY, overlay).unwrap_err().code, code::OVERLAY_ROW_CONFLICT);
+
+    f.jumble_on();
+    refuses(&mut f, args, code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, "");
+    let page = f.block("home");
+    let first = page.get("members").and_then(Value::as_array).unwrap()[0].clone();
+    assert_eq!(first.get("at"), Some(&Value::Null), "where a piece stands is not known");
+}
+
+/// A journal with a carried block that its word does not make is refused.
+#[test]
+fn a_journal_with_a_foreign_carried_block_is_refused() {
+    let mut f = Solve::new();
+    let places = two_and_one(3);
+    f.done(ADD_HOME, places_as(&places, "exact"));
+    let args = f.carry("block/home", &[3]);
+    f.done(CARRY, args);
+    f.reopened();
+    let at = f.layer.store().log.len() - 1;
+    let value = |tx: &mut c600_command::Transaction, name: &str, to: &dyn Fn(&mut RecordValue)| {
+        let write = tx.records.iter_mut().find(|write| write.name.starts_with(name)).unwrap();
+        to(write.value.as_mut().unwrap());
+    };
+    type Change<'a> = Box<dyn Fn(&mut c600_command::Transaction) + 'a>;
+    let other = object([("letters", Value::Array(vec![Value::Int(8)]))]);
+    let cases: Vec<(&str, Change)> = vec![
+        (
+            "another word",
+            Box::new(|tx| {
+                value(tx, "block-reference/", &|v| v.payload = with(&v.payload, "word", Some(other.clone())))
+            }),
+        ),
+        (
+            "another block",
+            Box::new(|tx| value(tx, "block/", &|v| v.payload = object([("members", Value::Array(vec![]))]))),
+        ),
+        ("no word", Box::new(|tx| tx.records.retain(|write| write.name.starts_with("block/")))),
+        ("no block", Box::new(|tx| tx.records.retain(|write| write.name.starts_with("block-reference/")))),
+        ("another maker", Box::new(|tx| value(tx, "block-reference/", &|v| v.provenance = "a run".into()))),
+        ("a run carried it", Box::new(|tx| tx.caller = Caller::Runtime { run: "job-1".into() })),
+        ("another row", Box::new(|tx| tx.row = ADD_HOME.into())),
+        ("another result", Box::new(|tx| tx.result = Some("9".into()))),
+    ];
+    for (what, change) in cases {
+        let mut store = f.layer.store().clone();
+        change(&mut store.log[at]);
+        let opened = CommandLayer::open_with_menu(kernel(), Table::h08(), secret(), store, ctx(), read_menu()).unwrap();
+        let why = opened.recovery().unwrap_or_else(|| panic!("{what} is believed"));
+        assert_eq!(why.code, code::UNADMITTED_JOURNAL_ACTION, "{what}: {why:?}");
+    }
+}
+
+/// The pages of a block have every member once, in the order of their places whatever still has to be done with them, and
+/// say where each piece stands. A page goes on from any place, which is how the next member after the Target is found.
+#[test]
+fn the_pages_of_a_block_are_in_its_own_order() {
+    let mut f = Solve::new();
+    assert_eq!(
+        f.block("home").canonical(),
+        r#"{"block":null,"count":0,"members":[],"next":null,"reference":null,"right":false}"#
+    );
+    f.turn(&[3]);
+    let moved = moved_places(3);
+    let listed = [moved[4], 3, moved[0], moved[2], 177_000];
+    f.done(ADD_HOME, places_as(&listed, "position"));
+    let mut expected = listed.to_vec();
+    expected.sort_unstable();
+    let places = |page: &Value| -> Vec<u64> {
+        let of = page.get("members").and_then(Value::as_array).unwrap();
+        of.iter().map(|member| member.get("place").and_then(Value::as_i64).unwrap() as u64).collect()
+    };
+    let whole = f.block("home");
+    assert_eq!(
+        (places(&whole), whole.get("count"), whole.get("next")),
+        (expected.clone(), Some(&number(5)), Some(&Value::Null))
+    );
+    for member in whole.get("members").and_then(Value::as_array).unwrap() {
+        let of = |name: &str| member.get(name).and_then(Value::as_i64).unwrap() as u64;
+        assert_eq!(f.on(of("at")), of("piece"));
+        assert_eq!(member.get("right"), Some(&Value::Bool(of("at") == of("place"))));
+    }
+    let at = f.layer.revision().to_json();
+    let first = f.block_page("home", 2, Value::Null, Value::Null);
+    assert_eq!((places(&first), first.get("next")), (expected[..2].to_vec(), Some(&number(expected[1]))));
+    let rest = f.block_page("home", 2, number(expected[1]), f.layer.reading());
+    assert_eq!((places(&rest), rest.get("next")), (expected[2..4].to_vec(), Some(&number(expected[3]))));
+    // A place that is no member has its next one too, and after the last there is none.
+    assert_eq!(places(&f.block_page("home", 1, number(expected[0] + 1), f.layer.reading())), expected[1..2]);
+    assert_eq!(places(&f.block_page("home", 1, number(177_119), f.layer.reading())), []);
+    let old = f.layer.reading();
+    f.turn(&[-3]);
+    for asked in [
+        object([("block", text("home")), ("limit", number(2)), ("after", number(3)), ("at", old)]),
+        object([("block", text("ring")), ("limit", number(2)), ("after", Value::Null), ("at", Value::Null)]),
+        object([("block", text("home")), ("limit", number(0)), ("after", Value::Null), ("at", Value::Null)]),
+        object([("block", text("home")), ("limit", number(501)), ("after", Value::Null), ("at", Value::Null)]),
+        object([("block", text("home")), ("limit", number(2)), ("after", number(3)), ("at", Value::Null)]),
+        object([("block", text("home")), ("limit", number(2)), ("after", at)]),
+    ] {
+        assert!(f.layer.solve_block(&asked).is_err(), "{}", asked.canonical());
+    }
 }

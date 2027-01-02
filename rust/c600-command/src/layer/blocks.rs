@@ -7,6 +7,9 @@
 //! when it was listed. When the last member of a block comes to stand right by a turn, the solve has a moment
 //! ([`super::completion::MomentKind::BlockJoined`]).
 //!
+//! A block can be carried along by a word of the solver ([`super::reference`]), and then the places of `block/home` are no
+//! more the homes of their pieces.
+//!
 //! Nothing here chooses a piece or a place, and nothing says how a member gets to its place.
 
 use std::collections::BTreeMap;
@@ -23,6 +26,18 @@ use super::*;
 pub(super) const BLOCKS: [&str; 2] = ["current", "home"];
 const CURRENT: &str = BLOCKS[0];
 const HOME: &str = BLOCKS[1];
+
+/// Where a word takes the stickers: from the slots `from`, ascending, to the slots `to`.
+pub(super) struct Carried<'a> {
+    pub(super) from: &'a [i32],
+    pub(super) to: &'a [i32],
+}
+
+impl Carried<'_> {
+    fn slot(&self, slot: u64) -> u64 {
+        self.from.binary_search(&(slot as i32)).map_or(slot, |at| self.to[at] as u64)
+    }
+}
 
 /// What a `BlockRequirementRef` names: a place, and the block when both have it.
 struct Requirement<'a> {
@@ -74,7 +89,7 @@ fn requirement(value: &Value) -> Option<Requirement<'_>> {
     (fields.len() == 1 + usize::from(block.is_some())).then_some(Requirement { place, block })
 }
 
-fn write_of(row: &str, block: &str, members: BTreeMap<u64, BlockMember>) -> RecordWrite {
+pub(super) fn write_of(row: &str, block: &str, members: BTreeMap<u64, BlockMember>) -> RecordWrite {
     let payload = Block { members: members.into_values().collect() }.to_payload();
     RecordWrite { name: record_of(block), value: Some(RecordValue { payload, provenance: row.to_owned() }) }
 }
@@ -87,7 +102,7 @@ fn result(write: &RecordWrite) -> String {
 impl<S: Store> CommandLayer<S> {
     /// The members of a block by their places. A record of such a name that is no block is one from before the blocks, and
     /// counts as an empty one.
-    fn members_of(&self, block: &str) -> BTreeMap<u64, BlockMember> {
+    pub(super) fn members_of(&self, block: &str) -> BTreeMap<u64, BlockMember> {
         let name = record_of(block);
         let block = self.record(&name).and_then(|value| Block::read(&name, &value.payload).ok()).unwrap_or_default();
         block.members.into_iter().map(|member| (member.place, member)).collect()
@@ -183,7 +198,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether `member` stands right at the head.
-    fn stands_right(&self, member: &BlockMember) -> bool {
+    pub(super) fn stands_right(&self, member: &BlockMember) -> bool {
         let (place, piece) = (member.place as usize, member.piece as usize);
         let home = |of| self.kernel.home_slots(of).expect("a place of the model").iter().map(|&slot| slot as u64);
         let wanted = || member.slots.clone().unwrap_or_else(|| home(piece).collect());
@@ -208,6 +223,31 @@ impl<S: Store> CommandLayer<S> {
                 self.posed_slots(jumbled, member.piece as u32).is_ok_and(|slots| slots == Some(wanted()))
             }
         }
+    }
+
+    /// The members of `block` where the word of `carried` takes them ([`super::reference`]), each with its piece and its mode.
+    pub(super) fn carry(
+        &self,
+        block: &str,
+        members: &BTreeMap<u64, BlockMember>,
+        carried: &Carried,
+    ) -> BTreeMap<u64, BlockMember> {
+        let positions = self.kernel.slot_positions();
+        let home = |of: u64| self.kernel.home_slots(of as usize).expect("a place of the model");
+        let carry = |member: &BlockMember| {
+            let place = positions[carried.slot(home(member.place)[0] as u64) as usize] as u64;
+            let slots = (member.mode == BlockMode::Exact).then(|| {
+                let wanted = || home(member.piece).iter().map(|&slot| slot as u64).collect();
+                let wanted: Vec<u64> = member.slots.clone().unwrap_or_else(wanted);
+                wanted.into_iter().map(|slot| carried.slot(slot)).collect::<Vec<_>>()
+            });
+            // A member of the home block that is turned as at home says so without its slots, as the row that lists it does.
+            let at_home =
+                |slots: &Vec<u64>| slots.iter().copied().eq(home(member.piece).iter().map(|&slot| slot as u64));
+            let slots = slots.filter(|slots| block != HOME || !at_home(slots));
+            (place, BlockMember { place, slots, ..member.clone() })
+        };
+        members.values().map(carry).collect()
     }
 
     /// Whether `block` is one that the model can have: ascending places, pieces of their orbits, and the slots of a piece

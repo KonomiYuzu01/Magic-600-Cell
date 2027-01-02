@@ -1979,3 +1979,25 @@ fn a_practice_copy_takes_the_maker_of_the_rest_along() {
     f.write(ADD, add("Core", typed("word[5]")));
     assert_eq!(says(&f, &[8, 9, 5]).as_deref(), Some(&*tool), "as of the program's macro with that turn");
 }
+
+/// Never: the page of a block hands out the turns of a word that a program had a part in. It names the macro by which the
+/// solver carried the block, and the block goes where those turns take it.
+#[test]
+fn a_block_names_the_macro_that_carried_it_and_not_its_turns() {
+    let mut f = with_word(&[7, 8, 9], &program(Author::BuiltIn));
+    let slots = f.layer.kernel().slot_positions().to_vec();
+    let (from, _) = f.layer.kernel().letter_pairs(7).unwrap();
+    let place = Value::Int(slots[from[0] as usize].into());
+    let places = json::object([("positions", Value::Array(vec![place])), ("mode", text("exact"))]);
+    let mut done = |row: &str, args: Value| {
+        let status = f.call(row, args).status;
+        assert!(matches!(status, Status::Completed(_)), "{row}: {status:?}");
+    };
+    done("block.add_home", places);
+    let block = json::object([("record", text("block/home")), ("version", Value::Int(1))]);
+    done("block.reference.set", json::object([("block", block), ("reference", revision("tooled", 1))]));
+    let asked = [("block", text("home")), ("limit", Value::Int(5)), ("after", Value::Null), ("at", Value::Null)];
+    let page = |f: &Fixture| f.layer.solve_block(&json::object(asked.clone())).unwrap();
+    assert_eq!(page(&f).get("reference"), Some(&f.pin("macro/tooled").to_json()));
+    assert_eq!(page(&f.next()), page(&f));
+}

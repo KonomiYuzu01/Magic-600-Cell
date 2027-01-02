@@ -8,9 +8,12 @@
 //!
 //! - A position's number is that of the piece whose home it is. A place, an occupant or a count that is not known is null,
 //!   never a number: with Jumble on, what stands at a position is not known.
-//! - `target` is `{"position", "occupant", "wanted", "wanted_at", "current"}`: `wanted` is the piece that belongs there by
+//! - `target` is `{"position", "occupant", "wanted", "wanted_at", "current", "frame"}`: `wanted` is the piece that belongs there by
 //!   the solver's word, `wanted_at` is where it stands, and `current` says whether it was named at the present head. A
 //!   buffer is `{"position", "occupant"}`. Each is null until the solver names it in this solve; the program fills in none.
+//! - `frame` is how the piece has to be turned there by the solver's word, `{"frame": "home" | "captured", "state", "stands"}`,
+//!   null until the solver set one for this Target ([`c600_command::layer::frame`]). `state` is the number of the turn at
+//!   which it was set, and `stands` whether the piece stands there in this way now, null while that is not known.
 //! - `next` is the piece that the solver kept for afterwards, `{"piece", "destination", "orbit", "at", "version"}`: where it
 //!   stands is `at`, and `version` is that of `solving/next`, as `target.next.clear` and `.activate` take it. No program
 //!   fills it ([`c600_command::layer::next`]).
@@ -40,10 +43,17 @@ fn place(place: &Place) -> [(&'static str, Value); 2] {
 
 pub(crate) fn roles<S: Store>(layer: &CommandLayer<S>) -> Result<Value, Error> {
     let roles = layer.roles()?;
+    let frame = layer.target_frame()?.map_or(Value::Null, |set| {
+        json::object([
+            ("frame", Value::String(set.frame.name().to_owned())),
+            ("state", Value::Int(set.state)),
+            ("stands", set.stands.map_or(Value::Null, Value::Bool)),
+        ])
+    });
     let target = roles.target.map(|target| {
         let [position, occupant] = place(&target.place);
         let (wanted, wanted_at) = (("wanted", Value::Int(target.wanted)), ("wanted_at", known(target.wanted_at)));
-        json::object([position, occupant, wanted, wanted_at, ("current", Value::Bool(target.current))])
+        json::object([position, occupant, wanted, wanted_at, ("current", Value::Bool(target.current)), ("frame", frame)])
     });
     let [a, b] = roles.buffers.map(|buffer| buffer.map_or(Value::Null, |buffer| json::object(place(&buffer))));
     let certified = roles.certified.map_or(Value::Null, |at| Value::Array(at.map(Value::Int).to_vec()));

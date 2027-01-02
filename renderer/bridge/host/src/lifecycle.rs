@@ -9,6 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use c600_command::layer::frame::{self, Frame};
 use c600_command::layer::roles::Roles;
 use c600_command::layer::{next, plan};
 use c600_command::solving::{self, CarriedDraft};
@@ -965,6 +966,9 @@ struct Present {
     layers: Vec<CarriedLayer>,
     /// The working orbit, the Target with its wanted piece and the buffers.
     roles: Roles,
+    /// The frame that the solver set for the Target, where the copy can have it: how the piece stands at home, or how it
+    /// stands at its destination now. Another captured one is of a state that the copy does not pass, and stays behind.
+    frame: Option<Frame>,
     draft: CarriedDraft,
     /// The solver's plan as the edits that make it.
     plan: Vec<Value>,
@@ -1015,10 +1019,12 @@ fn present(shell: &mut ShellHost, args: &Value) -> Result<Option<Present>, Failu
     let mut roles = layer.roles().map_err(store_error)?;
     // Without a turn there is no earlier state that the copy could name an old Target at, and a fresh one it is not.
     roles.target = roles.target.filter(|target| target.current || !way.letters.is_empty());
+    let frame = layer.target_frame().map_err(store_error)?.filter(|_| roles.target.is_some());
+    let frame = frame.filter(|set| set.frame == Frame::Home || set.stands == Some(true)).map(|set| set.frame);
     let (policy, layers) = (layer.policy(), layer.carried_layers().map_err(store_error)?);
     let (plan, next) = (layer.plan_edits(), next_in(layer).map_err(store_error)?);
     let (draft, things) = (layer.carried_draft(), things::Present::of(layer, kinds, carried, scripts));
-    Ok(Some(Present { way, digest, orbits, policy, layers, roles, draft, plan, next, things }))
+    Ok(Some(Present { way, digest, orbits, policy, layers, roles, frame, draft, plan, next, things }))
 }
 
 /// One step of the making of a copy.
@@ -1109,6 +1115,10 @@ fn repeat(
     presses.extend(present.things.locking(&present.layers, layer));
     if !old {
         presses.extend(naming(&present.roles));
+    }
+    if let Some((target, frame)) = present.roles.target.as_ref().zip(present.frame) {
+        let args = [("position", Value::Int(target.place.position)), ("frame", text(frame.name()))];
+        presses.push(Making::Row(frame::SET, json::object(args)));
     }
     presses.extend(draft(!early));
     let planned = |edits: &[Value]| json::object([("plan", Value::Array(edits.to_vec()))]);

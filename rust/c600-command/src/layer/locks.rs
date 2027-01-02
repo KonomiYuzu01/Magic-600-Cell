@@ -32,9 +32,9 @@ const ROWS: [&str; 8] = [SAVE, SWITCH, REMOVE, PROTECT, RELEASE, ADD_CURRENT, AD
 /// The rows that write under the prefix, and no other does ([`super::OWNERS`]).
 pub(super) const WRITERS: [&str; 5] = [SAVE, SWITCH, REMOVE, PROTECT, RELEASE];
 /// The prefix of the records that keep the solver's blocks, `block/current` and `block/home` ([`super::kept::Block`]), and
-/// the rows that write under it. Nobody has built the last one.
+/// the rows that write under it. The last one is in [`super::reference`].
 pub const BLOCK_PREFIX: &str = "block/";
-pub(super) const BLOCK_WRITERS: [&str; 4] = [ADD_CURRENT, ADD_HOME, TAKE_OUT, "block.reference.set"];
+pub(super) const BLOCK_WRITERS: [&str; 4] = [ADD_CURRENT, ADD_HOME, TAKE_OUT, super::reference::SET];
 
 pub(super) fn row(id: &str) -> bool {
     ROWS.contains(&id)

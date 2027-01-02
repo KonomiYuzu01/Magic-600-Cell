@@ -244,15 +244,29 @@ pub fn full(root: &Path) -> PathBuf {
     desk.turn(&[12]);
     let mixed = desk.layer.position().order;
     let own = places(4);
-    let [a, b, c, d, e, f] = [0, 1, 2, 3, 4, 5].map(|n| own[n]);
+    let [a, b, d, e, f] = [0, 1, 3, 4, 5].map(|n| own[n]);
     let far = places(9);
     let ring = recipe(&star(4)).canonical();
+    // A turn that takes the place of the present block along.
+    let carries = |letter: &i32| {
+        let (from, to) = desk.layer.kernel().letter_pairs(*letter).unwrap();
+        let at = |slot: &i32| i64::from(desk.layer.kernel().slot_positions()[*slot as usize]);
+        from.iter().zip(to).any(|(from, to)| at(from) == far[4] && at(to) != far[4])
+    };
+    let along = (1..1_200).step_by(2).find(carries).expect("no place stands still under every turn");
     let revision = |desk: &Desk| desk.layer.revision().to_json().canonical();
     let rows: Vec<(&str, String)> = vec![
         // What the solver names, and blocks of it.
         ("set.save", format!(r#"{{"kind": "position", "members": [{}, {}], "name": "ring"}}"#, far[0], far[1])),
         ("block.add_home", format!(r#"{{"mode": "position", "positions": [{}, {}]}}"#, far[2], far[3])),
         ("block.add_current", format!(r#"{{"mode": "exact", "positions": [{}], "revision": REVISION}}"#, far[4])),
+        (
+            "block.reference.set",
+            format!(
+                r#"{{"block": {{"record": "block/current", "version": 1}},
+                "reference": {{"recipe": [{{"kind": "word", "moves": [{along}]}}]}}}}"#
+            ),
+        ),
         // Two layers of locks, one of them open, a place and an orbit by themselves.
         (
             "protection.layer.save",
@@ -297,7 +311,8 @@ pub fn full(root: &Path) -> PathBuf {
             ),
         ),
         ("solve.plan.take", r#"{"buffers": true, "orbit": 4, "plan": PLAN, "tool": true}"#.into()),
-        ("target.current.set", format!(r#"{{"destination": {d}, "piece": {c}}}"#)),
+        ("target.current.set", format!(r#"{{"destination": {d}, "piece": {d}}}"#)),
+        ("target.frame.set", format!(r#"{{"frame": "home", "position": {d}}}"#)),
         ("target.next.set", format!(r#"{{"destination": {f}, "piece": {e}}}"#)),
         (
             "operation.phase.edit",

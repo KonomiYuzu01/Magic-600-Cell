@@ -597,6 +597,21 @@ fn the_rounds_arguments_have_closed_forms() {
                 r#"{"more": 1, "position": 7}"#,
             ],
         ),
+        (
+            "BlockRef",
+            &[r#"{"record": "block/home", "version": 1}"#, r#"{"record": "block/current", "version": 7}"#],
+            &[
+                "\"home\"",
+                "{}",
+                "null",
+                r#"{"record": "block/home"}"#,
+                r#"{"record": "block/home", "version": 0}"#,
+                r#"{"record": "block/other", "version": 1}"#,
+                r#"{"record": "lock/1", "version": 1}"#,
+                r#"{"more": 1, "record": "block/home", "version": 1}"#,
+            ],
+        ),
+        ("ExactFrameRef", &["\"home\"", "\"captured\""], &["\"Home\"", "\"\"", "0", "{}", "null", "[\"home\"]"]),
     ];
     for (ty, good, bad) in forms {
         cases.extend(good.iter().map(|value| (ty, value.to_string(), true)));

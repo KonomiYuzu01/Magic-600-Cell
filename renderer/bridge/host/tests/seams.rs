@@ -250,7 +250,8 @@ fn undone_and_done_again() {
 
 /// What a practice copy does not take along: what tells of the solve, and what has its place only there. It stays in the
 /// solve, which nobody touches. The macros come along (wiring round 2, W4), so a tool that the plan names is there.
-const NOT_IN_A_COPY: [&str; 9] = [
+const NOT_IN_A_COPY: [&str; 10] = [
+    "block-reference/",
     "block/",
     "box/",
     "branch/",
@@ -332,7 +333,11 @@ fn kept_slots(host: &Host) -> Vec<Value> {
 fn without_missing(value: &Value) -> Value {
     match value {
         Value::Object(fields) => {
-            let fields = fields.iter().filter(|(name, _)| !["missing", "plan", "version"].contains(&name.as_str()));
+            // The number of the turn at which a frame was set is another one in a copy.
+            let when = |name: &str| name == "state" && fields.contains_key("stands");
+            let fields = fields
+                .iter()
+                .filter(|(name, _)| !["missing", "plan", "version"].contains(&name.as_str()) && !when(name));
             Value::Object(fields.map(|(name, value)| (name.clone(), without_missing(value))).collect())
         }
         Value::Array(list) => Value::Array(list.iter().map(without_missing).collect()),
