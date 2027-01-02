@@ -28,7 +28,7 @@ public sealed partial class OrbitMapPane : VBoxContainer
             press.Pressed += () => { open(orbit); Refresh(); };
             cells.Add(orbit, press); grid.AddChild(press);
         }
-        rail.Source.Changed += Refresh; rail.OrderChanged += Refresh; frame.Rebuilt += Refresh; frame.Recoloured += Refresh;
+        var later = this.WhenSeen(Refresh); rail.Source.Changed += later.Told; rail.OrderChanged += later.Told; frame.OnLook(later.Told);
         Refresh();
     }
 

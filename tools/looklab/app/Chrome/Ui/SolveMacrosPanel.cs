@@ -108,6 +108,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer, INarrow
 
     private void Follow()
     {
+        using var lap = Laps.In("macros, rows");
         if (!IsInstanceValid(this) || !IsVisibleInTree()) return;
         (int first, int seen) = InView(0);
         macros.Seen(first + seen - 1);
@@ -116,6 +117,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer, INarrow
 
     public void Refresh()
     {
+        using var lap = Laps.In("macros, all");
         if (!IsInstanceValid(this)) return;
         stale = !IsVisibleInTree();
         if (stale) return;

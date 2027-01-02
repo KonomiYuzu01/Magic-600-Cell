@@ -36,6 +36,7 @@ public sealed partial class ChromeFrame
     // As wide as the views that stand at the top, without what a drawer covers of them; of many states it scrolls rather than hide a picture.
     private void PlaceBand()
     {
+        using var lap = Laps.In("PlaceBand");
         if (bandPart is not { Visible: true } part) { foreach (ViewFrame view in new[] { Global, Local }) Cover(view, 0); return; }
         ViewFrame[] views = new[] { Global, Local }.Where(view => view.IsVisibleInTree()).OrderBy(view => view.GetGlobalRect().Position.Y).ToArray();
         if (views.Length == 0) return;

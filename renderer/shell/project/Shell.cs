@@ -88,6 +88,7 @@ public partial class Shell : Control
     private Vector2I _size;
     /// <summary>The 3D frame submitted in this process frame, for the next ui_frame row.</summary>
     private ulong? _submittedThisFrame;
+    private readonly Magic600.Chrome.OwnPicture _own = new();
     private long _preDrawQpc;
     private bool _uiFrames;
     // SF6 (27 Nov 2026): the frame thread's marks in one Godot frame, noted only while the event log is on. A frame whose
@@ -109,6 +110,7 @@ public partial class Shell : Control
     private SceneTree? _markedTree;
     private void Note(Mark mark)
     {
+        if (Magic600.Chrome.Laps.On && mark is >= Mark.Shell and <= Mark.Bind) Magic600.Chrome.Laps.Step("after " + mark);
         if (_uiFrames)
         {
             _marks[(int)mark] = EventLog.Now();
@@ -158,6 +160,7 @@ public partial class Shell : Control
         }
         GetViewport().TransparentBg = true;
         InitUnit();
+        Magic600.Chrome.Laps.Begin(GetTree());
         if (string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("M600_UNIT"))) Magic600.Chrome.ControlWatch.Begin(this, System.Environment.GetEnvironmentVariable);
         WindowIcon.Show();
         // K2 gap package 14: a practice copy's window has its title before its solve opens.
@@ -667,6 +670,8 @@ public partial class Shell : Control
             D02.ShellGrip.CancelGesture();
             arm = D02.ShellTurn.ArmFor(chord);
         }
+        // A key may open another solve: what was arranged by hand in this one goes before it.
+        ShellAdapters.Overlay.Session.KeepArrangement();
         var code = library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, key.Facts, out var ticket);
         if (code != HostLibrary.Ok)
         {
@@ -1439,6 +1444,7 @@ public partial class Shell : Control
 
     public override void _Process(double delta)
     {
+        using var lap = Magic600.Chrome.Laps.In("the shell");
         _evidence?.Evidence(1, _received = _dragged = 0);
         Note(Mark.Shell);
         _chrome?.FrameBegan();
@@ -1588,15 +1594,23 @@ public partial class Shell : Control
         Note(Mark.Apply);
         _submittedThisFrame = null;
         var submitted = EventLog.Now();
-        var code = library.Frame(_host, out var frame);
+        var drawing = Magic600.Chrome.Laps.In("the core");
+        // A commit is written within its press, and the core takes 15 ms for the first picture of its state: that is the next picture.
+        var takes = _own.Takes();
+        var frame = default(HostLibrary.Submitted);
+        var code = takes ? library.Frame(_host, out frame) : HostLibrary.Ok;
+        drawing.Dispose();
         var returned = EventLog.Now();
-        if (_log is { } tintLog && _tintAdoptedAt is long adoptedAt)
+        if (takes && _log is { } tintLog && _tintAdoptedAt is long adoptedAt)
         {
             D02.ShellTint.Adopted(tintLog, _adoptedRevision, adoptedAt,
                 code == HostLibrary.Ok && frame.EngineRevision == _adoptedRevision);
             _tintAdoptedAt = null;
         }
-        if (code == HostLibrary.Ok)
+        if (!takes)
+        {
+        }
+        else if (code == HostLibrary.Ok)
         {
             _log?.Frame(frame, submitted, returned);
             _submittedThisFrame = frame.Sequence;
@@ -1653,6 +1667,7 @@ public partial class Shell : Control
                 {
                     _deviceEpoch = _presented[i].DeviceEpoch;
                     _firstShown = (_presented[i].Sequence, _presented[i].DisplayQpc);
+                    Magic600.Chrome.ReadyCode.Begin(GetType().Assembly, (number, took) => Magic600.Chrome.Laps.Say($"{number} methods were compiled in {took.TotalMilliseconds:0} ms"));
                     if (_exitAtFirstFrame)
                     {
                         GetTree().Quit();
@@ -1967,6 +1982,7 @@ public partial class Shell : Control
         {
             if (_hostLibrary is { } durable) EndKeys(durable);
         }
+        ShellAdapters.Overlay.Session.KeepArrangement();
         if (ClosesThen()) return;
         // An open file dialog goes first: the engine does not end well over it.
         if (!FileDialogs.Leaves(BeginClose))

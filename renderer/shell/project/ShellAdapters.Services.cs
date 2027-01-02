@@ -616,6 +616,7 @@ public partial class Shell
         var library = _hostLibrary!;
         _command = _answer = null;
         _runs = _kept = false;
+        if (_chrome?.Registry.Commands.TryGetValue(row, out var command) == true && command.Kind == "commit") _own.Wrote();
         if (library.Act(_host, expect, row, args, out var job, out var ticket) != HostLibrary.Ok)
         {
             var why = library.LastError(_host);

@@ -594,7 +594,7 @@ internal static partial class Program
             int at = -1;
             foreach (string call in calls) { int next = body.IndexOf(call, at + 1, StringComparison.Ordinal); Check(next > at, where + ": not in its place: " + call); at = next; }
         }
-        Order(Body(shell, "public override void _Process(double delta)"), "a frame", "FollowSolve();", "FollowFocus();", "PollKeys(library);", "FollowLocalCap(library);", "TakeReceipts();", "FollowSolve();", "D02.ShellStyle.Apply(", "D02.ShellStatus.Apply(library, _host, Drawn ? _adoptedRevision : 0);", "library.Frame(_host, out var frame);", "_picture.Submitted(frame.EngineRevision, frame.PublicationRevision);", "D02.ShellPick.Step(library, _host)");
+        Order(Body(shell, "public override void _Process(double delta)"), "a frame", "FollowSolve();", "FollowFocus();", "PollKeys(library);", "FollowLocalCap(library);", "TakeReceipts();", "FollowSolve();", "D02.ShellStyle.Apply(", "D02.ShellStatus.Apply(library, _host, Drawn ? _adoptedRevision : 0);", "library.Frame(_host, out frame)", "_picture.Submitted(frame.EngineRevision, frame.PublicationRevision);", "D02.ShellPick.Step(library, _host)");
         Order(Body(shell, "public override void _Input(InputEvent @event)"), "an input", "FollowSolve();", "_chrome?.SawInput(@event);", "bool menuPointer = _menuPointer = contextMenuOpen || _contextMenuPress;", "bool earlier = !OfOpenSolve(@event);", "menuPointer |= earlier;", "FollowGripInput(@event, menuPointer);", "FollowViewDrag(@event)", "D02.ShellPick.Click(");
         Order(Body(shell, "private void PollKeys(HostLibrary library)"), "a key's answer", "if (library.KeyPoll(_host, out var answer) != HostLibrary.Ok)", "FollowSolve();", "FollowSolve();", "if (answer.Ticket == 0) break;", "Answered(library, answer);");
         Order(Body(shell, "private void SendTurn(Magic600.Chrome.MotionKey key, bool staticMotion)"), "a key", "library.KeyPost(", "_posted[ticket] = ", "FollowSolve();");
@@ -624,7 +624,7 @@ internal static partial class Program
             }
         }
         Check(ends >= 15, "the calls that end the keys are not found: " + ends);
-        Order(Body(shell, "public override void _Process(double delta)"), "the preview's step", "repairPreview?.Tick();", "FollowSolve();", "library.Frame(_host, out var frame);", "repairPreview?.Follow();", "FollowSolve();");
+        Order(Body(shell, "public override void _Process(double delta)"), "the preview's step", "repairPreview?.Tick();", "FollowSolve();", "library.Frame(_host, out frame)", "repairPreview?.Follow();", "FollowSolve();");
         // What the picture still shows of the earlier solve belongs to no one: nothing is bound, drawn or picked for the next
         // one before its own first frame.
         Check(Regex.IsMatch(shell, @"if \(Drawn\)\s*if \(D02\.ShellJumble\.On && _session && _adoptedRevision != _boundRevision\)") && shell.Contains("_boundRevision = Drawn ? _adoptedRevision : null;", StringComparison.Ordinal), "a head of the earlier solve is bound to this one");
