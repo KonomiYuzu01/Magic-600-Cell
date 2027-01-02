@@ -791,8 +791,7 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
             row.AddChild(button);
         }
         var first = row.GetChildren().OfType<Button>().First();
-        // A new solve that gives nothing up has the one bright key. No answer that loses or replaces something ever has it.
-        if (question.Puzzle != null && begins == first)
+        if (question.Leads)
         {
             first.ThemeTypeVariation = ControlSlots.MainTool;
         }

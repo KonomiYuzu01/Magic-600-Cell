@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
 using Magic600.Chrome;
+using Magic600.Shell;
 
 // G1c of the styles: the rows, the sheets, what is read or written, and the signs of `graphite` (GRAPHITE.6 to .9). What must never happen: two states of a row
 // that look the same or cannot be read, a row too low for a finger, a word that moves when its row is chosen, a sign that loses the colour of its kind or says twice
@@ -12,7 +13,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> K2StyleG1cTests() => new Action[]
     {
         G1cEachStateOfARowIsSeenAndRead, G1cARowIsHighEnough, G1cARoleStandsInOneLine, G1cASheetHangsOverTheWindow, G1cTheWordsOfARecipeHaveTheirPlace, G1cASignHasItsColourInOnePart, G1cEverySignKeepsTheColourOfItsKind,
-        G1cAToolHasOneLamp, G1cTheMarginHasAHoleForEachLine, G1cAPageSaysItsNameLarge,
+        G1cAToolHasOneLamp, G1cTheMarginHasAHoleForEachLine, G1cAPageSaysItsNameLarge, G1cNoAnswerThatLosesIsBright,
     }.Select(run => (run.Method.Name, run));
 
     private static double G1cNumber(string form, string name) => (double)G1File["forms"]![form]!["with"]![name]!;
@@ -115,6 +116,13 @@ internal static partial class Program
             // Also the octagon of a wrong line, which is the largest, stands clear of the next one: a line of code is 1.3 of its letters.
             Check(2 * 1.7 * radius < 1.3 * 12.5 * text - 2, "two wrong lines touch"); Check(Oklch.Contrast(look.Ink("severity.error"), look.Ink("ground.control")) >= 2, "a wrong line is not seen on the strip");
         }
+    }
+
+    private static void G1cNoAnswerThatLosesIsBright()
+    {
+        SolveQuestion of(string row, string? puzzle, params Loss[] drops) => new(SolveAsks.Row, row, "?", new[] { "" }, new[] { "Yes", "Cancel" }) { Puzzle = puzzle, Drops = drops };
+        Check(of(SessionLifecycle.New, SessionLifecycle.Standard).Leads, "a new solve that gives nothing up has no bright key"); Check(!of("record.export", null).Leads, "a file that is replaced has the bright key");
+        Check(!of(SessionLifecycle.New, SessionLifecycle.Standard, new Loss("3 steps")).Leads, "a new solve that loses the steps has the bright key");
     }
 
     private static void G1cAPageSaysItsNameLarge()

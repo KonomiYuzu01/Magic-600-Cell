@@ -352,7 +352,10 @@ internal static class ControlWear
                 }
             // The ground that a text draws under its words would lie over the box.
             if (slot.Element == "el.text" && slot.Piece == ControlPiece.Body) theme.SetColor("background_color", slot.Type, Colors.Transparent);
-            if (slot.Piece == ControlPiece.Body && Inks(slot) is { } name && form.Words(slot.States, Today(theme, slot.Type, name)) is { } ink) { if (!theme.HasColor(name, slot.Type)) added.Add((Kind.Ink, slot.Type, name)); theme.SetColor(name, slot.Type, new Color((float)ink.R, (float)ink.G, (float)ink.B)); }
+            if (slot.Piece == ControlPiece.Body && Inks(slot) is { } name && form.Words(slot.States, Today(theme, slot.Type, name)) is { } ink)
+                // A button that has the keyboard has its words in a colour of their own, and no slot says that one: they are those at rest, on the same ground.
+                foreach (string one in name == "font_color" && slot.Name == "normal" && !slot.Type.EndsWith("Edit", StringComparison.Ordinal) ? new[] { name, "font_focus_color" } : new[] { name })
+                { if (!theme.HasColor(one, slot.Type)) added.Add((Kind.Ink, slot.Type, one)); theme.SetColor(one, slot.Type, new Color((float)ink.R, (float)ink.G, (float)ink.B)); }
         }
         flat = before; return (theme, added);
     }

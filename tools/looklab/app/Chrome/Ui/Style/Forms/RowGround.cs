@@ -39,13 +39,20 @@ internal static class RowGround
         };
     }
 
-    // A line of the console in a style with that form: what was asked has its sign before it, an answer stands under it with nothing before it, and a tick or an octagon at its end.
-    public static void Says(HBoxContainer line, Label sign, ConsoleKind kind, bool worked)
+    // A line of the record in such a style: its sign stands at its end, and its keys are as high as keys are, however many lines its words take.
+    public static void Tells(HBoxContainer line, Label sign)
     {
-        if (Own("console.line") == null || !worked && kind == ConsoleKind.Echo) return;
-        if (!worked && kind == ConsoleKind.Typed) { sign.AddThemeColorOverride("font_color", ChromeBody.Engine(PartStyles.Now.Ink(Parts.Bar, "accent.line"))); return; }
+        if (Own("console.line") == null) return;
+        line.MoveChild(sign, -1); foreach (Node one in line.GetChildren()) if (one is Button button) button.SizeFlagsVertical = Control.SizeFlags.ShrinkBegin; else if (one is Label { AutowrapMode: TextServer.AutowrapMode.Off } label) label.SizeFlagsVertical = Control.SizeFlags.ShrinkBegin;
+    }
+
+    // A line of the console in a style with that form: what was asked has its sign before it, an answer stands under it with nothing before it, and a tick or an octagon at its end.
+    public static void Says(HBoxContainer line, Label sign, ConsoleKind kind)
+    {
+        if (Own("console.line") == null || kind == ConsoleKind.Echo) return;
+        if (kind == ConsoleKind.Typed) { sign.AddThemeColorOverride("font_color", ChromeBody.Engine(PartStyles.Now.Ink(Parts.Bar, "accent.line"))); return; }
         int at = sign.GetIndex(); var blank = new Control { CustomMinimumSize = sign.GetCombinedMinimumSize(), MouseFilter = Control.MouseFilterEnum.Ignore }; line.AddChild(blank); line.MoveChild(blank, at);
-        if (kind == ConsoleKind.Result && !worked) sign.Visible = false; else line.MoveChild(sign, -1);
+        if (kind == ConsoleKind.Result) sign.Visible = false; else line.MoveChild(sign, -1);
     }
 
     // The cut between two groups, in the middle of this height.
