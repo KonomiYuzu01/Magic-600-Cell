@@ -71,7 +71,7 @@ public sealed class EffectRows
         Safe.Raise(Changed);
     }
 
-    /// <summary>The rows of a word as the host gives it, with the last look's counts where they are told.</summary>
+    /// <summary>The rows of a word as the host gives it, with the last look's counts where they are told. The locked orbits come first, as in that look.</summary>
     public static IReadOnlyList<EffectRow> Of(HostWord? word, CommitLook? look)
     {
         if (word == null) return Array.Empty<EffectRow>();
@@ -81,7 +81,7 @@ public sealed class EffectRows
             int orbit = Number(effect.Orbit)!.Value; bool told = false; (bool Locked, string Home) home = default;
             if (homes != null) told = homes.TryGetValue(OrbitAtlas.Name(orbit), out home);
             return new EffectRow(orbit, effect.Moved, told && home.Locked, told ? home.Home : null);
-        }).OrderBy(row => row.Orbit).ToArray();
+        }).OrderBy(row => !row.Locked).ThenBy(row => row.Orbit).ToArray();
     }
     private static int? Number(string name) => name.StartsWith("Orbit ", StringComparison.Ordinal) && int.TryParse(name.AsSpan(6), NumberStyles.None, CultureInfo.InvariantCulture, out int orbit)
         && orbit < OrbitAtlas.Count ? orbit : null;

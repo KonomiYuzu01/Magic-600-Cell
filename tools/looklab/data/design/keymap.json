@@ -247,6 +247,20 @@
       "label": "Forward one move"
     },
     {
+      "key": "Home",
+      "context": "preview",
+      "command": "view.preview.scrub",
+      "argument": "start",
+      "label": "To before the first move"
+    },
+    {
+      "key": "End",
+      "context": "preview",
+      "command": "view.preview.scrub",
+      "argument": "end",
+      "label": "To after the last move"
+    },
+    {
       "key": "F6",
       "context": "global",
       "command": "theme.select",

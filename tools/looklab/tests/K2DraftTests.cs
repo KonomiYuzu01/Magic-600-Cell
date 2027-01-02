@@ -25,10 +25,9 @@ internal static partial class Program
         (nameof(K2DraftTheSwitchIsTheRouteOfTheNextKey), K2DraftTheSwitchIsTheRouteOfTheNextKey),
         (nameof(K2DraftARefusedTurnOffersTheDraftAndOnlyThat), K2DraftARefusedTurnOffersTheDraftAndOnlyThat),
         (nameof(K2DraftPassedIsOfThisDraftPolicyAndLocks), K2DraftPassedIsOfThisDraftPolicyAndLocks),
-        (nameof(K2DraftAPolicyIsAskedForOnce), K2DraftAPolicyIsAskedForOnce),
         (nameof(K2DraftTheWindowSendsNothingByItself), K2DraftTheWindowSendsNothingByItself),
         (nameof(K2DraftWithJumbleOnItIsOffAndSaysWhy), K2DraftWithJumbleOnItIsOffAndSaysWhy),
-        (nameof(K2DraftWithJumbleOnThePolicyWorks), K2DraftWithJumbleOnThePolicyWorks),
+        (nameof(K2DraftWithJumbleOnThePolicyIsRead), K2DraftWithJumbleOnThePolicyIsRead),
         (nameof(K2CheckAPressSendsACheckAndNothingElse), K2CheckAPressSendsACheckAndNothingElse),
         (nameof(K2CheckTheMarkSaysWhatTheHostSaid), K2CheckTheMarkSaysWhatTheHostSaid),
         (nameof(K2CheckTheMarkOutlivesNoChange), K2CheckTheMarkOutlivesNoChange),
@@ -137,9 +136,9 @@ internal static partial class Program
             return letters.Contains(0) ? null : letters;
         }
 
-        public SentCall Send(string row, string args, bool confirms)
+        public SentCall Send(string row, string args)
         {
-            Sent.Add($"{row} {args}{(confirms ? " confirmed" : "")}");
+            Sent.Add($"{row} {args}");
             Action? then = OnSend; OnSend = null; then?.Invoke();
             JsonNode of = JsonNode.Parse(args)!; string? why = Refuses; Refuses = null; bool writes = false;
             if (why == null)
@@ -147,7 +146,6 @@ internal static partial class Program
                 {
                     case SolveDraft.RouteRow: ToDraft = (string)of["destination"]! == "draft"; break;
                     case SolveDraft.PhaseRow: At = Array.IndexOf(Names, (string)of["phase"]!) + 1; break;
-                    case SolveDraft.PolicyRow: if (!confirms) why = "the policy is changed by a confirmed press"; else { PolicyName = (string)of["policy"]!; Protection++; writes = true; } break;
                     case SolveDraft.CleanupRow: if (Phases["Prepare"].Count == 0) why = "Prepare is empty, so there is nothing that Cleanup could undo"; else { Phases["Cleanup"] = new() { Turns(9) }; writes = true; } break;
                     case SolveDraft.EditRow when (string?)of["word"]!["record"] == "solving/draft":
                         if (Committed == null) why = "no steps of the draft were just committed"; else { foreach (string name in Names) Phases[name] = committed[name]; writes = true; }
@@ -385,18 +383,6 @@ internal static partial class Program
         Equal(SolveDraft.DraftRecord, """{"draft":{"record":"solving/draft"}}"""); foreach (string path in new[] { "SolveDraft", "MacroBlocks" }) Check(Regex.IsMatch(Read($"app/Chrome/Model/{path}.cs"), @"\((PreviewRow|PreviewWords\.BuildRow), (SolveDraft\.)?DraftRecord\)"), path + ": the preview of the draft has other arguments");
     }
 
-    private static void K2DraftAPolicyIsAskedForOnce()
-    {
-        var host = new K2DraftHost(); host.Line.Press(SolveDraft.PolicyRow, null); Sequence(host.Sent, Array.Empty<string>(), "a change without a question"); Check(host.View.Offer is { Yes: "Strict", No: "Stay" }, "no question");
-        // The same press again is no answer.
-        host.Line.Press(SolveDraft.PolicyRow, null); Sequence(host.Sent, Array.Empty<string>()); host.Line.Press(SolveDraft.PolicyRow, host.View.Offer!.NoArgument); Equal((host.View.Offer, host.Sent.Count), (null, 0));
-        host.Line.Press(SolveDraft.PolicyRow, "yes:strict"); Equal((host.Sent.Count, host.Said[^1]), (0, SolveDraft.PolicyRow + ": " + SolveDraft.Moved), "an answer to no question");
-        // A question goes with its state.
-        host.Line.Press(SolveDraft.PolicyRow, "strict"); host.Turn(); Equal(host.View.Offer, null); host.Line.Press(SolveDraft.PolicyRow, "strict"); host.Line.Press(host.View.Offer!.Row, host.View.Offer.Argument);
-        Sequence(host.Sent, new[] { """protection.policy.set {"policy":"strict","confirm":true} confirmed""" }); host.Settle(); Equal((host.Chip, host.View.Offer), ("Strict · unchecked", null));
-        host.Line.Press(SolveDraft.PolicyRow, "strict"); Equal((host.Sent.Count, host.View.Offer), (1, null), "the policy in force");
-    }
-
     // Never 7: the window fills a phase by itself, proposes a macro or commits.
     private static void K2DraftTheWindowSendsNothingByItself()
     {
@@ -404,9 +390,9 @@ internal static partial class Program
         host.Line.Take(host.Receipt(SolveDraft.TurnRow, CommandOutcome.Refused, "no", SolveDraft.LockRefusal)); host.Settle(); Sequence(host.Sent, Array.Empty<string>());
         Equal((host.Phase("Core").Counts, host.Phase("Cleanup").Counts), ("empty", "empty"));
         // Every press, each once, and what each of them sends: one row of the draft and no commit, and no preview but by its own press.
-        foreach (string press in new[] { "input.destination.set draft", "operation.phase.select open:Core", "operation.phase.edit typed:Core", "operation.cleanup.from_prepare", "operation.phase.edit clear:Core", "macro.save draft:Prepare", "protection.policy.set strict", "protection.policy.set yes:strict", "operation.preview" })
+        foreach (string press in new[] { "input.destination.set draft", "operation.phase.select open:Core", "operation.phase.edit typed:Core", "operation.cleanup.from_prepare", "operation.phase.edit clear:Core", "macro.save draft:Prepare", "operation.preview" })
         { int before = host.Sent.Count; string[] of = press.Split(' '); host.Line.Press(of[0], of.Length > 1 ? of[1] : null); Check(host.Sent.Count - before <= 1, press + " sent more than one row"); }
-        Sequence(host.Sent.Select(sent => sent.Split(' ')[0]).Distinct(), new[] { SolveDraft.RouteRow, SolveDraft.PhaseRow, SolveDraft.EditRow, SolveDraft.CleanupRow, SolveDraft.PolicyRow, SolveDraft.PreviewRow });
+        Sequence(host.Sent.Select(sent => sent.Split(' ')[0]).Distinct(), new[] { SolveDraft.RouteRow, SolveDraft.PhaseRow, SolveDraft.EditRow, SolveDraft.CleanupRow, SolveDraft.PreviewRow });
         string model = Read("app/Chrome/Model/SolveDraft.cs"); foreach (string row in new[] { "operation.execute", "macro.add", "macro.select", "session.undo" }) Check(!model.Contains(row, StringComparison.Ordinal), "the draft knows " + row);
     }
 
@@ -420,14 +406,11 @@ internal static partial class Program
         Sequence(host.Sent, Array.Empty<string>()); host.Mode = "jumble_off"; host.State++; host.Line.Take(host.Receipt()); host.Settle(); Equal((host.View.Off, host.Phase("Core").Holds, host.Line.Field("Core").Text), (null, "+1", "word[2]"), "after Jumble");
     }
 
-    // The layer opens the policy with Jumble on too, so the line names it there, asks for the change and sends it.
-    private static void K2DraftWithJumbleOnThePolicyWorks()
+    // The layer opens the policy with Jumble on too, so the line names it there. The question before a change is the commit part's (AdrP2CommitTests.cs).
+    private static void K2DraftWithJumbleOnThePolicyIsRead()
     {
-        var host = new K2DraftHost(); host.Mode = "jumble_on"; host.State++; host.Line.Take(host.Receipt()); int reads = host.Reads; host.Settle(40); Equal((host.Chip, host.Reads), ("Net · unchecked", reads + 1), "the policy is not named, or it is read in each frame");
-        Equal((host.Line.Why(SolveDraft.PolicyRow, null), host.Line.Why(SolveDraft.PolicyRow, "loud")), (null, SolveDraft.NoPolicy)); host.Line.Press(SolveDraft.PolicyRow, null); Check(host.View.Offer is { Yes: "Strict", No: "Stay" } && host.Sent.Count == 0, "no question");
-        host.Line.Press(host.View.Offer!.Row, host.View.Offer.Argument); Sequence(host.Sent, new[] { """protection.policy.set {"policy":"strict","confirm":true} confirmed""" }); host.Settle(); Equal((host.Chip, host.View.Offer, host.View.Off), ("Strict · unchecked", null, SolveDraft.JumbleOff));
-        // A press before the reading reads it itself, and a question goes with its state.
-        host = new K2DraftHost(); host.Mode = "jumble_on"; host.State++; host.Line.Take(host.Receipt()); host.Line.Press(SolveDraft.PolicyRow, "strict"); Check(host.View.Offer != null, "no question"); host.Mode = "jumble_off"; host.State++; host.Line.Take(host.Receipt()); Equal(host.View.Offer, null);
+        var host = new K2DraftHost(); host.Mode = "jumble_on"; host.State++; host.Line.Take(host.Receipt()); int reads = host.Reads; host.Settle(40); Equal((host.Chip, host.Reads, host.View.Off), ("Net · unchecked", reads + 1, SolveDraft.JumbleOff), "the policy is not named, or it is read in each frame");
+        Check(!SolveDraft.Handles(SolveDraft.PolicyRow, null), "two models ask about the policy");
     }
 
     private static K2DraftHost K2Checked(params int[] moves)
@@ -617,7 +600,7 @@ internal static partial class Program
         // A watched run has no line, and nothing of the host is called after its end.
         K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Steps.cs"), "the line's place", "!D02.ShellJumble.Solving) return null;", "ShellAdapters.Draft.Below("); K2P4InOrder(adapter, "the end", "public void Detach()", "_seat = null;", "_model?.Close();");
         // A call that no action of the solver stands behind is sent as one, and the session does not take it.
-        Check(adapter.Contains("_asked is null ? null : _asked with { Confirms = confirms }", StringComparison.Ordinal) && Regex.Matches(adapter, @"seat\.Send\(").Count == 1, "the draft answers for the solver");
+        Check(adapter.Contains("seat.Send(row, args, _asked)", StringComparison.Ordinal) && adapter.Contains("asked is null ? null : asked with { Confirms = true }", StringComparison.Ordinal) && Regex.Matches(adapter, @"seat\.Send\(").Count == 2, "the draft answers for the solver");
         // The words on the screen are few and plain.
         var host = new K2DraftHost(); foreach (string words in new[] { SolveDraft.NoWord, SolveDraft.Same, SolveDraft.TooLong, SolveDraft.JumbleOff, SolveDraft.EarlierState }) Check(words.Split(' ').Length <= 8 && !Regex.IsMatch(words, @"KN\d|ADR|K2|revision|letter"), words);
     }

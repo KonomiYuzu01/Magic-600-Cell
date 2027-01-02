@@ -20,9 +20,9 @@ public sealed record CommitFace(string Button, bool On, string Tip, (string Text
         PairNow now = pair.Now;
         // A key that is on its way is there for some frames only. The button does not flicker for it, and a press in that time is answered in words.
         string? refusal = pair.Barred;
-        bool settles = PreviewWords.Settles(refusal) || refusal is PreviewPair.OneViewOnly or StepsModel.Early, step = now.Row is { State: not ShadowState.None }, on = !pair.Waits && refusal is null;
+        bool settles = PreviewWords.Settles(refusal) || refusal is PreviewPair.OneViewOnly or PreviewPair.HandOn or StepsModel.Early, step = now.Row is { State: not ShadowState.None }, on = !pair.Waits && refusal is null;
         string said = pair.Said.Text, button = pair.Waits ? Waiting : refusal == HostPreview.OutOfDate ? OutOfDate : pair.Button;
-        string tip = pair.Waits ? said : on ? $"{button} ({keys})" : "Commit is off: " + refusal;
+        string tip = pair.Waits ? pair.LetsGo ? said + "; it lets go by itself after some seconds" : said : on ? $"{button} ({keys})" : "Commit is off: " + refusal;
         var lines = new List<(string Text, string Role)>();
         void Say(string? text, string role) { if (!string.IsNullOrEmpty(text) && lines.All(line => line.Text != text)) lines.Add((text, role)); }
         Say(pair.Why, "severity.warning");
@@ -36,7 +36,7 @@ public sealed record CommitFace(string Button, bool On, string Tip, (string Text
     }
 
     /// <summary>The role of a colour that the older words name by its token.</summary>
-    public static string Role(string token) => token == "text.dim" ? "ink.secondary" : token;
+    public static string Role(string token) => token == "text.dim" ? "ink.secondary" : token.Replace("chip.check_mode.", "state.check_", System.StringComparison.Ordinal);
     /// <summary>Whether it says the same. The lists of two faces are never one.</summary>
     public bool Same(CommitFace other) => this with { Lines = other.Lines } == other && Lines.SequenceEqual(other.Lines);
 }
