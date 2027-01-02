@@ -14,3 +14,20 @@ S5.15	afe2f47dd	six palettes, the distances of their colours; no style uses one 
 P2.1	7d6e3f551	the rest of a row is what is left, in every phase; the marks of a program stay through edits, "Last row" and a reopening; read twice
 P2.2	8755a2070	a way around the rest opens again after a restart
 P2.3	415b341f4	the row that stays has its Commit again; AdrP2ABeginningOfTheRowThatWasLetGo
+P2.4	015266944	the five repairs of the patch; called by nothing in the program yet
+P2.5	015266944	the test for lost flags with no new frame; 34 guards taken out one at a time, each turned a test red
+P2.6	015266944	what the new files call is there; a reader found seven repairs, they come before the pair is wired
+P2.7	015266944	what a preview moves, orbit by orbit, and its cycles; model only
+P2.8	015266944	the places of the stops on an arc or a line; model only
+P2.9	015266944	the settle interval, the three words of the check and the chip; model only
+P2.10	015266944	the words of the button and its refusals; model only
+S6.1	d5b0d9718	165 signs in each of three files, built from strokes by script
+S6.2	d5b0d9718	same
+S6.3	d5b0d9718	same
+S6.4	d5b0d9718	same; the five layer signs stand on a line, not in the eye field
+S6.5	d5b0d9718	same
+S6.6	d5b0d9718	same
+S6.7	d5b0d9718	same
+S6.10	d5b0d9718	same
+S6.11	d5b0d9718	check_signs.py and its test
+S6.12	d5b0d9718	the sheet ran headless; its picture check has not run on a card
