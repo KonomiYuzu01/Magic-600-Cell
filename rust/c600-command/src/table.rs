@@ -555,7 +555,7 @@ const LAYER_ROWS: &[&str] = &[
     crate::layer::locks::ADD_CURRENT,
     crate::layer::locks::ADD_HOME,
     crate::layer::locks::TAKE_OUT,
-    crate::layer::reference::SET,
+    crate::layer::block_reference::SET,
     crate::layer::sockets::SET,
     crate::documents::BOX_ROW,
     crate::documents::LOG_SUMMARY_ROW,

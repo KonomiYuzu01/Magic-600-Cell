@@ -7,7 +7,7 @@
 //! when it was listed. When the last member of a block comes to stand right by a turn, the solve has a moment
 //! ([`super::completion::MomentKind::BlockJoined`]).
 //!
-//! A block can be carried along by a word of the solver ([`super::reference`]), and then the places of `block/home` are no
+//! A block can be carried along by a word of the solver ([`super::block_reference`]), and then the places of `block/home` are no
 //! more the homes of their pieces.
 //!
 //! Nothing here chooses a piece or a place, and nothing says how a member gets to its place.
@@ -248,7 +248,7 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// The members of `block` where the word of `carried` takes them ([`super::reference`]), each with its piece and its mode.
+    /// The members of `block` where the word of `carried` takes them ([`super::block_reference`]), each with its piece and its mode.
     pub(super) fn carry(
         &self,
         block: &str,

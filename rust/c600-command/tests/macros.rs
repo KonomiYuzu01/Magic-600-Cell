@@ -2001,3 +2001,44 @@ fn a_block_names_the_macro_that_carried_it_and_not_its_turns() {
     assert_eq!(page(&f).get("reference"), Some(&f.pin("macro/tooled").to_json()));
     assert_eq!(page(&f.next()), page(&f));
 }
+
+/// Never: the page of a block names a macro by a version that nothing finds any more. A word that was saved anew with other
+/// turns is not the one that carried the block, and a step back that brings its turns again brings the name.
+#[test]
+fn a_block_names_no_word_that_is_gone() {
+    let tool = program(Author::BuiltIn);
+    let mut f = with_word(&[7, 8, 9], &tool);
+    f.keep("own", &[7, 8], &tool);
+    let slots = f.layer.kernel().slot_positions().to_vec();
+    let place = Value::Int(slots[f.layer.kernel().letter_pairs(7).unwrap().0[0] as usize].into());
+    let places = json::object([("positions", Value::Array(vec![place])), ("mode", text("exact"))]);
+    let press = |f: &mut Fixture, row: &str, args: Value| {
+        let status = f.call(row, args).status;
+        assert!(matches!(status, Status::Completed(_)), "{row}: {status:?}");
+    };
+    press(&mut f, "block.add_home", places);
+    let carry = |f: &mut Fixture, reference: Value| {
+        let version = Value::Int(f.layer.records()["block/home"].version as i64);
+        let block = json::object([("record", text("block/home")), ("version", version)]);
+        press(f, "block.reference.set", json::object([("block", block), ("reference", reference)]));
+    };
+    let asked = [("block", text("home")), ("limit", Value::Int(5)), ("after", Value::Null), ("at", Value::Null)];
+    let named = |f: &Fixture| {
+        let page = f.layer.solve_block(&json::object(asked.clone())).unwrap();
+        assert_eq!(f.next().layer.solve_block(&json::object(asked.clone())).unwrap(), page);
+        page.get("reference").unwrap().clone()
+    };
+    carry(&mut f, revision("tooled", 1));
+    assert_eq!(named(&f), f.pin("macro/tooled").to_json());
+    f.write(MACRO_SAVE_ROW, save("tooled", recipe(&[1, 2])));
+    assert_eq!(named(&f), Value::Null, "the old version is named");
+    f.step(Direction::Undo);
+    let again = f.pin("macro/tooled");
+    assert_eq!((named(&f), again.version), (again.to_json(), 3), "the same word has another version now");
+    carry(&mut f, revision("tooled", 3));
+
+    carry(&mut f, json::object([("record", text("own"))]));
+    assert_eq!(named(&f), f.pin("own").to_json());
+    f.keep("own", &[5], &tool);
+    assert_eq!(named(&f), Value::Null, "a kept word that is another one is named");
+}

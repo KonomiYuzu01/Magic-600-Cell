@@ -115,7 +115,7 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
         "PositionId" => piece(value),
         "PositionIds" => crate::layer::blocks::positions(value).is_some(),
         "BlockRequirementRef" => crate::layer::blocks::requirement_ref(value),
-        "BlockRef" => crate::layer::reference::block_ref(value).is_some(),
+        "BlockRef" => crate::layer::block_reference::block_ref(value).is_some(),
         "ExactFrameRef" => crate::layer::frame::Frame::of(value).is_some(),
         "PlanEdits" | "ClaimText" | "ClaimOrigin" => open(value),
         "WordRefs" => crate::layer::compose::operands(value).is_some(),

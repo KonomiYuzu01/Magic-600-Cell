@@ -69,7 +69,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The writes of the row with these arguments, or why it makes none.
-    fn referred(&self, args: &Value) -> Result<Vec<RecordWrite>, Error> {
+    fn block_referred(&self, args: &Value) -> Result<Vec<RecordWrite>, Error> {
         self.retained_mode()?;
         let named = args.get("block").and_then(block_ref).zip(args.get("reference"));
         let Some(((block, version), reference)) = named else {
@@ -89,7 +89,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The gate of the row: that of the other tools without Jumble, and a block with a member.
-    pub(super) fn reference_gate(&self) -> Result<(), Error> {
+    pub(super) fn block_reference_gate(&self) -> Result<(), Error> {
         self.retained_mode()?;
         match BLOCKS.iter().any(|block| !self.members_of(block).is_empty()) {
             true => Ok(()),
@@ -98,15 +98,15 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The check of the row's arguments, for its availability.
-    pub(super) fn check_reference(&self, id: &str, args: &Value) -> Result<(), Error> {
+    pub(super) fn check_block_reference(&self, id: &str, args: &Value) -> Result<(), Error> {
         if row(id) {
-            self.referred(args)?;
+            self.block_referred(args)?;
         }
         Ok(())
     }
 
     /// Carries out the row as one action of the desk's history.
-    pub(super) fn write_reference(
+    pub(super) fn write_block_reference(
         &mut self,
         caller: &Caller,
         invocation: &Invocation,
@@ -114,14 +114,14 @@ impl<S: Store> CommandLayer<S> {
     ) -> Result<(Option<u64>, Status), Error> {
         let row = self.known(&invocation.row)?;
         forms::check(row, argument_names(row, &invocation.args)?, &self.revision)?;
-        let writes = self.referred(&invocation.args)?;
+        let writes = self.block_referred(&invocation.args)?;
         self.write_kept(Meta::of(caller, invocation, request), writes, None)
     }
 
     /// Whether a stored action under the row, or one that keeps a word of a block, is one that the solver's press made where
     /// the journal has it: the block is carried again by the word that it names. A step of a history brings back what it
     /// changed, and is judged with it.
-    pub(super) fn replay_reference(&self, stored: &Transaction) -> Result<(), String> {
+    pub(super) fn replay_block_reference(&self, stored: &Transaction) -> Result<(), String> {
         let steps = matches!(stored.kind, TransactionKind::Undo | TransactionKind::Redo);
         let keeps =
             |write: &RecordWrite| write.name.starts_with(PREFIX) && write.value.as_ref().and_then(read).is_some();
@@ -144,12 +144,22 @@ impl<S: Store> CommandLayer<S> {
 
     /// The word by which the block became what it is, as a page tells it: `{"letters", "turns"}` for one that the solver
     /// typed, with null for letters that are too many, and `{"record", "version", "digest"}` for a macro or a kept word,
-    /// whose turns only its own page tells.
+    /// whose turns only its own page tells. That one is named as it stands now, and where the record holds another word by
+    /// now, or none, nothing is: the version of then is nowhere to be found.
     fn last_word(&self, block: &str, made: &str) -> Value {
         let word = self.record(&format!("{PREFIX}{block}")).and_then(|held| read(held)).filter(|(of, _)| *of == made);
         match word.map(|(_, word)| (word, word.get("letters").and_then(Value::as_array))) {
             None => Value::Null,
-            Some((word, None)) => word.clone(),
+            Some((word, None)) => {
+                let name = word.get("record").and_then(Value::as_str).unwrap_or_default();
+                let now = RecordRead::of(name, self.records.get(name));
+                let same = !now.digest.is_empty() && word.get("digest").and_then(Value::as_str) == Some(&now.digest);
+                if same {
+                    now.to_json()
+                } else {
+                    Value::Null
+                }
+            }
             Some((word, Some(letters))) => json::object([
                 (
                     "letters",
