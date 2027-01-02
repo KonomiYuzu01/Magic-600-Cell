@@ -35,6 +35,9 @@ internal interface IPieceAdapter : IShellAdapter
 
     /// <summary>What a point of the window is on the surface of the views, and in which view (<see cref="LocksAdapter.At"/>).</summary>
     Func<Vector2, (uint X, uint Y, ulong? View)?>? At { set; }
+
+    /// <summary>P11.4: sets the cap on pinned piece pages (1 to 8).</summary>
+    void SetCap(int cap);
 }
 
 internal static partial class ShellAdapters
@@ -68,6 +71,7 @@ internal sealed partial class PieceAdapter : IPieceAdapter
     public (IReadOnlyList<int> Slots, IReadOnlyList<int> Orbits) Touched => _locks.Model?.Lit ?? ([], []);
     public void Holds(IReadOnlyList<LockTouch> way) => _locks.Model?.Holds(way);
     public Func<Vector2, (uint X, uint Y, ulong? View)?>? At { set => _locks.At = value; }
+    public void SetCap(int cap) => _pages.Model?.SetCap(cap);
 
     public string? Missing => null;
 

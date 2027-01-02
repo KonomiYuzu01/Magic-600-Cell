@@ -85,6 +85,63 @@ public sealed class Appearance
     private readonly DesignSystem system;
     private readonly IReadOnlyList<ThemeFamily> themes;
     private readonly SortedDictionary<string, SortedDictionary<string, double>> knobs = new(StringComparer.Ordinal);
+    // P11.4 / JOINT-LOOK.16: grain, shadow and glow strengths (0..150 %, default 100), kept per style as a difference from it.
+    public const int EffectMin = 0, EffectMax = 150, EffectDefault = 100;
+    public static readonly IReadOnlyList<string> EffectIds = Array.AsReadOnly(new[] { "grain", "shadow", "glow" });
+    private readonly SortedDictionary<string, SortedDictionary<string, int>> effects = new(StringComparer.Ordinal);
+    // P11.4 / JOINT-LOOK.17: single-part swaps kept per style (only where that style offers them).
+    private readonly SortedDictionary<string, SortedDictionary<string, string>> swaps = new(StringComparer.Ordinal);
+    private static readonly IReadOnlyDictionary<string, string> NoSwaps = new SortedDictionary<string, string>(StringComparer.Ordinal);
+
+    private static bool ValidStyleId(string styleId) => !string.IsNullOrEmpty(styleId) && styleId.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-');
+    private static bool ValidSwapPart(string part) => !string.IsNullOrEmpty(part) && part.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '.' or '_' or '-');
+
+    public int Effect(string styleId, string kind)
+    {
+        if (!EffectIds.Contains(kind)) throw J.Error(kind, "unknown effect");
+        return effects.TryGetValue(styleId, out var set) && set.TryGetValue(kind, out int pct) ? pct : EffectDefault;
+    }
+
+    public void SetEffect(string styleId, string kind, int percent)
+    {
+        if (!ValidStyleId(styleId)) throw J.Error(styleId, "unknown style");
+        if (!EffectIds.Contains(kind)) throw J.Error(kind, "unknown effect");
+        if (percent < EffectMin || percent > EffectMax) throw J.Error(kind, "outside 0..150");
+        if (percent == EffectDefault) { ResetEffect(styleId, kind); return; }
+        if (!effects.TryGetValue(styleId, out var set)) effects[styleId] = set = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        set[kind] = percent;
+    }
+
+    public void ResetEffect(string styleId, string kind)
+    {
+        if (effects.TryGetValue(styleId, out var set) && set.Remove(kind) && set.Count == 0) effects.Remove(styleId);
+    }
+
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, int>> AllEffects =>
+        effects.ToDictionary(pair => pair.Key, pair => (IReadOnlyDictionary<string, int>)pair.Value, StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, string> Swaps(string styleId) =>
+        swaps.TryGetValue(styleId, out var set) ? set : NoSwaps;
+
+    public string? Swap(string styleId, string part) =>
+        swaps.TryGetValue(styleId, out var set) && set.TryGetValue(part, out string? other) ? other : null;
+
+    public void SetSwap(string styleId, string part, string? otherStyle)
+    {
+        if (!ValidStyleId(styleId)) throw J.Error(styleId, "unknown style");
+        if (!ValidSwapPart(part)) throw J.Error(part, "unknown swap part");
+        if (string.IsNullOrEmpty(otherStyle) || otherStyle == styleId)
+        {
+            if (swaps.TryGetValue(styleId, out var had) && had.Remove(part) && had.Count == 0) swaps.Remove(styleId);
+            return;
+        }
+        if (!ValidStyleId(otherStyle)) throw J.Error(otherStyle, "unknown swap style");
+        if (!swaps.TryGetValue(styleId, out var set)) swaps[styleId] = set = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        set[part] = otherStyle;
+    }
+
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> AllSwaps =>
+        swaps.ToDictionary(pair => pair.Key, pair => (IReadOnlyDictionary<string, string>)pair.Value, StringComparer.Ordinal);
 
     public Appearance(DesignSystem system, IReadOnlyList<ThemeFamily> themes)
     {
@@ -155,6 +212,8 @@ public sealed class Appearance
         if (FaceStep != FaceStep.Quiet) lines.Add("faces=" + FaceStep.ToString().ToLowerInvariant());
         foreach (var family in knobs) foreach (var knob in family.Value) lines.Add($"knob.{family.Key}.{knob.Key}={N(knob.Value)}");
         foreach (var family in overrides) foreach (var o in family.Value) lines.Add($"override.{family.Key}.{o.Key}={N(o.Value.L)} {N(o.Value.C)} {N(o.Value.H)}");
+        foreach (var style in effects) foreach (var eff in style.Value) lines.Add($"effect.{style.Key}.{eff.Key}={eff.Value.ToString(CultureInfo.InvariantCulture)}");
+        foreach (var style in swaps) foreach (var sw in style.Value) lines.Add($"swap.{style.Key}.{sw.Key}={sw.Value}");
         return string.Join("\n", lines);
     }
 
@@ -170,6 +229,10 @@ public sealed class Appearance
         foreach (var family in kept.knobs) knobs[family.Key] = new SortedDictionary<string, double>(family.Value, StringComparer.Ordinal);
         overrides.Clear();
         foreach (var family in kept.overrides) overrides[family.Key] = new SortedDictionary<string, Oklch>(family.Value, StringComparer.Ordinal);
+        effects.Clear();
+        foreach (var style in kept.effects) effects[style.Key] = new SortedDictionary<string, int>(style.Value, StringComparer.Ordinal);
+        swaps.Clear();
+        foreach (var style in kept.swaps) swaps[style.Key] = new SortedDictionary<string, string>(style.Value, StringComparer.Ordinal);
     }
 
     // A stored appearance is applied whole or refused whole.
@@ -209,6 +272,16 @@ public sealed class Appearance
                 string[] lch = value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 double At(int i) => lch.Length == 3 && double.TryParse(lch[i], NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : throw J.Error(name, "expected L C h");
                 result.SetOverride(tuned, name.Substring(("override." + parts[1] + ".").Length), new Oklch(At(0), At(1), At(2)));
+            }
+            else if (parts.Length == 3 && parts[0] == "effect")
+            {
+                int pct = int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) ? n : throw J.Error(name, "expected a whole percent 0..150");
+                result.SetEffect(parts[1], parts[2], pct);
+            }
+            else if (parts.Length >= 3 && parts[0] == "swap")
+            {
+                string part = name.Substring(("swap." + parts[1] + ".").Length);
+                result.SetSwap(parts[1], part, value);
             }
             else throw J.Error(name, "unknown setting");
         }

@@ -34,6 +34,8 @@ public sealed class ModuleList
     public IReadOnlyList<string> Told { get; private init; } = Array.Empty<string>();
     // P7.34: what the solver saved as modules, and what came from packages.
     public IReadOnlyList<LibraryModule> Library { get; private init; } = Array.Empty<LibraryModule>();
+    // P11.9: active consents for scripts/packages of others, parsed from m6h_overlay_copies' "consents" array.
+    public IReadOnlyList<Consent> Consents { get; private init; } = Array.Empty<Consent>();
 
     public static ModuleList Of(JsonElement answer)
     {
@@ -41,10 +43,14 @@ public sealed class ModuleList
         static string? Text(JsonElement of, string field) => of.GetProperty(field).GetString();
         // In safe mode nothing of the solver's is looked at, and the names are all that there is.
         bool safe = answer.GetProperty("safe_mode").GetBoolean(); var (entries, files) = safe ? (Array.Empty<JsonElement>(), Array.Empty<JsonElement>()) : (All("entries"), All("copies"));
+        var consents = new List<Consent>();
+        if (!safe && answer.TryGetProperty("consents", out JsonElement rawConsents) && rawConsents.ValueKind == JsonValueKind.Array)
+            foreach (JsonElement item in rawConsents.EnumerateArray())
+                if (Consent.Read(item) is { } active) consents.Add(active);
         var lines = new List<ModuleLine>(); string[] modules = All("modules").Select(name => name.GetString()!).ToArray();
         var list = new ModuleList
         {
-            Lines = lines, Library = safe ? Array.Empty<LibraryModule>() : OwnLibrary.Of(answer), Told = OwnModules.Told(answer), Replaced = entries.Select(entry => Text(entry, "replaces")!).ToArray(),
+            Lines = lines, Library = safe ? Array.Empty<LibraryModule>() : OwnLibrary.Of(answer), Told = OwnModules.Told(answer), Replaced = entries.Select(entry => Text(entry, "replaces")!).ToArray(), Consents = consents,
             AllBack = entries.Length == 0 ? null : new ModulePress(OwnModules.AllBack, "{\"shipped\":null}", "all built-in", null, OwnModules.BackHelp), seen = string.Join("\n", new[] { "modules", "entries", "copies" }.Select(field => answer.GetProperty(field).GetRawText())),
         };
         ModuleLine Line(JsonElement file)
@@ -149,16 +155,29 @@ public sealed class ModuleDesk
     private void Look(bool press, Action<ModuleList> then) => Ask("{\"do\":\"list\"}", true, press, answer => { ModuleList list = ModuleList.Of(answer); Shows(list); then(list); });
     private void Shows(ModuleList list) { List = list; Safe.Raise(Changed); }
 
-    private void Ask(string request, bool list, bool press, Action<JsonElement> then)
+    private void Ask(string request, bool list, bool press, Action<JsonElement> then, Action<string>? refused = null)
     {
         var (answer, why) = window.Ask(request);
-        if (why != null) { window.Say(why, true); return; }
+        if (why != null) { window.Say(why, true); refused?.Invoke(why); return; }
         using JsonDocument told = JsonDocument.Parse(answer!);
         asked.Add(new Asked(told.RootElement.GetProperty("number").GetInt32(), window.Opening, list, press, press && (request.StartsWith("{\"do\":\"remove\"", StringComparison.Ordinal) || request.StartsWith("{\"do\":\"restore\"", StringComparison.Ordinal)), then));
     }
 
     // One press at a time: a second one while its answer is on the way would make a second copy.
     private bool Free() { if (asked.All(one => !one.Press)) return true; window.Say(OwnModules.Busy, true); return false; }
+
+    // P11.9: withdraws one consent via m6h_overlay_copies without deleting any files, then refreshes the list.
+    public void Withdraw(Consent consent, Action<string?>? done = null)
+    {
+        if (!Free()) { done?.Invoke(OwnModules.Busy); return; }
+        Ask(consent.Withdraw, false, true, answer =>
+        {
+            string[] told = answer.TryGetProperty("told", out JsonElement raw) && raw.ValueKind == JsonValueKind.Array ? OwnModules.Told(answer) : Array.Empty<string>();
+            if (told.Length > 0) window.Say(string.Join(" ", told), true);
+            Look();
+            done?.Invoke(null);
+        }, why => done?.Invoke(why));
+    }
 
     public void Press(ModulePress press)
     {

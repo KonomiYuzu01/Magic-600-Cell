@@ -50,7 +50,7 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
         (_seat, _desk, _sheet) = (seat, new ModuleDesk(this), new OwnModulesSheet(() => seat.Frame.Tokens));
         _sheet.Pressed += _desk.Press;
         _sheet.Package += () => { _sheet?.Close(); Package(null); };
-        _desk.Changed += () => { _sheet?.Refresh(_desk?.List, Samples); Changed?.Invoke(); };
+        _desk.Changed += () => { _sheet?.Refresh(_desk?.List, Samples); Safe.Raise(Changed); };
         seat.Frame.Overlays.AddChild(_sheet);
     }
 
@@ -114,6 +114,28 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
             _desk?.Package(System.IO.File.ReadAllText(path));
         }
         catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { Say($"{System.IO.Path.GetFileName(path)} cannot be read.", true); }
+    }
+
+    /// <summary>P11.9: notifies Settings when the list of modules and consents refreshes.</summary>
+    public event Action? Changed;
+
+    /// <summary>P11.9: active consents for packages of others, or why they cannot be listed.</summary>
+    public (IReadOnlyList<Consent>? All, string? Why) Consents()
+    {
+        if (ShellAdapters.Overlay.Session.Off is { } off) return (null, off);
+        if (_desk == null) return (null, SessionRows.NoSession);
+        return _desk.List == null ? (Array.Empty<Consent>(), null) : (_desk.List.Consents, null);
+    }
+
+    /// <summary>P11.9: withdraws one consent via m6h_overlay_copies on the solver's press.</summary>
+    public string? Withdraw(Consent consent, UserEvent? asked)
+    {
+        if (asked == null) return SessionGate.SolverOnly;
+        if (ShellAdapters.Overlay.Session.Off is { } off) return off;
+        if (_desk == null) return SessionRows.NoSession;
+        string? immediate = null;
+        _desk.Withdraw(consent, why => immediate = why);
+        return immediate;
     }
 
     /// <summary>The program's own modules by their names, for a field that names one (P4.8). They are asked for once.</summary>
