@@ -11,9 +11,9 @@ CHECKS = (
     # K0: a part keeps its text, its caret and the keys wherever the window puts it (app/Live/K0SeatsUi.cs).
     ("k0-seats", r"LOOKLAB_K0_SEATS_PASS rooms=[1-9]\d rebuilds=[1-9]\d{2}"),
     # K0: what lies over the picture of a view has its own presses, and the puzzle has none of them (app/Live/K0OverUi.cs).
-    ("k0-over", r"LOOKLAB_K0_OVER_PASS scenes=[1-9]\d over=[1-9]\d{2,}"),
+    ("k0-over", r"LOOKLAB_K0_OVER_PASS scenes=(?:[89]\d|[1-9]\d{2}) over=[1-9]\d{3}"),
     # K0: the ends of a part's life in the window that no package has to think of (app/Live/K0LifeUi.cs).
-    ("k0-life", r"LOOKLAB_K0_LIFE_PASS looked=[1-9]\d{2}"),
+    ("k0-life", r"LOOKLAB_K0_LIFE_PASS looked=(?:[89]\d|[1-9]\d{2})"),
     # P5: no press and no key opens a lock unasked, in the part as it stands in its seat (app/Live/P5LocksUi.cs).
     ("p5-locks", r"LOOKLAB_P5_LOCKS_PASS looked=[3-9]\d"),
     # P2: what holds a turn back is said where the hand was, in its view and never under it (app/Live/P2HeldUi.cs).

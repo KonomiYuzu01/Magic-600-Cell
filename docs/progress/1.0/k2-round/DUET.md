@@ -29,6 +29,17 @@ For Claude working on a Linux machine of its own, without this project's Windows
 - "Works in the window" or "fast": you cannot see it. Say what was tested.
 - Writing in what the PC builds at the same time: `S7`, `GRAPHITE*`, `PAPER*`, and the signs in `tools/design/signs/`; `Ui/Style/`, `Model/Style/` (but for the sound, below), `ShellChrome.cs` beyond the one line that a piece needs.
 
+## The owner's rule of 2 January 2027, in force until the project is finished
+
+It wins over every order further down. In this round almost all work builds the real product. Only lost work, wrong results, crashes, a crossed solve boundary and what blocks the second solver run are looked at. **Any repair starts only when the building of the round is completely done.** Then the repairs are written first, the code is compiled, and only then is it checked and tested. So, from now on:
+
+1. **Stop `repair-saves`, `repair-boundary` and `repair-models` now.** Commit and push what is there, say in the status in three lines what is done and what is open, and leave the branches unjoined. They are taken up again in the repair block after the building. Every table of repairs below waits for the same time.
+2. **Build.** Take `w4-copy` and what follows it in the queue below, and the windows of the second queue whose models are in `duet/joined` (P3, P4, P6, P7, P11). Keep at least three pieces in work at once, each on a branch of its own that touches no file of another. `w12-host` is a piece in building: its two open rows belong to it, then it is joined without another round of readers.
+3. Nobody looks for faults in what stands. A fault that somebody meets on the way goes as one line into the status, under "For the repair block", with its file and line, and the building goes on. The one exception is a fault that keeps the program from compiling or starting, since nothing can be built on it.
+4. A piece is written to its end, compiled, and then tried once: its own tests and the page or window that shows it. What does not work in the piece itself is put right before it is joined: that is building, not repair.
+5. A piece is whole when its numbers work **in the program**, with the window. A model without its window is no finished number; build no further models ahead of the windows.
+6. At the top of the status stand two lists of numbers, kept after each join: "in the program" and "half: model or host only". The PC tries the first list in the real window and enters it in `state.tsv`.
+
 ## The queue
 
 In this order. "Model" means the classes without Godot and their tests; the control is then built from them.
@@ -81,6 +92,7 @@ Since 1 January 2027, 23:58 Pacific. Codex Astra read `repair-boundary` (8cbc09c
 | --- | --- | --- | --- |
 | `repair-saves` | `documents/generation.rs` near 940, `documents/keeper.rs` near 175 | `places.json` cannot be written, the texts can; after a kill the old path stands beside the new text, the document counts as clean there, and a save writes into the wrong file | a document whose path is not known to belong to its text opens without a file |
 | `repair-saves` | `documents/keeper.rs` near 146 to 155 | between the look at the paths and the writing of them a "Save as" changes a path; the keeper remembers what it looked at and not what it wrote | it remembers exactly the picture that it wrote |
+| `repair-saves` | `documents/links.rs`, `remember` (near 132), and `keep` (near 121) | seen on GitHub on 2 January 2027 (`keeper.rs`, `case_4_every_act_that_ends_an_unsaved_text_is_written_at_once`, "save an untitled text": `newer* (unknown)`): `remember` runs after a "Save as" on the thread of the command, reads `places.json` and writes it back with the documents that it read, while the keeper, woken by the same "Save as", writes the new path between the two. The older path, or none, then stands until the next writing | there is one way to change `places.json`, and reading, changing and writing are one step that nobody else comes between; a test holds `remember` between its reading and its writing |
 | `w12-host` | `SessionLifecycle.cs` near 526 and 729, `Takes`, `Carried`, `Closes` | a text typed while the rescue reads is given up after the second question, before the copy is published; a stop or a full disk then leaves the old solve open without the text | no text is closed before the other solve stands; the yes waits with it |
 | `w12-host` | `SessionLifecycle.cs` near 534 and 749, with the host's opening | the same on the plain way: the texts are closed, then the first line of the new opening cannot be written, and the old solve stays without them | as above. These two are one kind: one handing-over for both, and no second patch |
 | `w12-host` | `layer/block_reference.rs` near 148 and 217, `last_word` | a macro is saved anew with other turns; the page of the block goes on naming its old version, which nothing finds any more | a reference that leads nowhere is not given, or is called gone |

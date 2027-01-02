@@ -36,7 +36,7 @@
   "inputs": [
     {
       "path": "AGENTS.md",
-      "sha256": "0fe231005a6699d157fbfa6e43cd8e9038e93ee507cd42db15d57749a25f2212"
+      "sha256": "c008551294e5b5e37b06f34656fc8e7205b7b5645c24349557b70d6534e1d78b"
     },
     {
       "path": "assets/execution_trees.json.gz",
