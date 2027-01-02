@@ -8,7 +8,7 @@ using Magic600.Shell;
 // once is only shown again. K2StyleS5Tests registers the list.
 internal static partial class Program
 {
-    private static IEnumerable<(string Name, Action Run)> K2StyleS5eTests() => new Action[] { S5eARoomThatWasSeenIsOnlyShownAgain, S5eAnEmptiedSeatHasNothingBehind, S5eWhatStaysWasMadeForTheSame, S5eTheFrameAsksWhatStays, S5eAnArrangementIsKeptAfterItsPicture }.Select(run => (run.Method.Name, run));
+    private static IEnumerable<(string Name, Action Run)> K2StyleS5eTests() => new Action[] { S5eARoomThatWasSeenIsOnlyShownAgain, S5eAnEmptiedSeatHasNothingBehind, S5eWhatStaysWasMadeForTheSame, S5eTheFrameAsksWhatStays, S5eAnArrangementIsKeptAfterItsPicture, S5eWhatNobodySeesFollowsLater, S5eACommitAndItsPictureAreTwo }.Select(run => (run.Method.Name, run));
 
     private sealed class S5ePart { public string Id = "", At = ""; public bool Shows = true; }
 
@@ -83,5 +83,31 @@ internal static partial class Program
         string results = Repo("renderer/shell/project/Shell.Results.cs"), shell = Repo("renderer/shell/project/Shell.cs"); const string keeps = "ShellAdapters.Overlay.Session.KeepArrangement();";
         int asks = results.IndexOf("row != OverlaySession.KeepsLayout) " + keeps, StringComparison.Ordinal), begins = shell.IndexOf("private void BeginClose()", StringComparison.Ordinal), kept = shell.IndexOf(keeps, StringComparison.Ordinal), then = shell.IndexOf("if (ClosesThen()) return;", StringComparison.Ordinal);
         Check(asks > 0 && results.IndexOf("library.Invoke(_host, row, args", StringComparison.Ordinal) > asks && begins > 0 && kept > begins && then > kept, "a row or the end comes before the arrangement is kept"); Equal(OverlaySession.KeepsLayout, row);
+    }
+
+    // A part that is not seen costs a press nothing, and is never old once it is seen.
+    private static void S5eWhatNobodySeesFollowsLater()
+    {
+        int model = 0, shown = 0; bool seen = true; var quiet = new Quiet(); var part = new WhenSeen(() => seen, () => shown = model, quiet);
+        void Changes() { model++; part.Told(); }
+        Changes(); Equal((shown, part.Times), (1, 1), "what is seen follows at once");
+        seen = false; for (int n = 0; n < 5; n++) Changes(); Equal((shown, part.Times, part.Due), (1, 1, true), "a press pays for what nobody sees");
+        seen = true; part.Shown(); Equal((shown, part.Times, part.Due), (6, 2, false), "an old value is shown"); part.Shown(); quiet.Picture(); Equal(part.Times, 2, "it follows twice for one change");
+        // In a quiet picture, one part in each, the oldest first; a press puts it off.
+        seen = false; var order = new List<string>(); var other = new WhenSeen(() => false, () => order.Add("other"), quiet); var third = new WhenSeen(() => false, () => order.Add("third"), quiet);
+        other.Told(); third.Told(); other.Told(); Changes(); quiet.Act(); for (int n = 0; n < Quiet.Rest; n++) { quiet.Picture(); Equal(order.Count, 0, "it does not wait for the end of a press"); }
+        quiet.Picture(); Equal(string.Join(" ", order), "other", "one in a picture"); quiet.Act(); quiet.Picture(); Equal(order.Count, 1, "a press does not stop it");
+        for (int n = 0; n < Quiet.Rest + 3; n++) quiet.Picture(); Equal((string.Join(" ", order), shown, part.Due), ("other third", 7, false), "all of them, once");
+        // The parts of the window that did not ask whether they are seen, and who tells the window of a press.
+        string ui = "tools/looklab/app/Chrome/Ui/"; Check(Repo(ui + "InspectorPanels.cs").Contains("model.Changed += this.WhenSeen(Follow).Told;", StringComparison.Ordinal), "the Console"); Check(Repo(ui + "OrbitMapPane.cs").Contains("var later = this.WhenSeen(Refresh); rail.Source.Changed += later.Told;", StringComparison.Ordinal), "the map of the orbits");
+        string frame = Repo(ui + "ChromeFrame.cs"); Check(frame.Contains("Quiet.Window.Act();", StringComparison.Ordinal) && frame.Contains("else Quiet.Window.Picture();", StringComparison.Ordinal), "nobody tells of a press or of a quiet picture");
+    }
+
+    private static void S5eACommitAndItsPictureAreTwo()
+    {
+        var own = new OwnPicture(); Check(own.Takes() && own.Takes(), "a picture without a commit waits");
+        own.Wrote(); own.Wrote(); Check(!own.Takes(), "a commit and its picture are one"); Check(own.Takes() && own.Takes(), "the new state waits longer than one picture");
+        // One commit after the other, without an end: every second picture takes what there is.
+        int took = 0; for (int n = 0; n < 10; n++) { own.Wrote(); if (own.Takes()) took++; } Equal(took, 5, "the view stands while one works");
     }
 }

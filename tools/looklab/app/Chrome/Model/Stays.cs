@@ -56,3 +56,48 @@ public sealed class SeatStand<T> where T : class
     /// <summary>What is behind leaves the window.</summary>
     public void Clear() { foreach (T one in behind) if (here(one)) { leave(one); show(one, true); } behind.Clear(); }
 }
+
+/// <summary>A part that follows its model only where somebody sees it. Unseen, it is due: it follows in a quiet picture (<see cref="Quiet"/>), or at the
+/// latest when it is shown again, before it is drawn. So no press pays for what nobody sees, and nothing old is ever shown.</summary>
+public sealed class WhenSeen(Func<bool> seen, Action follow, Quiet? quiet = null)
+{
+    /// <summary>Its model is another one since it followed last.</summary>
+    public bool Due { get; private set; }
+    /// <summary>How many times it followed so far.</summary>
+    public int Times { get; private set; }
+
+    /// <summary>Its model changed.</summary>
+    public void Told() { if (seen()) Now(); else { Due = true; quiet?.Wait(this); } }
+    /// <summary>It was shown or hidden.</summary>
+    public void Shown() { if (Due && seen()) Now(); }
+    internal void Now() { Due = false; Times++; follow(); }
+}
+
+/// <summary>What can wait until nobody does anything: one part in a picture, the oldest first, and none for a while after each press.</summary>
+public sealed class Quiet
+{
+    /// <summary>The window's own.</summary>
+    public static Quiet Window { get; } = new();
+    public const int Rest = 8;
+    private readonly List<WhenSeen> waits = new();
+    private int rests;
+
+    public void Wait(WhenSeen one) { if (!waits.Contains(one)) waits.Add(one); }
+    /// <summary>Somebody does something.</summary>
+    public void Act() => rests = Rest;
+    /// <summary>A picture that had nothing else to do.</summary>
+    public void Picture()
+    {
+        if (waits.Count == 0) return; if (rests > 0) { rests--; return; }
+        WhenSeen one = waits[0]; waits.RemoveAt(0); if (one.Due) one.Now();
+    }
+}
+
+/// <summary>A row that the session wrote, and the first picture of what it made, are two pictures: each of them takes long by itself.</summary>
+public sealed class OwnPicture
+{
+    private bool wrote, waited;
+    public void Wrote() => wrote = true;
+    /// <summary>Whether this picture takes the new state. One that wrote does not, and the one after it always does.</summary>
+    public bool Takes() { bool waits = wrote && !waited; (wrote, waited) = (false, waits); return !waits; }
+}

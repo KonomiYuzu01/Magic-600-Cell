@@ -1196,6 +1196,7 @@ public sealed partial class ChromeFrame : Control
         }
         if (input is InputEventKey { Echo: false } held && (held.Keycode is Key.Ctrl or Key.Alt or Key.Shift || KeyHeldBack?.Invoke(OS.GetKeycodeString(held.Keycode)) == true)) LookAtKeys();
         if (input is InputEventMouseButton) noticeRests = 0;
+        if (input is InputEventMouseButton or InputEventKey or InputEventMouseMotion { ButtonMask: not 0 }) Quiet.Window.Act();
         if (changes == null) return;
         // C21: a button's press or release and a drag are the pointer acting, until the frame's next process step; a
         // key ends it. A control's own signal (a tab's press, a splitter's drag) comes after this, in the same event.
@@ -1220,7 +1221,7 @@ public sealed partial class ChromeFrame : Control
         else if (settles > 0 && (settles -= delta) <= 0) dirty = true;
         if (plans != null && (WantsThird() != (third != null) | LinesGrow())) dirty = true;
         // K0: a text in the middle of an input method is not taken out of the window for a layout; that one waits for its end.
-        if (dirty && !PartKeep.Composing(GetViewport())) Flush();
+        if (dirty && !PartKeep.Composing(GetViewport())) Flush(); else Quiet.Window.Picture();
         ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());
         PointAtNotice(delta);
         if (pointer is { } at) TipWatch.Follow(GetViewport().GuiGetHoveredControl(), at);

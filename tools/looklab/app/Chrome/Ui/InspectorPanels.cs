@@ -362,7 +362,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 Input.Text = History.Step(key.Keycode == Key.Up ? -1 : 1); Input.CaretColumn = Input.Text.Length; Input.AcceptEvent();
             };
         }
-        model.Changed += Follow;
+        model.Changed += this.WhenSeen(Follow).Told;
         Refresh();
     }
 

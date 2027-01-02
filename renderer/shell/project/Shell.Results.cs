@@ -178,14 +178,18 @@ public partial class Shell : ISessionHost
         // K2 P2: the host ends the keys on their way before it takes the row, so they end here first: after one that opened
         // another solve, the row is not that one's.
         var opened = _openRevision;
+        var settles = Magic600.Chrome.Laps.In("the keys before it");
         ((ISessionHost)this).SettleKeys();
+        settles.Dispose();
         // The row may close this solve: what was arranged by hand in it is kept first.
         if (_openRevision == opened && row != OverlaySession.KeepsLayout) ShellAdapters.Overlay.Session.KeepArrangement();
         if (_openRevision != opened)
         {
             return (false, 0, SessionRows.OtherSession);
         }
+        var writes = Magic600.Chrome.Laps.In("the session's row");
         var taken = library.Invoke(_host, row, args, out var job) == HostLibrary.Ok;
+        writes.Dispose();
         _command = taken ? CommandReceipt.CommandOf(library.Answer(_host)) : null;
         var why = taken ? null : Told(library.LastError(_host));
         FollowSolve();
