@@ -54,7 +54,16 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
     private readonly VBoxContainer areasBox = new() { Name = AreasName, SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly VBoxContainer listBox = new() { Name = ListName, SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly ScrollContainer areaScroll, listScroll;
-    private readonly HSplitContainer split = new() { Name = "SettingsSplit", SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    private readonly SplitContainer split = new() { Name = "SettingsSplit", SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    private float line = 24;
+
+    // In a narrow dock the areas stand over the list, a few lines high, or the list would be a word wide.
+    private void Lays()
+    {
+        bool narrow = Size.X > 0 && Size.X < line * 16; split.Vertical = narrow;
+        areaScroll.CustomMinimumSize = narrow ? new Vector2(0, line * 5) : new Vector2(line * 5, 0);
+        areaScroll.SizeFlagsVertical = narrow ? SizeFlags.Fill : SizeFlags.ExpandFill;
+    }
     private readonly Dictionary<string, Control> lineControls = new(StringComparer.Ordinal);
     private string? copy;
     private string? selectedArea;
@@ -142,6 +151,7 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
         listScroll.AddChild(listBox);
         split.AddChild(listScroll);
         AddChild(split);
+        Resized += Lays;
 
         page.Changed += OnModelChanged;
         PartStyles.Changed += Dress;
@@ -318,7 +328,7 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
         AddThemeConstantOverride("separation", gap);
         areasBox.AddThemeConstantOverride("separation", gap);
         listBox.AddThemeConstantOverride("separation", gap);
-        areaScroll.CustomMinimumSize = new Vector2(t.Px("control.height") * 5, 0);
+        line = t.Px("control.height"); Lays();
         if (on) Refresh();
     }
 
