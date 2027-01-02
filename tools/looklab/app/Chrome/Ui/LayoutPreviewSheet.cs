@@ -35,22 +35,9 @@ public sealed partial class LayoutPreviewSheet : ChromeOverlay
         var column = new VBoxContainer();
         column.AddChild(ChromeWidgets.Text("Layout: " + preview.Name, "SheetTitle", true));
         column.AddChild(ChromeWidgets.Text("prepared by " + preview.Id + " · " + preview.Source, "DimLabel", true));
-        var schematic = new Control { Name = SchematicName, CustomMinimumSize = new Vector2(0, t.Px("control.height") * 7), ClipContents = true, MouseFilter = MouseFilterEnum.Ignore };
+        var schematic = Miniature(boxes, title, Tokens, opens, t.Px("control.height") * 7);
+        schematic.Name = SchematicName;
         column.AddChild(schematic);
-        foreach (LayoutBox box in boxes)
-        {
-            bool isNew = box.Kind != LayoutPreviews.ViewKind && box.Panes.Any(opens.Contains);
-            var cell = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore, ClipContents = true };
-            cell.AnchorLeft = (float)box.X; cell.AnchorTop = (float)box.Y; cell.AnchorRight = (float)(box.X + box.W); cell.AnchorBottom = (float)(box.Y + box.H);
-            cell.OffsetLeft = 1; cell.OffsetTop = 1; cell.OffsetRight = -1; cell.OffsetBottom = -1;
-            var style = new StyleBoxFlat { BgColor = t.C(box.Kind == LayoutPreviews.ViewKind ? "field.background" : "control.background"), BorderColor = t.C(isNew ? "state.preview" : "panel.border") };
-            style.SetBorderWidthAll(isNew ? 2 : 1);
-            cell.AddThemeStyleboxOverride("panel", style);
-            cell.SetMeta("opens", isNew); cell.SetMeta("kind", box.Kind); cell.SetMeta("panes", string.Join("+", box.Panes));
-            string words = box.Kind == LayoutPreviews.ViewKind ? box.Panes[0] : string.Join(" · ", box.Panes.Select(title));
-            Label name = ChromeWidgets.Text(words, "MicroLabel", true); name.HorizontalAlignment = HorizontalAlignment.Center;
-            cell.AddChild(name); schematic.AddChild(cell);
-        }
         var closing = new HBoxContainer { Name = ClosesName }; closing.SetMeta("closes", string.Join("+", closes)); column.AddChild(closing);
         if (closes.Count > 0)
         {
@@ -94,4 +81,27 @@ public sealed partial class LayoutPreviewSheet : ChromeOverlay
 
     public void Apply() { if (Preview is { } preview && !ApplyButton.Disabled) Safe.Raise(Applied, preview); }
     public void Dismiss() { if (Preview is { } preview) Safe.Raise(Dismissed, preview); }
+
+    // P11.6: shared schematic miniature drawn from LayoutPreviews.Boxes for LayoutPreviewSheet and Settings' rooms/layouts chooser.
+    public static Control Miniature(IReadOnlyList<LayoutBox> boxes, Func<string, string> title, Func<TokenSet> tokens, IReadOnlyList<string>? opens = null, float height = 0)
+    {
+        TokenSet t = tokens();
+        float h = height > 0 ? height : t.Px("control.height") * 4;
+        var schematic = new Control { CustomMinimumSize = new Vector2(0, h), ClipContents = true, MouseFilter = MouseFilterEnum.Ignore };
+        foreach (LayoutBox box in boxes)
+        {
+            bool isNew = opens != null && box.Kind != LayoutPreviews.ViewKind && box.Panes.Any(opens.Contains);
+            var cell = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore, ClipContents = true };
+            cell.AnchorLeft = (float)box.X; cell.AnchorTop = (float)box.Y; cell.AnchorRight = (float)(box.X + box.W); cell.AnchorBottom = (float)(box.Y + box.H);
+            cell.OffsetLeft = 1; cell.OffsetTop = 1; cell.OffsetRight = -1; cell.OffsetBottom = -1;
+            var style = new StyleBoxFlat { BgColor = t.C(box.Kind == LayoutPreviews.ViewKind ? "field.background" : "control.background"), BorderColor = t.C(isNew ? "state.preview" : "panel.border") };
+            style.SetBorderWidthAll(isNew ? 2 : 1);
+            cell.AddThemeStyleboxOverride("panel", style);
+            cell.SetMeta("opens", isNew); cell.SetMeta("kind", box.Kind); cell.SetMeta("panes", string.Join("+", box.Panes));
+            string words = box.Kind == LayoutPreviews.ViewKind ? box.Panes[0] : string.Join(" · ", box.Panes.Select(title));
+            Label name = ChromeWidgets.Text(words, "MicroLabel", true); name.HorizontalAlignment = HorizontalAlignment.Center;
+            cell.AddChild(name); schematic.AddChild(cell);
+        }
+        return schematic;
+    }
 }
