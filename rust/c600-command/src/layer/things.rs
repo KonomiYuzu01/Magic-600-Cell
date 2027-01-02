@@ -1,6 +1,6 @@
-//! The solver's things in a practice copy (wiring round 2, W4): the macros with their notes, tiles and sockets, the saved
-//! sets and filters with the applied filter, the grip map, the arrangement of the window by hand and the places of the
-//! scripts in the box.
+//! The solver's things in a practice copy (wiring round 2, W4): the macros with their notes, tiles and sockets, the values
+//! of the last buffer's constructions, the saved sets and filters with the applied filter, the grip map, the arrangement
+//! of the window by hand and the places of the scripts in the box.
 //!
 //! [`CommandLayer::things`] reads them from the solve as they stand, without copying a word, and [`Shell::bring`] writes
 //! them into the copy before the way to the solve's state.
@@ -57,6 +57,8 @@ pub enum Kind {
     Macro,
     MacroNote,
     MacroSockets,
+    /// The values of one construction of the last buffer ([`endgame`]), which count as a macro of the solver's.
+    LastBuffer,
     Set,
     SavedFilter,
     AppliedFilter,
@@ -83,6 +85,7 @@ impl Kind {
             _ if name.starts_with(MACRO_PREFIX) => Kind::Macro,
             _ if name.starts_with(NOTE_PREFIX) => Kind::MacroNote,
             _ if name.starts_with(sockets::PREFIX) => Kind::MacroSockets,
+            _ if name.starts_with(endgame::PREFIX) => Kind::LastBuffer,
             _ if name.starts_with(SAVED_SET_PREFIX) => Kind::Set,
             _ if name.starts_with(filter::FILTER_SAVED_PREFIX) => Kind::SavedFilter,
             _ if name.starts_with(marks::MARK_PREFIX) => Kind::MarkedPlace,
@@ -94,7 +97,7 @@ impl Kind {
 
     fn comes(self, kinds: Kinds) -> bool {
         match self {
-            Kind::Macro | Kind::MacroNote | Kind::MacroSockets => kinds.macros,
+            Kind::Macro | Kind::MacroNote | Kind::MacroSockets | Kind::LastBuffer => kinds.macros,
             // A filter names sets, and a program calls them by their names.
             Kind::Set | Kind::SavedFilter | Kind::AppliedFilter => kinds.filters,
             Kind::GripMap => kinds.keys,
@@ -298,6 +301,7 @@ fn shown(kind: Kind, name: &str) -> String {
     match kind {
         Kind::Macro => name[MACRO_PREFIX.len()..].to_owned(),
         Kind::MacroNote | Kind::MacroSockets => of_macro(kind, name).to_owned(),
+        Kind::LastBuffer => name[endgame::PREFIX.len()..].to_owned(),
         Kind::Set => name[SAVED_SET_PREFIX.len()..].to_owned(),
         Kind::SavedFilter => filter::decode_saved_filter_name(name).unwrap_or_else(|| name.to_owned()),
         Kind::MarkedPlace => name[marks::MARK_PREFIX.len()..].to_owned(),
@@ -320,6 +324,8 @@ fn reads(kind: Kind, name: &str, value: &RecordValue, model: &str) -> Result<(),
         }
         Kind::MacroNote => well(macro_notes::read(name, value).is_some(), "it is not a note that the solver wrote"),
         Kind::MacroSockets => well(sockets::read(name, value).is_some(), "it is not a list of sockets"),
+        // Whether they name something is checked where they are used, as in the solve.
+        Kind::LastBuffer => well(endgame::read(name, value).is_some(), "they are not the values of a construction"),
         Kind::Set => {
             let set = crate::sets::preflight_saved_set(&value.payload, &name[SAVED_SET_PREFIX.len()..], model);
             set.map(|_| ()).map_err(|error| error.detail)

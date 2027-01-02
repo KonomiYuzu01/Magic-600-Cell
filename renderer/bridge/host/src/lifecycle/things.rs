@@ -186,6 +186,7 @@ fn name_of(kind: Kind) -> &'static str {
         Kind::Macro => "macro",
         Kind::MacroNote => "macro_note",
         Kind::MacroSockets => "macro_sockets",
+        Kind::LastBuffer => "last_buffer",
         Kind::Set => "set",
         Kind::SavedFilter => "saved_filter",
         Kind::AppliedFilter => "applied_filter",

@@ -285,6 +285,8 @@ pub fn full(root: &Path) -> PathBuf {
             r#"{"macro": {"record": "macro/ring", "version": 1}, "metadata": {"note": "turns three", "tile": null}}"#
                 .into(),
         ),
+        // The values of a construction of the last buffer.
+        ("endgame.configure", r#"{"family": "transfer", "parameters": {"q": [4, 3, 0, 2, 1], "x": 4242}}"#.into()),
         // The goals, the plan and the roles.
         ("solve.goal.begin", r#"{"done": "when it is closed", "name": "the first ring"}"#.into()),
         ("solve.goal.begin", r#"{"done": "", "name": "the second ring"}"#.into()),
@@ -370,6 +372,7 @@ pub fn another_day(host: &Host) {
             "macro.variant.create",
             r#"{"macro": {"record": "macro/two", "version": 1}, "transform": "inverse"}"#.into(),
         ),
+        ("endgame.configure", r#"{"family": "transfer", "parameters": {"q": [0, 1, 2, 3, 4], "x": 4242}}"#.into()),
         ("solve.goal.begin", r#"{"done": "", "name": "the third ring"}"#.into()),
         ("solve.plan.set", r#"{"plan": [{"set": "order", "to": [7, 4, 9]}, {"orbit": 7, "set": "note", "to": "last"}]}"#.into()),
         ("target.next.set", format!(r#"{{"destination": {}, "piece": {}}}"#, far[12], far[13])),

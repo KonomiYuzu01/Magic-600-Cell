@@ -1992,7 +1992,7 @@ impl<S: Store> CommandLayer<S> {
                     return Err(unadmitted("a job's completion that writes a macro's sockets"));
                 }
                 let constructed = |write: &RecordWrite| endgame::read(&write.name, write.value.as_ref()?);
-                if stored.records.iter().any(|write| constructed(write).is_some()) {
+                if !things && stored.records.iter().any(|write| constructed(write).is_some()) {
                     return Err(unadmitted("a job's completion that writes the values of a construction"));
                 }
                 if things {
