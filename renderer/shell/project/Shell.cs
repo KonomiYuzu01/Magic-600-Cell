@@ -971,6 +971,7 @@ public partial class Shell : Control
         D02.ShellJumble.Pan.LetGo();
         _further.LetGo();
         _thirdFurther.LetGo();
+        ShellAdapters.Rings.LetGo();
         if (_viewDrag.Release() && GetViewport().GuiIsDragging()) GetViewport().GuiCancelDrag();
     }
 

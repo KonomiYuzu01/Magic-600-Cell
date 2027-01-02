@@ -19,6 +19,9 @@ internal static partial class Program
         (nameof(AdrP10NeverOverlapsOrOpensFifthPane), AdrP10NeverOverlapsOrOpensFifthPane),
         (nameof(AdrP10LateAnswerAndSolveSwitchNeverLeak), AdrP10LateAnswerAndSolveSwitchNeverLeak),
         (nameof(AdrP10ProjectionForThisPaneAloneAndKeys), AdrP10ProjectionForThisPaneAloneAndKeys),
+        (nameof(AdrP10RingsNeverUndoRightDragOrOverlapOpening), AdrP10RingsNeverUndoRightDragOrOverlapOpening),
+        (nameof(AdrP10RingsHandFollowingSixPlanesAndHalfTurnCrossing), AdrP10RingsHandFollowingSixPlanesAndHalfTurnCrossing),
+        (nameof(AdrP10RingsAxisAlignWithin1e9AndFocusedKeys), AdrP10RingsAxisAlignWithin1e9AndFocusedKeys),
     };
 
     // ----- 1 (P10.1, P10.5, P10.6): Global or Local never lose or dim a piece because of this pane -----
@@ -440,6 +443,255 @@ internal static partial class Program
             Equal(cap0.State, KeyCapState.Bound, "0 is bound in key map");
             Equal(cap0.Label, "Third view", "0 cap shows Third view");
         }
+    }
+
+    // ----- 6 (P10.21, Must never happen #5): Rings never undo right-drag, hold no own rotation, never overlap opening -----
+
+    private static void AdrP10RingsNeverUndoRightDragOrOverlapOpening()
+    {
+        // Strip sits strictly outside RoundRoom.Opening when view fits; collapses cleanly when view is too small.
+        var place = new PaneRect(100, 80, 640, 480);
+        const int strip = 26;
+        Check(RoundRoom.Stands(place.Width, place.Height, strip), "strip stands on 640x480");
+        PaneRect opening = RoundRoom.Opening(place, strip);
+        Equal(opening, new PaneRect(126, 106, 588, 428));
+        IReadOnlyList<PaneRect> bands = ViewRings.StripBands(place, strip);
+        Equal(bands.Count, 4, "four border strip bands around opening");
+        foreach (PaneRect band in bands)
+        {
+            Check(!band.Overlaps(opening), $"ring strip band {band} overlaps opening {opening}");
+            Check(ViewPanes.Inside(place, band), $"ring strip band {band} lies outside view place {place}");
+        }
+        // All 6 placed ring hit boxes and 4 axis hit boxes are pairwise disjoint, inside place, and never overlap opening.
+        RingPlacement placed = ViewRings.Place(place, strip);
+        Equal((placed.Rings.Count, placed.Axes.Count), (6, 4), "6 rings and 4 axis controls placed");
+        PaneRect[] allControls = placed.Rings.Concat(placed.Axes).ToArray();
+        for (int i = 0; i < allControls.Length; i++)
+        {
+            Check(!allControls[i].Overlaps(opening), $"ring/axis control {i} {allControls[i]} overlaps opening {opening}");
+            Check(ViewPanes.Inside(place, allControls[i]), $"ring/axis control {i} {allControls[i]} lies outside view place");
+            for (int j = i + 1; j < allControls.Length; j++)
+                Check(!allControls[i].Overlaps(allControls[j]), $"ring/axis controls {i} and {j} overlap");
+        }
+
+        // Adapter seam: RingsAdapter mounts RoundView on Global and Local reading live ShellCamera.Q + Dirty with no own rotation.
+        string ringsAdapter = Repo("renderer/shell/project/ShellAdapters.Rings.cs");
+        Check(ringsAdapter.Contains("frame.RoundView(Parts.Global, _globalView, width);", StringComparison.Ordinal), "mounts rings round Global");
+        Check(ringsAdapter.Contains("frame.RoundView(Parts.Local, _localView, width);", StringComparison.Ordinal), "mounts rings round Local");
+        Check(ringsAdapter.Contains("D02.ShellJumble.Camera.Q", StringComparison.Ordinal) && ringsAdapter.Contains("D02.ShellJumble.Camera.Dirty = true", StringComparison.Ordinal), "reads/writes live ShellCamera.Q and Dirty");
+        Check(ringsAdapter.Contains("D02.ShellLocal.Camera(D02.ShellJumble.Camera).Q", StringComparison.Ordinal), "Local rings follow active linked/unlinked camera");
+
+        var tiny = new PaneRect(0, 0, RoundRoom.LeastWidth + 10, RoundRoom.LeastHeight + 10);
+        Check(!RoundRoom.Stands(tiny.Width, tiny.Height, strip), "too small for strip");
+        Equal(RoundRoom.Opening(tiny, strip), tiny, "small view keeps full opening");
+        Equal(ViewRings.StripBands(tiny, strip).Count, 0, "small view draws no ring strip bands");
+
+        // Rings read and write live Q directly and never undo a prior right-drag or touch 3D spin.
+        double[] q = P10Identity4(), spin = P10Identity4();
+        ViewRings.RotatePlane(q, 0, 3, -0.45);
+        ViewRings.RotatePlane(q, 1, 3, 0.32);
+        ViewRings.RotatePlane(spin, 0, 2, 0.25);
+        double[] spinCopy = (double[])spin.Clone();
+        double[] afterRightDrag = (double[])q.Clone();
+
+        bool dirty = false;
+        var rings = new ViewRings(() => q, () => dirty = true);
+        Equal(rings.Planes.Count, 6, "six 4D coordinate planes");
+        Equal(rings.Q, q, "reads live Q directly with no rotation of its own");
+
+        for (int p = 0; p < 6; p++)
+        {
+            dirty = false;
+            rings.TurnPlane(p, 0.35);
+            Check(dirty, $"ring {p} sets Dirty");
+            P10AssertSpecialOrthogonal(q, $"after +turn on plane {p}");
+            Check(!P10MatrixClose(q, P10Identity4(), 1e-4), $"ring {p} must not wipe right-drag to identity");
+            Check(!P10MatrixClose(q, afterRightDrag, 1e-4), $"ring {p} must rotate Q");
+            rings.TurnPlane(p, -0.35);
+            Check(P10MatrixClose(q, afterRightDrag, 1e-12), $"ring {p} round-trip must preserve prior right-drag");
+        }
+        Check(P10MatrixClose(spin, spinCopy, 1e-12), "rings must never touch 3D spin");
+
+        // A right-drag occurring between two ring turns is preserved by the second ring turn.
+        rings.TurnPlane(0, 0.2);
+        ViewRings.RotatePlane(q, 0, 3, -0.3);
+        double[] mid = (double[])q.Clone();
+        rings.TurnPlane(4, 0.25);
+        rings.TurnPlane(4, -0.25);
+        Check(P10MatrixClose(q, mid, 1e-12), "right-drag between ring turns is preserved");
+    }
+
+    // ----- 7 (P10.22): Hand-following drag across all six planes, single-plane isolation, half-turn crossing -----
+
+    private static void AdrP10RingsHandFollowingSixPlanesAndHalfTurnCrossing()
+    {
+        // Verify hand-following direction on each of the 6 planes (screen y down, core y up).
+        // 0: x–y — clockwise screen drag (+d) rotates (+1,0,0,0) downward (core -y < 0) and (0,+1,0,0) rightward (+x > 0).
+        {
+            double[] q = P10Identity4();
+            var rings = new ViewRings(q, () => { });
+            rings.TurnPlane(0, 0.2);
+            double[] ex = P10Column4(q, 0), ey = P10Column4(q, 1);
+            Check(ex[1] < -0.1, "x–y clockwise moves +x downward (core -y): " + ex[1]);
+            Check(ey[0] > 0.1, "x–y clockwise moves +y rightward (core +x): " + ey[0]);
+            Equal((ex[2], ex[3], ey[2], ey[3]), (0.0, 0.0, 0.0, 0.0), "x–y leaves z and w untouched");
+        }
+        // 1: x–z — top-edge rightward drag (+d) moves front (+z) rightward (+x > 0).
+        {
+            double[] q = P10Identity4();
+            var rings = new ViewRings(q, () => { });
+            rings.TurnPlane(1, 0.2);
+            double[] ez = P10Column4(q, 2);
+            Check(ez[0] > 0.1, "x–z rightward moves front +z rightward (+x): " + ez[0]);
+            Equal((ez[1], ez[3]), (0.0, 0.0), "x–z leaves y and w untouched");
+        }
+        // 2: x–w — top-edge rightward drag (+d) moves near (+w) rightward (+x > 0), matching right-drag ShellCamera.Turn(+d, 0).
+        {
+            double[] q = P10Identity4();
+            var rings = new ViewRings(q, () => { });
+            rings.TurnPlane(2, 0.2);
+            double[] ew = P10Column4(q, 3);
+            Check(ew[0] > 0.1, "x–w rightward moves near +w rightward (+x): " + ew[0]);
+            Equal((ew[1], ew[2]), (0.0, 0.0), "x–w leaves y and z untouched");
+        }
+        // 3: y–z — right-edge downward drag (+d) moves front (+z) downward (core -y < 0).
+        {
+            double[] q = P10Identity4();
+            var rings = new ViewRings(q, () => { });
+            rings.TurnPlane(3, 0.2);
+            double[] ez = P10Column4(q, 2);
+            Check(ez[1] < -0.1, "y–z downward moves front +z downward (core -y): " + ez[1]);
+            Equal((ez[0], ez[3]), (0.0, 0.0), "y–z leaves x and w untouched");
+        }
+        // 4: y–w — right-edge downward drag (+d) moves near (+w) downward (core -y < 0), matching right-drag ShellCamera.Turn(0, +d).
+        {
+            double[] q = P10Identity4();
+            var rings = new ViewRings(q, () => { });
+            rings.TurnPlane(4, 0.2);
+            double[] ew = P10Column4(q, 3);
+            Check(ew[1] < -0.1, "y–w downward moves near +w downward (core -y): " + ew[1]);
+            Equal((ew[0], ew[2]), (0.0, 0.0), "y–w leaves x and z untouched");
+        }
+        // 5: z–w — left-edge upward drag (+d, from z toward w) moves +z toward +w (+w > 0).
+        {
+            double[] q = P10Identity4();
+            var rings = new ViewRings(q, () => { });
+            rings.TurnPlane(5, 0.2);
+            double[] ez = P10Column4(q, 2);
+            Check(ez[3] > 0.1, "z–w upward moves +z toward +w: " + ez[3]);
+            Equal((ez[0], ez[1]), (0.0, 0.0), "z–w leaves x and y untouched");
+        }
+
+        // Crossing half a turn (±pi) smoothly in both directions without jumping, locked to one plane per drag.
+        Check(Math.Abs(ViewRings.WrapDelta(Math.PI * 1.9) - (-Math.PI * 0.1)) < 1e-12, "wrap +pi crossing");
+        Check(Math.Abs(ViewRings.WrapDelta(-Math.PI * 1.9) - (Math.PI * 0.1)) < 1e-12, "wrap -pi crossing");
+
+        double[] dragQ = P10Identity4();
+        var dragRings = new ViewRings(dragQ, () => { });
+        const double cx = 200, cy = 200, radius = 150;
+        // Drag across the -x axis (theta = +3.05 -> -3.05 -> +3.05 rad) on plane 0 (x–y).
+        double[] angles = { 3.05, 3.12, -3.10, -3.02, -3.10, 3.12, 3.05 };
+        dragRings.BeginDrag(0, cx + radius * Math.Cos(angles[0]), cy + radius * Math.Sin(angles[0]), cx, cy);
+        Equal(dragRings.DraggingPlane, 0, "drag locks plane 0");
+        for (int i = 1; i < angles.Length; i++)
+            Check(dragRings.MoveDrag(cx + radius * Math.Cos(angles[i]), cy + radius * Math.Sin(angles[i]), cx, cy), $"move {i}");
+        dragRings.EndDrag();
+        Equal(dragRings.DraggingPlane, null, "drag ends cleanly");
+        // Going across ±pi and back to the exact start angle returns Q to identity without any 2*pi jump!
+        Check(P10MatrixClose(dragQ, P10Identity4(), 1e-12), "crossing half a turn and back is exact");
+    }
+
+    // ----- 8 (P10.23, P10.25): Axis alignment within 1e-9 (including antipode), Tab/Left/Right focus rules, digits pass through -----
+
+    private static void AdrP10RingsAxisAlignWithin1e9AndFocusedKeys()
+    {
+        double[] q = P10Identity4();
+        bool dirty = false;
+        var rings = new ViewRings(q, () => dirty = true);
+        Equal(ViewRings.Axes.Count, 4, "four 4D axes x, y, z, w");
+        Sequence(ViewRings.Axes.Select(a => a.Name), new[] { "x", "y", "z", "w" }, "axis names");
+
+        // Start from a scrambled 4D orientation across all 6 planes, then align each axis to the eye (0, 0, 0, 1).
+        for (int p = 0; p < 6; p++) rings.TurnPlane(p, 0.37 * (p + 1));
+        for (int axis = 0; axis < 4; axis++)
+        {
+            dirty = false;
+            rings.AlignAxisToEye(axis);
+            Check(dirty, $"align axis {axis} marks Dirty");
+            P10AssertSpecialOrthogonal(q, $"align axis {axis}");
+            double[] image = P10Column4(q, axis);
+            double err = Math.Sqrt(image[0] * image[0] + image[1] * image[1] + image[2] * image[2] + (image[3] - 1.0) * (image[3] - 1.0));
+            Check(err < 1e-9, $"axis {axis} err={err}");
+        }
+
+        // Exact antipodal case (-w -> +w) must still yield SO(4) (det = +1) within 1e-9.
+        P10Identity4().CopyTo(q, 0);
+        ViewRings.RotatePlane(q, 0, 3, Math.PI);
+        rings.AlignAxisToEye(3);
+        P10AssertSpecialOrthogonal(q, "antipodal w");
+        double[] antipodeImg = P10Column4(q, 3);
+        double antipodeErr = Math.Sqrt(antipodeImg[0] * antipodeImg[0] + antipodeImg[1] * antipodeImg[1] + antipodeImg[2] * antipodeImg[2] + (antipodeImg[3] - 1.0) * (antipodeImg[3] - 1.0));
+        Check(antipodeErr < 1e-9, $"antipodal w err={antipodeErr}");
+
+        // P10.25: Left/Right = 5 deg, Shift = 15 deg, ONLY when focused; digits never consumed; Tab cycles rings.
+        double[] beforeUnfocused = (double[])q.Clone();
+        rings.HasFocus = false;
+        Check(!rings.HandleKey("Right", false) && !rings.HandleKey("Left", true), "unfocused ring ignores arrows");
+        Check(P10MatrixClose(q, beforeUnfocused, 1e-12), "unfocused key leaves Q unchanged");
+
+        rings.HasFocus = true;
+        rings.FocusedRing = 0;
+        for (int d = 0; d <= 9; d++)
+            Check(!rings.HandleKey(d.ToString(CultureInfo.InvariantCulture), false), $"digit {d} must pass through");
+
+        rings.FocusNextRing(1);
+        Equal(rings.FocusedRing, 1, "Tab advances to next ring");
+        rings.FocusNextRing(-2);
+        Equal(rings.FocusedRing, 5, "Shift+Tab wraps backward across 6 rings");
+
+        double[] beforeStep = (double[])q.Clone();
+        Check(rings.HandleKey("Right", false), "focused ring takes Right (5 deg)");
+        Check(!P10MatrixClose(q, beforeStep, 1e-4), "5 deg rotates Q");
+        Check(rings.HandleKey("Left", false), "focused ring takes Left (-5 deg)");
+        Check(P10MatrixClose(q, beforeStep, 1e-12), "5 deg right + 5 deg left cancels");
+
+        Check(rings.HandleKey("Right", true), "Shift+Right turns 15 deg");
+        for (int i = 0; i < 3; i++) Check(rings.HandleKey("Left", false), "three 5 deg steps cancel 15 deg");
+        Check(P10MatrixClose(q, beforeStep, 1e-12), "Shift step is exact 15 deg = 3 x 5 deg");
+    }
+
+    private static double[] P10Identity4() => new double[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+    private static double[] P10Column4(double[] q, int col) => new[] { q[col], q[4 + col], q[8 + col], q[12 + col] };
+    private static bool P10MatrixClose(double[] a, double[] b, double eps)
+    {
+        for (int i = 0; i < 16; i++) if (Math.Abs(a[i] - b[i]) > eps) return false;
+        return true;
+    }
+
+    private static void P10AssertSpecialOrthogonal(double[] q, string where)
+    {
+        for (int r = 0; r < 4; r++)
+            for (int c = 0; c < 4; c++)
+            {
+                double dot = 0;
+                for (int k = 0; k < 4; k++) dot += q[r * 4 + k] * q[c * 4 + k];
+                Check(Math.Abs(dot - (r == c ? 1.0 : 0.0)) < 1e-11, $"{where}: Q^T Q[{r},{c}] = {dot}");
+            }
+        double det = P10Det4(q);
+        Check(Math.Abs(det - 1.0) < 1e-11, $"{where}: det(Q) = {det} (must be +1)");
+    }
+
+    private static double P10Det4(double[] m)
+    {
+        double a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+        double a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+        double a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+        double a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
+        double s0 = a00 * a11 - a10 * a01, s1 = a00 * a12 - a10 * a02, s2 = a00 * a13 - a10 * a03;
+        double s3 = a01 * a12 - a11 * a02, s4 = a01 * a13 - a11 * a03, s5 = a02 * a13 - a12 * a03;
+        double c5 = a22 * a33 - a32 * a23, c4 = a21 * a33 - a31 * a23, c3 = a21 * a32 - a31 * a22;
+        double c2 = a20 * a33 - a30 * a23, c1 = a20 * a32 - a30 * a22, c0 = a20 * a31 - a30 * a21;
+        return s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
     }
 
     // ----- helpers & recording fakes -----
