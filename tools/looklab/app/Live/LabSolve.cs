@@ -243,10 +243,12 @@ internal sealed class LabSolve
         frame.Rebuilt += Attach; frame.Recoloured += () => { Strip.Recolour(); Rail.Recolour(); GlobalBlocks?.Again(); LocalBlocks?.Again(); GlobalArrow?.Again(); LocalArrow?.Again(); };
     }
 
-    // The view borders are built again with the frame, so the anchors are laid over the new ones.
+    // The anchors, the blocks and the arrow are laid over the views anew with every rebuild of the frame. Views that stayed give the last ones back first.
     private void Attach()
     {
         Strip.Recolour(); Rail.Recolour();
+        foreach (Control? old in new Control?[] { GlobalAnchors, LocalAnchors, GlobalBlocks, LocalBlocks, GlobalArrow, LocalArrow })
+            if (old != null && GodotObject.IsInstanceValid(old) && !old.IsQueuedForDeletion()) { old.GetParent()?.RemoveChild(old); old.QueueFree(); }
         GlobalAnchors = new AnchorLayer(Strip, () => frame.Tokens, true, () => frame.PairSideBySide ? new Vector2(1, .5f) : new Vector2(.5f, 1));
         LocalAnchors = new AnchorLayer(Strip, () => frame.Tokens, false, () => frame.PairSideBySide ? new Vector2(0, .5f) : new Vector2(.5f, 0));
         LocalAnchors.GripDraft = () => Draft.Route == InputRoute.Draft;
