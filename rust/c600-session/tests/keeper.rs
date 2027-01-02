@@ -4,7 +4,10 @@ mod common;
 
 use c600_command::{code, CommandLayer, DocumentKind, Documents, Secret, Table};
 use c600_digest::sha256_hex;
-use c600_kernel::{json::Value, ProtectedSet};
+use c600_kernel::{
+    json::{self, Value},
+    ProtectedSet,
+};
 use c600_session::{
     disk::FsDisk,
     documents::{
@@ -468,6 +471,90 @@ fn case_4_a_kept_text_that_is_older_than_the_save_does_not_stand_over_the_file()
         docs.choose(&mark, &sha256_hex(b"newer"), Version::File).unwrap();
         assert_eq!(shown(&docs), ["newer"]);
     }
+}
+
+/// A document that changes its file and not its text: saved under the same name in another folder, and closed for a file of
+/// that name there. After a kill it has the file that it had, so the next save writes there and not over the older one.
+#[test]
+fn case_4_a_document_that_changed_its_file_alone_has_that_one_after_a_kill() {
+    for (what, text) in
+        [("save as", "saved"), ("save as, unsaved before", "typed"), ("another file of the name", "saved")]
+    {
+        let tmp = Temp::new("moved");
+        let (solve, old, new) = (Solve::new(&tmp.at("solve")), tmp.at("old"), tmp.at("new"));
+        for own in [&old, &new] {
+            fs::create_dir_all(own).unwrap();
+        }
+        fs::write(old.join("mine.6cs"), "saved").unwrap();
+        // Nothing but the change of the file is a reason to write in this test.
+        let keeper = start(&solve.docs, 10 * LONG, 10 * LONG);
+        let id = solve.open(&old, "mine.6cs");
+        solve.edit(&id, text);
+        assert!(keeper.bell().wait(keeper.bell().ask(), LONG));
+        let places = solve.dir.join("saves/places.json");
+        if what == "another file of the name" {
+            fs::write(new.join("mine.6cs"), "saved").unwrap();
+            solve.docs.with(|s| s.close(&id, false)).unwrap();
+            solve.open(&new, "mine.6cs");
+        } else {
+            let folder = solve.folders.grant(&new).unwrap();
+            solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+        }
+        let moved = || {
+            let read = json::parse(&fs::read(&places).unwrap()).unwrap();
+            let Some(Value::Object(paths)) = read.get("documents") else { panic!("{read:?}") };
+            assert_eq!(paths.len(), 1, "{what}");
+            paths.values().all(|path| Path::new(path.as_str().unwrap()).parent().unwrap().ends_with("new"))
+        };
+        let ended = Instant::now();
+        while !moved() && ended.elapsed() < 10_000 * MS {
+            std::thread::sleep(2 * MS);
+        }
+        let moved = moved();
+        copy_tree(&solve.dir, &tmp.at("killed"));
+        drop((keeper, solve));
+
+        let (_store, docs) = opened(&tmp.at("killed"));
+        assert_eq!(shown(&docs), [text], "{what}");
+        let id = docs.with(|s| s.open_documents()[0].to_owned());
+        docs.with(|s| s.edit(&id, b"after the kill")).unwrap();
+        docs.clone().save(&id).unwrap();
+        let on_disk = |own: &Path| fs::read_to_string(own.join("mine.6cs")).unwrap();
+        assert_eq!((on_disk(&old), on_disk(&new)), ("saved".to_owned(), "after the kill".to_owned()), "{what}");
+        assert!(moved, "{what}: nothing was written at once");
+    }
+}
+
+/// The file of places takes nothing for a while: that the document has another file is tried again, and told as every text
+/// that is not kept. The texts are kept meanwhile.
+#[test]
+fn case_6_a_changed_file_that_cannot_be_written_down_is_tried_again_and_told() {
+    let tmp = Temp::new("moved-later");
+    let (solve, old, new) = (Solve::new(&tmp.at("solve")), tmp.at("old"), tmp.at("new"));
+    for own in [&old, &new] {
+        fs::create_dir_all(own).unwrap();
+    }
+    fs::write(old.join("mine.6cs"), "saved").unwrap();
+    let keeper = start(&solve.docs, 20 * MS, 40 * MS);
+    let bell = keeper.bell();
+    let id = solve.open(&old, "mine.6cs");
+    assert!(bell.wait(bell.ask(), LONG));
+    let places = solve.dir.join("saves/places.json");
+    let before = fs::read(&places).unwrap();
+    fs::remove_file(&places).unwrap();
+    fs::create_dir(&places).unwrap();
+    let folder = solve.folders.grant(&new).unwrap();
+    solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+    until("the trouble", || bell.trouble().is_some());
+    solve.edit(&id, "typed");
+    until("the text", || {
+        let _ = fs::remove_dir_all(tmp.at("meanwhile"));
+        solve.killed(&tmp.at("meanwhile")).into_values().eq(["typed".to_owned()])
+    });
+    fs::remove_dir(&places).unwrap();
+    until("the file's place", || fs::read(&places).is_ok_and(|now| now != before));
+    until("the end of the trouble", || bell.trouble().is_none());
+    assert!(String::from_utf8(fs::read(&places).unwrap()).unwrap().contains("new"));
 }
 
 // ----- 5: the order, and the solve -----

@@ -5,7 +5,9 @@
 //! no file of `saves` but the texts. A path is a hint and no evidence. It is followed only for a text that came back under
 //! its id and with its file's name, and what the file holds says how it stands to that text ([`attach`]). So a file of
 //! places that does not read, or that is older or newer than the texts beside it, costs a document its file and never its
-//! text. It is written before the selection of the texts, and a crash between the two is such a case.
+//! text. It is written before the selection of the texts, and a crash between the two is such a case. A document can also
+//! go to another file and keep its text and its name: then nothing is selected, and this file alone is written
+//! ([`keep_alone`]), since the older path would lead the next save to the older file.
 //!
 //! The names of the folders stand there too, with those of the documents' files among them. The box of the solve names its
 //! files so (ADR-D01.79), the closed ones as well, and a name must mean the same file at the next sitting. So a new folder is
@@ -125,6 +127,21 @@ pub(super) fn keep(held: &mut impl Held, root: &Root) -> Result<(), Error> {
         s.folders = kept.folders;
         Ok(())
     })
+}
+
+/// The whole path of each document's file, by the ids of the saved texts, as [`keep`] writes them. The file system is not
+/// asked.
+pub(super) fn paths(s: &DocumentStore) -> BTreeMap<String, String> {
+    s.kept().documents
+}
+
+/// Writes the places where the texts that are selected are the open ones still, and only a file of theirs is another.
+pub(super) fn keep_alone(held: &mut impl Held) -> Result<(), Error> {
+    let Some(folder) = held.with(|s| Ok(s.private.clone()))? else { return Ok(()) };
+    match FsFiles::inside(&folder, "saves").and_then(|saves| saves.root(false)).map_err(storage)? {
+        Some(root) => keep(held, &root),
+        None => Ok(()),
+    }
 }
 
 /// Keeps the name of the folder that `file` is in, when it is new. The places of the documents stay as they are, since they
