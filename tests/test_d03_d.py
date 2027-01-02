@@ -2304,7 +2304,7 @@ class OutsideReview(unittest.TestCase):
         # frame's revision as it submits the frame. A grip's click holds its pick to the adopted revision the same way.
         pick = text(PROJECT / "D02" / "ShellPick.cs")
         self.assertIn("    public sealed record Picked(uint Piece, uint Sticker, uint? Slot, bool Lattice, ulong View, ulong Revision)\n", pick)
-        self.assertIn("                    pick.View, pick.EngineRevision) { InPreview = pieceOnly }\n", pick)
+        self.assertIn("                    pick.View, pick.EngineRevision) { InPreview = pieceOnly, Seen = pieceOnly ? SeenIn(pick, alone) : null }\n", pick)
         self.assertIn("            _adoptedRevision = frame.EngineRevision;\n", shell)
         self.assertIn("            if (!D02.ShellGrip.ClickHits(pick, revision)) return false;\n", shell)
 
