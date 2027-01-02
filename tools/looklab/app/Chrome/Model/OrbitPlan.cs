@@ -201,11 +201,14 @@ public sealed class OrbitPlan(IPlanHost host)
     // From how many characters on their count is shown.
     public const int Near = 450;
 
-    // Was: what the host had when the solver began, or null while that is not known. Sent: the host has it, and was not read since.
-    private sealed record Draft(string Text, string? Was, string? Why = null, bool Sent = false);
+    // Was: what the field showed when the solver began, which alone may be written over. Kept: what the host took of it since the plan was
+    // read last, or null. Sent: that is this text, so there is nothing to save.
+    private sealed record Draft(string Text, string Was, string? Kept = null, string? Why = null) { public bool Sent => Kept == Text; }
     private readonly Dictionary<PlanText, Draft> drafts = new();
     private readonly SolveOne<PlanReading> plan = new(PlanForm.Request);
     private SolveMoment? present;
+    // The text that is on its way: what is typed back under it is an edit, whatever the host had before.
+    private PlanText? going;
 
     public event Action? Changed;
 
@@ -226,7 +229,7 @@ public sealed class OrbitPlan(IPlanHost host)
     public void Take(CommandReceipt receipt)
     {
         SolveMoment? was = present, now = receipt.Moment;
-        if (now != null && now == was && receipt.Row is not (PlanForm.SetRow or PlanForm.TakeRow)) return;
+        if (now != null && now == was && plan.Untold == null && receipt.Row is not (PlanForm.SetRow or PlanForm.TakeRow)) return;
         if (now == null || was == null || (now.Opening, now.Session, now.Epoch) != (was.Opening, was.Session, was.Epoch)) plan.Forget(); else plan.Due();
         present = now;
         if (now == null) plan.Fail(new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable));
@@ -247,9 +250,9 @@ public sealed class OrbitPlan(IPlanHost host)
     {
         bool changed = plan.Step(host, at);
         if (Now && at == present)
-            foreach (var (key, draft) in drafts.ToArray())
-                if (Of(key) && (draft.Sent || draft.Text == Stored(key))) { drafts.Remove(key); changed = true; }
-                else if (Of(key) && draft.Was == null) drafts[key] = draft with { Was = Stored(key) };
+            foreach (var (key, draft) in drafts.Where(one => Of(one.Key)).ToArray())
+                if (draft.Sent || draft.Text == Stored(key)) { drafts.Remove(key); changed = true; }
+                else drafts[key] = draft with { Kept = null };
         if (changed) Safe.Raise(Changed);
     }
 
@@ -270,7 +273,13 @@ public sealed class OrbitPlan(IPlanHost host)
     // All of the edits or none. Whether the plan now says what they say; otherwise the reason was said.
     public bool Set(params PlanEdit[] edits)
     {
-        if (Shown is not { } seen || present is not { } at) { host.Say(PlanForm.SetRow, Note!); return false; }
+        if (Shown is not { } seen || present is not { } at)
+        {
+            // What the solver did not see is not changed. It is read now, for the next press.
+            host.Say(PlanForm.SetRow, Note!);
+            if (present is { } open) Reads(open);
+            return false;
+        }
         string? why = Sends(at.Session, seen.Record, now => edits.All(edit => edit.In(now) == edit.In(seen)), edits, out _, out bool told);
         if (why != null && !told) host.Say(PlanForm.SetRow, why);
         return why == null;
@@ -282,10 +291,16 @@ public sealed class OrbitPlan(IPlanHost host)
     {
         (busy, told) = (false, false);
         if (host.Prepare() is { } not) return not;
-        if (present is not { } at) return SessionRows.NoSession;
-        if (at.Session != session) return OtherSolve;
-        Reads(at);
-        if (present != at || plan.Wants) return Meanwhile;
+        SolveMoment at;
+        // A turn that ends under the reading leaves its answer, and is no change of the plan.
+        for (int tries = 0; ; tries++)
+        {
+            if (present is not { } open) return SessionRows.NoSession;
+            if ((at = open).Session != session) return OtherSolve;
+            if (tries == SolveList.Tries) return SolveRail.Moved;
+            Reads(at);
+            if (present == at && !plan.Wants) break;
+        }
         if (Shown is not { } now) return plan.Untold?.Why ?? SolveRail.NotRead;
         if (now.Record != solve) return OtherSolve;
         if (edits.All(edit => edit.In(now) == edit.To)) return null;
@@ -326,11 +341,10 @@ public sealed class OrbitPlan(IPlanHost host)
         if (words == Words(key)) return;
         host.Unsent.Let(key);
         drafts.TryGetValue(key, out Draft? had);
-        string? was = had is { Sent: true } ? had.Text : had?.Was ?? Stored(key);
-        if (words != was) drafts[key] = new Draft(words, was);
-        // Back at what the host has, which the plan as it was read last may not say yet.
-        else if (words != Stored(key)) drafts[key] = new Draft(words, was, Sent: true);
-        else drafts.Remove(key);
+        string? kept = had?.Kept;
+        // Back at what the host has, and not at what it only had when the solver began.
+        if (kept == null && going != key && words == Stored(key)) drafts.Remove(key);
+        else drafts[key] = new Draft(words, kept ?? had?.Was ?? Stored(key) ?? "", kept);
         Safe.Raise(Changed);
     }
 
@@ -351,11 +365,17 @@ public sealed class OrbitPlan(IPlanHost host)
         if (!drafts.TryGetValue(key, out Draft? typed) || typed.Sent) return null;
         bool busy = false; string? why; int length = PlanForm.Length(typed.Text);
         if (length > PlanForm.Most) why = $"{PlanForm.Text(length)} characters: at most {PlanForm.Text(PlanForm.Most)} can be kept";
-        else why = Sends(key.Session, key.Plan, _ => Stored(key) == typed.Text || typed.Was == null || Stored(key) == typed.Was, [Edit(key, typed.Text)], out busy, out _);
+        else
+        {
+            going = key;
+            try { why = Sends(key.Session, key.Plan, _ => Stored(key) == typed.Was, [Edit(key, typed.Text)], out busy, out _); }
+            finally { going = null; }
+        }
         if (why == OtherSolve) why = OtherWords;
-        // The reading may have taken the draft away, or the solver typed on.
-        if (drafts.TryGetValue(key, out Draft? still) && (still.Text, still.Sent) == (typed.Text, false))
-            drafts[key] = why == null ? still with { Why = null, Sent = true } : still with { Why = RowWords.Plain(why), Was = why == Meanwhile && Stored(key) is { } now ? now : still.Was };
+        // The last reading may have taken the draft away, or the solver typed on under the send.
+        if (drafts.TryGetValue(key, out Draft? still))
+            drafts[key] = why == null ? still with { Was = typed.Text, Kept = Now && Of(key) ? null : typed.Text, Why = null }
+                : still.Text != typed.Text ? still : still with { Why = RowWords.Plain(why), Was = why == Meanwhile ? Stored(key) ?? still.Was : still.Was };
         return busy ? why : null;
     }
 }

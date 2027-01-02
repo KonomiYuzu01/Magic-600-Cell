@@ -17,7 +17,7 @@ internal static partial class Program
         AdrP4RandomMovesEndAsAPlainList, AdrP4TheKeysOfTheOrder, AdrP4TheOrderThatWasSeenIsTheOneThatChanges,
         AdrP4AToolThatIsGoneStaysTheSame, AdrP4BuffersGoAsAPair, AdrP4APressIsAllOrNothing, AdrP4ATextOfFiveHundred,
         AdrP4ACommitLeavesWhatIsTyped, AdrP4ATextStaysWithItsOrbitAndItsSolve, AdrP4APracticeCopyHasTextsOfItsOwn,
-        AdrP4ATextThatWasNotTakenStays, AdrP4ATextWaitsForABusySession, AdrP4WhatIsTypedOnUnderASaveIsKept,
+        AdrP4ATextThatWasNotTakenStays, AdrP4ATextWaitsForABusySession, AdrP4WhatIsTypedOnUnderASaveIsKept, AdrP4AWordThatWasNotSeenIsNotWrittenOver, AdrP4ThePlanIsReadAgainAfterAFailure,
         AdrP4TomorrowIsOneLineInBothPlaces, AdrP4ItReadsOnceAfterAChange,
     }.Select(test => (test.Method.Name, test)));
 
@@ -404,8 +404,48 @@ internal static partial class Program
         P4Host host = P4Open(); PlanText note = host.Plan.Text(4)!;
         host.Plan.Type(note, "a"); host.OnSend = () => host.Plan.Type(note, "ab"); host.Plan.Save(note);
         Check((string?)host.Of(4, "note") == "a" && host.Plan.Words(note) == "ab" && host.Plan.Unsaved.Count == 1, "what was typed under the save is lost");
-        host.Plan.Save(note); host.Plan.Save(note); Check((string?)host.Of(4, "note") == "ab" && host.Plan.Unsaved.Count == 0, "it does not go after that");
+        host.Plan.Save(note); Check((string?)host.Of(4, "note") == "ab" && host.Plan.Unsaved.Count == 0, "it does not go after that");
         host.Plan.Type(note, "abc"); host.Plan.Type(note, "ab"); int sent = host.Sent.Count; host.Plan.Save(note); Check(host.Sent.Count == sent && host.Plan.Unsaved.Count == 0, "typed and taken back is nothing to save");
+    }
+
+    private static void AdrP4AWordThatWasNotSeenIsNotWrittenOver()
+    {
+        const string Kept = """[{"set":"note","orbit":4,"to":"kept"}]""";
+        void Warns(P4Host host, PlanText note, string typed, string what)
+        {
+            int sent = host.Sent.Count; host.Plan.Save(note);
+            Check(host.Sent.Count == sent && host.Plan.Words(note) == typed && host.Plan.Why(note) == OrbitPlan.Meanwhile && host.Plan.Unsaved.Count == 1, what);
+        }
+        // The field is empty since another solve is open, and the solver types in it.
+        P4Host host = P4Open(Kept); PlanText note = host.Plan.Text(4)!;
+        host.Solve = "plan/40"; host.Turn(); host.Frames(); host.Plan.Type(note, "x"); host.Solve = "plan/1"; host.Turn(); host.Frames();
+        Warns(host, note, "x", "a note was written over that the field did not show");
+        host = P4Open(Kept); note = host.Plan.Text(4)!; host.NoPlan = "not now"; host.Turn(); host.Frames(); host.Plan.Type(note, "x"); host.NoPlan = null; host.Turn();
+        Warns(host, note, "x", "a note was written over after a reading that failed");
+        // Typed back to what it was, and that is no more what the host has.
+        host = P4Open(Kept); note = host.Plan.Text(4)!; host.Plan.Type(note, "kept?"); host.Writes("""[{"set":"note","orbit":4,"to":"other"}]"""); host.Turn(); host.Frames(); host.Plan.Type(note, "kept");
+        Warns(host, note, "kept", "a text that the host does not have is called saved");
+        // Typed back while it is being sent.
+        host = P4Open(Kept); note = host.Plan.Text(4)!; host.Plan.Type(note, "kept?"); host.OnSend = () => host.Plan.Type(note, "kept"); host.Plan.Save(note);
+        Check((string?)host.Of(4, "note") == "kept?" && host.Plan.Words(note) == "kept" && host.Plan.Unsaved.Count == 1, "a text that was taken back under its save is lost");
+        host.Plan.Save(note); Check((string?)host.Of(4, "note") == "kept" && host.Plan.Unsaved.Count == 0, "and does not go after that");
+        // A turn ends under the reading after the save, so the plan that is shown is still the old one.
+        host = P4Open(Kept); note = host.Plan.Text(4)!; host.Plan.Type(note, "kept?"); host.OnSend = () => host.Meanwhile = host.Turn; host.Plan.Save(note);
+        Check(host.Plan.Words(note) == "kept?" && host.Plan.Unsaved.Count == 0, "a saved text shows as the old one"); host.Plan.Type(note, "kept");
+        Check(host.Plan.Words(note) == "kept" && host.Plan.Unsaved.Count == 1, "a text that was taken back after its save is lost"); host.Plan.Save(note); Check((string?)host.Of(4, "note") == "kept", "and does not go");
+        // The practice copy has the same words by now: those of the solve are still not saved.
+        host = P4Open(); note = host.Plan.Text(4)!; host.Plan.Type(note, "the same"); host.Opens("o2", "practice", "plan/1"); host.Writes("""[{"set":"note","orbit":4,"to":"the same"}]"""); host.Turn(); host.Frames();
+        Check(host.Plan.Unsaved.Count == 1 && host.Plan.Words(note) == "the same" && host.Plan.Stored(note) == null, "the copy's words count as those of the solve");
+    }
+
+    private static void AdrP4ThePlanIsReadAgainAfterAFailure()
+    {
+        P4Host host = P4Open("""[{"set":"order","to":[4,2]}]"""); host.NoPlan = "not now"; host.Turn(); host.Frames(); host.NoPlan = null;
+        Check(!host.Plan.PutLast(9) && host.Sent.Count == 0 && host.Said.Count == 1 && host.Plan.Order.SequenceEqual([4, 2]), "a press on a plan that is not there changes it, or leaves it away");
+        Check(host.Plan.PutLast(9) && host.Order.SequenceEqual([4, 2, 9]), "the next press");
+        host.NoPlan = "not now"; host.Turn(); host.Frames(); host.NoPlan = null; host.Tell("file.export"); host.Frames(); Check(host.Plan.Shown != null, "the end of a long act at the same moment leaves the plan away");
+        // A turn that ends under the reading is no change of the plan.
+        host.Said.Clear(); host.Meanwhile = host.Turn; Check(host.Plan.PutLast(1) && host.Said.Count == 0, "a turn under the reading reads as a change of the plan");
     }
 
     private static void AdrP4TomorrowIsOneLineInBothPlaces()
