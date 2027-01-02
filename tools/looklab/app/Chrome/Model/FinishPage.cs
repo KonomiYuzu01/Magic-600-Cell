@@ -1,0 +1,342 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+
+namespace Magic600.Chrome;
+
+// Review (ADR-D01.88, Q13.3; window package P11): a summary first, then check, export and import, and the way to a backup and back. Two things are never
+// mixed here: what the open solve is, which the engine judged (RecordModel), and what a log's file says of itself, of which only the check is judged. The
+// check, the question before an import and its yes are LogImport's and run by the window's services, so there is one state of a check and one way in.
+
+// What a log's file says (file.log.summary; P7-H1). Nothing of it is replayed, and null is "not known". Checked is the engine's own word on these bytes.
+public sealed record LogSummary(string Sha256, long? Steps, long? Turns, long? Seconds, IReadOnlyList<string>? Scripts, long? Macros, string? Puzzle, long? LeftOut, (bool Passed, long Problems)? Checked,
+    IReadOnlyList<string>? Unread)
+{
+    public const string Row = "file.log.summary";
+    public static LogSummary? Read(string? answer) => answer == null ? null : CommandReceipt.Tried(() =>
+    {
+        using JsonDocument told = J.Parse(answer);
+        JsonElement r = told.RootElement;
+        JsonElement? Given(string name) => r.GetProperty(name) is { ValueKind: not JsonValueKind.Null } given ? given : null;
+        long? Number(string name) => Given(name)?.GetInt64() is { } n ? n >= 0 ? n : throw new FormatException(name) : null;
+        string[]? Names(string name) => Given(name)?.EnumerateArray().Select(one => one.GetString() ?? throw new FormatException(name)).ToArray();
+        return new LogSummary(r.GetProperty("sha256").GetString() ?? throw new FormatException("no digest"), Number("steps"), Number("turns"), Number("seconds"), Names("scripts"), Number("macros"), Given("puzzle")?.GetString(),
+            Number("left_out"), Given("checked") is { } given ? (given.GetProperty("passed").GetBoolean(), given.GetProperty("problems").GetInt64()) : null, Names("unread"));
+    });
+}
+
+// What the engine found in a file (file.log.check). Stays is its own sentence on what an import leaves in the file, and null where nothing stays.
+public sealed record LogCheck(string File, string Sha256, bool Passed, IReadOnlyList<string> Problems, string? Stays)
+{
+    public const string Row = "file.log.check";
+    public static LogCheck? Read(string? answer) => answer == null ? null : CommandReceipt.Tried(() =>
+    {
+        using JsonDocument told = J.Parse(answer);
+        JsonElement r = told.RootElement;
+        string[] problems = r.GetProperty("problems").EnumerateArray().Select(one => RowWords.Plain(one.GetProperty("message").GetString()) ?? "a problem without words").ToArray();
+        return new LogCheck(r.GetProperty("file").GetString()!, r.GetProperty("sha256").GetString()!, r.GetProperty("passed").GetBoolean() && problems.Length == 0, problems,
+            r.TryGetProperty("message", out JsonElement says) ? says.GetString() : null);
+    });
+}
+
+public interface IFinishHost : ISolveReader
+{
+    // A row of the window's services with its argument, as a document's own buttons run it (SessionServices.Run). Null: it ran, asks, or is on its way.
+    string? Run(string row, string? argument, UserEvent asked);
+    SentCall Send(string row, string args, string expect);
+}
+
+// A button of the page: Why it cannot be pressed now, or null.
+public sealed record FinishButton(string Id, string Word, string? Why);
+
+public sealed class FinishPage(IFinishHost host, RecordModel record, LogImport question)
+{
+    public const string NotKnown = "not known", FileSays = "What the file says", SolveSays = "This solve", NotChecked = "Not checked", Checking = "Checking\u2026", Passed = "Checked: no problem found";
+    public const string NeedsLog = "choose a log first", ExportRow = "file.log.export", Format = "c600log";
+    public const string OldSolve = "A solve of version 0.4 comes in by the session menu", StaysUnread = "what stays in the file is not read yet";
+    // Before an export: what goes along. How many of the solver's texts stay here is the engine's count, which comes with the file.
+    public const string GoesAlong = "Goals, the plan with its notes, and notebooks with their pictures go along. Once the file is written, the program says how many texts stay here.";
+    private readonly Dictionary<ulong, (string File, string Digest)> reads = new();
+    private Document? log; private (string File, string Digest)? key; private LogSummary? says; private LogCheck? found; private string? unread; private bool due = true, checking;
+    private SolveMoment? present; private SolveTimeReading? time; private bool timeDue, first = true;
+
+    public event Action? Changed;
+    public string? Line { get; private set; }
+    /// <summary>The setting "Summary first". Off, no file is read for it.</summary>
+    public bool SummaryFirst { get => first; set { if (first == value) return; first = value; Draw(); } }
+
+    private void Draw() => Safe.Raise(Changed);
+    private void Say(string? line) { Line = line; Draw(); }
+
+    // The file and the bytes that everything said of a file is of. A text that is in no file, or a file that has another text by now, has none.
+    private static (string, string)? KeyOf(Document? of) => of is { Kind: DocumentKind.Log, DiskChanged: false, Held: { File: { } file, Dirty: false } held } ? (file, held.Digest) : null;
+
+    /// <summary>The log that Review shows, or null for the open solve; also after every change of the documents. Other bytes or another file: no word of the
+    /// last one stands, and a question about it is closed.</summary>
+    public void Show(Document? shown)
+    {
+        (string, string)? now = KeyOf(shown);
+        if (ReferenceEquals(shown, log) && now == key) return;
+        if (now != key) { (says, found, unread, due, checking, Line) = (null, null, null, true, false, null); if (shown == null) question.Close(); else question.Shown(shown); }
+        (log, key) = (shown, now);
+        Draw();
+    }
+
+    public void Take(CommandReceipt receipt)
+    {
+        if (receipt.Moment == present) return;
+        // Another solve has no check of this one's.
+        if (receipt.Moment?.Opening != present?.Opening) { reads.Clear(); (says, found, unread, due, checking, time) = (null, null, null, true, false, null); }
+        (present, timeDue) = (receipt.Moment, true);
+        Draw();
+    }
+
+    public void Step(bool seen, bool waits)
+    {
+        if (!seen || waits || present is not { } at) return;
+        if (log == null && timeDue) { timeDue = false; time = (host.Read(SolveRequests.Time, at) as SolveTold<SolveTimeReading>)?.Value; Draw(); return; }
+        if (key is not { } of || !first || !due) return;
+        due = false;
+        SentCall call = host.Send(LogSummary.Row, JsonSerializer.Serialize(new { file = of.File }), Expect.Opening(at.Opening));
+        // A long act has the session: it is asked again.
+        if (call.Busy) due = true;
+        else if (call is { State: SentState.Running, Job: { } job }) reads[job] = of;
+        else unread = RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.Unreadable;
+        Draw();
+    }
+
+    /// <summary>The end of a job that read a file, whoever asked for it: its result as JSON text, or why there is none. What is of other bytes than the log
+    /// shown has now is thrown away.</summary>
+    public void Ended(string row, ulong job, string? value, string? why = null)
+    {
+        if (row == LogCheck.Row)
+        {
+            LogCheck? check = LogCheck.Read(value);
+            // The services hold the check; the sentence on what stays in the file goes with it.
+            if (check is { Passed: true }) question.Says(check.File, check.Sha256, check.Stays);
+            if (check == null ? !checking : key != (check.File, check.Sha256)) return;
+            (checking, found) = (false, check);
+            Say(check == null ? RowWords.Plain(why) ?? SessionFeed.Unreadable : null);
+            return;
+        }
+        if (row != LogSummary.Row || !reads.Remove(job, out var of) || of != key) return;
+        LogSummary? read = LogSummary.Read(value);
+        says = read?.Sha256 == of.Digest ? read : null;
+        unread = says != null ? null : read != null ? LogImport.OtherFile : RowWords.Plain(why) ?? SessionFeed.Unreadable;
+        Draw();
+    }
+
+    // ---- what the page shows ---------------------------------------------------------------------------------------------------------------------
+
+    public string Head => log == null ? record.Head : log.Name;
+    public string Title => log == null ? SolveSays : FileSays;
+
+    private static string Count(long? n, string one) => n is not { } count ? NotKnown : RecordText.Number(count) + " " + one + (count == 1 ? "" : "s");
+    private static string List(IReadOnlyList<string>? names) => names == null ? NotKnown : names.Count == 0 ? "none" : string.Join(", ", names);
+
+    /// <summary>The summary, or nothing where the solver turned it off or nothing is read.</summary>
+    public IReadOnlyList<(string Name, string Said)> Summary
+    {
+        get
+        {
+            if (!first) return Array.Empty<(string, string)>();
+            if (log == null)
+                return record.Shown is not { } r ? Array.Empty<(string, string)>() : new[]
+                {
+                    ("Steps", Count(r.Commits, "step")), ("Turns", Count(r.Turns, "turn")), ("Time", time?.Seconds is { } seconds ? SessionTimer.Text(seconds) : NotKnown),
+                    ("Macros", r.Macros == null ? NotKnown : Count(r.Macros.Count, "macro")),
+                };
+            return says is not { } s ? Array.Empty<(string, string)>() : new (string, string)?[]
+            {
+                ("Steps", Count(s.Steps, "step")), ("Turns", Count(s.Turns, "turn")), ("Time", s.Seconds is { } spent ? SessionTimer.Text(spent) : NotKnown), ("Scripts", List(s.Scripts)), ("Macros", Count(s.Macros, "macro")),
+                ("Puzzle", s.Puzzle switch { "jumble-on" => "Jumble on", "jumble-off" => "Jumble off", _ => NotKnown }), ("Left out of the file", Count(s.LeftOut, "text")),
+                s.Unread is { Count: > 0 } other ? ("Not read by this program", List(other)) : null,
+            }.OfType<(string, string)>().ToArray();
+        }
+    }
+
+    /// <summary>What stands in place of the summary, or null.</summary>
+    public string? Note => log == null || !first ? null : key == null ? question.LiveReason(log, null) ?? LogImport.OtherFile : says == null ? unread ?? "Reading the file\u2026" : null;
+
+    /// <summary>The one word of a check: of exactly the bytes that the log has now, or that there is none.</summary>
+    public string? Checked => log == null ? null : checking ? Checking : (found is { } f ? (f.Passed, (long)f.Problems.Count) : says?.Checked) is not { } end ? NotChecked
+        : end.Passed ? Passed : end.Problems == 0 ? "Checked: it did not pass" : $"Checked: {Count(end.Problems, "problem")} found";
+    public IReadOnlyList<string> Problems => found?.Problems ?? Array.Empty<string>();
+
+    public IReadOnlyList<FinishButton> Buttons
+    {
+        get
+        {
+            string? file = log == null ? NeedsLog : question.LiveReason(log, null);
+            return new[] { new FinishButton(LogCheck.Row, "Check", log == null ? NeedsLog : key == null ? file ?? LogImport.OtherFile : checking ? LogImport.Checking : null), new(ExportRow, "Export", present == null ? SessionRows.NoSession : null),
+                new(LogImport.Row, "Import", present == null ? SessionRows.NoSession : present.Mode == "jumble_on" ? LogImport.JumbleOn : file) };
+        }
+    }
+
+    /// <summary>The question before an import, with what stays in the file, or null while nothing is asked of this log.</summary>
+    public string? Question => log != null && question.AskingOf(log) ? question.Line : null;
+    /// <summary>Why the import's yes cannot be pressed, or null: nobody says yes before they could read what stays in the file.</summary>
+    public string? Waits => Question == null ? LogImport.NotAsked : question.Told(log!) ? null : StaysUnread;
+
+    // ---- what the solver presses -------------------------------------------------------------------------------------------------------------------
+
+    private bool Ready(string row) { string? why = Buttons.First(one => one.Id == row).Why; if (why != null) Say(why); return why == null; }
+
+    public void Check(UserEvent asked)
+    {
+        if (!Ready(LogCheck.Row)) return;
+        string? why = host.Run(LogCheck.Row, key!.Value.File, asked);
+        (checking, found) = (why == null, null);
+        Say(why);
+    }
+
+    /// <summary>"Import": the services check the file, and then its bar asks. A check whose sentence is not known here is made again first.</summary>
+    public void Import(UserEvent asked)
+    {
+        if (!Ready(LogImport.Row)) return;
+        if (question.Stands(log!) && !question.Told(log!)) question.Drop(key!.Value.File, key.Value.Digest);
+        bool again = !question.Stands(log!); string? why = host.Run(LogImport.Row, null, asked);
+        if (why == null && again) (checking, found) = (true, null);
+        Say(why);
+    }
+
+    /// <summary>The bar's answer. Only the press on the bar is a yes (LogImport.IsBarPress).</summary>
+    public void Confirm(UserEvent asked) => Say(Waits is { } why ? why : !LogImport.IsBarPress(asked) ? LogImport.SolversOwn : host.Run(LogImport.Row, LogImport.ConfirmWord, asked));
+    public void Cancel(UserEvent asked) { if (Question != null) Say(host.Run(LogImport.Row, LogImport.CancelWord, asked)); }
+
+    /// <summary>The open solve as a log in this file. A file that is there is asked about by the services, and stays until the yes.</summary>
+    public void Export(string file, UserEvent asked) { if (Ready(ExportRow)) Say(host.Run(ExportRow, Format + ":" + file, asked)); }
+}
+
+// ---- a backup and the way back -----------------------------------------------------------------------------------------------------------------------
+
+// The backup in a folder, as m6h_backup_look says it. Why is the engine's word why its solve cannot come back, or null, and Message the same as a sentence.
+public sealed record BackupSolve(string Session, string Puzzle, bool Practice, long Step, long Turns, long Bytes, string? Last);
+public sealed record BackupLook(bool Whole, string? Why, string? Message, BackupSolve? Of, IReadOnlyList<(string Folder, string Relation)> Solves)
+{
+    /// <summary>The answer to this look. Pending: the engine still looks. Null where it does not read or is of another look.</summary>
+    public static (bool Pending, BackupLook? Look) Read(string? answer, int look)
+    {
+        bool pending = false;
+        BackupLook? read = answer == null ? null : CommandReceipt.Tried(() =>
+        {
+            using JsonDocument told = J.Parse(answer);
+            JsonElement r = told.RootElement;
+            if (r.GetProperty("look").GetInt64() != look) return null;
+            if (r.GetProperty("status").GetString() == "pending") { pending = true; return null; }
+            BackupSolve? of = r.GetProperty("backup") is { ValueKind: JsonValueKind.Object } b ? new(b.GetProperty("session").GetString()!, b.GetProperty("puzzle").GetString()!, b.GetProperty("practice").GetBoolean(),
+                b.GetProperty("step").GetInt64(), b.GetProperty("turns").GetInt64(), b.GetProperty("bytes").GetInt64(), b.GetProperty("last").GetString()) : null;
+            return new BackupLook(r.GetProperty("whole").GetBoolean(), r.GetProperty("why").GetString(), r.GetProperty("message").GetString(), of,
+                r.GetProperty("solves").ValueKind == JsonValueKind.Array ? r.GetProperty("solves").EnumerateArray().Select(one => (one.GetProperty("folder").GetString()!, one.GetProperty("relation").GetString()!)).ToArray() : Array.Empty<(string, string)>());
+        });
+        return (pending, read);
+    }
+}
+
+public interface IBackupHost
+{
+    // Why this window cannot bring a solve back, or null where it can.
+    string? NoWayBack { get; }
+    TimeZoneInfo Zone { get; }
+    // m6h_backup_start, m6h_backup_look and m6h_backup_restore with their request.
+    SentCall Start(string request, UserEvent asked);
+    string? Look(string request);
+    SentCall Restore(string request, UserEvent asked);
+}
+
+/// <summary>"Back up" and "Restore" beside the import. A backup comes back as a solve of its own in a new folder, which the engine makes: no request here names
+/// the open solve, and none can go over it.</summary>
+public sealed class SolveBackups(IBackupHost host)
+{
+    public const string BackUp = "Back up", RestoreWord = "Restore", BackupRow = "file.session.backup", RestoreRow = "file.session.restore", HoldsTexts = "m6h:backup.holds_texts";
+    public const string NotYet = "not possible yet", LookFirst = "choose the folder of a backup first", Looking = "Looking at the backup\u2026", Apart = "The open solve stays as it is.";
+    private ulong? saving, coming; private string folder = ""; private int look; private bool waits;
+
+    public event Action? Changed;
+    public string? Line { get; private set; }
+    // An earlier backup there has texts that the solve has not any more: the solver says whether they go.
+    public bool AsksTexts { get; private set; }
+    public BackupLook? Found { get; private set; }
+    public string? RestoreWhy => host.NoWayBack is { } none ? $"{NotYet}: {none}" : null;
+    public bool Busy => saving != null || coming != null;
+
+    private void Say(string? line) { Line = line; Safe.Raise(Changed); }
+    private static string Request(string folder, bool replace) => replace ? JsonSerializer.Serialize(new { folder, replace }) : JsonSerializer.Serialize(new { folder });
+
+    public void Save(string to, UserEvent asked) { if (Busy) return; folder = to; Send(false, asked); }
+    public void AnswerTexts(bool go, UserEvent asked) { if (!AsksTexts) return; AsksTexts = false; if (go) Send(true, asked); else Say("No backup was written. The earlier one is there still"); }
+    private void Send(bool replace, UserEvent asked)
+    {
+        AsksTexts = false;
+        SentCall call = host.Start(Request(folder, replace), asked);
+        saving = call.State == SentState.Running ? call.Job : null;
+        Say(saving != null ? "Writing the backup\u2026" : $"No backup was written: {RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.OutcomeUnknown}");
+    }
+
+    /// <summary>Looks at the folder's backup. Nothing changes by it.</summary>
+    public void Look(string at)
+    {
+        if (Busy) return;
+        if (RestoreWhy is { } why) { Say(why); return; }
+        (folder, waits, Found) = (at, true, null); look++;
+        Say(Looking);
+    }
+
+    public void Step()
+    {
+        if (!waits) return;
+        (bool pending, BackupLook? read) = BackupLook.Read(host.Look(JsonSerializer.Serialize(new { look, folder })), look);
+        if (pending) return;
+        (waits, Found) = (false, read);
+        Say(read == null ? SessionFeed.Unreadable : read.Why == null && read.Of != null ? null : read.Message ?? "this backup cannot be brought back");
+    }
+
+    /// <summary>The question before a backup comes back, or null where none can.</summary>
+    public string? Question
+    {
+        get
+        {
+            if (Found is not { Why: null, Whole: true, Of: { } of } found || RestoreWhy != null) return null;
+            string when = SolveHistoryWords.Time(of.Last, host.Zone) is { } last ? $", last step on {last}" : "";
+            string known = found.Solves.Count == 0 ? "" : found.Solves.Any(one => one.Relation == "same") ? " This program has a solve with the same steps already." : found.Solves.All(one => one.Relation == "older") ? " This program has a newer state of this solve." : " This program has another state of this solve.";
+            return $"Bring this solve of {RecordText.Number(of.Turns)} turn{(of.Turns == 1 ? "" : "s")}{when} back as one of its own? {Apart}{known}";
+        }
+    }
+
+    /// <summary>The yes to that question, by the solver's second press.</summary>
+    public void Restore(UserEvent asked)
+    {
+        if (Busy) return;
+        if (Question == null) { Say(RestoreWhy ?? LookFirst); return; }
+        Found = null;
+        SentCall call = host.Restore(Request(folder, false), asked with { Confirms = true });
+        coming = call.State == SentState.Running ? call.Job : null;
+        Say(coming != null ? "Bringing the solve back\u2026" : $"Nothing was brought back: {RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.OutcomeUnknown}");
+    }
+
+    /// <summary>The end of the job, with its result where it has one. The way back ends once the solve has its place in the list.</summary>
+    public void Take(CommandReceipt receipt, string? result = null)
+    {
+        if (receipt.Job is not { } job || job != saving && job != coming) return;
+        bool back = job == coming, done = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect; (saving, coming) = (null, null);
+        if (!back && receipt.Code == HoldsTexts) { AsksTexts = true; Say(RowWords.Plain(receipt.Message) ?? "The backup there has texts that this solve has not any more. Write over it?"); return; }
+        // A backup that has its name but that the folder did not confirm is not one that is simply there.
+        if (!back && done && Unsure(result) is { } unsure) { Say("The backup is written, but " + unsure); return; }
+        string why = receipt.Outcome == CommandOutcome.Unknown ? SessionFeed.OutcomeUnknown : RowWords.Plain(receipt.Message) ?? SolveAction.NotNow;
+        Say(back ? done ? $"The solve is back as one of its own: open it from the list of solves. {Apart}" : "Nothing was brought back: " + why : done ? "The backup is written" : "No backup was written: " + why);
+    }
+
+    private static string? Unsure(string? result)
+    {
+        bool sure = false;
+        string? why = result == null ? null : CommandReceipt.Tried(() =>
+        {
+            using JsonDocument told = J.Parse(result);
+            if (sure = told.RootElement.GetProperty("publication").GetString() == "published") return null;
+            return RowWords.Plain(told.RootElement.GetProperty("problem").GetProperty("message").GetString());
+        });
+        return sure ? null : why ?? "how it ended is not known: look at it once more";
+    }
+}

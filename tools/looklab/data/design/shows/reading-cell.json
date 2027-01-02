@@ -1,0 +1,39 @@
+{
+  "format": "magic600-show",
+  "version": 1,
+  "id": "reading-cell",
+  "title": "A cell that reads the solve",
+  "needs": [],
+  "steps": [
+    {
+      "row": "work.layout.set",
+      "argument": "layout:script",
+      "at": "bar",
+      "press": "press \"Write\"",
+      "says": "Write has your notebooks.",
+      "again": true
+    },
+    {
+      "row": "file.document.new",
+      "argument": "notebook",
+      "at": "notebook",
+      "press": "press \"New\"",
+      "says": "A new notebook is empty. It is a file of its own, and not the solve."
+    },
+    {
+      "row": "file.document.compile",
+      "at": "notebook",
+      "press": "press \"Check\"",
+      "says": "The check says what the cell would do before it runs.",
+      "again": true
+    },
+    {
+      "row": "program.again",
+      "at": "notebook",
+      "press": "press \"Run\"",
+      "says": "The result stands under the cell, with the step that it was worked out at.",
+      "again": true
+    }
+  ],
+  "then": null
+}

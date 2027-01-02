@@ -1,0 +1,38 @@
+{
+  "format": "magic600-show",
+  "version": 1,
+  "id": "way-of-setup",
+  "title": "A way of setup",
+  "needs": [],
+  "steps": [
+    {
+      "row": "target.current.set",
+      "argument": "next",
+      "at": "global",
+      "press": "choose a place, then \"Target\"",
+      "says": "A setup begins with a Target."
+    },
+    {
+      "row": "setup.search",
+      "at": "steps",
+      "press": "press \"Setup\"",
+      "says": "The search lists ways that bring the Target to where your macro works. The order says nothing about them.",
+      "again": true
+    },
+    {
+      "row": "setup.row.use",
+      "argument": "1",
+      "at": "steps",
+      "press": "press a row of the list",
+      "says": "You pick a row. Here it is the first one, only to show what happens."
+    },
+    {
+      "row": "operation.preview",
+      "at": "commit",
+      "press": "press \"Preview\"",
+      "says": "The steps and the way back stand round your macro.",
+      "again": true
+    }
+  ],
+  "then": "operation.execute"
+}

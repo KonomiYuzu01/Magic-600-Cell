@@ -1,0 +1,31 @@
+{
+  "format": "magic600-show",
+  "version": 1,
+  "id": "turn-by-ring",
+  "title": "A turn by grip and ring",
+  "needs": [],
+  "steps": [
+    {
+      "row": "view.local",
+      "argument": "choose",
+      "at": "local",
+      "press": "click Local",
+      "says": "Choose Local, and point at the cell in the middle.",
+      "again": true
+    },
+    {
+      "row": "twist.radial",
+      "at": "local",
+      "press": "press the cell and hold",
+      "says": "The ring has the 11 turns of this cell. Each one shows itself while you point at it.",
+      "again": true
+    },
+    {
+      "turn": 3,
+      "at": "local",
+      "press": "drag a grip of the chosen cell",
+      "says": "Let go at a turn. It stands loose in both views."
+    }
+  ],
+  "then": "operation.execute"
+}

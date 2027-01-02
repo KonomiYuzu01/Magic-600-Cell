@@ -1,0 +1,28 @@
+{
+  "format": "magic600-show",
+  "version": 1,
+  "id": "goal",
+  "title": "A goal",
+  "needs": [],
+  "steps": [
+    {
+      "row": "solve.goal.begin",
+      "at": "timeline",
+      "press": "press \"Goal\"",
+      "says": "A goal begins here, on the time line."
+    },
+    {
+      "row": "solve.goal.name",
+      "at": "timeline",
+      "press": "press the name and write",
+      "says": "Give it a name that tells you later what you wanted."
+    },
+    {
+      "row": "solve.goal.end",
+      "at": "timeline",
+      "press": "press \"End\"",
+      "says": "It ends when you say so. The steps between belong to it."
+    }
+  ],
+  "then": null
+}

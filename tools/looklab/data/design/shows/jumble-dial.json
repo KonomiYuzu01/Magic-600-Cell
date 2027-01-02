@@ -1,0 +1,38 @@
+{
+  "format": "magic600-show",
+  "version": 1,
+  "id": "jumble-dial",
+  "title": "With Jumble on, a twist at the dial",
+  "needs": [
+    {
+      "id": "jumble",
+      "says": "Jumble is off in this copy. Turn it on, and ask for this again.",
+      "must": true
+    }
+  ],
+  "steps": [
+    {
+      "row": "jumble.cap.name",
+      "at": "dial",
+      "press": "press a cap in Global",
+      "says": "The dial has the 60 places round the named cap.",
+      "needs": "jumble",
+      "again": true
+    },
+    {
+      "turn": 12,
+      "at": "dial",
+      "press": "drag the hand of the dial",
+      "says": "A twist by a fifth of a turn. It leaves the lattice, and the gauges say what follows.",
+      "needs": "jumble"
+    },
+    {
+      "row": "jumble.twist.append",
+      "at": "steps",
+      "press": "press \"Add\" beside the loose step",
+      "says": "It waits in the row as every other step.",
+      "needs": "jumble"
+    }
+  ],
+  "then": "operation.execute"
+}
