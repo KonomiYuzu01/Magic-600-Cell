@@ -81,14 +81,14 @@ internal static partial class Program
     private static void S1EveryInkOfTodayComesOutOfTheFile()
     {
         StyleResolver styles = S1Styles(); int values = 0; string[] roles = Design.Roles.Keys.ToArray(), meanings = S1Keys("inks");
-        Equal((roles.Length, Design.Components.Count), (144, 22), "the colours of today");
+        Equal((roles.Length, Design.Components.Count), (147, 22), "the colours of today");
         foreach (var (way, tokens) in S1Ways())
         {
             StyleLook look = styles.Look(PlainStyle.Id, tokens); var built = new PlainStyle(tokens, null);
             foreach (string name in roles.Concat(Design.Components.Keys)) { Equal(S1Seen(look.Ink(name)), S1Seen(tokens.Colour(name)), $"{way}: {name}"); values++; }
             foreach (string name in meanings) { Equal(S1Seen(look.Ink(Parts.Steps, name)), S1Seen(built.Ink(Parts.Steps, name)), $"{way}: {name}"); values++; }
         }
-        Equal(values, 32 * (144 + 22 + 95), "how many were compared");
+        Equal(values, 32 * (147 + 22 + 95), "how many were compared");
     }
 
     private static void S1EverySizeFontAndLineOfTodayComesOutOfTheFile()

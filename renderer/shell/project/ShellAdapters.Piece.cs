@@ -27,6 +27,9 @@ internal interface IPieceAdapter : IShellAdapter
     /// <summary>What the views light up: the slots that the touched layers hold, and the whole orbits that are locked by themselves.</summary>
     (IReadOnlyList<int> Slots, IReadOnlyList<int> Orbits) Touched { get; }
 
+    /// <summary>P3: the closed layers that hold the way to another step of the solve. They light up like those of a refused act.</summary>
+    void Holds(IReadOnlyList<LockTouch> way);
+
     /// <summary>What a point of the window is on the surface of the views, and in which view (<see cref="LocksAdapter.At"/>).</summary>
     Func<Vector2, (uint X, uint Y, ulong? View)?>? At { set; }
 }
@@ -59,6 +62,7 @@ internal sealed partial class PieceAdapter : IPieceAdapter
     public IPartControl? Locks(ChromeFrame frame) => _locks.Part(frame);
     public IEnumerable<int> Followed => _pages.Model?.Wanted ?? [];
     public (IReadOnlyList<int> Slots, IReadOnlyList<int> Orbits) Touched => _locks.Model?.Lit ?? ([], []);
+    public void Holds(IReadOnlyList<LockTouch> way) => _locks.Model?.Holds(way);
     public Func<Vector2, (uint X, uint Y, ulong? View)?>? At { set => _locks.At = value; }
 
     public string? Missing => null;

@@ -92,7 +92,7 @@ Two meanings are compared where they can stand in one place.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **ink.primary** Text that is read, and a tool slot with a complete result. | bar, button, popup, field, strip, rail, steps, script, chart, library, history, slots, capmap, keymap | `#e9eff7` | `#f3f5f8` open, from the option's drawing | `#14110d` | `#121b1f` open, from the option's drawing | word: the text itself | ADR-D01.5; pick page F4.1; pick page F4.2 |
 | **ink.secondary** Supporting text. | bar, button, popup, field, strip, rail, steps, script, chart, library, history, slots, capmap, keymap | `#acb2b9` | `#ccd1d9` open, proposed | `#504d47` | as today | word: the supporting text itself | ADR-D01.5 |
-| **ink.sign** A sign in plain ink. Its colour says nothing; its drawing says which sign it is. | bar, border, strip, rail, steps, library, slots, keymap | `#acb2b9` | `#ccd1d9` open, proposed | `#504d47` | as today | shape: one drawing for each sign | ADR-D01.4; ADR-D01.77; ADR-D02.25; pick page I4 |
+| **ink.sign** A sign in plain ink. Its colour says nothing; its drawing says which sign it is. | bar, border, strip, rail, steps, library, slots, keymap, history | `#acb2b9` | `#ccd1d9` open, proposed | `#504d47` | as today | shape: one drawing for each sign | ADR-D01.4; ADR-D01.77; ADR-D02.25; pick page I4 |
 | **ink.off** Nothing is here, or the control cannot be used now. | bar, button, slots, rail | `#5f646a` | `#9399a0` open, proposed | `#8c8982` | as today | sign: a dash, or the reason in words | ADR-D01.5; ADR-D01.61 |
 
 ### The accent
@@ -258,7 +258,7 @@ Two meanings are compared where they can stand in one place.
 | line.grid | `grid.line` |
 | ink.primary | `text.primary`, `slot.tool.ready`, `step.kept` |
 | ink.secondary | `text.secondary`, `step.bracket.there`, `step.bracket.act`, `step.bracket.back` |
-| ink.sign | `strip.cell.target_frame`, `strip.next`, `anchor.next`, `rail.cell.id`, `rail.cell.group`, `rail.cell.next`, `rail.status.unknown_frame`, `draft.phase.prepare`, `draft.phase.core`, `draft.phase.cleanup`, `commit.goal.unset`, `commit.goal.unknown`, `commit.bar.whole_only`, `lamp.idle`, `keymap.key.unbound`, `keymap.key.out_of_context`, `numeral.undefined`, `state.exposed_face.unavailable`, `arrow.state`, `arrow.operation`, `orientation.glyph.trivial`, `orientation.glyph.c2`, `orientation.glyph.c5`, `orientation.glyph.d5`, `orientation.glyph.a5`, `set.kind.query`, `set.kind.piece`, `set.kind.position`, `block.mark.attained`, `block.mark.protected`, `block.mark.selected`, `block.outline.home`, `block.outline.referenced`, `corner.pair` |
+| ink.sign | `strip.cell.target_frame`, `strip.next`, `anchor.next`, `goal.segment`, `branch.line`, `stretch.handle`, `rail.cell.id`, `rail.cell.group`, `rail.cell.next`, `rail.status.unknown_frame`, `draft.phase.prepare`, `draft.phase.core`, `draft.phase.cleanup`, `commit.goal.unset`, `commit.goal.unknown`, `commit.bar.whole_only`, `lamp.idle`, `keymap.key.unbound`, `keymap.key.out_of_context`, `numeral.undefined`, `state.exposed_face.unavailable`, `arrow.state`, `arrow.operation`, `orientation.glyph.trivial`, `orientation.glyph.c2`, `orientation.glyph.c5`, `orientation.glyph.d5`, `orientation.glyph.a5`, `set.kind.query`, `set.kind.piece`, `set.kind.position`, `block.mark.attained`, `block.mark.protected`, `block.mark.selected`, `block.outline.home`, `block.outline.referenced`, `corner.pair` |
 | ink.off | `text.disabled`, `slot.tool.empty`, `rail.lock.none` |
 | accent.line | `accent.strong`, `focus.ring`, `strip.link`, `rail.cell.working` |
 | accent.fill | `accent.base` |
@@ -469,7 +469,7 @@ After the proposals. Both rows name another carrier, so none of these is refused
 
 - ink.primary: chart.4, time.late
 - ink.secondary: state.committed, orbit.cap_above_floor, word.operator, chart.6, time.late
-- ink.sign: state.committed
+- ink.sign: state.committed, time.late
 - ink.off: accent.line
 - accent.line: mark.wanted, mark.buffer_a, mark.buffer_b, state.lamp, orbit.permitted, kind.library, kind.look
 - mark.selected: mark.hovered, sticker.3, jumble.trace, time.late

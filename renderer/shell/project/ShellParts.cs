@@ -39,6 +39,8 @@ internal static class ShellParts
     internal sealed record Brings(string Part, Func<ShellChrome, IPartControl?> Make, string? Glyph = null);
     private static readonly Brings[] Brought =
     {
+        // The time line first: it makes the tree of the solve, whose open goal the part that commits names.
+        new(Parts.Timeline, chrome => ShellAdapters.History.Line(chrome.Frame, chrome.Registry), "panel.history"), new(Parts.History, chrome => ShellAdapters.History.List(chrome.Frame, chrome.Registry), "panel.history"),
         new(Parts.Piece, chrome => ShellAdapters.Piece.Pages(chrome.Frame), "palette.pin"), new(Parts.Locks, chrome => ShellAdapters.Piece.Locks(chrome.Frame), "lock"),
         new(Parts.Steps, chrome => ShellAdapters.Steps.Part(chrome.Frame, chrome.Registry), "command.bar"),
         new(Parts.Stops, chrome => ShellPreview.PartsOf(chrome.Frame)?.Stops), new(Parts.Commit, chrome => ShellPreview.PartsOf(chrome.Frame)?.Commit, PreviewWords.CommitRow),

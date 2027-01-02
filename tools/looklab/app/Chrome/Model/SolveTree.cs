@@ -435,7 +435,8 @@ internal sealed class SolveSteps
     }
 }
 
-public enum TreeRowKind { Goal, NoGoal, Step, Fork, Unread, Start, Elsewhere }
+// Stretch, Recording and Place stand in the lists beside the steps: a marked stretch, a recording of the older form and a marked place.
+public enum TreeRowKind { Goal, NoGoal, Step, Fork, Unread, Start, Elsewhere, Stretch, Recording, Place }
 
 // What a goal's row offers: to undo the goal as a whole, or else to go to its start.
 public enum GoalOffer { None, Undo, Start }
@@ -448,7 +449,15 @@ public sealed record TreeRow(TreeRowKind Kind, string Key, int Depth, string Wor
 public sealed record TreeFound(IReadOnlyList<string> Keys, bool All);
 
 // The field in which the solver writes a name: of a goal, a line or a stretch by its key, or of a new goal (null). Was: the name that it has now.
-public sealed record TreeField(string? Key, string Was, string Text);
+// Done: of a new goal, the words for when it is done, which may be empty.
+public sealed record TreeField(string? Key, string Was, string Text, string Done = "");
+
+// A line beside the shown way, for the time line. Its steps follow the place From one by one, and On is the one of these that it leaves, or -1 for the
+// way itself. Read: how many of its steps are read.
+public sealed record TreeSide(TreeLine Line, int On, long From, long Steps, int Read);
+
+// Where a step stands on the time line: on the way (-1) or on a line beside it, and at which place.
+public readonly record struct TreeSpot(int Side, long Place);
 
 // The steps of a goal on the time line, by their places from 1 on. First is after Last where it has none here.
 public sealed record TreeReach(TreeGoal Goal, long First, long Last);
@@ -753,6 +762,11 @@ public sealed class SolveTree
 
     // Both parts come with the first step.
     public bool Filled => steps.Length > 0 || steps.Count > 0 || plan.Shown is { Goals.Count: > 0 };
+    // Whether a part of it is still to be read, for who reads something beside it.
+    public bool Reading => present != null && (plan.Wants || steps.Wants);
+    public SolveMoment? Present => present;
+    // The reading that the rows are of, with which the host is asked about one of them.
+    public string? ReadingOf => reading;
     // Whether what is shown is of an earlier state, or a part of it is on its way.
     public bool Stale => present != null && (plan.Wants && plan.Shown != null || steps.Due && steps.Count > 0);
     public string? Note => present == null ? SessionRows.NoSession : steps.Untold is { } steps_ ? SolveHistoryWords.Failed(steps_) : plan.Untold is { } goals ? TreeWords.TreeUnread + goals.Why : steps.Due && steps.Count == 0 ? SolveHistoryWords.Reading
@@ -910,6 +924,17 @@ public sealed class SolveTree
         }
     }
 
+    // The row of a goal, a line, a stretch or a step by itself, for a list that is not the tree: what was found, and the stretches.
+    public TreeRow? Brief(string key)
+    {
+        bool chosen = key == Chosen;
+        if (Goals.FirstOrDefault(one => one.Key == key) is { } goal) return new(TreeRowKind.Goal, key, 0, goal.Name, CountsOf(goal), goal.Open ? [TreeWords.Open] : [], false, false, chosen, false, false, Goal: goal, Offer: Offers(goal), Why: WhyNoUndo(goal));
+        if (LineFor(key) is { } line) return new(TreeRowKind.Fork, key, 0, line.Called, TreeWords.Counted(line.Steps, line.Turns), Marks(line), line.Line == HereLine, false, chosen, false, false, Line: line);
+        if (Stretches.FirstOrDefault(one => one.Key == key) is { } stretch) return new(TreeRowKind.Stretch, key, 0, stretch.Called, SolveHistory.Counted(stretch.Turns, "turn"), stretch.Line == ShownLine ? [] : ["on " + (plan.Shown?.Line(stretch.Line)?.Called ?? TreeWords.Line(stretch.Line))], false, false, chosen, false, false);
+        if (StepOf(key) is { } step && EntryOf(step) is { } entry) return new(TreeRowKind.Step, key, 0, SolveHistoryWords.Name(entry, label), TreeWords.Number(step), step == Here ? [TreeWords.Here] : [], step == Here, Ways.PlaceOf(step) == null || step > Ways.Meets, chosen, false, false, entry);
+        return null;
+    }
+
     private IReadOnlyList<string> Marks(TreeLine line) => new[] { line.Line == HereLine ? TreeWords.Here : null, line.Line == CountsLine ? TreeWords.Counts : null, line.Dropped ? TreeWords.Hidden : null }.OfType<string>().ToArray();
     // Whether a closed row of a line has the place where the solver is.
     private bool Holds(TreeLine line, int row) => line.Line == HereLine && !opened.Contains(line.Key) && (Here is not { } step || Laid.RowOf(StepKey(step)) is var at && (at == row || at < 0));
@@ -1025,6 +1050,8 @@ public sealed class SolveTree
         foreach (RecordStep step in (record?.Finished ?? []).Concat(record?.Elsewhere ?? [])) if (step.Words is { Length: > 0 } words) notes[step.Entry] = words;
     }
 
+    public string? NoteOf(long step) => notes.GetValueOrDefault(step);
+
     // What has this text in its name or its note: goals with their words for when they are done, lines, stretches and steps.
     public TreeFound Find(string text)
     {
@@ -1056,6 +1083,38 @@ public sealed class SolveTree
     public bool Placed => Ways.Whole;
     // The steps before this place are not read yet.
     public long Missing => Ways.Whole ? 0 : steps.Unread;
+    // The steps of the way that are after the place where the solver is: a redo goes over them.
+    public long Meets => Total - Ways.Way.From(Ways.Meets);
+
+    // The lines beside the way, each in its place. They are made anew with the way and not for a picture.
+    public IReadOnlyList<TreeSide> Sides
+    {
+        get
+        {
+            TreeWays now = Ways; if (ReferenceEquals(sidesOf, now) && sidesTotal == Total) return sides;
+            (sidesOf, sidesTotal) = (now, Total); var made = new List<TreeSide>();
+            foreach (TreeWays.Fork fork in now.Forks)
+            {
+                int on = fork.Line.Leaves is { } left ? now.At(left.Line) : -1, at = on >= 0 && on < made.Count ? now.Forks[on].Steps.PlaceOf(fork.Line.Leaves!.Step) : -1;
+                made.Add(at >= 0 ? new(fork.Line, on, made[on].From + now.Forks[on].Steps.Count - at, Math.Max(fork.Steps.Count, 0), fork.Steps.Count) : new(fork.Line, -1, Total - fork.At, fork.Steps.Count, fork.Steps.Count));
+            }
+            return sides = made;
+        }
+    }
+    private IReadOnlyList<TreeSide> sides = [];
+    private TreeWays? sidesOf;
+    private long sidesTotal;
+    public long? StepOn(TreeSpot spot) => spot.Side < 0 ? StepAt(spot.Place) : spot.Side < Ways.Forks.Count && Ways.Forks[spot.Side].Steps is var own && Sides[spot.Side] is var side && spot.Place > side.From && spot.Place <= side.From + own.Count ? own[(int)(side.From + own.Count - spot.Place)].Entry : null;
+    public TreeSpot? SpotOf(long step) => PlaceOf(step) is { } place ? new(-1, place) : Ways.ForkOf(step) is { } fork && Ways.At(fork.Line.Line) is var at ? new(at, Sides[at].From + fork.Steps.Count - fork.Steps.PlaceOf(step)) : null;
+    // The row of a step as the history has it, and the goal that it was made in.
+    public SolveEntry? EntryOf(long step) => steps.Rows.IndexOf(step) is >= 0 and var at ? SolveSteps.Now(steps.Rows[at], steps.Head) : null;
+    public TreeGoal? GoalOf(long step) => Ways.GoalOf(step) is >= 0 and var goal ? Ways.Goals[goal] : null;
+    // The steps of a line beside the way that are its own, the first and the last, or null while they are not read.
+    public (long First, long Last)? OwnSteps(long line) => Ways.At(line) is >= 0 and var at && Ways.Forks[at].Steps is { Count: > 0 } own && (Ways.Whole || own.Count >= Ways.Forks[at].Line.Steps) ? (own[own.Count - 1].Entry, own[0].Entry) : null;
+    // What a line or a goal is called, by its key, or null where there is none.
+    public string? NameOf(string? key) => key == null ? null : Goals.FirstOrDefault(goal => goal.Key == key)?.Name ?? (LineOf(key) is { } line ? plan.Shown?.Line(line)?.Called : Stretches.FirstOrDefault(one => one.Key == key)?.Called ?? (StepOf(key) is { } step ? step == 0 ? SolveHistoryWords.Start : step == Ways.Start ? TreeWords.StartOfSolve : "step " + TreeWords.Number(step) : null));
+    public TreeLine? LineFor(string? key) => LineOf(key) is { } line ? plan.Shown?.Line(line) : null;
+
     public IReadOnlyList<TreeReach> Reaches => Ways.Goals.Select((goal, at) => new TreeReach(goal, Total - Ways.Reach(at).High + 1, Total - Ways.Reach(at).Low)).ToArray();
 
     // The step that the solver drags their place to. Nothing else happens until they let go.
@@ -1119,6 +1178,9 @@ public sealed class SolveTree
         if (!ReferenceEquals(asked?.Question, question.Question)) { host.Say(question.Row, SolveRail.Moved); return; }
         asked = null; question.Act(); Safe.Raise(Changed);
     }
+
+    // A row that is about no step of the tree, such as the recorder's. The keys on their way come first.
+    public bool Run(string row, string args) => Settled(row) && Send(row, args);
 
     private bool Send(string row, string args, bool confirms = false)
     {
@@ -1224,6 +1286,7 @@ public sealed class SolveTree
         return true;
     }
 
+    public void WriteDone(string text) { if (Field is { Key: null } field && field.Done != text) Field = field with { Done = text }; }
     public void Write(string text) { if (Field is { } field && field.Text != text) Field = field with { Text = text }; }
     public void LeaveField() { if (Field == null) return; Field = null; Safe.Raise(Changed); }
 
@@ -1232,7 +1295,7 @@ public sealed class SolveTree
     {
         if (Field is not { } field) return;
         if (field.Key != null && field.Text.Trim() == field.Was) { LeaveField(); return; }
-        bool done = field.Key == null ? Begin(field.Text) : LineOf(field.Key) is { } line ? NameLine(line, field.Text) : Stretches.Any(one => one.Key == field.Key) ? NameStretch(field.Key, field.Text) : NameGoal(field.Key, field.Text);
+        bool done = field.Key == null ? Begin(field.Text, field.Done) : LineOf(field.Key) is { } line ? NameLine(line, field.Text) : Stretches.Any(one => one.Key == field.Key) ? NameStretch(field.Key, field.Text) : NameGoal(field.Key, field.Text);
         if (done && ReferenceEquals(Field, field)) LeaveField();
     }
 
@@ -1300,12 +1363,48 @@ public sealed class SolveTree
     // Why a line cannot be hidden, or null where it can be.
     public string? WhyKept(long line) => line == HereLine ? TreeWords.YouAreHere : line == CountsLine ? TreeWords.ItCounts : null;
 
+    // The steps that a line beside the way has of its own, as one preview. It goes nowhere and commits nothing.
+    public void Prepare(long line)
+    {
+        const string row = PreviewWords.BuildRow;
+        if (!Settled(row, true) || LineAt(row, line) is not { } one) return;
+        if (one.Steps == 0) { No(row, TreeWords.NoOwnStep); return; }
+        if (OwnSteps(line) is not var (first, last)) { No(row, Ways.Whole ? TreeWords.OnYourWay : TreeWords.Late); return; }
+        Send(row, $"{{\"draft\":{{\"history\":{{\"first\":{TreeWords.Number(first)},\"last\":{TreeWords.Number(last)}}}}}}}");
+    }
+
     public void HideLine(long line, bool hide = true)
     {
         if (!Settled(DropRow) || LineAt(DropRow, line) is not { } one) return;
         if (hide && WhyKept(line) is { } why) No(DropRow, why);
         else if (one.Dropped == hide) No(DropRow, hide ? TreeWords.HiddenAlready : TreeWords.ShownAlready);
         else Send(DropRow, $"{{\"line\":{TreeWords.Number(line)},\"on\":{(hide ? "true" : "false")}}}");
+    }
+
+    // ----- a single step -----
+
+    // What the engine gives for one act on a step: its turns as text, as a preview or as a word for the shelf.
+    public SolveAction? Act(long step, string action, string row, long? keep = null)
+    {
+        if (!Settled(row, true)) return null;
+        SolveMoment at = present!; SolveAnswer<SolveAction> answer = host.Read(SolveRequests.Action(PageAt(reading ?? "null"), step, action, keep), at);
+        string? why = present != at ? SolveRail.Moved : answer is SolveUntold<SolveAction> untold ? untold.Reason.Why : ((SolveTold<SolveAction>)answer).Value.Refusal?.Why;
+        if (why == null) return ((SolveTold<SolveAction>)answer).Value;
+        No(row, why);
+        return null;
+    }
+
+    // A step as a preview that the solver commits, or not.
+    public void Play(long step) { if (Act(step, "preview", PreviewWords.BuildRow) is { Row: { } row, Args: { } args }) Send(row, args); }
+
+    // Back inside the last step, to the place after so many of its turns.
+    public void Inside(long step, long keep, long of)
+    {
+        const string row = SolveHistory.PartialRow;
+        if (keep >= of) { No(row, TreeWords.There); return; }
+        if (Act(step, "partial", row, keep) is not { Row: { } sends, Args: { } args } told) return;
+        if (told.Confirm) { JsonObject with = JsonNode.Parse(args)!.AsObject(); with["confirm"] = true; args = with.ToJsonString(); }
+        Ask(row, true, $"Go back {SolveHistory.Counted(of - keep, "turn")} inside step {TreeWords.Number(step)}?" + (told.Confirm ? TreeWords.LetsGo : ""), TreeWords.Go, TreeWords.Stay, () => Send(sends, args, told.Confirm));
     }
 
     // ----- stretches -----
@@ -1382,7 +1481,7 @@ public static class TreeWords
     public const string NoGoal = "There is no such goal in this session.", NoneOpen = "No goal is open.", Ended = "This goal has ended already.", SameName = "This goal has this name already.";
     public const string GoalNeedsName = "a goal needs a name", CountsAlready = "this line counts already", HiddenAlready = "this line is hidden already", ShownAlready = "this line is shown already", SameLineName = "this line has this name already", Unnamed = "it has no name",
         NotOnLine = "this goal has no step on the line that is shown", NoStretch = "that stretch has gone", SameStretchName = "this stretch has this name already",
-        SameLine = "both ends are steps of the line that is shown", OverTheOther = "one end cannot go over the other one", StretchNeedsName = "give the stretch a name first", TwoOfTheName = "two stretches have this name; give one of them another name first", LetsGo = " It opens what is locked.";
+        SameLine = "both ends are steps of the line that is shown", OverTheOther = "one end cannot go over the other one", StretchNeedsName = "give the stretch a name first", TwoOfTheName = "two stretches have this name; give one of them another name first", LetsGo = " It opens what is locked.", NoOwnStep = "this line has no step of its own", OnYourWay = "its steps are on the line that is shown";
 
     internal static string Number(long n) => n.ToString(CultureInfo.InvariantCulture);
     public static string Line(long line) => "line " + Number(line);

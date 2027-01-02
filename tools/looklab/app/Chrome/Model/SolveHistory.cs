@@ -438,7 +438,7 @@ public sealed class SolveHistory
     }
 
     // The turns of a recipe in the literal form of the language, or null where a step of it is no word.
-    private static string? Text(string? recipe)
+    internal static string? Text(string? recipe)
     {
         if (recipe == null) return null;
         using JsonDocument document = J.Parse(recipe);

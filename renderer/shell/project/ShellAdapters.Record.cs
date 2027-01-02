@@ -16,6 +16,10 @@ internal interface IRecordAdapter : IShellAdapter
     /// <summary>The switch of the small marks for a whole solve: the light and the sentence.</summary>
     bool Rewards { set; }
 
+    /// <summary>The record as it was read last, for the words on the steps in the list of the history, and the step whose words are written next.</summary>
+    SolveRecord? Told { get; }
+    void Choose(long step);
+
     /// <summary>The words that the host has not got yet, for the question of a close or a change of the solve.</summary>
     IReadOnlyList<(string Name, string Of)> Unsaved { get; }
 }
@@ -42,6 +46,10 @@ internal sealed class RecordAdapter : IRecordAdapter, IRecordHost
     public bool Rewards { private get; set; } = true;
     public bool InView => _window?.InView == true;
     public IReadOnlyList<(string Name, string Of)> Unsaved => _model.Unsaved;
+    public SolveRecord? Told => _model.Shown;
+    public void Choose(long step) { if (_model.Shown is { } record) _model.Choose(new RecordPlace(record.Solve, step)); else _chosen = step; }
+    // A step that was chosen before the record was read.
+    private long? _chosen;
     public Unsent Unsent => ShellAdapters.Unsent;
     /// <summary>The light of a whole solve, for the art round: called once, before the window opens. Its time is solve.light.</summary>
     internal Action? Light { get; set; }
@@ -106,6 +114,7 @@ internal sealed class RecordAdapter : IRecordAdapter, IRecordHost
         if (_seat is not { } seat || _window is not { } window || _panel is not { } panel) return;
         var busy = D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;
         _model.Step(_view?.IsVisibleInTree() == true || window.InView || window.Wants, busy);
+        if (_chosen is { } step && _model.Shown is { } read) { _chosen = null; _model.Choose(new RecordPlace(read.Solve, step)); }
         _view?.WaitingFor(seat.ActLine());
         switch (window.Step(Now, busy, _model.Known, _model.Now && _model.Shown!.Whole, Rewards))
         {
