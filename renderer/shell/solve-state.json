@@ -87,6 +87,7 @@
   "Shell.Switched > FiltersAdapter.Forget > FiltersAdapter.Redraw > ShellFilter.Refresh": "ShellFilter: _drawn"
  },
  "follows": {
+  "CameAlongSheet": "Shown",
   "ChromeFrame.ChangedPlaces": "places",
   "Firsts": "firsts told",
   "+ places": "",
@@ -223,7 +224,7 @@
   "PieceFilterModel": "Preview appliedMask appliedUnavailable poses previewMask",
   "Player": "act pressed runs",
   "Player.Seat": "Cues",
-  "PracticeAdapter": "_shown",
+  "PracticeAdapter": "_for _said _shown",
   "PreviewModel": "Flipped Pending Replaced Scrub shownAt",
   "PreviewOrder": "Result outlined",
   "PreviewPanel": "comparison comparisonNote",
@@ -313,6 +314,7 @@
   "ViewsAdapter": "_line _picked _wish"
  },
  "window": {
+  "CameAlong": "Main Order",
   "ChromeFrame.MoveGround": "now",
   "EarlyEnds": "held",
   "FinderField": "Saved brief hears least named sign",
@@ -600,7 +602,7 @@
   "PointerAt": "own",
   "PointerGate": "From",
   "PracticeAdapter": "_seat",
-  "PracticeWindow": "At Host Shared asked last launch leaving making of process steps",
+  "PracticeWindow": "At Host Refusal Shared along asked last launch leaving making of opened process steps",
   "PreviewModel": "Releases Side next",
   "PreviewPanel": "Flips fits",
   "PuzzleBody": "_axis _corners _faces _points",

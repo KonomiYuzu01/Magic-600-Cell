@@ -5533,6 +5533,31 @@ class K2UnitSignals(unittest.TestCase):
         self.assertIn("Use as a macro", model)
 
 
+class PracticeCopyComesAlong(unittest.TestCase):
+    """W4: the sheet before a practice copy and the list after it are made by the running window, and only a press runs them."""
+
+    def test_the_adapter_makes_the_sheets_and_the_lines(self):
+        source = text(PROJECT / "ShellAdapters.Practice.cs")
+        for made in ("new TakeAlongSheet(", "new CameAlongSheet(", "Overlays.AddChild(_choice)", "Overlays.AddChild(_list)",
+                     "_choice.Asked += Makes"):
+            self.assertEqual(source.count(made), 1, made)
+        for line in ("ButtonName", "ChooseName", "LineName", "ListName", "AgainName"):
+            self.assertEqual(source.count(f"Way(seat, {line}, "), 1, line)
+        self.assertTrue("IPracticeAdapter Practice { get; } = new PracticeAdapter();" in source)
+
+    def test_the_sheet_closes_only_over_a_copy_that_is_being_made(self):
+        source = text(PROJECT / "ShellAdapters.Practice.cs")
+        makes = source[source.index("private void Makes("):source.index("private void Lists()")]
+        self.assertIn("if (_window.Stands) { sheet.Close(); return; }", makes)
+        self.assertEqual(makes.count("Close()"), 1)
+        self.assertIn("sheet.Tell(", makes)
+
+    def test_the_switches_are_all_on_at_each_opening(self):
+        source = text(FRAME / "AlongSheets.cs")
+        opens = source[source.index("public override void Open()"):]
+        self.assertIn("one.SetPressedNoSignal(true)", opens[:opens.index("base.Open()")])
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     unittest.main()
