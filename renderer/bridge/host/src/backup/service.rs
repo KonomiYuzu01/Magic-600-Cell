@@ -18,7 +18,7 @@ use c600_command::documents::{
     BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, MacroExport, MacroImportPlan,
     MacroSnap, Made, Opened, Reserved, SolveMoment, TextsMoment,
 };
-use c600_command::Error;
+use c600_command::{Certificate, Error};
 use c600_kernel::json::{self, Value};
 use c600_platform::legacy::{entry_metadata, EntryMetadata};
 use c600_session::code::DISK_FULL;
@@ -223,6 +223,9 @@ impl<D: Documents> Documents for Keeper<D> {
     }
     fn reserve_made(&mut self, made: Made, destination: &str) -> Result<Reserved, Error> {
         self.docs.reserve_made(made, destination)
+    }
+    fn reserve_certificate(&mut self, certificate: Certificate, destination: &str) -> Result<Reserved, Error> {
+        self.docs.reserve_certificate(certificate, destination)
     }
     fn reserve_macro_export(&mut self, export: MacroExport, destination: &str) -> Result<Reserved, Error> {
         self.docs.reserve_macro_export(export, destination)

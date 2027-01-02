@@ -185,7 +185,9 @@ use solve_record::{COMPLETION_ROW, SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 mod ahead;
 pub(crate) mod blocks;
 pub mod branches;
+pub mod certificate;
 pub mod check;
+pub mod compare;
 pub mod completion;
 pub mod compose;
 pub mod computing;
@@ -218,6 +220,7 @@ pub mod plan;
 mod playback;
 pub mod preview;
 mod record_file;
+pub mod reference;
 pub mod roles;
 mod run_preview;
 pub mod scramble;
@@ -662,6 +665,8 @@ enum JobKind {
     Check(Box<Check>),
     /// `endgame.check`'s job, which waits or which a worker computes ([`endgame`]).
     Endgame(Box<endgame::Checking>),
+    /// The job of a row that compares or checks macros, which waits or which a worker computes ([`compare`]).
+    Macros(Box<compare::Checking>),
     /// A document or log job (`file.document.compile`, `file.log.check`, `file.log.export`; LP4-14): its row and the
     /// invocation's arguments, which the host's document service runs, and what an export's admission took for it. A
     /// backup's arguments are its file and its basis ([`documents`]).
@@ -1148,6 +1153,8 @@ fn seated(id: &str) -> bool {
         || compose::row(id)
         || variants::row(id)
         || endgame::row(id)
+        || compare::row(id)
+        || reference::row(id)
         || matches!(id, BOX_ROW | LOG_SUMMARY_ROW)
 }
 
@@ -1446,6 +1453,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     comparison: Option<(u64, Value)>,
     /// The newest completed `endgame.check` job and its answer (draft). It is transient: a reopen keeps none.
     endgame: Option<(u64, Value)>,
+    /// The newest answer of each row that compares or checks macros (draft). They are transient: a reopen keeps none.
+    macro_checks: BTreeMap<&'static str, compare::Answered>,
     /// The newest complete list of `jumble.repair.list`, by its job, and after it a newer job's answer without rows, of a
     /// blocked or a closed cap (draft). They are transient: a reopen keeps none.
     repairs: Vec<(u64, Value)>,
@@ -1591,6 +1600,7 @@ impl<S: Store> CommandLayer<S> {
             filter_state: filters::FilterState::default(),
             comparison: None,
             endgame: None,
+            macro_checks: BTreeMap::new(),
             repairs: Vec::new(),
             staged_jumble: None,
             jumble_scramble_results: BTreeMap::new(),
@@ -1994,6 +2004,10 @@ impl<S: Store> CommandLayer<S> {
                 let constructed = |write: &RecordWrite| endgame::read(&write.name, write.value.as_ref()?);
                 if !things && stored.records.iter().any(|write| constructed(write).is_some()) {
                     return Err(unadmitted("a job's completion that writes the values of a construction"));
+                }
+                let referred = |write: &RecordWrite| reference::read(&write.name, write.value.as_ref()?);
+                if !things && stored.records.iter().any(|write| referred(write).is_some()) {
+                    return Err(unadmitted("a job's completion that writes the solver's reference"));
                 }
                 if things {
                     self.replay_things(stored).map_err(|detail| unadmitted(&detail))?;
@@ -2804,11 +2818,13 @@ impl<S: Store> CommandLayer<S> {
                 JobKind::JumbleScramble { .. } | JobKind::Scrambling(_) => JUMBLE_SCRAMBLE_ROW,
                 JobKind::Check(_) => CHECK_ROW,
                 JobKind::Endgame(_) => endgame::CHECK,
+                JobKind::Macros(check) => check.row(),
                 JobKind::Document { row, .. } => row.as_str(),
             };
             let running = matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_) | JobKind::Scrambling(_))
                 || matches!(&job.kind, JobKind::Check(check) if check.job.is_none())
-                || matches!(&job.kind, JobKind::Endgame(check) if check.runs());
+                || matches!(&job.kind, JobKind::Endgame(check) if check.runs())
+                || matches!(&job.kind, JobKind::Macros(check) if check.runs());
             let progress = match &job.kind {
                 JobKind::Listing(list) => list.progress(),
                 JobKind::Scrambling(scrambling) => scrambling.progress(),
@@ -3191,6 +3207,7 @@ impl<S: Store> CommandLayer<S> {
         self.fenced.clear();
         self.comparison = None;
         self.endgame = None;
+        self.macro_checks.clear();
         self.repairs.clear();
         self.staged_jumble = None;
         self.jumble_scramble_results.clear();
@@ -3311,6 +3328,13 @@ impl<S: Store> CommandLayer<S> {
             self.variant(args)?;
         }
         self.check_endgame(&row.id, args)?;
+        self.check_compare(&row.id, args)?;
+        if reference::row(&row.id) {
+            self.referred(args)?;
+        }
+        if row.id == crate::documents::CERTIFICATE_ROW {
+            self.certified(args)?;
+        }
         if row.id == OBJECT_COPY_ROW {
             names::copy_arguments(named)?;
         }
@@ -3555,6 +3579,8 @@ impl<S: Store> CommandLayer<S> {
             id if compose::row(id) => self.compose_gate(),
             id if variants::row(id) => self.variant_gate(),
             id if endgame::row(id) => self.endgame_gate(),
+            id if compare::row(id) => self.compare_gate(),
+            id if reference::row(id) => self.reference_gate(),
             START | STOP | REPORT => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
@@ -3607,7 +3633,8 @@ impl<S: Store> CommandLayer<S> {
     fn exclusive_free(&self) -> Result<(), Error> {
         let elsewhere = |job: &Job| {
             let kind = &job.kind;
-            matches!(kind, JobKind::Computing(_) | JobKind::Listing(_) | JobKind::Check(_) | JobKind::Endgame(_))
+            matches!(kind, JobKind::Computing(_) | JobKind::Listing(_) | JobKind::Check(_))
+                || matches!(kind, JobKind::Endgame(_) | JobKind::Macros(_))
         };
         let holds = |job: &Job| job.lane == Lane::Exclusive && !elsewhere(job);
         match self.jobs.iter().any(holds) {
@@ -3621,7 +3648,9 @@ impl<S: Store> CommandLayer<S> {
         let computed = self.jobs.iter().find_map(|job| match job.kind {
             JobKind::Computing(_) => Some("the exclusive lane holds a preview that is still computed"),
             JobKind::Listing(_) => Some("the exclusive lane holds a repair list that is still computed"),
-            JobKind::Check(_) | JobKind::Endgame(_) => Some("the exclusive lane holds a check that is still computed"),
+            JobKind::Check(_) | JobKind::Endgame(_) | JobKind::Macros(_) => {
+                Some("the exclusive lane holds a check that is still computed")
+            }
             _ => None,
         });
         match computed {
@@ -3969,6 +3998,8 @@ impl<S: Store> CommandLayer<S> {
                 forms::check_forms(&row, args)?;
                 self.endgame_row(caller, invocation, request)
             }
+            id if compare::row(id) => self.compare_row(caller, invocation),
+            id if reference::row(id) => self.write_reference(caller, invocation, request),
             START | STOP | REPORT => self.timer_action(Meta::of(caller, invocation, request)),
             SAVE_ROW => self.save_mark(caller, invocation, request, &row),
             RESTORE_ROW => self.return_to_mark(caller, invocation, request),
@@ -4389,6 +4420,10 @@ impl<S: Store> CommandLayer<S> {
             self.finish_endgame_job(job.run());
             ran += 1;
         }
+        while let Some(job) = self.take_macro_check() {
+            self.finish_macro_check(job.run());
+            ran += 1;
+        }
         let mut keep = VecDeque::new();
         while let Some(job) = self.jobs.pop_front() {
             match job.kind {
@@ -4397,7 +4432,8 @@ impl<S: Store> CommandLayer<S> {
                 | JobKind::Listing(_)
                 | JobKind::Scrambling(_)
                 | JobKind::Check(_)
-                | JobKind::Endgame(_) => keep.push_back(job),
+                | JobKind::Endgame(_)
+                | JobKind::Macros(_) => keep.push_back(job),
                 JobKind::Preview { .. } | JobKind::Word(_) => {
                     self.build_preview(job);
                     ran += 1;
@@ -5125,9 +5161,10 @@ impl<S: Store> CommandLayer<S> {
         self.end_slot(state);
         let mut keep = VecDeque::new();
         for job in std::mem::take(&mut self.jobs) {
-            // A document job reads documents and files, not the replaced state, so it finishes too (LP4-14).
+            // A document job reads documents and files, not the replaced state, so it finishes too (LP4-14). A check of
+            // macros reads them and the model alone ([`compare`]).
             if matches!(&job.kind, JobKind::Program(program) if program.kind == Kind::File)
-                || matches!(&job.kind, JobKind::Document { .. })
+                || matches!(&job.kind, JobKind::Document { .. } | JobKind::Macros(_))
             {
                 keep.push_back(job);
                 continue;
@@ -7801,7 +7838,7 @@ struct Owned {
 }
 
 /// The kinds of records that have rows of their own. No other row writes a record under their prefixes.
-const OWNERS: [Owned; 19] = [
+const OWNERS: [Owned; 20] = [
     Owned { prefix: START, rows: &[START], words: &[] },
     Owned { prefix: STOP, rows: &[STOP], words: &[] },
     Owned { prefix: SAVED_SET_PREFIX, rows: &[SET_SAVE_ROW], words: &[] },
@@ -7818,6 +7855,7 @@ const OWNERS: [Owned; 19] = [
     Owned { prefix: next::RECORD, rows: &next::ROWS, words: &[] },
     Owned { prefix: sockets::PREFIX, rows: &sockets::ROWS, words: &[] },
     Owned { prefix: endgame::PREFIX, rows: &endgame::WRITERS, words: &[] },
+    Owned { prefix: reference::PREFIX, rows: &reference::ROWS, words: &[] },
     Owned { prefix: crate::recording::STRETCH_PREFIX, rows: &stretches::ROWS, words: &["name"] },
     Owned { prefix: BOX_PREFIX, rows: &[BOX_ROW], words: &[] },
     Owned {
@@ -8032,6 +8070,9 @@ fn reserved_write(
     }
     if endgame::row(&stored.row) || endgame::read(name, value).is_some() {
         return layer.replay_endgame(stored, name, value);
+    }
+    if reference::row(&stored.row) || reference::read(name, value).is_some() {
+        return layer.replay_reference(stored, name, value);
     }
     if variants::row(&stored.row) {
         return layer.replay_variant(stored, name, value);

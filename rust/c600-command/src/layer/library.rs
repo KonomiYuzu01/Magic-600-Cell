@@ -194,8 +194,21 @@ fn turn_json(read: &Macro, letter: i64) -> Result<Value, Error> {
     ]))
 }
 
-fn read_macro(value: &RecordValue) -> Result<Macro, Error> {
+pub(super) fn read_macro(value: &RecordValue) -> Result<Macro, Error> {
     Macro::read(&value.payload).map_err(|why| Error::new(code::NAMED_OBJECT_INVALID, why))
+}
+
+/// Whether the turns of `read` are those of the puzzle of `kernel`, so that it can play them.
+pub(super) fn of_this_puzzle(read: &Macro, kernel: &Kernel) -> Result<(), Error> {
+    if read.alphabet != Alphabet::Full {
+        let detail = format!("`{}` is a word of the twist menu, which plays with Jumble on", read.name);
+        return Err(Error::new(MENU_WORD_NEEDS_JUMBLE_ON, detail));
+    }
+    if read.identity != kernel.identity() {
+        let detail = format!("`{}` belongs to another model", read.name);
+        return Err(Error::new(c600_kernel::codes::IDENTITY_MISMATCH, detail));
+    }
+    Ok(())
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -346,19 +359,26 @@ impl<S: Store> CommandLayer<S> {
 
     /// The pin of the macro that `reference` names, at its current version only.
     pub(super) fn macro_pin(&self, reference: &Value) -> Result<RecordRead, Error> {
-        let Some(MacroRevisionRef { record, version }) = MacroRevisionRef::from_json(reference) else {
+        let Some(reference) = MacroRevisionRef::from_json(reference) else {
             let detail = "a macro is named as `{\"record\": \"macro/<name>\", \"version\": n}`";
             return Err(Error::new(code::ARGUMENT_FORM, detail));
         };
-        let pin = RecordRead::of(&record, self.records.get(&record));
-        if pin.digest.is_empty() {
+        self.macro_at(&reference)?;
+        Ok(RecordRead::of(&reference.record, self.records.get(&reference.record)))
+    }
+
+    /// The value of the macro that `reference` names, at its current version only.
+    pub(super) fn macro_at(&self, reference: &MacroRevisionRef) -> Result<&Arc<RecordValue>, Error> {
+        let MacroRevisionRef { record, version } = reference;
+        let held = self.records.get(record).and_then(|held| Some((held.version, held.value.as_ref()?)));
+        let Some((stands, value)) = held else {
             return Err(Error::new(code::NAMED_OBJECT_INVALID, format!("no macro is saved as `{record}`")));
-        }
-        if pin.version != version {
-            let detail = format!("`{record}` is at version {}, not {version}", pin.version);
+        };
+        if stands != *version {
+            let detail = format!("`{record}` is at version {stands}, not {version}");
             return Err(Error::new(code::REVISION_CHANGED, detail));
         }
-        Ok(pin)
+        Ok(value)
     }
 
     /// `macro.select {macro}`: marks a macro of either puzzle. The answer is `accepted`, as a view row's is.
@@ -395,14 +415,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether the draft takes the macro `read` of the record `value`, as [`CommandLayer::macro_turns`] says.
     fn takes_macro(&self, read: &Macro, value: &RecordValue, admit: bool) -> Result<(), Error> {
-        if read.alphabet != Alphabet::Full {
-            let detail = format!("`{}` is a word of the twist menu, which plays with Jumble on", read.name);
-            return Err(Error::new(MENU_WORD_NEEDS_JUMBLE_ON, detail));
-        }
-        if read.identity != self.kernel.identity() {
-            let detail = format!("`{}` belongs to another model", read.name);
-            return Err(Error::new(c600_kernel::codes::IDENTITY_MISMATCH, detail));
-        }
+        of_this_puzzle(read, &self.kernel)?;
         if admit {
             self.admit_macro(value)?;
         }

@@ -2007,6 +2007,12 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
         let of = json::object([("entry", Value::Null), ("solve", Value::Int(0))]);
         with_fields(&args([("destination", &at(name))]), [("record", of), ("words", truth(false))])
     };
+    let turns = json::parse(br#"{"confirm": true, "name": "m", "word": {"recipe": [{"kind": "word", "moves": [1, 2]}]}}"#);
+    run.done("macro.save", turns.unwrap());
+    let certificate = |name: &str| {
+        let of = json::object([("record", string("macro/m")), ("version", int(1))]);
+        with_fields(&args([("destination", &at(name))]), [("macro", of)])
+    };
     run.done("file.document.save_as", save_as(&other, "held.6cs"));
     run.done("file.log.export", export("held.c600log"));
     run.done("file.document.open", args([("file", &at("held.c600log"))]));
@@ -2021,6 +2027,7 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
         ("file.document.save_as", "there.c600log", "held.c600log", &save_as),
         ("file.log.export", "export.c600log", "held.c600log", &|_, name| export(name)),
         ("file.solve.record.export", "record.json", "held.6cs", &|_, name| record(name)),
+        ("file.certificate.export", "certificate.json", "held.6cs", &|_, name| certificate(name)),
     ] {
         let id = if there == "there.c600log" { "session" } else { id.as_str() };
         std::fs::write(run.docs.join(there), "there").unwrap();

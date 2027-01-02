@@ -515,6 +515,7 @@ const LAYER_ROWS: &[&str] = &[
     crate::documents::EXIT_ROW,
     crate::documents::BACKUP_ROW,
     crate::documents::RECORD_FILE_ROW,
+    crate::documents::CERTIFICATE_ROW,
     crate::documents::MACRO_EXPORT_ROW,
     crate::documents::MACRO_CHECK_ROW,
     crate::documents::MACRO_IMPORT_ROW,
@@ -558,6 +559,10 @@ const LAYER_ROWS: &[&str] = &[
     crate::layer::endgame::CONFIGURE,
     crate::layer::endgame::CHOICES,
     crate::layer::endgame::CHECK,
+    crate::layer::compare::COMPARE,
+    crate::layer::compare::LIBRARY,
+    crate::layer::compare::VARIANT,
+    crate::layer::reference::SET,
     crate::documents::BOX_ROW,
     crate::documents::LOG_SUMMARY_ROW,
     // Where a turn goes, which the shell carries out itself: no entry says it.

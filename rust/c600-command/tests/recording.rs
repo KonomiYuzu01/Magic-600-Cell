@@ -1527,7 +1527,7 @@ fn ct_ev4_17_the_five_conversion_vectors_on_both_targets() {
     let jumble_on = RecordedStep { action: Some(3), ..step("jumble.on", json::object([]), Some(committed())) };
     f.put(vec![
         recording("camera", vec![completed_rotate()]),
-        recording("staged", vec![staged("reference.set", json::object([("word", held())])), word_step(&[7], 2, None)]),
+        recording("staged", vec![staged("macro.operand.set", json::object([("word", held())])), word_step(&[7], 2, None)]),
         recording("added", vec![staged("macro.add", added), word_step(&[7], 2, None)]),
         recording(
             "undone",
@@ -1662,11 +1662,11 @@ fn ct_ev4_18_conversion_details() {
     assert!(matches!(f.convert("file", "draft").status, Status::Completed(_)), "a file row is in the draft's report");
     assert!(matches!(f.convert("gated", "draft").status, Status::Completed(_)), "so is a `confirm` row");
 
-    // Each source refusal at its own step. The non-word action here is `reference.set`, a workspace row an overlay row may
-    // invoke with no gate, so it is a source call itself and the refusal is the undo's, the redo's or the save's.
+    // Each source refusal at its own step. The non-word action here is `macro.operand.set`, a workspace row an overlay row
+    // may invoke with no gate, so it is a source call itself and the refusal is the undo's, the redo's or the save's.
     let staged = RecordedStep {
         action: Some(1),
-        ..step("reference.set", json::object([("word", json::object([("recipe", word(&[5]))]))]), Some(completed()))
+        ..step("macro.operand.set", json::object([("word", json::object([("recipe", word(&[5]))]))]), Some(completed()))
     };
     let checkpoint = RecordedStep {
         action: Some(2),
@@ -1689,7 +1689,7 @@ fn ct_ev4_18_conversion_details() {
     ]);
     assert!(matches!(f.convert("staged", "source").status, Status::Completed(_)));
     let calls = &f.layer.conversion().unwrap().1.calls;
-    assert_eq!(calls.iter().map(|c| c.get("row").cloned()).collect::<Vec<_>>(), [Some(text("reference.set"))]);
+    assert_eq!(calls.iter().map(|c| c.get("row").cloned()).collect::<Vec<_>>(), [Some(text("macro.operand.set"))]);
     let staged_report = ["nothing", "letters", "nothing", "nothing"];
     for (name, at, row, want, reported) in [
         ("redone", 2, "session.undo", vec![2], &staged_report[..]),

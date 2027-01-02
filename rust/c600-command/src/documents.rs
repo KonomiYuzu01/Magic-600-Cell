@@ -33,6 +33,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::{IdentityBlock, ProtectionMode};
 
 use crate::customisation::KeysInForce;
+use crate::layer::certificate::Certificate;
 use crate::layer::macro_notes::MacroNote;
 use crate::layer::HistoryPosition;
 use crate::macros::{Alphabet, Macro};
@@ -72,6 +73,9 @@ pub const RECORD_FILE_ROW: &str = "file.solve.record.export";
 pub const MACRO_EXPORT_ROW: &str = "file.macro.export";
 pub const MACRO_CHECK_ROW: &str = "file.macro.check";
 pub const MACRO_IMPORT_ROW: &str = "file.macro.import";
+/// `file.certificate.export {macro, destination}`: which word a macro is and what it does, a file job on the exclusive lane
+/// (K2 P6.25).
+pub const CERTIFICATE_ROW: &str = "file.certificate.export";
 pub const MACRO_SET_SUFFIX: &str = ".c600macros";
 /// `file.keymap.export {keymap, destination}`: the solver's own keys as a file, a file job on the exclusive lane
 /// (ADR-D01.74).
@@ -97,7 +101,7 @@ pub const WHOLE_SESSION: &str = "session";
 pub const DOCUMENT_REF: &str = "DocumentRef";
 
 /// The rows this module's service answers, `app.exit` included.
-pub const DOCUMENT_ROWS: [&str; 19] = [
+pub const DOCUMENT_ROWS: [&str; 20] = [
     DOCUMENT_NEW_ROW,
     DOCUMENT_OPEN_ROW,
     DOCUMENT_SAVE_ROW,
@@ -111,6 +115,7 @@ pub const DOCUMENT_ROWS: [&str; 19] = [
     EXIT_ROW,
     BACKUP_ROW,
     RECORD_FILE_ROW,
+    CERTIFICATE_ROW,
     MACRO_EXPORT_ROW,
     MACRO_CHECK_ROW,
     MACRO_IMPORT_ROW,
@@ -484,6 +489,10 @@ pub trait Documents: Send {
     /// The same for a file that the layer made: nothing of it is read later.
     fn reserve_made(&mut self, _made: Made, _destination: &str) -> Result<Reserved, Error> {
         Err(Error::new(code::ROW_NOT_BUILT, "this document service writes no file of the layer's"))
+    }
+    /// The same for the certificate of a macro, whose turns the writer plays ([`Certificate::bytes`]).
+    fn reserve_certificate(&mut self, _certificate: Certificate, _destination: &str) -> Result<Reserved, Error> {
+        Err(Error::new(code::ROW_NOT_BUILT, "this document service writes no certificate"))
     }
     /// `file.keymap.check`'s job: what reading `file`'s current bytes in would do to `keys`, with the file and the
     /// SHA-256 of the bytes. Once the job's end is decided, and not before, the host keeps what was checked

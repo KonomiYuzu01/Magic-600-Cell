@@ -725,9 +725,9 @@ pub use budget::Budget;
 pub use disclosure::{key_of, Disclosure, Key, KEYS, STEPS};
 pub use documents::{
     document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, Made,
-    Opened, Reserved, SolveMoment, TextsMoment, BACKUP_ROW, BOX_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW,
-    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW,
-    KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_CHECK_ROW,
+    Opened, Reserved, SolveMoment, TextsMoment, BACKUP_ROW, BOX_ROW, CERTIFICATE_ROW, DOCUMENT_CLOSE_ROW,
+    DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW,
+    EXIT_ROW, KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_CHECK_ROW,
     MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 pub use filter::{
@@ -749,7 +749,9 @@ pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOUR
 pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
 pub use jumble_engine::JumbleEngine;
 pub use keys::{BindingSpec, KeyMap};
+pub use layer::certificate::Certificate;
 pub use layer::check::{BuiltCheck, CheckJob, CHECK_ROW};
+pub use layer::compare::{BuiltMacroCheck, MacroCheckJob};
 pub use layer::completion::{CompletionReading, Moment, MomentKind};
 pub use layer::computing::{BuiltPreview, PreviewJob};
 pub use layer::effort::{Effort, Far, Watch as EffortWatch};
@@ -799,8 +801,8 @@ pub use shell::{
     draft_args, refresh_display, report, word_draft, DisplayStatus, Refresh, Report, Shell, DISPLAY_OUT_OF_DATE,
 };
 pub use store::{
-    class_before, identity_from_json, identity_json, policy_from_name, policy_name, Fate, Genesis, History,
-    unread, MemoryStore, Profile, Reopen, Stands, Store, Transaction, TransactionKind,
+    class_before, identity_from_json, identity_json, policy_from_name, policy_name, unread, Fate, Genesis, History,
+    MemoryStore, Profile, Reopen, Stands, Store, Transaction, TransactionKind,
 };
 pub use table::{
     Binding, Dependency, Grant, Kind, Lane, Metadata, Overlay, PreviewRule, Registration, Row, Table, UndoClass,
@@ -847,7 +849,9 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/ahead.rs", include_bytes!("layer/ahead.rs")),
     ("c600-command/src/layer/blocks.rs", include_bytes!("layer/blocks.rs")),
     ("c600-command/src/layer/branches.rs", include_bytes!("layer/branches.rs")),
+    ("c600-command/src/layer/certificate.rs", include_bytes!("layer/certificate.rs")),
     ("c600-command/src/layer/check.rs", include_bytes!("layer/check.rs")),
+    ("c600-command/src/layer/compare.rs", include_bytes!("layer/compare.rs")),
     ("c600-command/src/layer/completion.rs", include_bytes!("layer/completion.rs")),
     ("c600-command/src/layer/compose.rs", include_bytes!("layer/compose.rs")),
     ("c600-command/src/layer/computing.rs", include_bytes!("layer/computing.rs")),
@@ -880,6 +884,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
     ("c600-command/src/layer/preview.rs", include_bytes!("layer/preview.rs")),
     ("c600-command/src/layer/record_file.rs", include_bytes!("layer/record_file.rs")),
+    ("c600-command/src/layer/reference.rs", include_bytes!("layer/reference.rs")),
     ("c600-command/src/layer/roles.rs", include_bytes!("layer/roles.rs")),
     ("c600-command/src/layer/run_preview.rs", include_bytes!("layer/run_preview.rs")),
     ("c600-command/src/layer/scramble.rs", include_bytes!("layer/scramble.rs")),
