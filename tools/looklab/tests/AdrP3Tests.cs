@@ -16,7 +16,7 @@ internal static partial class Program
 {
     static partial void AdrP3Tests(List<(string Name, Action Run)> tests) => tests.AddRange(new Action[]
     {
-        P3TheHostTellsWhatTheEngineTells, P3TheRecordedPressesGiveTheRecordedTree, P3TheRecordedAnswersAreRead, P3GoalsAreReadStrictly, P3ThePagesAreReadStrictly, P3PagesAndACommitBetweenThem, P3TheListHasEveryStepOnce, P3TheStepWhereTheSolverStands, P3AnotherSolve, P3NoGoal,
+        P3TheHostTellsWhatTheEngineTells, P3TheRecordedPressesGiveTheRecordedTree, P3TheRecordedAnswersAreRead, P3GoalsAreReadStrictly, P3ThePagesAreReadStrictly, P3PagesAndACommitBetweenThem, P3TheListHasEveryStepOnce, P3TheStepWhereTheSolverStands, P3AnotherSolve, P3NoGoal, P3BothMarksAreAlwaysInSight,
         P3HereAndCounts, P3GoHereOnTheOwnWay, P3GoHereToAnotherLine, P3ACommitTakesTheQuestionAway, P3AnUndoDoesWhatItsWordsSay, P3UndoGoal, P3UndoGoalOnTwoLines, P3AJumpThatStopsSaysWhere,
         P3TheSolverAloneNamesAndEndsAGoal, P3LinesAreNamedTakenAndHidden, P3Stretches, P3DraggingOnlyLooks, P3AnImportSaysWhatStaysInTheFile,
         P3APartNeverLooksLikeTheWhole, P3ACommitCostsOneShortPage, P3StepsThatLeaveTheHistoryAreReadAgain, P3AnAnswerOfAnEarlierStateIsNothing, P3TheListStaysUnderThePointer, P3FoldsAndTheLookUp, P3Finding, P3TheTimeLineHasOnePlaceForEachStep, P3ALongWayIsSaid, P3GoalOffers, P3TheNameField, P3TheOpenGoalForTheCommit, P3Speed,
@@ -169,7 +169,7 @@ internal static partial class Program
         // Whether the way of the solver's line has a step; one that a step back took the place of stands with that one.
         public bool OnWay(long order) { long line = all[order].Line; while (all[order].Aside && all.Where(one => one.Key > order && one.Value.Line == line && one.Value.Act is not P3Act.Go).Select(one => (long?)one.Key).FirstOrDefault() is { } after && !Leads(heads[At.Line], order)) order = after; return Leads(heads[At.Line], order); }
         // The lines of the solve that are not a part of that way.
-        public IEnumerable<long> Beside() => heads.Keys.Where(line => all[heads[line]].Solve == Solve && line != At.Line && !Leads(heads[At.Line], heads[line]));
+        public IEnumerable<long> Beside() => heads.Keys.Where(line => all[heads[line]].Solve == Solve && line != At.Line && (line == Stands || Names.GetValueOrDefault(line).Name != null || !Leads(heads[At.Line], heads[line])));
         public string? GoalOf(long order) => Goals.LastOrDefault(goal => Has(goal, Made(order))) is { } goal && Page(0, 9999)["goals"]!.AsArray().Any(one => (string)one!["goal"]!["record"]! == "goal/" + goal.Number) ? "goal/" + goal.Number : null;
         public long? Holder(long order) => all.TryGetValue(order, out Step? step) ? step.Line : null;
         public IReadOnlyDictionary<long, long> Heads => heads;
@@ -692,6 +692,17 @@ internal static partial class Program
         tree.TakeLine(118); Equal(P3Sent(host), """session.branch.take {"line":118}"""); host.Settle(); Equal((tree.HereLine, tree.CountsLine), (118, 118)); Sequence(tree.ShownMarks, ["here", "counts"]); tree.HideLine(0); Equal(P3Sent(host), """session.branch.drop {"line":0,"on":true}""");
     }
 
+    // Never: the line that counts or the place of the solver is out of sight.
+    private static void P3BothMarksAreAlwaysInSight()
+    {
+        // A line from the newest step: the line that counts has no step beside the way, and still its row.
+        P3Host host = P3Open(solve => { solve.Commit(3); solve.Commit(1); }); SolveTree tree = host.Tree!; tree.OpenLine(tree.Here, "trial"); host.Settle(); host.Does(() => host.Commit(2)); host.Settle(); Equal((tree.HereLine, tree.CountsLine), (3, 0)); TreeRow counts = P3Row(tree, "line/0"); Sequence(counts.Marks, ["counts"]); Equal(counts.Detail, "2 steps, 4 turns"); Equal(P3Rows(tree).Count(row => row.Kind == TreeRowKind.Step), 3, "its steps stand twice");
+        tree.Look(0); Sequence(P3Row(tree, "line/3").Marks, ["here"]); tree.Look(null);
+        // In a closed goal: its head says both.
+        host = P3Open(solve => { solve.Begin("ring"); solve.Commit(3); solve.Commit(1); solve.Commit(1); solve.Begin("cross"); solve.Commit(5); solve.Back(2); }); tree = host.Tree!; TreeRow head = P3Row(tree, "goal/1"); Equal((head.Folded, head.Here), (true, true)); Sequence(head.Marks, ["here"]); tree.Toggle("goal/1"); Equal((P3Row(tree, "goal/1").Here, P3Row(tree, "step/3").Here), (false, true));
+        host = P3Open(P3Brief); Sequence(P3Row(host.Tree!, "goal/3").Marks, ["counts"]);
+    }
+
     // ----- 3: go here -----
 
     private static void P3GoHereOnTheOwnWay()
@@ -781,7 +792,7 @@ internal static partial class Program
         tree.Choose("goal/1"); Equal(tree.Delete(), true); Equal(P3Said(host), "Step 6 follows it."); P3Nothing(host, "steps of another goal would go too"); tree.Press(Of(1).Item1, "goal/1"); Equal(tree.Question?.Words, "Go back 3 steps, 10 turns?"); tree.Answer(null);
         tree.Choose("goal/2"); Equal(tree.Delete(), true); P3Yes(host, "Undo \u201ccross\u201d? It goes back 1 step, 5 turns."); Equal((P3Sent(host), tree.Here), ("""session.rollback {"hint":{"order":7,"target":4}}""", 4)); host.Settle(); Equal(Of(1), (GoalOffer.Undo, null)); tree.Press(GoalOffer.None, "goal/3"); tree.Choose(1); Equal(tree.Delete(), false, "Delete on a step"); P3Nothing(host, "an offer that there is none of");
         // A rollback over acts that went somewhere: the words have the engine's count of the way, which is not that of the acts.
-        host = P3Open(solve => { solve.Commit(3); solve.Begin("ring"); solve.Commit(4); solve.Opens(3); solve.Commit(1); }); tree = host.Tree!; tree.UndoGoal("goal/1"); P3Yes(host, "Undo \u201cring\u201d? It goes back 2 steps, 5 turns."); Equal(P3Sent(host), """session.rollback {"hint":{"order":5,"target":1}}"""); Equal((host.At.Step, host.Undo.Count), (1, 1));
+        host = P3Open(solve => { solve.Commit(3); solve.Begin("ring"); solve.Commit(4); solve.Opens(3); solve.Commit(1); }); tree = host.Tree!; tree.UndoGoal("goal/1"); P3Yes(host, "Undo \u201cring\u201d? It goes back 2 steps, 5 turns. It undoes 3 acts, also those that went to another step."); Equal(P3Sent(host), """session.rollback {"hint":{"order":5,"target":1}}"""); Equal((host.At.Step, host.Undo.Count), (1, 1));
     }
 
     private static void P3TheNameField()
@@ -876,7 +887,7 @@ internal static partial class Program
     private static void P3AJumpThatStopsSaysWhere()
     {
         P3Host host = P3Open(solve => { for (int i = 0; i < 12; i++) solve.Commit(); }); SolveTree tree = host.Tree!; host.Stops = 4; tree.Go(2); P3Yes(host, "Go back 10 steps, 10 turns?"); host.Settle(); Equal((tree.Here, tree.Stopped), (8L, "The jump stopped after 4 of 10 steps")); Equal(P3Row(tree, "step/8").Here, true);
-        host.Stops = null; tree.GoOn(); P3Yes(host, "Go back 6 steps, 6 turns?"); host.Settle(); Equal((tree.Here, tree.Stopped), (2L, null)); host.Stops = 0; tree.Go(1); P3Yes(host, "Go back 1 step, 1 turn?"); host.Settle(); Equal(tree.Stopped, "The jump stopped after 0 of 1 step"); host.Does(() => host.Commit()); host.Settle(); Equal(tree.Stopped, null, "the next step ends it");
+        host.Stops = null; tree.GoOn(); P3Yes(host, "Go back 6 steps, 6 turns?"); host.Settle(); Equal((tree.Here, tree.Stopped), (2L, null)); host.Stops = 0; tree.Go(1); P3Yes(host, "Go back 1 step, 1 turn?"); host.Settle(); Equal(tree.Stopped, "The jump stopped after 0 of 1 step"); host.Stops = 4; tree.Go(0); P3Yes(host, "Go back 2 steps, 2 turns?"); host.Stops = 1; host.Does(() => host.Commit()); host.Does(() => host.Commit()); host.Settle(); tree.Go(0); P3Yes(host, "Go back 2 steps, 2 turns?"); Equal(tree.Stopped != null, true); host.Does(() => host.Back()); host.Settle(); Equal(tree.Stopped, null, "an undo ends it"); P3Sent(host); tree.GoOn(); P3Nothing(host, "a jump that is over goes on"); host.Does(() => host.Commit()); host.Settle(); Equal(tree.Stopped, null, "the next step ends it");
     }
 
     // ----- the acts on goals, lines and stretches -----
@@ -959,7 +970,10 @@ internal static partial class Program
     {
         var host = new P3Host(); for (int i = 0; i < 1000; i++) { if (i == 900) host.Begin("ring"); host.Commit(1, notice: i == 5 ? "old note" : null); } SolveTree tree = host.Tree = new SolveTree(host); Equal((tree.Filled, tree.Note), (false, SessionRows.NoSession)); host.Tell(); Equal((tree.Filled, tree.Note, tree.Count), (true, SolveHistoryWords.Reading, 1));
         host.Frames(2); TreeRow last = tree.Range(tree.Count - 1, 1)[0]; Equal((last.Kind, last.Words, tree.Missing, tree.Total), (TreeRowKind.Unread, "800 older steps are not read yet", 800, 1000)); P3Plain(last.Words); Equal(tree.Find("old note") is var part ? (part.Keys.Count, part.All) : default, (0, false)); Equal((tree.StepAt(1000), tree.StepAt(800), tree.PlaceOf(host.Undo[900])), (host.Undo[999], null, 901));
-        tree.Go(2); Equal(P3Said(host), TreeWords.Late); Equal(tree.Reveal(2), TreeWords.Late); P3Nothing(host, "a step that is not read"); int reads = host.Reads; host.Frames(1); Equal(host.Reads, reads + 1, "more than one reading in a frame"); host.Settle(); Equal((tree.Range(tree.Count - 1, 1)[0].Kind, tree.Missing), (TreeRowKind.Start, 0)); Equal(tree.Chosen, "step/2", "the step that was looked for"); Equal(tree.Find("old note") is var whole ? (whole.Keys.Count, whole.All) : default, (1, true));
+        tree.Go(2); Equal(P3Said(host), TreeWords.Late); Equal(tree.Reveal(2), TreeWords.Late); P3Nothing(host, "a step that is not read"); Equal(tree.Placed, false); int reads = host.Reads; host.Frames(1); Equal(host.Reads, reads + 1, "more than one reading in a frame"); host.Settle(); Equal((tree.Range(tree.Count - 1, 1)[0].Kind, tree.Missing), (TreeRowKind.Start, 0)); Equal(tree.Chosen, "step/2", "the step that was looked for"); Equal(tree.Find("old note") is var whole ? (whole.Keys.Count, whole.All) : default, (1, true));
+        // What the solver chose meanwhile stays, whatever they looked for before. And a reading that failed is tried again at the next moment.
+        host.Tree = tree = new SolveTree(host); host.Tell(); host.Frames(2); tree.Reveal(2); tree.Choose(999); host.Settle(); Equal(tree.Chosen, "step/999");
+        var deaf = new P3Deaf(host); SolveTree late = new(deaf); host.Tree = late; host.Tell(); host.Frames(8); Equal(late.Note == null, false); deaf.Hears = true; host.Does(() => host.Workspace++); host.Settle(); Equal((late.Note, late.Total), (null, 1000)); host.Tree = tree; host.Tell(); host.Settle();
         // Out of sight and while a turn moves nothing is read.
         host.Does(() => host.Commit()); reads = host.Reads; host.Frames(5, false); tree.Step(true, true); Equal(host.Reads, reads); Equal(tree.Stale, true); Equal(tree.Note, SolveRail.EarlierState);
         // The reading fails: no rows that look like a history, and the reason.
@@ -969,7 +983,8 @@ internal static partial class Program
     // A host that gives no answer.
     private sealed class P3Deaf(P3Host inner) : IRailHost
     {
-        public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class => request.Failed("no answer");
+        public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class => Hears ? inner.Read(request, present) : request.Failed("no answer");
+        public bool Hears;
         public string? Prepare() => null;
         public SentCall Send(string row, string args, bool confirms) => inner.Send(row, args, confirms);
         public void Say(string row, string why) => inner.Say(row, why);
@@ -991,7 +1006,7 @@ internal static partial class Program
         P3Host host = P3Open(solve => { for (int i = 0; i < 300; i++) solve.Commit(); }); SolveTree tree = host.Tree!; host.Does(() => { host.Undo.Remove(20); host.Entries[20].By = 301; host.Order++; host.Workspace++; }); host.Settle(); Equal((tree.Total, P3Row(tree, "step/20").Entry!.State), (300, "replaced")); tree.Go(10); Equal(tree.Question!.Words, "Go back 289 steps, 289 turns?"); tree.Leave();
         host.Does(() => { host.Undo.Remove(290); host.Entries.Remove(290); host.Order++; host.Workspace++; }); host.Settle(); Equal((tree.Total, tree.RowOf("step/290")), (299, -1), "an entry that went to another history");
         // A receipt was lost on the way: what stands is not trusted.
-        host.Back(1); host.Commit(); host.Tree = null; host.Tell(); host.Tree = tree; host.Tell(); host.Settle(); Sequence(P3Rows(tree).Where(row => row is { Kind: TreeRowKind.Step, Depth: 0 }).Select(row => row.Entry!.Entry), host.Entries.Keys.Where(host.OnWay).Reverse());
+        host.Back(1); host.Commit(); host.Tree = null; host.Tell(); host.Commit(); host.Tree = tree; host.Tell(); host.Settle(); Sequence(P3Rows(tree).Where(row => row is { Kind: TreeRowKind.Step, Depth: 0 }).Select(row => row.Entry!.Entry), host.Entries.Keys.Where(host.OnWay).Reverse());
     }
 
     // Never: an answer of an earlier revision is acted on.
@@ -1057,6 +1072,7 @@ internal static partial class Program
         // The fastest of some tries: what it takes, and not what else this machine does.
         double Least(Action act) { double least = double.MaxValue; for (int i = 0; i < 40; i++) { long start = Stopwatch.GetTimestamp(); act(); least = Math.Min(least, Stopwatch.GetElapsedTime(start).TotalMilliseconds); } return least; }
         int top = 0; double fold = Least(() => tree.Toggle("goal/100")), look = Least(() => tree.RowOf(SolveTree.StepKey(middle))), range = Least(() => tree.Range(top += 200, 60)), far = Least(() => tree.Far(middle)); Console.WriteLine(FormattableString.Invariant($"P3Speed: fold {fold:0.000} ms, look-up {look:0.0000} ms, range {range:0.000} ms, distance {far:0.0000} ms"));
-        foreach (var (what, took) in new[] { ("a fold", fold), ("the look-up", look), ("the drawn rows", range), ("the distance", far) }) Check(took < 2, $"{what} takes {took} ms");
+        P3Host bare = P3Open(solve => { for (int i = 0; i < 20_000; i++) solve.Commit(); solve.Begin("ring"); }); double loose = Least(() => bare.Tree!.Range(0, 2));
+        foreach (var (what, took) in new[] { ("a fold", fold), ("the steps without a goal", loose), ("the look-up", look), ("the drawn rows", range), ("the distance", far) }) Check(took < 2, $"{what} takes {took} ms");
     }
 }

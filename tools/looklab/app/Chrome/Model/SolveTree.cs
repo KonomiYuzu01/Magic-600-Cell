@@ -260,8 +260,11 @@ internal sealed class SolveSteps
         (int cursor, int length, long head) = (receipt.Moves.Cursor, receipt.Moves.Length, NextSteps.Target(receipt.Moves.Undo) ?? 0);
         (int cursorWas, int lengthWas, long headWas) = (Cursor, Length, Head); (Cursor, Length, Head) = (cursor, length, head);
         if (moved) { changes++; (Reading, making, tries) = (null, null, 0); }
+        // The host forgets a jump that stopped with the next step, also where no page is read for it.
+        if (!rolled && (cursor, length, head) != (cursorWas, lengthWas, headWas)) Stopped = null;
         long valid = Due ? fresh : long.MaxValue;
-        if (!follows) Top(-1);
+        // What could not be read is tried again when the solve is at another moment.
+        if (!follows || moved && Untold != null) Top(-1);
         else if ((cursor, length, head) == (cursorWas, lengthWas, headWas)) { if (rolled) Top(long.MaxValue); }
         // Back or forward among the steps that are known. Their number says so, and where all of them are in, their count too.
         else if (length == lengthWas && (head == 0 ? cursor == 0 : head <= valid && Rows.IndexOf(head) is >= 0 and var at && Live(Rows[at])) && (Due || head < (below ?? 0) || Rows.Steps[Rows.From(head)] == length - cursor)) { if (rolled) Top(long.MaxValue); }
@@ -374,6 +377,8 @@ internal sealed class TreeWays
     public IReadOnlyList<int> Way => way;
     public IReadOnlyList<Fork> Forks => forks;
     public TreeGoal[] Goals { get; }
+    // What the steps without a goal have, once it was counted.
+    public readonly Dictionary<int, string> Loose = new();
     // The last step that the way of the shown line has together with the way to where the solver is.
     public long Meets { get; }
     // The step at which the solver stands. It is the one that they are at, or where they only opened a line, the one that they opened it after.
@@ -435,7 +440,8 @@ internal sealed class TreeWays
             else if (chain.TryGetValue(on, out long upto) && step.Entry <= upto) way.Add(i); else list.Add(i);
         }
         way.Reverse();
-        foreach (TreeLine one in page.Lines.Where(one => one != shown && (all || !one.Dropped) && !(chain.TryGetValue(one.Line, out long upto) && one.Head <= upto)))
+        // A line of which the way has every step needs no row, unless it is one that the solver looks for: where they are, the one that counts, or a named one.
+        foreach (TreeLine one in page.Lines.Where(one => one != shown && (all || !one.Dropped) && (one.Line == page.Stands || one.Line == page.Current.Line || one.Name != null || !(chain.TryGetValue(one.Line, out long upto) && one.Head <= upto))))
         {
             own[one.Line].Reverse(); var (after, depth, root) = leaves[one.Line];
             forks.Add(new Fork(one, depth, Before(after), root, own[one.Line]));
@@ -661,7 +667,8 @@ public sealed class SolveTree
     {
         if (ways.TryGetValue(step, out var known)) return known;
         SolveAnswer<TreeWay> told = host.Read(TreeRequests.Way(step), at);
-        return present == at ? ways[step] = told : told;
+        if (present == at && told is SolveTold<TreeWay>) ways[step] = told;
+        return told;
     }
 
     // ----- what is shown -----
@@ -703,9 +710,9 @@ public sealed class SolveTree
         switch (kind)
         {
             case TreeRowKind.Goal:
-                TreeGoal of = Ways.Goals[goal]; return new(kind, key, 0, of.Name, CountsOf(of) + Away(row), of.Open ? [TreeWords.Open] : [], false, false, chosen, inside, Folded(of), Goal: of, Offer: Offers(of), Why: WhyNoUndo(of));
+                TreeGoal of = Ways.Goals[goal]; return new(kind, key, 0, of.Name, CountsOf(of) + Away(row), [.. of.Open ? [TreeWords.Open] : Array.Empty<string>(), .. Within(row)], Within(row).Contains(TreeWords.Here), false, chosen, inside, Folded(of), Goal: of, Offer: Offers(of), Why: WhyNoUndo(of));
             case TreeRowKind.NoGoal:
-                return new(kind, key, 0, TreeWords.NoGoalHead, LooseWords(goal) + Away(row), [], false, false, chosen, inside, Folded(key, null));
+                return new(kind, key, 0, TreeWords.NoGoalHead, LooseWords(goal) + Away(row), Within(row), Within(row).Contains(TreeWords.Here), false, chosen, inside, Folded(key, null));
             case TreeRowKind.Fork:
                 TreeLine line = fork!.Line; bool missing = !Ways.Down && steps.Count > 0 && line.Line < steps.Rows[steps.Count - 1].Entry;
                 return new(kind, key, fork.Depth + 1, line.Called, TreeWords.Counted(line.Steps, line.Turns) + (missing && opened.Contains(key) ? " \u00b7 " + TreeWords.RestUnread : ""), Marks(line), false, true, chosen, inside, !opened.Contains(key), Line: line);
@@ -724,6 +731,12 @@ public sealed class SolveTree
     }
 
     private IReadOnlyList<string> Marks(TreeLine line) => new[] { line.Line == HereLine ? TreeWords.Here : null, line.Line == CountsLine ? TreeWords.Counts : null, line.Dropped ? TreeWords.Hidden : null }.OfType<string>().ToArray();
+    // What a closed head has in it: where the solver is and the line that counts are always in sight.
+    private IReadOnlyList<string> Within(int row)
+    {
+        bool In(string? key) => key != null && layout.RowOf(key) == row;
+        return new[] { In(StepKey(Here)) || HereLine is { } here && In(LineKey(here)) ? TreeWords.Here : null, CountsLine is { } counts && In(LineKey(counts)) ? TreeWords.Counts : null }.OfType<string>().ToArray();
+    }
     // The words of the line that is shown, for the head of the list.
     public IReadOnlyList<string> ShownMarks => plan.Shown?.Line(ShownLine) is { } line ? Marks(line) : [];
 
@@ -744,13 +757,14 @@ public sealed class SolveTree
     {
         (int low, int high) = layout.Loose(at); long count = 0, turns = 0, inside = 0;
         if (high == Ways.Way.Count && !Ways.Whole) return "";
+        if (Ways.Loose.TryGetValue(at, out string? known)) return known;
         for (int i = low; i < high; i++)
         {
             SolveEntry step = Ways.Rows[Ways.Way[i]]; long stays = step.Partial is { } part ? part.Entry == inside ? 0 : part.Applied : step.Entry == inside ? 0 : step.Letters;
             if (step.Partial != null) inside = step.Partial.Entry;
             if (stays > 0) { count++; turns += stays; }
         }
-        return TreeWords.Counted(count, turns);
+        return Ways.Loose[at] = TreeWords.Counted(count, turns);
     }
 
     // What the row of a goal offers. Where the goal has no step on the shown way there is nowhere to go.
@@ -792,7 +806,7 @@ public sealed class SolveTree
 
     // The chosen row by its key, which the time line and the list share.
     public string? Chosen { get; private set; }
-    public void Choose(string? key) { if (Chosen == key) return; (Chosen, Held) = (key, []); Safe.Raise(Changed); }
+    public void Choose(string? key) { seeks = null; if (Chosen == key) return; (Chosen, Held) = (key, []); Safe.Raise(Changed); }
     public void Choose(long step) => Choose(StepKey(step));
 
     // Arrows in the list: the next row that is shown.
@@ -861,6 +875,8 @@ public sealed class SolveTree
     public long Total => Missing + Ways.Way.Count;
     public long? PlaceOf(long step) => step == Ways.Start ? 0 : Ways.PlaceOf(step) is { } place ? Total - place : null;
     public long? StepAt(long place) => place == 0 ? Ways.Start : place > Missing && place <= Total ? Ways.StepAt((int)(Total - place)) : null;
+    // Whether every step of the solve is read. Till then Total and the places are a first guess: the host counts the unread steps of other lines too.
+    public bool Placed => Ways.Whole;
     // The steps before this place are not read yet.
     public long Missing => Ways.Whole ? 0 : steps.Unread;
     public IReadOnlyList<TreeReach> Reaches => Ways.Goals.Select((goal, at) => new TreeReach(goal, Total - Ways.Reach(at).High + 1, Total - Ways.Reach(at).Low)).ToArray();
@@ -978,7 +994,7 @@ public sealed class SolveTree
         if (told is not { Row: RollRow, Args: { } args, Steps: { } count }) { No(RollRow, SessionFeed.Unreadable); return; }
         // The engine would do another number of steps than the words say.
         if (count != own.Back + own.Forward) { steps.Doubt(); No(RollRow, SolveRail.Moved); return; }
-        string more = way.Jumbles + Unsure(far) + (told.Confirm ? TreeWords.LetsGo : "");
+        string more = (plain ? "" : TreeWords.Acts(own)) + way.Jumbles + Unsure(far) + (told.Confirm ? TreeWords.LetsGo : "");
         if (told.Confirm) { JsonObject with = JsonNode.Parse(args)!.AsObject(); with["confirm"] = true; args = with.ToJsonString(); }
         if (goal == null) Ask(RollRow, true, $"Go {way.Words}?{more}", TreeWords.Go, TreeWords.Stay, () => Send(RollRow, args, told.Confirm));
         else Ask(RollRow, true, $"Undo \u201c{goal.Name}\u201d? It goes {way.Words}.{more}", "Undo goal", "Keep it", () => Send(RollRow, args, told.Confirm));
@@ -1187,6 +1203,8 @@ public static class TreeWords
     public static string Line(long line) => "line " + Number(line);
     public static string Counted(long steps, long turns) => SolveHistory.Counted(steps, "step") + ", " + SolveHistory.Counted(turns, "turn");
     public static string Unread(long n) => SolveHistory.Counted(n, "older step") + (n == 1 ? " is" : " are") + " not read yet";
+    // Of a way over acts that went to another step or line, which an undo or a redo takes one by one.
+    public static string Acts(TreeWay own) => $" It {(own.Back > 0 ? "undoes" : "redoes")} {SolveHistory.Counted(own.Back + own.Forward, "act")}, also those that went to another step.";
     public static string Before(int n) => SolveHistory.Counted(n, "step") + " of an earlier solve";
     public static string After(int n) => SolveHistory.Counted(n, "step") + " of a later solve";
 
