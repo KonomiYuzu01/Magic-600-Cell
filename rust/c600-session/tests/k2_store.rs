@@ -2828,6 +2828,57 @@ fn r3_7_a_log_that_is_newer_is_kept_whoever_selected_the_texts_before_it() {
     }
 }
 
+/// D-019 once more, where the texts that were selected last are an archive, which has no place for the name of a log: an exit
+/// that was cut before its selection is told and kept all the same, and the log of an earlier exit is not.
+#[test]
+fn r3_7_a_log_that_is_newer_is_kept_where_an_archive_was_selected_before_it() {
+    let edit = |d: &SharedDocuments, id: &str, text: &str| d.with(|st| st.edit(id, text.as_bytes())).unwrap();
+    for way in ["archive", "exit, archive", "exit, keeper, archive", "exit, archive, archive"] {
+        let tmp = Temp::new("r3_7_archive");
+        let s = Solve::new(&tmp);
+        let places = Places::default();
+        let (mut d, _) = docs_with_places(&s.path, s.layer.store(), places.clone());
+        d.restore().unwrap();
+        let mut keeping = Keeping::of(&d);
+        let id = add_doc(&mut d, "");
+        for (number, step) in way.split(", ").enumerate() {
+            edit(&d, &id, &format!("selected {number}"));
+            match step {
+                "exit" => drop(d.exit().unwrap()),
+                "keeper" => keep_now(&mut keeping, &d),
+                _ => select(&d),
+            }
+        }
+        let selected = contents(&d);
+        // Killed here, the log of the earlier exit is no newer one.
+        copy_tree(&s.path, &tmp.file("killed"));
+        {
+            let (_store, d) = reopen(&tmp.file("killed"));
+            d.restore().unwrap();
+            assert_eq!((contents(&d), names_in(&d, "kept")), (selected.clone(), vec![]), "{way}: killed");
+        }
+        edit(&d, &id, "only in the log");
+        let busy = places.acquire(&FsFiles::new(&s.path.join("saves")).unwrap(), "recovery.json").unwrap().unwrap();
+        assert!(d.exit().is_err());
+        drop((busy, d));
+        let newer = fs::read(s.path.join("saves/session.c600log")).unwrap();
+        drop(s);
+
+        let dir = tmp.file("solve");
+        let kept = "session.unread-1.c600log";
+        for opening in 0..2 {
+            let (_store, mut d) = reopen(&dir);
+            d.restore().unwrap();
+            assert_eq!(contents(&d), selected, "{way}");
+            let told = names_in(&d, "kept");
+            assert_eq!(told, if opening == 0 { vec![kept] } else { vec![] }, "{way}: opening {opening}");
+            d.exit().unwrap();
+            assert_eq!(fs::read(dir.join("saves").join(kept)).unwrap(), newer, "{way}: opening {opening}");
+            assert!(!dir.join("saves/session.unread-2.c600log").exists(), "{way}: opening {opening}");
+        }
+    }
+}
+
 /// The log that stands beside a writing of the running program is of an earlier exit: neither a backup nor a recovery takes
 /// its texts for the selected ones, as both do with the log that an exit wrote with its selection.
 #[test]

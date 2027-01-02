@@ -3,12 +3,14 @@
 //! the next replacement has crossed the directory barrier. Neither a newer
 //! journal nor an unselected file is a reason to change the selection.
 //!
-//! Every selection names the session's log that lay beside it, whoever wrote it: an exit the one that it just wrote, all
-//! others the last one that this opening knows, and none where there was none. So a log that the selection does not name
-//! came after it, from an exit that did not come to its selection, and is never written over unseen ([`look`]). The name
+//! Every selection of texts names the session's log that lay beside it, whoever wrote it: an exit the one that it just
+//! wrote, all others the last one that this opening knows, and none where there was none. So a log that the selection does
+//! not name came after it, from an exit that did not come to its selection, and is never written over unseen ([`look`]). An
+//! archive names none, so there a log counts as newer unless one of the two selections before it names it. The name
 //! alone does not say that the log has the selected texts: whoever takes them from it compares first ([`same_texts`],
 //! [`recover`]).
 use super::backup::{check_stop, stale};
+use super::links::Beside;
 use super::*;
 use crate::command_store::{io as storage, object_name};
 use crate::persist::{
@@ -145,6 +147,13 @@ impl Head {
     pub(super) fn matches(&self, root: &Root) -> Res<bool> {
         Ok(self == &Self::read(root)?)
     }
+    /// Whether the log `digest` is known to be older than the selection: an archive is selected, which names no log itself,
+    /// and a selection before it names this one.
+    fn older(&self, digest: &str) -> bool {
+        let named = |item: &Artifact| item.native.as_deref() == Some(digest);
+        self.current.as_ref().is_some_and(|item| item.manifest.is_some())
+            && [&self.previous, &self.retiring].into_iter().flatten().any(named)
+    }
     fn next(&self, item: Artifact) -> Res<Self> {
         let serial = self.serial.checked_add(1).ok_or_else(bad)?;
         Ok(Self { serial, current: Some(item), previous: self.current.clone(), retiring: self.previous.clone() })
@@ -264,7 +273,8 @@ fn read_art((r, b, root): ReadCtx<'_, '_>, name: &str, exp: Exp<'_>, stop: &Stop
 enum LogState {
     Seen,
     Own(String, bool),
-    Parsed(String, Vec<u8>, Tabs, Option<Error>),
+    /// Its digest, its bytes, its texts with the names of their files, and why it has more that do not read.
+    Parsed(String, Vec<u8>, (Tabs, BTreeMap<String, String>), Option<Error>),
     Damaged(String, Vec<u8>),
 }
 fn inspect_log(held: &mut impl Held, stop: &Stop, make: bool) -> Res<LogState> {
@@ -283,8 +293,9 @@ fn inspect_log(held: &mut impl Held, stop: &Stop, make: bool) -> Res<LogState> {
     }
     Ok(match read_log(&bytes)? {
         Some(log) => {
+            let names = Tabs::names(&log);
             let (tabs, unk) = Tabs::known(log);
-            LogState::Parsed(d, bytes, tabs, unk)
+            LogState::Parsed(d, bytes, (tabs, names), unk)
         }
         None => LogState::Damaged(d, bytes),
     })
@@ -388,7 +399,7 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
         let Some(t) = tabs else {
             return look(held, stop, make).and_then(|()| held.with(|s| Ok(set(&mut s.drafts, None))));
         };
-        (join(held, t, stop, |s| set(&mut s.drafts, c))?, links::follow(held, &folder, stop));
+        (join(held, t, Beside::Selected, stop, |s| set(&mut s.drafts, c))?, links::follow(held, &folder, stop));
         Ok(())
     })();
     if let Err(e) = &attempt {
@@ -493,6 +504,10 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     let (private, history, kernel, places, log_name, stored_menu) = held.with(|s| Ok(store_ctx(s)))?;
     let eff_menu = menu.cloned().or(stored_menu);
     let Some(folder) = private else { return claim(held, false).and_then(|p| standalone(held, p, stop, false)) };
+    // The opening can have ended before it looked.
+    if held.with(|s| Ok(!s.owners.borrow().is_read()))? {
+        links::know(held, &folder);
+    }
     let disk = Fs::new(places.clone(), crate::fresh::one_name);
     let b = Backup::new(&kernel, eff_menu.as_ref(), &disk);
     let root_opt = saves_root(&folder, false).map_err(storage)?;
@@ -536,7 +551,7 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     if !unpinned.is_empty() && bad_pin {
         return Err(id_err());
     }
-    let whole_log = if let LogState::Parsed(d, _, t, None) = &log_out { Some((d.as_str(), t)) } else { None };
+    let whole_log = if let LogState::Parsed(d, _, (t, _), None) = &log_out { Some((d.as_str(), t)) } else { None };
     let mut proven = None;
     if let ReadOutcome::Whole(h) = &head_out {
         // From the newest to the oldest: its texts, and then the log that it names. Where the one before names the same log,
@@ -581,11 +596,25 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     };
     let (chosen_name, chosen_tabs) = chosen.map_or_else(|| (None, Tabs::default()), |(n, t)| (Some(n), t));
     let chosen_tabs = Hashed::of(chosen_tabs, stop)?;
+    // The places may be for the texts that were selected. Those of older texts are gone by now.
+    let current = match &head_out {
+        ReadOutcome::Whole(h) => h.current.as_ref().map(|c| &c.file),
+        _ => None,
+    };
+    let names = match &log_out {
+        LogState::Parsed(_, _, (_, names), _) if chosen_name.as_ref() == Some(&log_name) => Some(names.clone()),
+        _ => None,
+    };
+    let beside = match &names {
+        Some(names) => Beside::Log(names),
+        None if chosen_name.is_some() && chosen_name.as_ref() == current => Beside::Selected,
+        None => Beside::Nobody,
+    };
     // What is written is a snapshot of the open documents with the chosen texts beside them. In this one step the store is
     // as it was again: the texts join it only once they are selected, beside whatever is open by then.
     let (mut input, taken) = held.with(|s| {
         let saved = (s.documents.clone(), s.active.clone(), s.numbers, s.inventory, s.drafts.clone());
-        chosen_tabs.join(s);
+        chosen_tabs.join(s, &beside);
         let input = Input::take(s);
         (s.documents, s.active, s.numbers, s.inventory, s.drafts) = saved;
         Ok((input?.unwrap(), s.inventory))
@@ -634,7 +663,7 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
         LogState::Seen => {}
         LogState::Own(d, dirty) => (new_seen, new_held) = (Some(d), Some(dirty)),
         LogState::Damaged(d, bytes) => (new_seen = Some(d), new_kept.push(keep(held, "unread", &bytes)?)).0,
-        LogState::Parsed(d, bytes, lt, unk) => {
+        LogState::Parsed(d, bytes, (lt, _), unk) => {
             new_seen = Some(d);
             if unk.is_some() || (chosen_name.as_deref() != Some(log_name.as_str()) && !tabs_covered(&lt, &final_tabs)) {
                 new_kept.push(keep(held, "unread", &bytes)?);
@@ -669,7 +698,7 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
         s.drafts.menu = eff_menu.or_else(|| s.drafts.menu.take());
         // What was typed, made or closed since the snapshot stays, and is still to be saved.
         let since = s.inventory != taken;
-        chosen_tabs.join(s);
+        chosen_tabs.join(s, &beside);
         (s.drafts.saved_inventory, s.drafts.unseen) = (if since { taken } else { s.inventory }, None);
         s.drafts.seen = new_seen.or_else(|| s.drafts.seen.take());
         new_held.inspect(|&h| s.drafts.held = h);
@@ -707,7 +736,8 @@ fn standalone(held: &mut impl Held, place: Option<Place>, stop: &Stop, make: boo
 fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
     let Some(folder) = held.with(|s| Ok(s.private.clone()))? else { return Ok(()) };
     let looked = (|| {
-        let selected = held.with(|s| Ok(s.drafts.opening.ready().ok().and_then(|head| head.current.clone())))?;
+        let head = held.with(|s| Ok(s.drafts.opening.ready().ok().cloned()))?.unwrap_or_default();
+        let selected = head.current.clone();
         match inspect_log(held, stop, make)? {
             LogState::Seen => Ok(()),
             LogState::Own(d, dirty) => held.with(|s| Ok((s.drafts.held, s.drafts.seen) = (dirty, Some(d)))),
@@ -715,12 +745,13 @@ fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
                 let k = keep(held, "unread", &bytes)?;
                 held.with(|s| Ok((s.drafts.seen = Some(d), record_kept(s, k)).0))
             }
-            LogState::Parsed(d, bytes, tabs, unk) => {
+            LogState::Parsed(d, bytes, (tabs, names), unk) => {
                 let same = selected.as_ref().is_some_and(|item| item.native.as_ref() == Some(&d));
                 // Every selection but an archive names the log that lay beside it, or that there was none. Another one is
                 // newer, from a save that did not come to its selection, or not this program's: its texts are kept before
-                // a save writes over it.
-                let other = !same && selected.as_ref().is_some_and(|item| item.manifest.is_none());
+                // a save writes over it. An archive has no place for the name of a log, so beside one only a log that a
+                // selection before it names is known as an older one.
+                let other = !same && selected.is_some() && !head.older(&d);
                 let covered = |s: &DocumentStore| {
                     s.drafts.selected_tabs.as_ref().is_some_and(|(_, texts)| tabs_covered(&tabs, texts))
                 };
@@ -730,7 +761,7 @@ fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
                     (s.drafts.seen = Some(d), kept.into_iter().for_each(|k| record_kept(s, k))).0
                 };
                 if selected.is_none() && !same && !tabs.tabs.is_empty() {
-                    join(held, tabs, stop, rec)?;
+                    join(held, tabs, Beside::Log(&names), stop, rec)?;
                     Ok(links::follow(held, &folder, stop))
                 } else {
                     held.with(|s| Ok(rec(s)))
@@ -741,11 +772,18 @@ fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
     held.with(|s| Ok(s.drafts.unseen = looked.as_ref().err().cloned()))?;
     looked
 }
-fn join(held: &mut impl Held, snap: Tabs, stop: &Stop, record: impl FnOnce(&mut DocumentStore)) -> Res<()> {
+/// `beside` says for whom the places in the folder are ([`links::beside`]).
+fn join(
+    held: &mut impl Held,
+    snap: Tabs,
+    beside: Beside<'_>,
+    stop: &Stop,
+    record: impl FnOnce(&mut DocumentStore),
+) -> Res<()> {
     let texts = Hashed::of(snap, stop)?;
     held.with(|s| {
         check_stop(stop)?;
-        texts.join(s);
+        texts.join(s, &beside);
         Ok(record(s))
     })
 }
@@ -763,7 +801,7 @@ impl Hashed {
         }
         Ok(Self(snap.active, texts))
     }
-    fn join(&self, s: &mut DocumentStore) {
+    fn join(&self, s: &mut DocumentStore, beside: &Beside<'_>) {
         let (alone, mut active) = (s.documents.is_empty(), self.0.clone());
         for (tab, digest) in self.1.iter().cloned() {
             let dup = s.documents.get(&tab.id).is_some_and(|d| {
@@ -778,8 +816,9 @@ impl Hashed {
             }
             let (number, sure) = (s.number(), !tab.dirty || tab.saved.as_ref() != Some(&digest));
             let (kind, detached, contents, saved) = (tab.kind, tab.name, tab.contents, tab.saved);
-            let (edit, file, link, was, note) = (number, None, None, None, None);
-            let d = Doc { number, edit, kind, file, detached, link, was, note, contents, saved, digest, sure };
+            let (link, was, note) = links::beside(s, &tab.id, detached.as_deref().filter(|_| saved.is_some()), beside);
+            let (edit, file, tab) = (number, None, Some(tab.id));
+            let d = Doc { number, edit, kind, file, detached, tab, link, was, note, contents, saved, digest, sure };
             (s.drafts.back.push(id.clone()), s.documents.insert(id, d));
         }
         s.inventory += 1;
@@ -927,6 +966,7 @@ pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p:
     if old.current.is_none() {
         look(h, stop, false)?;
     }
+    // No text waits for the places: without one it has no file at the next opening. The keeper tries them again.
     let _ = links::keep(h, r);
     let (next_digest, next) = (artifact.digest.clone(), old.next(artifact)?);
     h.with(|s| {
