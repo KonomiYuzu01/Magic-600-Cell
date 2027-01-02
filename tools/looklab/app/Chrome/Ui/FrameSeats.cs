@@ -239,9 +239,6 @@ public sealed partial class ChromeFrame
     internal static DockSide? SideOf(string seat) => seat switch { Seats.Lookup => DockSide.Left, Seats.Aside or Seats.Hand => DockSide.Right, Seats.Under => DockSide.Bottom, _ => null };
     private static string SeatOf(DockSide side) => side switch { DockSide.Left => Seats.Lookup, DockSide.Right => Seats.Aside, _ => Seats.Under };
 
-    // What the frame itself is handed and has no id among the parts.
-    private const string TopPart = "frame.top", DocumentsPart = "frame.documents", SeamPart = "frame.seam", LocalPart = "frame.local";
-
     // Every part that the window has now: its id, the seat that it belongs to, its name and its control. Of several panels of one part the first
     // has the part's id, and the others their own names.
     private List<(string Id, string Home, string Title, string? Stored, Func<Control?> Body)> Standing()
@@ -249,8 +246,8 @@ public sealed partial class ChromeFrame
         var all = new List<(string Id, string Home, string Title, string? Stored, Func<Control?> Body)>();
         void Own(string id, string home, string title, Control? body) { if (body != null) all.Add((id, home, title, null, () => body)); }
         Own(Parts.Global, Seats.Views, "Global", Global); Own(Parts.Local, Seats.Views, "Local", Local); Own(Parts.Bar, Seats.Bar, "Top bar", Of(Parts.Bar, topBar)); Own(Parts.Keys, Seats.Keys, "Keys", Of(Parts.Keys, KeyCaps));
-        Own(Parts.Commit, Seats.Aside, "Commit", Of(Parts.Commit, strip)); Own(Parts.Rail, Seats.Over, "Orbits", Of(Parts.Rail, pairHead)); Own(TopPart, Seats.Over, "Puzzle", topStrip); Own(DocumentsPart, Seats.Over, "Documents", documentRow);
-        Own(SeamPart, Seats.Aside, "Relations", seam); Own(LocalPart, Seats.Aside, "Local's numbers", LocalApart ? localContent : null); Own(Parts.Tools, Seats.Tools, "Tools", Of(Parts.Tools, tools));
+        Own(Parts.Commit, Seats.Aside, "Commit", Of(Parts.Commit, strip)); Own(Parts.Rail, Seats.Over, "Orbits", Of(Parts.Rail, pairHead)); Own(Parts.Tools, Seats.Tools, "Tools", Of(Parts.Tools, tools));
+        foreach (var (id, home, title) in FrameOwn.All) Own(id, home, title, id switch { FrameOwn.Top => topStrip, FrameOwn.Documents => documentRow, FrameOwn.Seam => seam, _ => LocalApart ? localContent : null });
         void Held(string stored, string home, string title, Func<Control?> body)
         {
             string id = Parts.OfStored(stored) is { } part && all.All(one => one.Id != part) ? part : stored;
@@ -268,15 +265,42 @@ public sealed partial class ChromeFrame
 
     private bool LocalApart => OpenGround && LocalDrawn;
 
-    // The way to a part that is not on the screen, until the tools are a part of their own: a button for each panel and pane.
+    // The way to a part that is not on the screen, until the tools are a part of their own: a button for each part that a plan can put away (SeatWays),
+    // whoever brought it. Where the tools have no room themselves, one button of the bar opens them.
     private readonly HFlowContainer tools = new() { Name = "SeatTools" };
+    private Button? menu;
     private string listed = "";
+    /// <summary>The parts that are in the window now and can be called to the front, each with its name, for the finder.</summary>
+    public IReadOnlyList<(string Id, string Title)> Ways() => Standing().Where(one => SeatWays.Listed(one.Id)).OrderBy(one => one.Stored == null).Select(one => (one.Id, one.Title)).ToArray();
     private void ListTools()
     {
-        var all = dockPanels.Select(panel => (panel.Id, Title: TitleOf(panel.Id, panel.Title))).Concat(panes.Values.Select(pane => (pane.Id, Title: TitleOf(pane.Id, pane.Title)))).ToArray();
-        string now = Tokens.Density + "|" + Tokens.DisplayScale + "|" + string.Join("|", all.Select(one => one.Id + "=" + one.Title)); if (now == listed) return;
+        var all = Standing().Where(one => SeatWays.Listed(one.Id)).OrderBy(one => one.Stored == null).Select(one => (one.Id, Name: one.Stored ?? one.Id, one.Title)).ToArray();
+        string now = Tokens.Density + "|" + Tokens.DisplayScale + "|" + string.Join("|", all.Select(one => one.Name + "=" + one.Title)); if (now == listed) return;
         listed = now; foreach (Node old in tools.GetChildren()) { tools.RemoveChild(old); old.QueueFree(); }
-        foreach (var (id, title) in all) { Button open = ChromeWidgets.Tool(title, title, true); open.Name = "SeatTool_" + id.Replace('.', '_'); open.SetMeta("part", id); open.SetMeta("title", title); open.Pressed += () => { ShowStored(id); MarkTools(); }; tools.AddChild(open); }
+        foreach (var (id, name, title) in all) { Button open = ChromeWidgets.Tool(title, title, true); open.Name = "SeatTool_" + name.Replace('.', '_'); open.SetMeta("part", id); open.SetMeta("title", title); open.Pressed += () => Picked(id); tools.AddChild(open); }
+        ToolsByKey(lastKey);
+    }
+    // The button of the tools, in the bar that the frame makes. It is seen where the plan that stands has no room for them.
+    private Button? Menu()
+    {
+        menu = null; if (plans == null) return null;
+        menu = ChromeWidgets.Tool(SeatWays.MenuWord, SeatWays.MenuTip, true); menu.Name = SeatWays.MenuName; menu.Visible = SeatWays.Menu(Seating); menu.Pressed += () => Picked(Parts.Tools); ToolsByKey(lastKey);
+        return menu;
+    }
+    private IEnumerable<Button> ToolButtons() => tools.GetChildren().OfType<Button>().Concat(new[] { menu }.Where(one => one != null && IsInstanceValid(one)).Select(one => one!));
+    // The keyboard reaches them, and a press of the pointer leaves it where it is, as with the band's buttons.
+    private void ToolsByKey(bool key) { foreach (Button one in ToolButtons()) one.FocusMode = key ? FocusModeEnum.All : FocusModeEnum.None; }
+
+    // A press on a tool. By the keyboard it takes that along: into the part, or to the first of the tools.
+    private void Picked(string part)
+    {
+        bool keys = lastKey; ShowPart(part, true); MarkTools(); if (!keys) return;
+        Callable.From(() =>
+        {
+            if (!IsInstanceValid(this) || !IsInsideTree()) return;
+            Flush(); if (SeatStops().FirstOrDefault(stop => stop.Id == part).Target is not { } target) return;
+            Choice.End(); target.GrabFocus(); InSight.Bring(target, target);
+        }).CallDeferred();
     }
 
     // The sign of a part that is open says so, also where the part waits since this style has no seat for it.
@@ -284,9 +308,11 @@ public sealed partial class ChromeFrame
     {
         foreach (Button sign in tools.GetChildren().OfType<Button>())
         {
-            string id = sign.GetMeta("part", "").AsString(), part = seatedAs.GetValueOrDefault(id, id); bool waits = Seating.Waiting.Contains(part);
-            sign.SetPressedNoSignal(Seating.IsOpen(part)); string title = sign.GetMeta("title", "").AsString(); sign.TooltipText = waits ? title + ", open" : title;
+            string part = sign.GetMeta("part", "").AsString(), title = sign.GetMeta("title", "").AsString();
+            sign.SetPressedNoSignal(Seating.IsOpen(part)); sign.TooltipText = Seating.Waiting.Contains(part) ? title + ", open" : title;
         }
+        if (menu == null || !IsInstanceValid(menu)) return;
+        menu.Visible = SeatWays.Menu(Seating); menu.SetPressedNoSignal(Seating.Shows(Parts.Tools));
     }
 
     // ----- a pane that draws with the core -----
@@ -345,7 +371,7 @@ public sealed partial class ChromeFrame
         // The ground of a window that shows no picture of the core has a margin for what is arranged in it; a plan has the whole window.
         if (!OpenGround) { var whole = (StyleBox)Theme.GetStylebox("panel", "FrameGround").Duplicate(); whole.ContentMarginLeft = whole.ContentMarginRight = whole.ContentMarginTop = whole.ContentMarginBottom = 0; window.AddThemeStyleboxOverride("panel", whole); }
         ViewFrame wasGlobal = Global, wasLocal = Local; string? writing = Room == laidRoom ? Written() : null; writing ??= wrote; wrote = null; laidRoom = Room; paneScrolls.Clear(); localLayout = null; pairWant = () => 0;
-        // What lies in Local's slot under a picture of the core is a part of its own here (LocalPart); else the content is the picture itself.
+        // What lies in Local's slot under a picture of the core is a part of its own here (FrameOwn.Local); else the content is the picture itself.
         TopBar(); Global = View("Global", globalContent); Local = View("Local", LocalApart ? new Control { MouseFilter = MouseFilterEnum.Pass } : localContent); Global.Bare = Local.Bare = true; WireViews(OpenGround, LocalApart); ListTools();
         if (window.GetNodeOrNull("BandPlace") is { } bandWas) { ChromeWidgets.Detach(band); ChromeWidgets.Detach(bandWas); bandWas.QueueFree(); }
 
@@ -356,15 +382,15 @@ public sealed partial class ChromeFrame
         foreach (var one in standing) if (!Seating.Has(one.Id)) Seating.Put(one.Id, one.Home);
         // Focus mode, then the pair at full size in a room that is made for something else, or by the key that maximises it.
         bool focused = Model.FocusMode, large = Model.PairMaximised || Room != Room.Solve && Model is { PairPlaced: true, PairPlace: "main" };
-        var own = Enters(focused);
+        bool look = turned || followed == null; var own = Enters(focused);
         Places = planChoice.Lay(set, Room, jumbling, (of, plan) => focused ? of.Focus(plan) : large ? of.Large(plan) : plan, new PlanWindow((int)size.X, (int)size.Y, Tokens.DisplayScale), settles > 0, PartStyles.Now, Safe.Report, third = WantsThird() ? PlanSet.Third : null, stands); Seating.Take(Places);
-        if (own is { } kept) Seating.Back(kept); FollowModel(standing); if (!focused) Lessons();
+        if (own is { } kept) Seating.Back(kept); Seating.Written(writing, true); FollowModel(standing); if (!focused) Lessons();
         bool small = Places.Views.Any(view => view.Seat.Id == Seats.Corner); PlaceButton(small, !focused && !Model.PairMaximised);
         if (comes != null && Seating.Has(comes)) Seating.Show(comes); comes = null;
         // The notice has its slot in the bar that the frame made, while that one is on the screen; else it stands on its card.
         if (Of(Parts.Bar, null) != null || !Seating.Shows(Parts.Bar)) noticeSlot = null;
-        // A window that gets smaller folds seats into drawers. The text that is being written stays in sight and keeps the keyboard: its drawer opens.
-        if (writing != null && Seating.Has(writing) && !Seating.Shows(writing) && Seating.Of(writing) is { Drawer: true, Open: false }) Seating.Show(writing);
+        // The text that is being written stays in sight and keeps the keyboard, also where a style or a layout opened something by itself.
+        Seating.Written(writing, look);
         MarkTools(); shut.Clear(); foreach (Pane pane in panes.Values) if (pane.Openings != null && seatedAs.TryGetValue(pane.Id, out string? id) && Seating.Of(id) is { Drawer: true }) shut.Add(pane.Id);
 
         // First each seat that is gone gives its part back, then each part that has another seat goes there; the others are not touched.
@@ -443,13 +469,17 @@ public sealed partial class ChromeFrame
     private void LeaveSeats()
     {
         if (seats == null) return;
+        string? text = Model.FocusMode || Written() is not { } writes ? null : Standing().FirstOrDefault(one => one.Id == writes).Stored;
         // What each room had open is known for the next style.
         if (followed != null && !focusing) had[followed] = Seating.Keep(); TurnKept(); turned = false;
         foreach (SeatBox box in boxes.Values) box.Hold(null, Array.Empty<(string, Control)>());
         foreach (string part in mounts.Keys.ToArray()) Unmount(part);
         foreach (Control? made in new[] { Global, Local, topBar }) Spend(made); shut.Clear(); openings = Array.Empty<PaneRect>(); third = null; comes = null;
         ChromeWidgets.Detach(below); ChromeWidgets.Detach(above); boxes.Clear(); seats = null; Places = null; BesideViews = Array.Empty<PaneRect>(); opened.Clear(); settles = 0; followed = null; focusing = enters = false; opens = null;
-        foreach (string part in Seating.Now.SelectMany(seat => seat.Parts).ToArray()) Seating.Remove(part);
+        foreach (string one in Seating.Now.SelectMany(seat => seat.Parts).ToArray()) Seating.Remove(one);
+        // The text that is being written is on the screen in the arrangement too. The window opens it there, so the arrangement stays the solver's own.
+        if (text == null) return;
+        if (dockPanels.FirstOrDefault(panel => panel.Id == text) is { } dock) Reveal(dock.Side, text); else Model.Bring(text);
     }
 
     // What the frame made for a style and stands nowhere goes with it.
@@ -488,15 +518,16 @@ public sealed partial class ChromeFrame
     // The part comes to the front of its seat, over the views where its seat is a drawer now. One that has not come yet comes with it, and its
     // line says why (Needs); one that this window does not have is said. In `plain` its panel or its pane opens.
     private string? comes;
-    public void ShowPart(string part)
+    public void ShowPart(string part) => ShowPart(part, false);
+    private void ShowPart(string part, bool picked)
     {
         bool waits = needs?.Waits(part) == true; if (waits) needs!.Reach(part);
-        if (waits && plans != null) { comes = part; dirty = true; return; }
+        if (waits && plans != null) { comes = part; if (picked) Seating.PutToolsAway(); dirty = true; return; }
         var one = Standing().FirstOrDefault(one => one.Id == part || one.Stored == part);
         if (one.Id == null) { Say((Parts.Of(part)?.Name ?? part) + " has no place in this window yet", true); return; }
         // Its place says where it is, and the second window comes forward.
         if (Away(one.Id)) surfaces!.Front(Parts.UnitOf(one.Id)!.Id);
-        if (plans != null) { if (!Drawing(one.Stored) && Seating.Show(one.Id)) dirty = true; return; }
+        if (plans != null) { if (Drawing(one.Stored) ? picked && Seating.PutToolsAway() : picked ? Seating.Pick(one.Id) : Seating.Show(one.Id)) dirty = true; return; }
         if (one.Stored is not { } stored) return;
         if (dockPanels.FirstOrDefault(panel => panel.Id == stored) is { } dock) Reveal(dock.Side, stored); else Model.Bring(stored);
     }

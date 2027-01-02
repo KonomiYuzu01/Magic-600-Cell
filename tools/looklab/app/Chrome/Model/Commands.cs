@@ -664,7 +664,7 @@ public sealed class PaletteModel
     private readonly Dictionary<string, int> expandedKinds = new(StringComparer.Ordinal);
     private string lastFinderQuery = "";
     private Dictionary<string, IReadOnlyList<string>> kept = new(StringComparer.Ordinal);
-    public static readonly IReadOnlyList<string> KindOrder = Array.AsReadOnly(new[] { "Command", "Piece", "Place", "Cap", "Script", "Macro", "Help", "Setting" });
+    public static readonly IReadOnlyList<string> KindOrder = Array.AsReadOnly(new[] { "Command", "Part", "Piece", "Place", "Cap", "Script", "Macro", "Help", "Setting" });
     public const int KindLimit = 4, KindStep = 100;
     public const string MoreCommand = "finder.more";
     public Func<PaletteRow, string?, PalettePrerequisite?>? Prerequisite { get; set; }
@@ -1114,12 +1114,16 @@ public static class FinderSources
     // Asked at each key, so it makes only the rows that the list wants and counts the others. `names` gives the first names that begin
     // as a text does, and how many do (PlaceNames.Beginning).
     public static FinderFound Search(string query, Func<string, int> wanted, Func<string, int, (IReadOnlyList<string> Names, int Total)>? names = null, Func<int, string>? capLabel = null,
-        IEnumerable<(string Word, string Name)>? scripts = null, IEnumerable<string>? macros = null, HelpCatalog? help = null)
+        IEnumerable<(string Word, string Name)>? scripts = null, IEnumerable<string>? macros = null, HelpCatalog? help = null, IEnumerable<(string Id, string Title)>? parts = null)
     {
         string q = (query ?? "").Trim();
         var entries = new List<FinderEntry>(); var totals = new Dictionary<string, int>(StringComparer.Ordinal);
         if (q.Length == 0) return new(entries, totals);
         string[] terms = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        // A part of the window, which comes to the front where it stands.
+        foreach (var (id, title) in parts ?? Array.Empty<(string, string)>())
+            if (MatchesName(title, terms)) entries.Add(new FinderEntry("Part", title, "part of the window", SeatWays.Row, SeatWays.Argument + id, Help: "Show " + title));
 
         // The view that is named after a name goes with each row of it.
         (string objName, string? view) = SolveFind.Read(q);

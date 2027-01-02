@@ -78,7 +78,7 @@ internal sealed class FindAdapter : IShellAdapter
         if (Palette(seat) is { } palette)
         {
             palette.Model.Forms = LiveArguments.Form;
-            palette.Model.Finder = (query, wanted) => FinderSources.Search(query, wanted, PlaceNames.Beginning, CapLabel, OpenScripts(), ReadMacros(), HelpOf(seat));
+            palette.Model.Finder = (query, wanted) => FinderSources.Search(query, wanted, PlaceNames.Beginning, CapLabel, OpenScripts(), ReadMacros(), HelpOf(seat), seat.Frame.Ways());
             palette.Model.Complete = (field, typed) => FinderSources.Names(field, typed, PlaceNames.Beginning);
             palette.Model.Prerequisite = (row, why) => LivePrerequisite(seat, row, why);
             // A file is typed by the rule of a typed line, and asked for in the window's one dialog; a unit has its own rule and none.
@@ -132,9 +132,9 @@ internal sealed class FindAdapter : IShellAdapter
         return null;
     }
 
-    public bool Handles(string command, string? argument) => _seat != null && command is Found.Row or NextRow;
+    public bool Handles(string command, string? argument) => _seat != null && command is Found.Row or NextRow || _seat != null && SeatWays.Asked(command, argument) != null;
 
-    public string? Unavailable(string command, string? argument) => !_find.Open ? SessionRows.NoSession : command == Found.Row ? null
+    public string? Unavailable(string command, string? argument) => SeatWays.Asked(command, argument) is { } part ? _seat?.Frame.Ways().Any(one => one.Id == part) == true ? null : "this window has no such part" : !_find.Open ? SessionRows.NoSession : command == Found.Row ? null
         : _find.Jumble ? SolveRail.JumbleOff : Orbit(argument, out _);
 
     // The orbit of the argument, or the working orbit: why there is none, or null with the orbit.
@@ -147,6 +147,8 @@ internal sealed class FindAdapter : IShellAdapter
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (_seat is not { } seat) return;
+        // A part of the window comes to the front where it stands: nothing of the solve is asked for.
+        if (SeatWays.Asked(command, argument) is { } part) { seat.Frame.ShowPart(part); return; }
         _typing = asked is { Input: "command palette" } && Palette(seat)?.Model.From?.Contains(Editor.EditorPlace.Pane) == true;
         if (command == NextRow)
         {

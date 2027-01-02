@@ -62,6 +62,16 @@ public sealed class Seating
         Again(); return true;
     }
     public bool CloseDrawer() { if (Drawer == null) return false; Drawer = null; Again(); return true; }
+    // A press on the button of a part. Where the tools themselves lie over the window they go again, since the choice is made.
+    public bool Pick(string part) => part == Parts.Tools ? Shows(part) ? PutToolsAway() : Show(part) : Show(part) | PutToolsAway();
+    public bool PutToolsAway() => Of(Parts.Tools) is { Drawer: true, Open: true } && CloseDrawer();
+    /// <summary>The text that is being written in `part` stays in sight, and with it the keyboard. `plan`: another plan stands now, and whatever it puts
+    /// over the text goes behind it. Else only a drawer opens that is shut: what lies over the text in its own seat is what the solver asked for.</summary>
+    public void Written(string? part, bool plan)
+    {
+        if (part == null || Of(part) is not { } seat || seat.Shows(part) || !plan && seat is not { Drawer: true, Open: false }) return;
+        Show(part);
+    }
 
     private static bool Holds(Place place, string part, double text) => Parts.Of(part)?.Least is not { } least || place.At.Width >= Math.Floor(least.Width * text) && place.At.Height >= Math.Floor(least.Height * text);
 
@@ -150,6 +160,25 @@ public sealed class Seating
         bool Fits(bool beside) => beside ? at.Width >= least.Sum(size => size.Width) * text && at.Height >= least.Max(size => size.Height) * text : at.Height >= least.Sum(size => size.Height) * text && at.Width >= least.Max(size => size.Width) * text;
         bool wide = at.Width >= at.Height; return Fits(wide) ? wide : Fits(!wide) ? !wide : null;
     }
+}
+
+/// <summary>The parts that the frame itself is handed. They have no id among the parts, and no plan names them.</summary>
+public static class FrameOwn
+{
+    public const string Top = "frame.top", Documents = "frame.documents", Seam = "frame.seam", Local = "frame.local";
+    public static readonly IReadOnlyList<(string Id, string Seat, string Title)> All = Array.AsReadOnly(new[] { (Top, Seats.Over, "Puzzle"), (Documents, Seats.Over, "Documents"), (Seam, Seats.Aside, "Relations"), (Local, Seats.Aside, "Local's numbers") });
+}
+
+/// <summary>The ways to a part that is not on the screen: its button among the tools, the one button of the bar where the tools have no room, and a row
+/// that the finder lists and a key can have.</summary>
+public static class SeatWays
+{
+    public const string Row = "workspace.set", Argument = "part:", MenuName = "SeatMenu", MenuWord = "Parts", MenuTip = "The parts of the window";
+    // All but the views and the lines round them, which no plan puts away.
+    public static bool Listed(string part) => part is not (Parts.Global or Parts.Local or Parts.Bar or Parts.Tools or Parts.Keys or Parts.Band or Parts.Further);
+    public static bool Menu(Seating seating) => seating.Of(Parts.Tools) is { Drawer: true };
+    // The part that a call of the row names, or null where it asks for something else.
+    public static string? Asked(string row, string? argument) => row == Row && argument?.StartsWith(Argument, StringComparison.Ordinal) == true ? argument[Argument.Length..] : null;
 }
 
 /// <summary>What a room had open. `Front` and `Drawer` are of the seats of one style; `Open` (in the order in which they go before each other), the part
