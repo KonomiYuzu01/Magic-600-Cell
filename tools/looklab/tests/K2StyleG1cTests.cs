@@ -13,7 +13,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> K2StyleG1cTests() => new Action[]
     {
         G1cEachStateOfARowIsSeenAndRead, G1cARowIsHighEnough, G1cARoleStandsInOneLine, G1cASheetHangsOverTheWindow, G1cTheWordsOfARecipeHaveTheirPlace, G1cASignHasItsColourInOnePart, G1cEverySignKeepsTheColourOfItsKind,
-        G1cAToolHasOneLamp, G1cTheMarginHasAHoleForEachLine, G1cAPageSaysItsNameLarge, G1cNoAnswerThatLosesIsBright,
+        G1cAToolHasOneLamp, G1cTheMarginHasAHoleForEachLine, G1cAPageSaysItsNameLarge, G1cNoAnswerThatLosesIsBright, G1cTheGripOfABarGrowsUnderThePointer,
     }.Select(run => (run.Method.Name, run));
 
     private static double G1cNumber(string form, string name) => (double)G1File["forms"]![form]!["with"]![name]!;
@@ -116,6 +116,13 @@ internal static partial class Program
             // Also the octagon of a wrong line, which is the largest, stands clear of the next one: a line of code is 1.3 of its letters.
             Check(2 * 1.7 * radius < 1.3 * 12.5 * text - 2, "two wrong lines touch"); Check(Oklch.Contrast(look.Ink("severity.error"), look.Ink("ground.control")) >= 2, "a wrong line is not seen on the strip");
         }
+    }
+
+    private static void G1cTheGripOfABarGrowsUnderThePointer()
+    {
+        // 4 px wide at rest and 6 under the pointer, in a bar that is as wide in both.
+        ControlRecipe bar = G1bRecipe(G1bLook(), "el.scroll"); double wide(PartStates on) => 10 - 2 * bar.Layers(ControlPiece.Grip, on)[0](10, 60).Wish.Numbers["inset"][0];
+        Equal($"{wide(PartStates.Rest)} {wide(PartStates.Hover)} {wide(PartStates.Pressed)}", "4 6 6");
     }
 
     private static void G1cNoAnswerThatLosesIsBright()

@@ -97,6 +97,9 @@ internal static class K2GraphiteListsUi
         ScriptMargin margin = ScriptMargin.On(code, line => line == 5 ? PartStates.Wrong : line < 3 ? PartStates.Locked : PartStates.Rest); await Frames(3); int before = code.GetTotalGutterWidth(); Check(before == bare && !code.HighlightCurrentLine && margin.Wide == 0, $"the margin is there in plain: {before} for {bare}");
         page_.Visible = false; var heard = new FeedbackModel(); var console = new FeedbackPanel(heard, FeedbackPanel.Kind.Console, () => frame.Tokens) { SizeFlagsVertical = Control.SizeFlags.ExpandFill }; written.AddChild(console);
         foreach (var (kind, text) in new[] { (ConsoleKind.Typed, "layers(O33, C22)"), (ConsoleKind.Result, "Table: 8 rows, 4 columns"), (ConsoleKind.Typed, "ring(3)"), (ConsoleKind.Error, "Line 4: preview is not in the effects"), (ConsoleKind.Lock, "O33.C22 is locked"), (ConsoleKind.Echo, "Undo") }) heard.Log(ConsoleRows.Write(kind, text));
+        // The record of the program in a narrow place.
+        var rows = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json"))); var told = new FeedbackModel { Clock = () => "20:54:26" }; string find = rows.Commands.First(one => one.Value.Label == "Close innermost transient").Key;
+        told.Log(ConsoleRows.Write(ConsoleKind.Echo, CallLine.Echo(find, null))); var record = new FeedbackPanel(told, FeedbackPanel.Kind.Console, () => frame.Tokens) { Registry = rows, Size = new Vector2(224, 300), Position = new Vector2(920, 12) }; page_.AddChild(record);
         string[] Lines() => console.FindChildren("*", nameof(Label), true, false).OfType<Label>().Where(one => one.IsVisibleInTree() && one.Text.Length > 0).Select(one => one.Text).ToArray();
         async Task Written(string style, string at, string[]? was)
         {
@@ -108,7 +111,12 @@ internal static class K2GraphiteListsUi
             if (style != PlainStyle.Id) { string held = code.Text; (code.Text, code.Editable) = ("no script is open", false); await Frames(4); Check(!code.IsGutterDrawn(0) && !code.HighlightCurrentLine, at + "an empty field has a margin"); (code.Text, code.Editable) = (held, true); code.SetCaretLine(3); await Frames(4); Check(code.IsGutterDrawn(0) && code.HighlightCurrentLine, at + "the margin does not come back"); await Rest("given back"); }
             // Before an answer stands nothing, and what went wrong has its sign at the end of its line.
             foreach (HBoxContainer line in console.List.FindChildren("*", nameof(HBoxContainer), true, false).OfType<HBoxContainer>().Where(one => one.HasMeta("console"))) { var kind = (ConsoleKind)(int)line.GetMeta("console"); Label[] parts = line.GetChildren().OfType<Label>().Where(one => one.Visible).ToArray(); if (style != PlainStyle.Id) Check(kind switch { ConsoleKind.Typed or ConsoleKind.Echo => parts.Length == 2 && parts[0].Text.Length == 0, ConsoleKind.Result => parts.Length == 1, _ => parts.Length == 2 && parts[1].Text.Length == 0 }, $"{at}the line {kind} has its sign elsewhere"); }
-            int again = 0; void count() => again++; code.Draw += count; console.List.Draw += count; await Frames(60); code.Draw -= count; console.List.Draw -= count; Check(again == 0, $"{at}{again} drawings at rest of what is written"); (page_.Visible, board.Visible) = (false, true);
+            foreach (float room in new[] { 224f, 340f })
+            {
+                record.Size = new Vector2(room, 300); record.Refresh(); await Frames(5); Label words = record.FindChildren("RecordWords", nameof(Label), true, false).OfType<Label>().Last(); double word = words.Text.Split(' ').Max(one => words.GetThemeFont("font").GetStringSize(one, HorizontalAlignment.Left, -1, words.GetThemeFontSize("font_size")).X);
+                if (style == PlainStyle.Id) Check(words.GetParent() is HBoxContainer { } line && line.GetChildCount() == 5, $"{at}a line of the record is built otherwise"); else Check(words.Size.X >= word && (room < 300 || !((BoxContainer)words.GetParent()).Vertical), FormattableString.Invariant($"{at}in {room} px the words of the record are {words.Size.X:0} wide, and one of them is {word:0}"));
+            }
+            await Shot(style + "-record"); int again = 0; void count() => again++; code.Draw += count; console.List.Draw += count; await Frames(60); code.Draw -= count; console.List.Draw -= count; Check(again == 0, $"{at}{again} drawings at rest of what is written"); (page_.Visible, board.Visible) = (false, true);
         }
         await Written(PlainStyle.Id, "plain: ", null); page_.Visible = true; console.Refresh(); await Frames(2); string[] spoken = Lines(); page_.Visible = false; Check(spoken.Length == 6, "the fixture: " + string.Join(" | ", spoken));
 

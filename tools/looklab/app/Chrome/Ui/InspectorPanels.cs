@@ -425,7 +425,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
         Label words = ChromeWidgets.Text(said.What); (words.Name, words.AutowrapMode, words.SizeFlagsHorizontal) = ("RecordWords", TextServer.AutowrapMode.WordSmart, SizeFlags.ExpandFill); line.AddChild(words);
         if (number == Model.Undoable) { var undo = new OwnedButton("RecordUndo", ConsoleRecord.UndoWord, "Take this step back"); undo.Pressed += () => Safe.Raise(Undoes, number); line.AddChild(undo); }
         if (said.Again != null) { var again = new OwnedButton("RecordAgain", ConsoleRecord.AgainWord, "Do this again"); again.Pressed += () => Safe.Raise(Repeats, number); line.AddChild(again); }
-        RowGround.Tells(line, shape);
+        RowGround.Tells(line, shape, when, words);
         if (open && said.Form is { } form) box.AddChild(new PlainField { Name = "RecordForm", Text = form, Editable = false, TooltipText = form, FocusMode = FocusModeEnum.All, SizeFlagsHorizontal = SizeFlags.ExpandFill });
         return box;
     }

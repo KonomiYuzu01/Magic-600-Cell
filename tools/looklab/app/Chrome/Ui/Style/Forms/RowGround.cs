@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Godot;
 
 namespace Magic600.Chrome;
@@ -40,10 +41,28 @@ internal static class RowGround
     }
 
     // A line of the record in such a style: its sign stands at its end, and its keys are as high as keys are, however many lines its words take.
-    public static void Tells(HBoxContainer line, Label sign)
+    // Where the place is so narrow that a word would be broken, the time stands over the words.
+    public static void Tells(HBoxContainer line, Label sign, Label when, Label words)
     {
         if (Own("console.line") == null) return;
-        line.MoveChild(sign, -1); foreach (Node one in line.GetChildren()) if (one is Button button) button.SizeFlagsVertical = Control.SizeFlags.ShrinkBegin; else if (one is Label { AutowrapMode: TextServer.AutowrapMode.Off } label) label.SizeFlagsVertical = Control.SizeFlags.ShrinkBegin;
+        var both = new BoxContainer { ThemeTypeVariation = "HBoxContainer", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }; line.AddChild(both); line.MoveChild(both, when.GetIndex()); when.Reparent(both, false); words.Reparent(both, false);
+        // A line whose words or letters change is made anew, so its longest word is measured once.
+        double word = -1;
+        void part()
+        {
+            if (word < 0) { Font font = words.GetThemeFont("font"); int size = words.GetThemeFontSize("font_size"); word = words.Text.Split(' ').Max(one => font.GetStringSize(one, HorizontalAlignment.Left, -1, size).X); }
+            bool over = both.Size.X < when.GetCombinedMinimumSize().X + line.GetThemeConstant("separation") + word; if (both.Vertical == over) return;
+            both.Vertical = over; if (over) both.AddThemeConstantOverride("separation", 0); else both.RemoveThemeConstantOverride("separation");
+        }
+        both.Resized += part;
+        line.MoveChild(sign, -1); when.VerticalAlignment = sign.VerticalAlignment = VerticalAlignment.Center;
+        // One line of words stands in the middle of its row with all the rest; of several, the rest goes with the first.
+        void level()
+        {
+            Control.SizeFlags flag = words.GetLineCount() > 1 ? Control.SizeFlags.ShrinkBegin : Control.SizeFlags.ShrinkCenter; if (!both.Vertical) when.CustomMinimumSize = new Vector2(0, words.GetLineHeight()); else when.CustomMinimumSize = Vector2.Zero;
+            sign.CustomMinimumSize = new Vector2(0, words.GetLineHeight()); foreach (Control one in line.GetChildren().OfType<Control>().Where(one => one != both).Append(when)) one.SizeFlagsVertical = flag;
+        }
+        words.Resized += level;
     }
 
     // A line of the console in a style with that form: what was asked has its sign before it, an answer stands under it with nothing before it, and a tick or an octagon at its end.
