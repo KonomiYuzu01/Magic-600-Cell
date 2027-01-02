@@ -54,7 +54,7 @@ public sealed class GraphiteBar : IBarForm
             more.SetPressedNoSignal(tools.GetMeta(Open, false).AsBool()); more.Toggled += on => { tools.SetMeta(Open, on); Fold(); }; bar.Right.AddChild(more); bar.Right.MoveChild(more, tools.GetIndex() + 1);
             // What is said in the free room of the bar ends before the first tool.
             var apart = new Control { CustomMinimumSize = new Vector2(tokens.Px("space.3"), 0), MouseFilter = Control.MouseFilterEnum.Ignore }; bar.Right.AddChild(apart); bar.Right.MoveChild(apart, 0);
-            tools.ChildOrderChanged += Queue; bar.Frame.Recoloured += Queue; bar.Tracks.Resized += Align; bar.Right.MinimumSizeChanged += Align; bar.Row.MinimumSizeChanged += Align;
+            tools.ChildOrderChanged += Queue; bar.Frame.Recoloured += Queue; bar.Frame.Redressed += Queue; bar.Tracks.Resized += Align; bar.Right.MinimumSizeChanged += Align; bar.Row.MinimumSizeChanged += Align;
             Dress(); Queue();
         }
 
@@ -131,7 +131,7 @@ public sealed class GraphiteBar : IBarForm
         public void Dispose()
         {
             if (gone) return; gone = works = true;
-            tools.ChildOrderChanged -= Queue; bar.Frame.Recoloured -= Queue;
+            tools.ChildOrderChanged -= Queue; bar.Frame.Recoloured -= Queue; bar.Frame.Redressed -= Queue;
             foreach (Control one in folded) if (GodotObject.IsInstanceValid(one)) one.Visible = true;
             foreach (var (one, undo) in back) if (GodotObject.IsInstanceValid(one)) Safe.Raise(undo);
         }

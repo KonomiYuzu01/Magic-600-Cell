@@ -81,8 +81,7 @@ internal sealed class PagesAdapter(Func<D02.ShellPick.Picked?> drawn) : PieceHos
         {
             seat.Feed.Received -= model.Take;
             seat.Feed.Closed -= model.Close;
-            seat.Frame.Recoloured -= view.Dress;
-            seat.Frame.Rebuilt -= view.Dress;
+            seat.Frame.OffLook(view.Dress);
             D02.ShellPick.PlacesChanged -= model.Placed;
         }
         _model?.Close();

@@ -82,8 +82,8 @@ internal sealed partial class PieceAdapter : IPieceAdapter
     {
         if (_seat is { } seat && _strip is { } strip)
         {
-            seat.Frame.Recoloured -= strip.Dress;
-            seat.Frame.Rebuilt -= strip.Dress;
+            seat.Frame.OffLook(strip.Dress);
+            seat.Frame.Rebuilt -= strip.Refresh;
         }
         _pages.Detach();
         _locks.Detach();

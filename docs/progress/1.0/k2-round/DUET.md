@@ -73,6 +73,44 @@ Since 1 January 2027, 22:30 Pacific. Two checks by other models found these in t
 
 Say in the status page of each what you repaired and which test was red before. The PC reads both before they are joined.
 
+### What one more reading of these branches found
+
+Since 1 January 2027, 23:58 Pacific. Codex Astra read `repair-boundary` (8cbc09cc), `repair-saves` (35a5d45a) and `w12-host` (1699b569) together. It ran no test, so each row is a lead until your failing test confirms it. **None of the three branches is joined before its rows are done.** Go on in the same branches; these come before every window.
+
+| Branch | Where | What happens | What must hold |
+| --- | --- | --- | --- |
+| `repair-saves` | `documents/generation.rs` near 940, `documents/keeper.rs` near 175 | `places.json` cannot be written, the texts can; after a kill the old path stands beside the new text, the document counts as clean there, and a save writes into the wrong file | a document whose path is not known to belong to its text opens without a file |
+| `repair-saves` | `documents/keeper.rs` near 146 to 155 | between the look at the paths and the writing of them a "Save as" changes a path; the keeper remembers what it looked at and not what it wrote | it remembers exactly the picture that it wrote |
+| `w12-host` | `SessionLifecycle.cs` near 526 and 729, `Takes`, `Carried`, `Closes` | a text typed while the rescue reads is given up after the second question, before the copy is published; a stop or a full disk then leaves the old solve open without the text | no text is closed before the other solve stands; the yes waits with it |
+| `w12-host` | `SessionLifecycle.cs` near 534 and 749, with the host's opening | the same on the plain way: the texts are closed, then the first line of the new opening cannot be written, and the old solve stays without them | as above. These two are one kind: one handing-over for both, and no second patch |
+| `w12-host` | `layer/block_reference.rs` near 148 and 217, `last_word` | a macro is saved anew with other turns; the page of the block goes on naming its old version, which nothing finds any more | a reference that leads nowhere is not given, or is called gone |
+| `w12-host` | `layer/solving.rs` near 743, the export of a log | a block carried by a word that stays at home takes the name and the digest of that word into the log | what stays at home is not named in what goes out |
+| `w12-host` | `SessionLifecycle.cs` near 567 and 677 | the question of the rescue says the number of whole steps of the last look, which may be too many by now | the number is read again before it is said, or it is not said as sure |
+| `repair-boundary` | `policy.rs` near 613 and 664 to 705 | a helper whose parameter has a fixed reading effect hides what its own closure reads: a declassified read or an outcome in it is not seen and not refused | what a closure reads is known wherever it is called |
+| `repair-boundary` | `stage.rs` near 49 and 398 | forty short `let` lines, each a record of the line before twice, need more memory than there is before the counter can refuse | types are shared, or their size is bounded before they are copied |
+| `repair-boundary` | `policy.rs` near 613 and 806 | an unused parameter that is a callable makes a harmless call of a closure of its own refused | small: take it along if the repair of the row before it makes it easy, else write it down |
+
+In `duet/joined` the file `layer/reference.rs` of the blocks is called `layer/block_reference.rs` in the PC's trial join, since the macros have a file of the first name. Take that name over, and put it at its place by the alphabet in the list of `rust/c600-command/src/lib.rs`.
+
+## Repairs of the joined models, before their windows are built
+
+Since 1 January 2027, 23:55 Pacific. Another model read the models of the notebook, the tree of the history and the solver's plan against hostile orders of events. No window uses them yet, so nothing is broken in the program, but P3, P4 and P7 would bring all of it to the solver. Branch `duet/repair-models`, after `repair-saves` and before the first window of P3, P4 or P7. As above: for each one the failing test first, then the smallest repair; what you cannot make happen, say so and leave it.
+
+| Where | What happens | What must hold |
+| --- | --- | --- |
+| `renderer/bridge/editor/src/notebook.rs`, `take` and the joined step | typing of one stay is kept as one inverse for each key, and one undo answers with the whole cell for each of them: hundreds of megabytes after 3,000 keys in a cell of 200 KiB | the inverses of one stay grow together, and an undo names each cell that it touched once |
+| `tools/looklab/app/Chrome/Model/OrbitPlan.cs`, `Goes`, `Sends`, `Reads` | a note is on its way; the solver types the old words again or cancels; the words on their way are saved all the same, and nothing is unsaved | what is sent is what stands in the field at the moment of sending, and a draft that is on its way is not taken out |
+| `tools/looklab/app/Chrome/Model/OrbitPlan.cs`, `Type`, `PlanEdit` | half a letter from a broken paste (an unpaired UTF-16 half) is stored otherwise than typed, and the note stays unsaved for ever | it becomes the same sign as in `NotebookPage.Whole` when it is typed |
+| `tools/looklab/app/Chrome/Model/OrbitPlan.cs`, `PlanText`, `Of`, `Sends`, `Set` | a backup that was brought back, or a rescued copy, has the same session and plan as its original, so a note or an order of the one goes into the other | a text and an edit belong to one opened solve |
+| `tools/looklab/app/Chrome/Model/CellRuns.cs`, `ChecksGone` | after a change of an imported module the results made with the old one look fresh, and a run on its way lands as fresh | they are old, and the run on its way is stopped |
+| `tools/looklab/app/Chrome/Model/CellRuns.cs`, `Flies`, `Of`, `Ended`, `Turned`, `Close` | Run after a turn is dropped while the run of the step before still goes; a result that comes after Stop lands; a run that was put aside says "stopped" as a fault | a run belongs to its step; after Stop nothing lands |
+| `tools/looklab/app/Chrome/Model/NotebookPage.cs`, `Type`; `CellRuns.cs` | an edit that was refused as too long does not stop the run of its cell, whose result then lands; a closed page still takes text | a refused edit ends the run as every other edit; a closed page refuses |
+| `tools/looklab/app/Chrome/Model/SolveTree.cs`, `CountsOf` | a goal with a fork inside is counted without its steps before the fork | the count is that of its rows |
+| `tools/looklab/app/Chrome/Model/SolveTree.cs`, `StandOf`, `OpenLine` | right after a line was opened, before the history is read, "here" is the act of opening, and another line from there is refused | "here" is a step of the solver, or not known yet |
+| `tools/looklab/app/Chrome/Model/SolveTree.cs`, `Step`, `Take`, `Settled` | 20,000 steps are walked again for each page and seven times for each commit, also when nobody sees the list; a press is refused when more than 12 pages are missing | a page costs its own rows, an unseen list costs nothing at a commit, and a valid press is not refused for its length |
+| `tools/looklab/app/Chrome/Model/SolveTree.cs`, the order of the forks | lines three deep stand under the wrong line, and the row of the line in hand is not marked when it is folded | each line stands under its own |
+| `tools/looklab/app/Chrome/Model/OrbitPlan.cs`, `PlanForm.Follows` | "nothing follows" is believed although an orbit in the order is known to be unfinished | it is refused as a wrong answer |
+
 ## The second queue: the controls of the windows
 
 Since 1 January 2027, 19:30 Pacific. The first five pieces came much faster than planned, so the windows themselves come to you too; the PC keeps everything of the looks. Begin with it as soon as a window's model half is in `duet/joined`: nobody waits for the end of the first queue. Cut as the package says ("Cut into pieces"), without the numbers that the first queue has done. Before you begin a window, look into [prep/](prep/): for some windows a page stands there that says what exists already, what the integrator decided, and where the traps are (P3, P4 and P6 to P13).

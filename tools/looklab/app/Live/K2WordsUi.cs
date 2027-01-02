@@ -119,6 +119,20 @@ internal static class K2WordsUi
                 dock.RemoveChild(part); dock.Free();
             }
         foreach ((string _, Control part) in parts) part.Free();
+        // The map of the orbits follows its model while it stands in no room, and comes back where the letters are larger: its cells are as wide as the
+        // words there. GitHub's run of 1 January 2027 found one that was not.
+        var map = new OrbitMapPane(LabFrame.SolveOf(frame).Rail!, frame, _ => { }); var large = (Theme)frame.Theme.Duplicate();
+        foreach (Button cell in map.FindChildren("OrbitMap*", nameof(Button), true, false).OfType<Button>().Take(1)) large.SetFontSize("font_size", cell.ThemeTypeVariation.IsEmpty ? "Button" : cell.ThemeTypeVariation, 26);
+        var place = new PanelContainer { ZIndex = 100, Theme = frame.Theme, Position = new Vector2(40, 60) }; place.AddChild(map); frame.AddChild(place); place.Size = new Vector2(880, 500); await frames(4);
+        place.RemoveChild(map); place.Theme = large; map.Refresh(); place.AddChild(map); await frames(4);
+        int orbits = 0;
+        foreach (Button cell in map.FindChildren("OrbitMap*", nameof(Button), true, false).OfType<Button>()) 
+        {
+            orbits++; foreach (string what in Faults(cell)) wrong($"the map's cell in large letters: {Text(cell)}", what);
+            if (cell.Size.X > FrameFit.FreePaneMinWidth - 40) wrong($"the map's cell in large letters: {Text(cell)}", $"{cell.Size.X} px wide, more than the narrowest pane shows");
+        }
+        if (orbits < 35) wrong("the map in large letters", $"only {orbits} cells are there");
+        place.Free();
         // A number with what belongs to it, in every room from none to all of it.
         string[] numbers = { "1.25x", "14.22ms", "1,510th", "-0.5", "3/5", "c362.4+", "12 moves", "2026-12-29 10:52", "10^6 steps", "gap 0.30x, shrink 0.55x" };
         var narrow = new VBoxContainer { ZIndex = 100, Theme = frame.Theme, Position = new Vector2(300, 60) }; frame.AddChild(narrow);
@@ -281,22 +295,33 @@ internal static class K2WordsUi
     private static string Flat(string text) => Regex.Replace(text, @"[\s\u00a0]+", " ").Trim();
     private static string Bare(string text) => Regex.Replace(text, @"[\s\u00a0]+", "");
 
+    // The lines of a text as they stand, each with the place of its first letter: broken where the text says so, and with a room in pixels at its words too.
+    private static (int Begin, string Own)[] Rows(string text, float? room, Font font, int size)
+    {
+        if (room is not { } wide) { int at = 0; return text.Split('\n').Select(own => { int begin = at; at += own.Length + 1; return (begin, own); }).ToArray(); }
+        using var rows = new TextParagraph { Width = wide, BreakFlags = TextServer.LineBreakFlag.Mandatory | TextServer.LineBreakFlag.WordBound };
+        rows.AddString(text, font, size);
+        var found = Enumerable.Range(0, rows.GetLineCount()).Select(rows.GetLineRange).Select(row => (row.X, text[row.X..Math.Min(row.Y, text.Length)].TrimEnd('\n'))).ToArray();
+        return found.Length == 0 ? new[] { (0, text) } : found;
+    }
+
     // Where each letter of what is drawn stands, in the control's own pixels.
     private static Func<int, Rect2> Places(Control control, string text)
     {
         if (control is Label label) return label.GetCharacterBounds;
         Font font = control.GetThemeFont("font"); int size = control.GetThemeFontSize("font_size"); StyleBox style = control.GetThemeStylebox("normal");
         float Wide(string part) => font.GetStringSize(part, HorizontalAlignment.Left, -1, size).X;
-        string[] lines = text.Split('\n');
-        float from = style.GetMargin(Side.Left), room = control.Size.X - style.GetMinimumSize().X, high = font.GetHeight(size), above = (control.Size.Y - high * lines.Length) / 2; HorizontalAlignment side = HorizontalAlignment.Left;
+        float from = style.GetMargin(Side.Left), room = control.Size.X - style.GetMinimumSize().X, high = font.GetHeight(size); HorizontalAlignment side = HorizontalAlignment.Left;
+        (int Begin, string Own)[] lines = Rows(text, control is Button { AutowrapMode: not TextServer.AutowrapMode.Off } ? room : null, font, size); float above = (control.Size.Y - high * lines.Length) / 2;
         if (control is Button button)
         {
-            side = button.Alignment; room = button.Size.X - button.GetMinimumSize().X; if (!NumberKeeper.Clips(button)) room += lines.Max(Wide);
+            side = button.Alignment;
+            if (button.AutowrapMode == TextServer.AutowrapMode.Off) { room = button.Size.X - button.GetMinimumSize().X; if (!NumberKeeper.Clips(button)) room += lines.Max(line => Wide(line.Own)); }
             if (button.Icon is { } icon) from += (button.GetThemeConstant("icon_max_width") is > 0 and var most ? Math.Min(most, icon.GetWidth()) : icon.GetWidth()) + button.GetThemeConstant("h_separation");
         }
         return i =>
         {
-            int line = text[..i].Count(sign => sign == '\n'), begin = line == 0 ? 0 : text.LastIndexOf('\n', i - 1) + 1; string own = lines[line];
+            int line = Array.FindLastIndex(lines, row => row.Begin <= i); (int begin, string own) = lines[line];
             float at = Wide(own[..(i - begin)]), to = Wide(own[..Math.Min(own.Length, i - begin + 1)]), spare = Math.Max(0, room - Wide(own)) * side switch { HorizontalAlignment.Center => .5f, HorizontalAlignment.Right => 1, _ => 0 };
             return to > room + Hair && NumberKeeper.Clips(control) ? new Rect2() : new Rect2(from + spare + at, above + line * high, to - at, high);
         };
