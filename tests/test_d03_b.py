@@ -432,7 +432,7 @@ class B7(unittest.TestCase):
             self.assertIn(needs, solving)
         view = text(CHROME / "Ui" / "SolvingSurface.cs")
         self.assertIn("value.Text = undefined ? Numeral.Undefined.Word : reads ? cell.Reading! : cell.Value;", view)
-        self.assertIn("detail.Visible = !reads;", view)
+        self.assertIn("detail.Visible = !reads && (dress == null || detail.Text.Length > 0);", view)
         # The reading shows only where the host turns it on: the shell does with D02 on, and Look Lab's strip stays
         # ADR-D01's.
         self.assertIn("bool reads = readings && !undefined && cell.Reading != null;", view)
