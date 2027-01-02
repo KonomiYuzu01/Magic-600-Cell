@@ -256,18 +256,18 @@ Two meanings are compared where they can stand in one place.
 | line.region | `border.subtle` |
 | line.strong | `border.strong` |
 | line.grid | `grid.line` |
-| ink.primary | `text.primary`, `slot.tool.ready`, `step.kept` |
+| ink.primary | `text.primary`, `slot.tool.ready`, `step.kept`, `macro.socket.value`, `stencil.held_role` |
 | ink.secondary | `text.secondary`, `step.bracket.there`, `step.bracket.act`, `step.bracket.back` |
-| ink.sign | `strip.cell.target_frame`, `strip.next`, `anchor.next`, `rail.cell.id`, `rail.cell.group`, `rail.cell.next`, `rail.status.unknown_frame`, `draft.phase.prepare`, `draft.phase.core`, `draft.phase.cleanup`, `commit.goal.unset`, `commit.goal.unknown`, `commit.bar.whole_only`, `lamp.idle`, `keymap.key.unbound`, `keymap.key.out_of_context`, `numeral.undefined`, `state.exposed_face.unavailable`, `arrow.state`, `arrow.operation`, `orientation.glyph.trivial`, `orientation.glyph.c2`, `orientation.glyph.c5`, `orientation.glyph.d5`, `orientation.glyph.a5`, `set.kind.query`, `set.kind.piece`, `set.kind.position`, `block.mark.attained`, `block.mark.protected`, `block.mark.selected`, `block.outline.home`, `block.outline.referenced`, `corner.pair` |
+| ink.sign | `strip.cell.target_frame`, `strip.next`, `anchor.next`, `rail.cell.id`, `rail.cell.group`, `rail.cell.next`, `rail.status.unknown_frame`, `draft.phase.prepare`, `draft.phase.core`, `draft.phase.cleanup`, `commit.goal.unset`, `commit.goal.unknown`, `commit.bar.whole_only`, `lamp.idle`, `keymap.key.unbound`, `keymap.key.out_of_context`, `numeral.undefined`, `state.exposed_face.unavailable`, `arrow.state`, `arrow.operation`, `orientation.glyph.trivial`, `orientation.glyph.c2`, `orientation.glyph.c5`, `orientation.glyph.d5`, `orientation.glyph.a5`, `set.kind.query`, `set.kind.piece`, `set.kind.position`, `block.mark.attained`, `block.mark.protected`, `block.mark.selected`, `block.outline.home`, `block.outline.referenced`, `corner.pair`, `macro.socket.target_frame` |
 | ink.off | `text.disabled`, `slot.tool.empty`, `rail.lock.none` |
-| accent.line | `accent.strong`, `focus.ring`, `strip.link`, `rail.cell.working` |
+| accent.line | `accent.strong`, `focus.ring`, `strip.link`, `rail.cell.working`, `stencil.lies` |
 | accent.fill | `accent.base` |
 | accent.text | `accent.text` |
 | mark.selected | `state.selected` |
-| mark.target | `strip.cell.target`, `anchor.target` |
+| mark.target | `strip.cell.target`, `anchor.target`, `macro.socket.target` |
 | mark.wanted | `strip.cell.wanted`, `anchor.wanted` |
-| mark.buffer_a | `strip.cell.buffer_a`, `anchor.buffer_a` |
-| mark.buffer_b | `strip.cell.buffer_b`, `anchor.buffer_b` |
+| mark.buffer_a | `strip.cell.buffer_a`, `anchor.buffer_a`, `macro.socket.buffer_a` |
+| mark.buffer_b | `strip.cell.buffer_b`, `anchor.buffer_b`, `macro.socket.buffer_b` |
 | mark.occupant | `strip.cell.occupant` |
 | mark.protected | `state.protected`, `rail.cell.lock`, `rail.lock.partial`, `rail.lock.whole` |
 | state.committed | `state.committed`, `mark.route.direct`, `keymap.key.bound` |

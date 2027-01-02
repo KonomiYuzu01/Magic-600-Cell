@@ -1467,7 +1467,7 @@ internal sealed class SessionServices
             }
             if (SameFolder(job.Folder, FolderOf(job.File)))
             {
-                Tell(job.Row, "saved " + Path.GetFileName(job.File) + ServiceAnswers.Without(value));
+                Tell(job.Row, "saved " + Path.GetFileName(job.File) + ServiceAnswers.Without(value) + (job.Row == MacroExport ? "; " + MacroFiles.NoSockets.TrimEnd('.') : ""));
             }
             return true;
         }

@@ -18,7 +18,7 @@ internal static class ShellParts
     // each panel sits on the side its layouts name (a dock whose side lacks the named panel stays shut).
     public static readonly (DockSide Side, string Id, string Title, string Glyph)[] Panels =
     {
-        (DockSide.Left, "library", "Library", "panel.library"),
+        (DockSide.Left, "library", "Shelf", "panel.library"),
         (DockSide.Left, "scripts", "Scripts", "panel.scripts"), (DockSide.Right, "inspector", "Inspector", "panel.inspector"),
         (DockSide.Right, "slot.1", "Script panel 1", "panel.slot1"), (DockSide.Right, "slot.2", "Script panel 2", "panel.slot2"),
         (DockSide.Right, "tune", "Tune", "panel.tune"),
