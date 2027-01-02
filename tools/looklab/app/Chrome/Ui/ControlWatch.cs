@@ -201,6 +201,23 @@ public sealed partial class PartLines : IRowsSeen
     }
 }
 
+public sealed partial class HistoryList
+{
+    private sealed partial class Rows : IRowsSeen
+    {
+        // By their order in sight: a row's own key names an entry of one solve, which a walk cannot know.
+        IEnumerable<SeenRow> IRowsSeen.Seen()
+        {
+            float high = High; bool keyed = HasFocus();
+            for (int i = 0; i < lines.Count; i++)
+            {
+                var (row, at) = lines[i]; bool chosen = row != null && at == 0 && row.Key == Tree.Chosen;
+                yield return new SeenRow("row." + i, "row", at > 0 ? "turn " + at : row?.Words ?? "", new Rect2(0, i * high, Size.X, high), true, Focused: keyed && chosen, Is: row is { Here: true } ? "here" : chosen ? "chosen" : null);
+            }
+        }
+    }
+}
+
 internal sealed partial class RailCells : IRowsSeen
 {
     IEnumerable<SeenRow> IRowsSeen.Seen()
