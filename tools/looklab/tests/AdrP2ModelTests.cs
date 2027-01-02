@@ -73,7 +73,7 @@ internal static partial class Program
             ("nothing, and a key on its way", "Commit", false, false, null, () => { var h = new AdrP2Host { Keys = true }; h.Step(); return h; }),
             ("it stands", "Commit", true, false, CommitFace.Drops, () => { var h = new AdrP2Host(); h.Hold(12); h.Step(3); return h; }),
             ("no frame yet", "Commit", false, true, CommitFace.Drops, () => { var h = new AdrP2Host { Frames = false }; h.Hold(12); h.Step(3); return h; }),
-            ("one view filtered, one cut", "Commit", false, false, CommitFace.Drops, () => { var h = new AdrP2Host { Views = new PairView[] { new("Global", 3, Filtered: true), new("Local", Part: true) } }; h.Hold(12); h.Step(3); return h; }),
+            ("one view filtered, one cut", "Commit", true, false, CommitFace.Drops, () => { var h = new AdrP2Host { Views = new PairView[] { new("Global", 3), new("Local", Part: true) } }; h.Hold(12); h.Step(3); return h; }),
             ("at 5", "Commit 5/12", true, false, CommitFace.Drops, () => { var h = new AdrP2Host(); h.Hold(12); h.Step(3); h.Pair.Move("5", AdrP2Key("Left")); h.Step(); return h; }),
             ("at 0", "Commit", false, false, CommitFace.Drops, () => { var h = new AdrP2Host(); h.Hold(12); h.Step(3); h.Pair.Move("start", AdrP2Key("Home")); h.Step(3); return h; }),
             ("a repair at 5", "Commit", false, false, CommitFace.Drops, () => { var h = new AdrP2Host(true); h.Hold(12, "repair"); h.Step(3); h.Pair.Move("5", AdrP2Key("Left")); h.Step(3); return h; }),

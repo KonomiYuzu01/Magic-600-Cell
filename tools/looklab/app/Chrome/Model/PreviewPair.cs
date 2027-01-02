@@ -33,8 +33,15 @@ public enum PairPicks { State, Place, Piece }
 public readonly record struct PairStand(string Opening, ulong Revision, ulong Edition);
 
 /// <summary>One view of the pair, or the corner picture that stands for it. Hidden: how many moved pieces its filter leaves out. Part: a slice or
-/// a cap crops it. Filtered: its filter leaves pieces out, moved or not; the host then does not count what it shows.</summary>
-public readonly record struct PairView(string Name, long Hidden = 0, bool Part = false, bool Filtered = false);
+/// a cap crops it.</summary>
+public readonly record struct PairView(string Name, long Hidden = 0, bool Part = false)
+{
+    /// <summary>Global, with its layers, who is a member of them, what the preview moves and which pieces show in spite of a layer.</summary>
+    public static PairView Global(FocusLayers? layers, Func<int, bool>? member, byte[]? moved, Func<int, bool>? conflict) => new("Global", Out(layers, member, moved, conflict));
+    /// <summary>Local draws the surroundings of one cap.</summary>
+    public static PairView Local(FocusLayers? layers, Func<int, bool>? member, byte[]? moved, Func<int, bool>? conflict) => new("Local", Out(layers, member, moved, conflict), true);
+    private static long Out(FocusLayers? layers, Func<int, bool>? member, byte[]? moved, Func<int, bool>? conflict) => moved == null ? 0 : JumbleOverlay.Hidden(null, layers, member, moved, conflict);
+}
 
 /// <summary>What one view draws and carries. Both have the same.</summary>
 public readonly record struct PairSight(uint Flags, PairMark Mark);
@@ -70,6 +77,8 @@ public sealed record PairRow(StepShadow? Shadow, ShadowState State, ulong? Previ
 {
     /// <summary>The views draw the loose step, or are about to. A turn that was made is drawn on for a moment, and is loose no more.</summary>
     public bool Loose => Shadow != null && State is (ShadowState.Waits or ShadowState.Stands);
+    /// <summary>A hand leads a grip, and the views are to draw its turn.</summary>
+    public bool Led { get; init; }
 }
 
 /// <summary>What the window knows at one step, read together and the receipts first. Confirmed is the newest frame that was on the screen
@@ -103,7 +112,7 @@ public sealed class PreviewPair
 {
     public const string ThirdNotThere = "The third view is not there yet", TwoEndsOnly = "a scramble shows how it begins and how it ends, and none of its turns",
         OneViewOnly = "the two views have not both shown the whole preview yet, so nothing was committed; press again once it stands there",
-        PartsOnly = "every view leaves pieces out, so none shows the whole preview; let one view show all pieces",
+        PartsOnly = "no view shows the whole puzzle now, so none shows the whole preview; open Global to see it",
         LooseStep = "a loose step stands in the views; keep it or drop it first", RowBeginning = "only the beginning of the row stands in the views; put it away, and the next press shows the whole row", TooLate = "both views did not show the beginning in time, so nothing was committed; press again",
         HandOn = "the slider is between two turns; let it go at a stop first", LetGo = "the commit was let go before it was made; press again to commit what the slider shows";
 
@@ -172,6 +181,9 @@ public sealed class PreviewPair
     private bool Step => now.Row is { State: not ShadowState.None };
     // The preview that stands is the row's.
     private bool Own => Word != null && now.Row?.Preview == Id;
+    /// <summary>A turn alone, loose or under a hand, is what the views are to draw, and the preview that stands is another word. It stays with the host and
+    /// comes back with the turn's end. What a commit has just made keeps its picture.</summary>
+    public bool Aside => Word != null && !committed && !Own && now.Row is { Led: true } or { Shadow.Preview: null };
     // A beginning of the row that no press waits for. The row does not know any more that it is one.
     private bool Stray => Own && Word!.Cut != null && waiting is not { Own: true };
     // The frame counts only while both views still have the preview.
@@ -188,11 +200,11 @@ public sealed class PreviewPair
         && (committed || now.Report.Head == of.Revision && now.Host?.Id == Id);
 
     /// <summary>What both views are to draw (Shell.PairWish). Whether they do is another matter (<see cref="Sight"/>).</summary>
-    public uint Wish => !Drawn ? PairFlags.State : Shown == 0 && Phase == 0 ? PairFlags.Before : PairFlags.After;
+    public uint Wish => !Drawn || Aside ? PairFlags.State : Shown == 0 && Phase == 0 ? PairFlags.Before : PairFlags.After;
 
     /// <summary>What both views draw and carry now. Where the host refused them the preview they have the committed state, and no mark.</summary>
     public PairSight Sight => new(calls.Flags,
-        Drawn && !committed && calls.Flags != PairFlags.State ? old ? PairMark.OutOfDate : PairMark.Preview : Loose ? PairMark.Preview : PairMark.None);
+        Drawn && !committed && calls.Flags != PairFlags.State ? old && !Aside ? PairMark.OutOfDate : PairMark.Preview : Loose || Aside ? PairMark.Preview : PairMark.None);
 
     /// <summary>The turn at which the host is to draw the preview (m6h_preview_scrub), or null where it has nothing to be told: "before" is
     /// drawn by the flags alone, and a scramble has no turn that can be drawn.</summary>
@@ -208,13 +220,13 @@ public sealed class PreviewPair
     public PairSlider? Slider => Word == null || committed || Step ? null : new(At, Steps, !Word.TwoEnds && Steps > 1, Word.Length);
 
     /// <summary>What a pick in the views names now.</summary>
-    public PairPicks Picks => Sight switch { { Flags: PairFlags.Before } => PairPicks.Place, { Flags: PairFlags.After } => PairPicks.Piece, _ => Loose ? PairPicks.Piece : PairPicks.State };
+    public PairPicks Picks => Sight switch { { Flags: PairFlags.Before } => PairPicks.Place, { Flags: PairFlags.After } => PairPicks.Piece, _ => Loose || Aside ? PairPicks.Piece : PairPicks.State };
 
     /// <summary>What a pick on this piece at this place gives: one of the two while a preview or a loose step stands, never both.</summary>
     public (int? Piece, int? Place) Picked(int? piece, int? place) => Picks switch { PairPicks.Place => (null, place), PairPicks.Piece => (piece, null), _ => (piece, place) };
 
     /// <summary>What each view says of the moved pieces that it does not show.</summary>
-    public IReadOnlyList<(string View, string? Line)> Hidden => now.Views.Select(view => (view.Name, Drawn && !committed ? HiddenEffect.Line(view.Hidden, view.Part) : null)).ToArray();
+    public IReadOnlyList<(string View, string? Line)> Hidden => now.Views.Select(view => (view.Name, Drawn && !committed && !Aside ? HiddenEffect.Line(view.Hidden, view.Part) : null)).ToArray();
 
     /// <summary>Whether what just moved may be drawn: never over a preview or the shadow of a loose step (<see cref="JustMoved.Shown"/>).</summary>
     public bool Stands => Drawn || now.Row?.Shadow != null;
@@ -255,7 +267,7 @@ public sealed class PreviewPair
         { now.Host.Working: not null } => PreviewWords.Older,
         { Unread: true } => NotReadable,
         { unread: not null } => Reading,
-        { Word: null } => PreviewWords.None,
+        { Word: null } or { Aside: true } => PreviewWords.None,
         { committed: true } => PreviewWords.Done,
         { old: true } => PreviewWords.Old,
         { Word.Refusal: not null } => PreviewWords.Refused,
@@ -273,6 +285,8 @@ public sealed class PreviewPair
         {
             // The row judges its loose step, and makes it with the steps before it: a closed layer can hold all of them back where the step stands.
             // What the row says last can be of another press that waited behind it, so a step that stands is judged by its own word.
+            // What no view has alone yet cannot be made, whatever the row says of it.
+            if (Aside && calls.Flags != PairFlags.State) return Step ? StepsModel.Early : OneViewOnly;
             if (Step) return now.Row!.State == ShadowState.Stands ? Own ? Word!.Refusal : unread is { } reads && reads.Id == now.Row.Preview ? HostPreview.NotShown : null : now.Row.State == ShadowState.Waits ? StepsModel.Early : now.Row.Refusal ?? HostPreview.NotShown;
             if (now.Host is not { } host) return HostPreview.Unread;
             if (making) return WordCommit.Runs;
@@ -291,7 +305,7 @@ public sealed class PreviewPair
             if (At == 0) return RepairPreview.AtTheStart;
             if (flipped) return new PreviewPlace(true, true, PreviewSide.Before, true, At, Steps).Away;
             if (At < Steps && Word.Whole is { } whole) return whole;
-            if (now.Views.Count == 0 || now.Views.All(view => view.Part || view.Filtered)) return PartsOnly;
+            if (now.Views.Count == 0 || now.Views.All(view => view.Part)) return PartsOnly;
             // The views do not have the preview, so there is no stop in them that could be meant.
             if (At < Steps) return calls.Flags == PairFlags.State ? OneViewOnly : null;
             return HostPreview.Refusal(host, Id) ?? (Seen ? null : OneViewOnly);

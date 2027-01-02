@@ -194,9 +194,8 @@ internal static partial class Program
         Check(HiddenEffect.Line(0, true) is { Length: > 0 } && HiddenEffect.Line(2, true)!.StartsWith("2 moved pieces are not in this view", StringComparison.Ordinal), "a slice says nothing");
         string preview = Repo(K2P4PreviewSource), tint = Repo(K2P4Shell + "D02/ShellTint.cs");
         string hides = K2P4Method("internal static void Hides(JumbleHost host, FocusLayers? global, FocusLayers? local)");
-        K2P4InOrder(hides, "what is hidden", "current.moved", "JumbleOverlay.Hidden(null, layers, host.FocusMember(layers), of, ShellStatus.Conflict)", "ShellStyle.SliceSent", "current.global, current.local");
+        K2P4InOrder(hides, "what is hidden", "current.moved", "current.global, current.local", "PairView.Global(global, Member(global), moving, ShellStatus.Conflict)", "PairView.Local(local, Member(local), moving, ShellStatus.Conflict)");
         Check(K2P4Between(tint, "public static void RefreshFocus()", "\n    }\n").Contains("ShellPreview.Hides(host, global, local);", StringComparison.Ordinal), "a changed filter leaves the old number");
-        Check(K2P4Method("internal void Tick()").Contains("if (moved != null && sliced != ShellStyle.SliceSent) ShellTint.RefreshFocus();", StringComparison.Ordinal), "a slice that starts later says nothing");
     }
 
     // Line 8: a commit up to step k that takes another part than the one shown, or one that the host did not check as a word of

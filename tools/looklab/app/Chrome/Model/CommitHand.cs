@@ -70,7 +70,8 @@ public sealed class CommitHand
     /// <summary>One step of the window, after the pair has followed. now: where the solve stands, or null where none is open.</summary>
     public void Step(SolveMoment? now)
     {
-        HostWord? word = Pair.Committed ? null : Pair.Word; (string Opening, ulong Id) stands = (Pair.Now.At.Opening, word?.Facts.Id ?? 0); bool another = stands != of;
+        // A turn alone is what the button makes then, so nothing is told of the other word.
+        HostWord? word = Pair.Committed || Pair.Aside ? null : Pair.Word; (string Opening, ulong Id) stands = (Pair.Now.At.Opening, word?.Facts.Id ?? 0); bool another = stands != of;
         if (stands.Opening != of.Opening) { List.Follow(null, 0); (listed, chose) = (0, null); }
         of = stands;
         // A reading ends the keys on their way, so it waits for them. What was said of the preview before is not said of this one meanwhile.

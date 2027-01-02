@@ -751,12 +751,12 @@ fn a_drawn_preview_commits_once_after_its_confirmation() {
 type Way = (&'static str, fn(&Run), fn(&Run));
 
 /// Every way the host knows of in which the preview leaves the screen: the pane it stood in is hidden, gone, another
-/// pane's, outside the window, or styled so that it leaves pieces out. The presentation ends with it, whether a frame
+/// pane's, outside the window, or cut to a part of the puzzle. The presentation ends with it, whether a frame
 /// was drawn since, a held or a failed one too, or none; and it needs a new confirmed frame once the pane is back.
 #[test]
 fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
     // SAFETY: a live handle, where the pane is cleared.
-    let ways: [Way; 11] = [
+    let ways: [Way; 9] = [
         ("Local is hidden", |run| run.local(0), |run| run.local(1)),
         ("the pane is cleared", |run| run.ok(unsafe { m6h_clear_pane(run.host, 0) }), |run| run.only_local(AFTER)),
         ("another layout", |run| run.pane(0), |run| run.only_local(AFTER)),
@@ -764,8 +764,6 @@ fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
         ("no preview pane", |run| run.flags(0), |run| run.flags(AFTER)),
         ("a smaller window", |run| run.window(SIZE.0 / 2), |run| run.window(SIZE.0)),
         ("a slice", |run| run.style(|style| (style.slice_mode, style.slice_shrink) = (SLICE_INSIDE, 0.5)), Run::plain),
-        ("the marked pieces hidden", |run| run.style(|style| style.dim_mode = STYLE_HIDE_MARKED), Run::plain),
-        ("the others hidden", |run| run.style(|style| style.dim_mode = STYLE_HIDE_UNMARKED), Run::plain),
         ("one cell's cap", |run| run.focus(1, 150, 0.968), |run| run.focus(1, 150, -1.0)),
         ("one half's chart", |run| run.focus(2, 150, 0.0), |run| run.focus(0, u32::MAX, 0.968)),
     ];
@@ -808,6 +806,38 @@ fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
         committed(run.execute(preview));
     }
     assert!(open.is_empty(), "{open:#?}");
+}
+
+/// Never: a solver who works with a filter cannot commit. What a filter hides in the one whole view bars no commit, whether it
+/// hides before the word is drawn or after; the window tells how many moved pieces it leaves out. A confirmed frame is needed
+/// as without one.
+#[test]
+fn a_filter_that_hides_pieces_bars_no_commit() {
+    for mode in [STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED] {
+        for before in [true, false] {
+            let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+            // SAFETY: a live handle.
+            run.ok(unsafe { m6h_open_local(run.host) });
+            run.install();
+            run.plain();
+            let hide = || run.style(|style| style.dim_mode = mode);
+            if before {
+                hide();
+            }
+            let (head, preview) = (run.head(), run.preview(letters(&[1, -7])));
+            run.only_local(AFTER);
+            run.frame();
+            refused(run.execute(preview.clone()), code::NO_FRESH_PREVIEW);
+            run.confirm();
+            if !before {
+                hide();
+                run.frame();
+            }
+            assert_eq!(member(&run.state(), &["presented"]), &Value::Bool(true), "mode {mode}, hidden before: {before}");
+            committed(run.execute(preview));
+            assert_ne!(run.head(), head);
+        }
+    }
 }
 
 /// A frame that drew the word, confirmed only after its pane left, shows nothing any more, also when the pane is back.

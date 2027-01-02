@@ -23,6 +23,8 @@ internal static partial class Program
         ("AdrP2FNoStyleAndNoSettingTakesTheMarkAway", AdrP2FNoStyleAndNoSettingTakesTheMarkAway),
         ("AdrP2FAPieceInAPreviewHasNoCell", AdrP2FAPieceInAPreviewHasNoCell),
         ("AdrP2FTheShadowIsToldOnceAndKeptOnce", AdrP2FTheShadowIsToldOnceAndKeptOnce),
+        ("AdrP2FAViewWithItsDefaultsBarsNoCommit", AdrP2FAViewWithItsDefaultsBarsNoCommit),
+        ("AdrP2FALooseTurnIsNotMadeOverAnotherPreview", AdrP2FALooseTurnIsNotMadeOverAnotherPreview),
     };
 
     private static void AdrP2FTheReceiptComesAfterTheNumber()
@@ -129,8 +131,8 @@ internal static partial class Program
             part = new AdrP2Part(); part.Host.Hold(3); part.Step(4); part.Hand.Run(row, null, null); part.Step(4); Equal(part.Host.Made.Count, 0, row + " commits without a press");
         }
         Check(any, "no row commits at all");
-        // The older row is the same press (ShellPreview.Execute).
-        Check(Presses.Commits(CommitHand.OldRow), "a palette may press the older row");
+        // The older row is the same press (ShellPreview.Execute). The row that cut a beginning for the old pane can be typed, and is none.
+        Check(Presses.Commits(CommitHand.OldRow) && !Presses.Commits(PreviewWords.BuildRow), "a palette may press the older row, or a typed line commits");
     }
 
     private static void AdrP2FARoomWithoutViewsKeepsTheRow()
@@ -204,5 +206,41 @@ internal static partial class Program
         // A turn alone that is made is the puzzle's news and no kept step.
         (K2EvHost _, K2EvWindow made) = K2EvOpen(); var bench = new P1Bench(); void Say() { for (int i = 0; i < 12; i++) { bench.Frames(); made.Events.Shadow(bench.Model.Row, bench.Model.State); } }
         bench.Put(3, 5); Say(); bench.Put(3, 5); Say(); Equal((made.Told(), bench.Made.Count), ("ShadowShown@10", 1));
+    }
+
+    private static void AdrP2FAViewWithItsDefaultsBarsNoCommit()
+    {
+        // The two views as the window makes them (ShellPreview.Hides): Local draws the surroundings of one cap, and Global is whole, with a filter that hides too. What a
+        // filter leaves out of the preview is told beside its view and bars nothing; a whole turn is 3,094 pieces.
+        byte[] moved = Enumerable.Range(0, 177_120).Select(piece => (byte)(piece < 3_094 ? 1 : 0)).ToArray();
+        FocusLayers Layers(int cycles, bool focus) { var layers = new FocusLayers(); for (int i = 0; i < cycles; i++) layers.Cycle(); if (focus) { layers.AddPredicate("orbit.33", "O33", Numeral.Of(100)); Check(layers.Focus("orbit.33"), "no focus"); } return layers; }
+        foreach (var (what, global, hidden) in new (string, FocusLayers?, long)[] { ("no layers yet", null, 0), ("as it opens", new FocusLayers(), 0), ("dimmed", Layers(1, true), 0), ("hidden", Layers(2, true), 3_094 - 40) })
+        {
+            var host = new AdrP2Host { Views = new[] { PairView.Global(global, piece => piece < 40 || piece > 100_000, moved, null), PairView.Local(new FocusLayers(), null, moved, null) } }; var pair = host.Pair; host.Hold(12); host.Step(4);
+            Equal((pair.Refusal, CommitFace.Of(pair, "").On), ((string?)null, true), what); Equal(pair.Hidden[0].Line, HiddenEffect.Line(hidden, false), what); Check(pair.Hidden[0].Line != null == hidden > 0, what + ": it is hidden in silence");
+            foreach (string stop in new[] { "5", "end" }) { pair.Move(stop, AdrP2Key("x")); host.Step(4); Equal(pair.Refusal, null, what + ", at " + stop); }
+            Equal(pair.Commit(AdrP2Key("Enter")), null); host.Step(4); Equal(host.Made.Count, 1, what + ": nothing is made");
+        }
+        // What is no whole view says so: Local alone, or no view at all.
+        foreach (PairView[] views in new[] { new[] { PairView.Local(null, null, moved, null) }, Array.Empty<PairView>() }) { var host = new AdrP2Host { Views = views }; host.Hold(12); host.Step(4); Equal(host.Pair.Refusal, PreviewPair.PartsOnly); }
+    }
+
+    private static void AdrP2FALooseTurnIsNotMadeOverAnotherPreview()
+    {
+        // The row is empty and a preview stands that is not the row's: a repair, an entry of the history, the word of a program.
+        foreach (string kind in new[] { "repair", "typed", "script" })
+        {
+            var row = new AdrP2Row(); var (host, pair) = (row.Host, row.Host.Pair); host.Hold(12, kind); row.Frames(4); Equal(host.Sight, new PairSight(PairFlags.After, PairMark.Preview), kind);
+            Equal(row.Model.Put(StepTurns.Of(3, 20), AdrP2Key("t")), null); pair.Follow(pair.Now with { Row = row.Row }, host.Result);
+            // At once both views are to draw the puzzle as it stands with the turn over it. Nobody can make the turn before they do.
+            Equal((pair.Wish, pair.Aside), (PairFlags.State, true), kind); Check(pair.Commit(AdrP2Key("Enter")) != null, "a turn is made under the picture of another word"); Equal(pair.Refusal, StepsModel.Early);
+            row.Frames(6); Equal((host.Sight, pair.Picks, pair.Slider), (new PairSight(PairFlags.State, PairMark.Preview), PairPicks.Piece, (PairSlider?)null), kind); Equal((row.Model.State, pair.Refusal, pair.Button), (ShadowState.Stands, (string?)null, "Commit")); Equal(pair.Said, PreviewWords.None); Check(pair.Hidden.All(view => view.Line == null), "it speaks of the other word");
+            // Esc drops the loose turn, and the other preview comes back. It has to be seen again before it can be committed.
+            Equal(pair.Cancel(AdrP2Key("Esc")), null); pair.Follow(pair.Now with { Row = row.Row }, host.Result); Equal((pair.Wish, pair.Aside), (PairFlags.After, false)); Check(pair.Refusal != null, "a picture of before counts"); row.Frames(6); Equal((host.Sight.Flags, pair.Slider?.Steps, host.Made.Count), (PairFlags.After, 12, 0), kind);
+            // The same while a hand leads a grip, and not over the preview of the row itself.
+            pair.Follow(pair.Now with { Row = row.Row with { Led = true } }, host.Result); Equal((pair.Wish, pair.Sight.Mark), (PairFlags.State, PairMark.Preview), kind + ", led"); Check(pair.Commit(AdrP2Key("Enter")) != null && host.Made.Count == 0, "the other word is committed under the hand");
+            pair.Follow(pair.Now with { Row = row.Row }, host.Result); Equal(pair.Wish, PairFlags.After);
+        }
+        var own = new AdrP2Row(); own.Fill(2); own.Frames(4); PreviewPair its = own.Host.Pair; its.Follow(its.Now with { Row = own.Row with { Led = true } }, own.Host.Result); Equal((its.Wish, its.Aside), (PairFlags.After, false), "the kept steps leave the views");
     }
 }

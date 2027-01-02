@@ -565,9 +565,9 @@ impl ShellHost {
     }
 
     /// Whether the screen can show the whole preview now: it is drawn at its end over the adopted revision, and among
-    /// the panes that a frame draws, all inside the window, one shows the state after it through a style and a focus that
-    /// leave no piece out. Two charts that each leave out what the other shows are not counted together. A lost device
-    /// shows nothing. What the host cannot see is not judged: another window over this one, a minimised window, the camera.
+    /// the panes that a frame draws, all inside the window, one shows the state after it and neither a slice nor a focus cuts
+    /// the puzzle there. Two charts that each leave out what the other shows are not counted together. What a filter hides is
+    /// the solver's choice and bars nothing. A lost device shows nothing. What the host cannot see is not judged: another window over this one, a minimised window, the camera.
     pub(crate) fn shows_preview(&self) -> bool {
         let whole = |p: &Picture| {
             p.shown() == (p.steps(), 0.0) && self.shown.as_ref().is_some_and(|pending| pending.id == p.id())
@@ -582,7 +582,7 @@ impl ShellHost {
             (self.classify_panes(), self.host.view(VIEW).map_or((0, 0), |view| view.viewport));
         let shows = |pane: &Pane| {
             pane.flags & (PANE_PREVIEW | PANE_PREVIEW_BEFORE) == PANE_PREVIEW
-                && (pane.style == 0 || !self.leaving_out[pane.style as usize - 1])
+                && (pane.style == 0 || !self.sliced[pane.style as usize - 1])
                 && !self.cropped.contains(&pane.view)
         };
         live.iter().chain(&references).all(|pane| pane.rect().inside(viewport)) && live.iter().any(shows)

@@ -52,8 +52,7 @@ namespace Magic600.Shell.D02
         private ulong? closing;
         // The host has nothing to drop: the preview is gone there already, or the solve of it is.
         private bool leaves;
-        private PairView global = new("Global"), local = new("Local", Part: true);
-        private bool sliced;
+        private PairView global = PairView.Global(null, null, null, null), local = PairView.Local(null, null, null, null);
         private readonly List<Control> marks = new();
         private string[] digests = Array.Empty<string>();
         private int shownId;
@@ -85,9 +84,11 @@ namespace Magic600.Shell.D02
         internal string Keys { set => parts.Hand.Keys = value; }
         /// <summary>Whether both views have a preview now, so that what it moves is drawn in their own inks.</summary>
         internal static bool InViews => active is { } current && current.pair.Sight is { Mark: not PairMark.None, Flags: not PairFlags.State };
+        /// <summary>The views have the puzzle as it stands, and not a preview, so that a turn alone is drawn over it.</summary>
+        internal static bool StateInViews => active is not { } current || current.pair.Sight.Flags == PairFlags.State;
         /// <summary>What the preview moves: all of it, or the one cycle that the solver marked in the list.</summary>
         internal static byte[]? MovingAt(ulong revision) =>
-            active is { } current && current.Model.Pending is { Status: PreviewStatus.Ready } pending &&
+            active is { } current && !current.pair.Aside && current.Model.Pending is { Status: PreviewStatus.Ready } pending &&
             (ulong)pending.Head == revision ? current.cycle ?? current.moved : null;
         // Those pieces by number, or none where they are more than one question about their places holds.
         internal static int[] FewMovingAt(ulong revision)
@@ -179,7 +180,9 @@ namespace Magic600.Shell.D02
 
         internal static bool Handles(string command) => command is CommitRow or OpenRow or EndRow || PreviewParts.Handles(command);
 
-        /// <summary>Whether the row makes the beginning at which the slider stands (its other forms are not the preview's).</summary>
+        // The row that cut a beginning for the old pane can be typed, and a typed line never commits: the press on Commit makes what the slider shows.
+        private const string ByPress = "Commit makes the turns that the slider shows";
+        /// <summary>Whether the row names the beginning at which the slider stands (its other forms are not the preview's).</summary>
         internal static bool Cuts(string command, string? argument) => command == PreviewWords.BuildRow && PreviewWords.FirstOf(argument) != null;
 
         /// <summary>Whether this row is about what stands in the views, or about a loose step there. With neither, the commit row is the row of steps'.</summary>
@@ -196,8 +199,8 @@ namespace Magic600.Shell.D02
 
         internal string? Unavailable(string command, string? argument = null) => command switch
         {
-            CommitRow or CommitHand.CommitRow or CommitHand.MenuRow => IsRows ? null : pair.Unread ? NotRead : parts.Reason(CommitHand.CommitRow, null),
-            PreviewWords.BuildRow => PreviewWords.FirstOf(argument) is { } first && first == pair.At ? parts.Reason(CommitHand.CommitRow, null) : RepairPreview.OtherPart,
+            _ when Presses.Commits(command) => IsRows ? null : pair.Unread ? NotRead : parts.Reason(CommitHand.CommitRow, null),
+            PreviewWords.BuildRow => ByPress,
             // Staged letters that the host refused stand in the window alone.
             CancelRow => !pair.Holds && Model.Pending != null ? null : parts.Reason(command, argument),
             OpenRow => pair.Slider != null ? null : RepairPreview.NoPreview,
@@ -209,8 +212,9 @@ namespace Magic600.Shell.D02
         {
             string? why = command switch
             {
-                // The older row for a beginning is the same press: what the slider shows is committed once both views have shown it.
-                CommitRow or CommitHand.CommitRow or CommitHand.MenuRow or PreviewWords.BuildRow => IsRows && asked != null ? ShellAdapters.Steps.Make(asked, null) : parts.Run(CommitHand.CommitRow, null, asked),
+                // What the slider shows is committed once both views have shown it.
+                _ when Presses.Commits(command) => IsRows && asked != null ? ShellAdapters.Steps.Make(asked, null) : parts.Run(CommitHand.CommitRow, null, asked),
+                PreviewWords.BuildRow => ByPress,
                 CancelRow => Cancel(asked),
                 OpenRow => Open(),
                 EndRow => EffectRows.End(argument, pair.Slider, Bracket()) is { Stop: { } stop } ? pair.At == stop ? null : parts.Run(StopsHand.ScrubRow, stop.ToString(CultureInfo.InvariantCulture), asked) : EffectRows.NoBracket,
@@ -451,7 +455,6 @@ namespace Magic600.Shell.D02
             pair.Follow(new PairNow(At, told, report, confirmed, views) { Keys = keys, Panes = Math.Max(0, seat.Panes), Row = ShellAdapters.Steps.PairRow }, Result);
             parts.Hand.Goal = Goal;
             parts.Step(stands());
-            if (moved != null && sliced != ShellStyle.SliceSent) ShellTint.RefreshFocus();
             if (!keys) Draw();
         }
 
@@ -532,17 +535,13 @@ namespace Magic600.Shell.D02
             SetMoved();
         }
 
-        private static readonly byte[] every = Enumerable.Repeat((byte)1, ShellStyle.PieceCount).ToArray();
-
-        /// <summary>How many of the host's moved pieces each view's filter leaves out, and whether it leaves out any at all, counted at each change of a filter.</summary>
+        /// <summary>How many of the host's moved pieces each view's filter leaves out, counted at each change of a filter.</summary>
         internal static void Hides(JumbleHost host, FocusLayers? global, FocusLayers? local)
         {
             if (active is not { } current) return;
             byte[]? moving = current.Model.Pending is { Status: PreviewStatus.Ready } ? current.moved : null;
-            long Out(FocusLayers? layers, byte[]? of) => of == null || layers == null ? 0 : JumbleOverlay.Hidden(null, layers, host.FocusMember(layers), of, ShellStatus.Conflict);
-            current.sliced = ShellStyle.SliceSent;
-            // Local draws the surroundings of one cap.
-            (current.global, current.local) = (new("Global", Out(global, moving), current.sliced, Out(global, every) > 0), new("Local", Out(local, moving), true, Out(local, every) > 0));
+            Func<int, bool>? Member(FocusLayers? layers) => layers == null ? null : host.FocusMember(layers);
+            (current.global, current.local) = (PairView.Global(global, Member(global), moving, ShellStatus.Conflict), PairView.Local(local, Member(local), moving, ShellStatus.Conflict));
         }
 
         private void SetMoved()

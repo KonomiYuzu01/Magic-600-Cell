@@ -110,7 +110,7 @@ use c600_kernel::{Kernel, LoadError, Snapshot};
 use c600_render::abi::{
     piece_style_valid, Sa2Pane, Sa2RoleStyle, Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle,
     StickerColours, PANES_MAX, PIECES, SLICE_OFF, SLOTS, STATUS_WORDS, STICKER_CLASSES, STYLE_CHANNEL_STATUS,
-    STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED, STYLE_SLOTS, TARGET_SURFACE, VIEW_PAN_MAX,
+    STYLE_SLOTS, TARGET_SURFACE, VIEW_PAN_MAX,
 };
 use c600_render::backend::PickTicket;
 use c600_render::{DisplayTime, PaneSpec, RenderBackend};
@@ -557,8 +557,9 @@ pub struct ShellHost {
     beside: BTreeMap<ViewId, Beside>,
     /// ADR-D02 B18b: the pane table, by pane index ([`m6h_set_pane`]); empty for one-view frames.
     panes: [Option<Pane>; M6H_PANES_MAX as usize],
-    /// The style slots that leave pieces out, by a slice or by hiding some ([`m6h_set_view_style`]).
-    leaving_out: [bool; STYLE_SLOTS as usize],
+    /// The style slots that draw a slice of the puzzle ([`m6h_set_view_style`]). A filter that hides pieces cuts nothing:
+    /// the window tells how many of them a preview moves, and the solver goes on working with it.
+    sliced: [bool; STYLE_SLOTS as usize],
     /// The views whose focus leaves out the stickers far from its pole ([`m6h_set_view_focus`]).
     cropped: BTreeSet<ViewId>,
     /// The last frame submitted, which a held frame names.
@@ -798,7 +799,7 @@ impl ShellHost {
             reference: None,
             beside: BTreeMap::new(),
             panes: [None; M6H_PANES_MAX as usize],
-            leaving_out: [false; STYLE_SLOTS as usize],
+            sliced: [false; STYLE_SLOTS as usize],
             cropped: BTreeSet::new(),
             last_frame: M6hFrame::default(),
             last_seats: Default::default(),
@@ -2771,9 +2772,7 @@ pub unsafe extern "C" fn m6h_set_view_style(handle: *mut ShellHost, slot: u32, s
                 ));
             }
             shell.host.backend.set_view_style(slot, style).map_err(host_error)?;
-            shell.leaving_out[slot as usize - 1] = style.is_some_and(|style| {
-                style.slice_mode != SLICE_OFF || matches!(style.dim_mode, STYLE_HIDE_MARKED | STYLE_HIDE_UNMARKED)
-            });
+            shell.sliced[slot as usize - 1] = style.is_some_and(|style| style.slice_mode != SLICE_OFF);
             Ok(())
         })
     }

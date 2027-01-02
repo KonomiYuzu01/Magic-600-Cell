@@ -54,7 +54,7 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
     /// <summary>The model, for the slider and Commit (P2).</summary>
     public StepsModel? Model => _model;
     /// <summary>What the pair of views needs to know of the row.</summary>
-    public PairRow? PairRow => _model is { } model && _seat != null ? new(model.Shadow, model.State, model.Preview, model.Busy, model.Refusal) : null;
+    public PairRow? PairRow => _model is { } model && _seat != null ? new(model.Shadow, model.State, model.Preview, model.Busy, model.Refusal) { Led = _grips?.Hand is { } hand && hand.Revision == _adopted } : null;
     /// <summary>The steps are in sight.</summary>
     public bool Seen => _view is { } view && GodotObject.IsInstanceValid(view) && view.IsVisibleInTree();
 
@@ -317,8 +317,8 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
     {
         _adopted = adopted;
         if (_seat is not { Library: { } library } seat || _model is not { } model) return;
-        // What the last step drew stood in the frame that has just been shown.
-        if (_drew is { } edition) { _drew = null; model.Drawn(edition); }
+        // What the last step drew stood in the frame that has just been shown, unless both views still had another preview there.
+        if (_drew is { } edition && D02.ShellPreview.StateInViews) { _drew = null; model.Drawn(edition); }
         var waits = D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;
         model.Step(adopted, waits);
         Draw(seat, library, model, adopted);
