@@ -3,7 +3,7 @@
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
 ## [2027-01-02] decision | Build first, repair after
-Recorded in [owner-decisions-2027-01-02-build-first](decisions/owner-decisions-2027-01-02-build-first.md) and in `AGENTS.md`, "Reads and repairs", item 6: no repair before the building of a round is done, one exception, and stage 3 area by area.
+Recorded in [owner-decisions-2027-01-02-build-first](decisions/owner-decisions-2027-01-02-build-first.md) and in `AGENTS.md`, "Reads and repairs", item 6: each module is repaired once, when it is built, with one exception, and stage 3 goes module by module.
 
 ## [2027-01-01] decision | A release before 10 January, and a review of the workflow
 

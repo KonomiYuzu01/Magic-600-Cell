@@ -180,6 +180,46 @@ fn an_imported_macro_keeps_its_mark_through_one() {
     assert!(word.get("import").is_some_and(|mark| mark != &Value::Null), "{}", word.canonical());
 }
 
+/// A stretch with an imported macro in it that becomes a source keeps the mark of an import, though nothing in the journal
+/// says which recording the source is of.
+#[test]
+fn a_source_of_one_with_an_import_keeps_its_mark() {
+    let copy = Copy::new("stretch-source-import");
+    let mut s = Solve::new(&copy.folder);
+    let import = object([
+        ("author", text("imported")),
+        ("block", text("fp17/1")),
+        ("declassified", ints(&[])),
+        ("depends", object([("read_state", text("no"))])),
+        ("legacy", Value::Null),
+        ("parts", ints(&[])),
+        ("pick", Value::Null),
+        ("producer", object([("kind", text("import"))])),
+        ("profile", text("none")),
+    ]);
+    let stored = [("record", text("stored/in")), ("payload", ints(&[1, 2])), ("provenance", text(&(import.canonical() + "\n")))];
+    s.send("workspace.set", object(stored));
+    s.save("brought", object([("record", text("stored/in"))]));
+    marks(&mut s, CORNER, |s| {
+        s.turn(5);
+        s.play_saved("brought");
+    });
+    s.convert(CORNER, "source");
+    let expect = s.close();
+    // Without the program's notes the journal alone leads to the mark.
+    let path = copy.folder.join("notes");
+    let bare: String = fs::read_to_string(&path).unwrap().lines().map(|line| {
+        let Value::Object(mut note) = json::parse(line.as_bytes()).unwrap() else { panic!() };
+        note.remove("import");
+        Value::Object(note).canonical() + "\n"
+    }).collect();
+    fs::write(&path, bare).unwrap();
+    let report = copy.judge(&expect, 0);
+    let convert = actions(&report).into_iter().rfind(|action| v(action, "row") == &text("recording.convert")).unwrap();
+    assert_eq!(v(convert, "recording"), &text("unsaid"));
+    assert!(convert.get("import").is_some_and(|mark| mark != &Value::Null), "{}", convert.canonical());
+}
+
 /// A journal whose stretch has an end that is no step, or whose last step does not follow the first, proves nothing.
 #[test]
 fn ends_that_do_not_follow_each_other_are_refused() {
