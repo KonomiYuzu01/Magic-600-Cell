@@ -234,6 +234,19 @@ fn a_step_that_wrote_a_layer_changed_the_locks_whatever_its_row_is() {
             assert_ne!(whole.locks, Locks::Same, "{part}: {}", whole.says());
         }
     }
+    // And a hole over all that says that something was put back.
+    let hole = records[4].find("\"records\"").unwrap()..records[4].find("lock/1").unwrap() + 6;
+    for fill in [0, b'x'] {
+        let whole = solve.told(&records, b"", |journal, frames| {
+            journal[frames[4] + HEAD + hole.start..frames[4] + HEAD + hole.end].fill(fill);
+        });
+        assert_ne!(whole.locks, Locks::Same, "{}", whole.says());
+    }
+    // One that put nothing back says so.
+    records[4] = with(&records[4], |action| drop(action.remove("records")));
+    for whole in solve.wrong(&records, 4, "\"pre\":") {
+        assert_eq!(whole.locks, Locks::Same, "{}", whole.says());
+    }
 }
 
 /// A recording is no step and has no number. Where the damage hides what a record was, it can have been one.

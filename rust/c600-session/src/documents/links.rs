@@ -5,7 +5,8 @@
 //! no file of `saves` but the texts. A path is a hint and no evidence. It is followed only for a text that came back under
 //! its id and with its file's name, and what the file holds says how it stands to that text ([`attach`]). So a file of
 //! places that does not read, or that is older or newer than the texts beside it, costs a document its file and never its
-//! text. It is written before the selection of the texts, and a crash between the two is such a case. A document can also
+//! text. It is written before the selection of the texts, and a crash between the two is such a case. So a place that is not
+//! for the text before is left out until the next one is selected ([`foreign`]). A document can also
 //! go to another file and keep its text and its name: then nothing is selected, and this file alone is written
 //! ([`keep_alone`]), since the older path would lead the next save to the older file.
 //!
@@ -113,8 +114,11 @@ fn write(
     };
     let old = Kept::read(root);
     let kept = held.with(|s| now(s, old.clone()))?;
+    // Where nobody knew what stands there, a writing before this one may not have been synced.
+    let known = held.with(|s| Ok(s.placed.is_some()))?;
     let written = match old.as_ref() == Some(&kept) {
-        true => Ok(()),
+        true if known => Ok(()),
+        true => root.sync().map_err(storage),
         false => root
             .whole(&place, &kept.bytes(), |new, path| std::fs::rename(new, path).and_then(|()| root.sync()))
             .map_err(storage),
@@ -153,14 +157,37 @@ impl DocumentStore {
     }
 }
 
-/// Writes the places beside the texts that are about to be selected in `root`, the session's `saves`.
+/// Writes the places beside the texts that are about to be selected in `root`, the session's `saves`, or that were. Those
+/// that the texts that are selected now must not meet are left out ([`foreign`]), and are written after the next selection.
 pub(super) fn keep(held: &mut impl Held, root: &Root) -> Result<(), Error> {
-    write(held, root, |s, _| Ok(s.kept()))
+    write(held, root, |s, old| {
+        let mut kept = s.kept();
+        for id in foreign(s, old.as_ref(), &kept) {
+            (kept.documents.remove(&id), kept.names.remove(&id));
+        }
+        Ok(kept)
+    })
+}
+
+/// The ids whose places in `kept` are of another file than the one that the text has that is selected under them: a text that
+/// was thrown away, or that was typed before a "Save as". Where the program ended now, that text would get this file, and its
+/// next save would write there. What the document has now may stand beside the same text, and what `old` says already too.
+fn foreign(s: &DocumentStore, old: Option<&Kept>, kept: &Kept) -> Vec<String> {
+    let Some((_, selected)) = &s.drafts.selected_tabs else { return Vec::new() };
+    let now: BTreeMap<_, _> = s.keyed().into_iter().map(|(id, _, doc)| (id, &doc.contents)).collect();
+    let other = |tab: &&Tab| {
+        let followed = tab.saved.is_some() && tab.name.is_some();
+        kept.documents.get(&tab.id).is_some_and(|path| {
+            let own = [old.and_then(|old| old.documents.get(&tab.id)), s.drafts.selected_paths.get(&tab.id)];
+            followed && !own.contains(&Some(path)) && now.get(&tab.id) != Some(&&tab.contents)
+        })
+    };
+    selected.iter().filter(other).map(|tab| tab.id.clone()).collect()
 }
 
 /// The whole path of each document's file, by the ids of the saved texts, as [`keep`] writes them. The file system is not
 /// asked.
-fn paths(s: &DocumentStore) -> BTreeMap<String, String> {
+pub(super) fn paths(s: &DocumentStore) -> BTreeMap<String, String> {
     s.kept().documents
 }
 

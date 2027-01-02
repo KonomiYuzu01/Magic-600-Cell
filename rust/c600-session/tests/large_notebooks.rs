@@ -197,9 +197,11 @@ fn an_exit_with_more_notebooks_than_a_log_holds_leaves_everything_as_it_is() {
     fs::create_dir(&file).unwrap();
     desk.turn(4);
     let answer = desk.docs.exit().unwrap();
-    for why in ["unwritten", "no_log"] {
-        assert_eq!(says(says(&answer, why), "file"), &text(SAVED), "{why}: {answer:?}");
-    }
+    // The window reads the two as one or the other.
+    assert_eq!(says(&answer, "unwritten"), &Value::Null, "{answer:?}");
+    let why = says(&answer, "no_log");
+    assert_eq!(why.get("file"), Some(&text(SAVED)));
+    assert_ne!(why.get("code"), Some(&text(c600_log::code::PERSISTENCE_SIZE)), "{answer:?}");
     assert_eq!(desk.kept(), digests(&desk.docs));
 }
 
@@ -221,6 +223,8 @@ fn an_export_beside_large_notebooks_is_refused_for_none_of_them() {
     // A form that has no place for a text is written beside them too.
     desk.export(LogFormat::C600, "home/solve.c600.json", along(false)).unwrap();
     assert!(desk.room.0.join("home/solve.c600.json").exists());
+    // And the solve itself compiles, which needs none of them.
+    desk.docs.compile(SESSION_DOCUMENT).unwrap();
 
     // Other texts that are too large for it refuse it with the words of the limit, and it loses nothing.
     desk.docs.with(|s| s.edit(&script, "x".repeat(65 << 20).as_bytes())).unwrap();

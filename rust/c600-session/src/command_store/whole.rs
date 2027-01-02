@@ -154,11 +154,14 @@ fn untouched(payload: &[u8], orbits: &Value) -> bool {
         .and_then(|at| behind_number(&payload[at + held.len()..]))
         .is_some_and(|rest| rest.starts_with(b",\"post\":\""));
     let layer = last_of(payload, &format!("\"name\":\"{LAYERS}")).is_some();
-    // What a return puts back can be a layer, and then only its name says so.
-    let returned = last_of(payload, "\"records\":[").is_some();
+    // What a return puts back can be a layer, and then only its name says so. One of the desk or of the layout has no turns,
+    // so where it put back nothing, its request follows that at once.
+    let records = last_of(payload, "\"records\":[").is_some();
+    let none = last_of(payload, "\"recipe\":null,\"request\":\"").is_some();
     let other = |row: &str| {
         let returns = row.ends_with(".undo") || row.ends_with(".redo");
-        !row.starts_with(LOCK_ROWS) && !(returns && returned) && Table::h08().row(row).is_some()
+        let steps = row.starts_with("session.");
+        !row.starts_with(LOCK_ROWS) && !(returns && (records || !steps && !none)) && Table::h08().row(row).is_some()
     };
     row.is_some_and(other) && no_policy && !layer
 }

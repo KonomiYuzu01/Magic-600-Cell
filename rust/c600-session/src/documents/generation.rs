@@ -389,6 +389,7 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
         let set = |d: &mut Drafts, c| {
             d.unreadable.clear();
             (d.selected_tabs, d.opening, d.good) = (c, Opening::Ready(head.clone()), vec![]);
+            d.selected_paths.clear();
         };
         if held.with(|s| Ok(s.drafts.written_heads.contains(&head)))? {
             return held.with(|s| Ok(set(&mut s.drafts, c)));
@@ -690,7 +691,7 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
         s.drafts.seen = new_seen.or_else(|| s.drafts.seen.take());
         new_held.inspect(|&h| s.drafts.held = h);
         new_kept.into_iter().for_each(|k| record_kept(s, k));
-        s.drafts.selected_tabs = Some((next_digest, final_tabs));
+        (s.drafts.selected_tabs, s.drafts.selected_paths) = (Some((next_digest, final_tabs)), BTreeMap::new());
         s.drafts.written_heads.push(next.clone());
         s.drafts.unreadable.clear();
         Ok((s.drafts.opening, s.drafts.good) = (Opening::Ready(next), vec![]))
@@ -934,12 +935,14 @@ impl Drop for Pending {
         }
     }
 }
-type PubArg<'a> = ((Artifact, Option<Vec<Tab>>), (u64, Option<&'a Notice>), Option<&'a IdentityBlock>);
+/// The texts of an artifact, with the whole paths of their documents' files ([`links::paths`]).
+pub(super) type Texts = (Vec<Tab>, BTreeMap<String, String>);
+type PubArg<'a> = ((Artifact, Texts), (u64, Option<&'a Notice>), Option<&'a IdentityBlock>);
 type Val<'a> = &'a mut dyn FnMut() -> Res<()>;
 /// Selects the texts of an artifact. The places were written before, or none of its texts is beside another file's
 /// ([`links::astray`]).
 pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p: &mut Pending, stop: &Stop) -> Res<()> {
-    let ((artifact, tabs), (inventory, notice), menu) = a;
+    let ((artifact, (tabs, paths)), (inventory, notice), menu) = a;
     if let Some(m) = menu {
         h.with(|s| Ok(s.drafts.menu = Some(m.clone())))?;
     }
@@ -962,12 +965,14 @@ pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p:
         stop,
     )?;
     h.with(|s| {
-        if let Some(tabs) = tabs {
-            s.drafts.selected_tabs = Some((next_digest, tabs));
-        }
+        (s.drafts.selected_tabs, s.drafts.selected_paths) = (Some((next_digest, tabs)), paths);
         Ok((s.drafts.opening, s.drafts.good, s.drafts.saved_inventory) = (Opening::Ready(next), vec![], inventory))
     })?;
     [old.previous, old.retiring].into_iter().flatten().for_each(|o| o.retire(r));
+    // The places that could not stand beside the texts before. Without them a text has no file, and the keeper tries again.
+    if !h.with(|s| Ok(links::stand(s)))? {
+        let _ = links::keep(h, r);
+    }
     Ok(())
 }
 
@@ -975,6 +980,8 @@ pub(super) struct Input {
     pub(super) inventory: u64,
     folder: PathBuf,
     pub(super) snapshot: Tabs,
+    /// The whole paths of the files that the documents have ([`links::paths`]).
+    paths: BTreeMap<String, String>,
     /// The session's log that lies in the folder, as far as this opening knows ([`Drafts::seen`]).
     log: Option<String>,
 }
@@ -996,6 +1003,7 @@ pub(super) struct Prepared {
     root: Root,
     artifact: Artifact,
     texts: Tabs,
+    paths: BTreeMap<String, String>,
     pending: Pending,
 }
 impl Prepared {
@@ -1004,7 +1012,7 @@ impl Prepared {
     }
     /// Asks `go` last when nothing but the rename is left to do.
     pub(super) fn commit_while(self, held: &mut impl Held, notice: Option<&Notice>, go: Go<'_>) -> Res<()> {
-        let Self { inventory, root, mut artifact, mut texts, mut pending } = self;
+        let Self { inventory, root, mut artifact, mut texts, paths, mut pending } = self;
         let stop = Stop::new(false);
         if links::keep(held, &root).is_err() {
             // No text waits for the places. One that has another file there than its own is written as one without a file.
@@ -1014,7 +1022,7 @@ impl Prepared {
                 (artifact, pending) = written(&root, &texts, artifact.native, go)?;
             }
         }
-        let args = ((artifact, Some(texts.tabs)), (inventory, notice), None);
+        let args = ((artifact, (texts.tabs, paths)), (inventory, notice), None);
         publish(held, &root, args, &mut || go(), &mut pending, &stop)
     }
 }
@@ -1023,18 +1031,19 @@ impl Input {
         let Some(folder) = &s.private else { return Ok(None) };
         let mut snapshot = s.snapshot()?;
         snapshot.preferences = None;
-        Ok(Some(Self { inventory: s.inventory, folder: folder.clone(), snapshot, log: s.drafts.seen.clone() }))
+        let (inventory, log, paths) = (s.inventory, s.drafts.seen.clone(), links::paths(s));
+        Ok(Some(Self { inventory, folder: folder.clone(), snapshot, paths, log }))
     }
     /// `native` is the log that is written with these texts, just before they are selected.
     pub(super) fn prepare(self, native: Option<&[u8]>) -> Res<Prepared> {
         self.prepare_while(native, &|| Ok(()))
     }
     pub(super) fn prepare_while(self, native: Option<&[u8]>, go: Go<'_>) -> Res<Prepared> {
-        let Self { inventory, folder, snapshot, log } = self;
+        let Self { inventory, folder, snapshot, paths, log } = self;
         let root = saves_root(&folder, true).map_err(storage)?.unwrap();
         place::sync_dir(&folder, true).map_err(storage)?;
         let (artifact, pending) = written(&root, &snapshot, native.map(sha256_hex).or(log), go)?;
-        Ok(Prepared { inventory, root, artifact, texts: snapshot, pending })
+        Ok(Prepared { inventory, root, artifact, texts: snapshot, paths, pending })
     }
 }
 /// A new file in `root` that holds `texts`, beside which the log `native` lies.

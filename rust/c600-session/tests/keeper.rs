@@ -2,7 +2,7 @@
 //! these numbers. A kill is a copy of the solve's folder, of any moment, that another opening reads.
 mod common;
 
-use c600_command::{code, CommandLayer, DocumentKind, Documents, Secret, Table};
+use c600_command::{code, CommandLayer, DocumentKind, Documents, Secret, Table, SESSION_DOCUMENT};
 use c600_digest::sha256_hex;
 use c600_kernel::{
     json::{self, Value},
@@ -22,7 +22,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -734,6 +734,136 @@ fn case_6_typing_while_the_places_take_nothing_is_written_at_its_own_pace() {
     until("the trouble", || keeper.bell().trouble().is_some());
     drop(taken);
     until("the end of the trouble", || keeper.bell().trouble().is_none());
+}
+
+/// What the next start after a kill shows of the one document, and then the files of this name in `folders` after a save.
+fn saved_after(dir: &Path, folders: &[&Path]) -> (Vec<String>, Vec<String>) {
+    let (_store, docs) = opened(dir);
+    let shows = shown(&docs);
+    let id = docs.with(|s| s.open_documents()[0].to_owned());
+    docs.with(|s| s.edit(&id, b"after the kill")).unwrap();
+    let _ = docs.clone().save(&id);
+    (shows, folders.iter().map(|own| fs::read_to_string(own.join("mine.6cs")).unwrap()).collect())
+}
+
+/// A text was thrown away, and another document of its name was opened, whose file has what the first one's had. A kill at any
+/// step before the next selection, or a selection that takes nothing: the text that comes back has not the other one's file.
+#[test]
+fn case_4_a_text_that_was_thrown_away_gets_no_other_documents_file() {
+    let steps = ["places", "texts_write", "texts_sync", "recovery.json"];
+    for (at, moved) in steps.into_iter().flat_map(|at| [(at, false), (at, true)]) {
+        let what = format!("{at}, {}", if moved { "saved as" } else { "another document" });
+        let tmp = Temp::new("owner");
+        let [old, new] = two_folders(&tmp);
+        let solve = Solve::new(&tmp.at("solve"));
+        let id = solve.open(&old, "mine.6cs");
+        let mut keeping = Keeping::of(&solve.docs);
+        solve.edit(&id, "typed in old");
+        assert!(matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Written(_))));
+        if moved {
+            solve.edit(&id, "saved");
+            let folder = solve.folders.grant(&new).unwrap();
+            solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+        } else {
+            fs::write(new.join("mine.6cs"), "saved").unwrap();
+            solve.docs.with(|s| s.close(&id, true)).unwrap();
+            solve.open(&new, "mine.6cs");
+        }
+        let saves = FsFiles::inside(&solve.dir, "saves").unwrap();
+        let taken = (at == "recovery.json").then(|| solve.places.acquire(&saves, at).unwrap().unwrap());
+        let (from, to, once) = (solve.dir.clone(), tmp.at("killed"), Rc::new(Cell::new(false)));
+        let done = once.clone();
+        on_durable_step(Some(Box::new(move |step, _| {
+            if (step == at || at == "places" && step == "sync_dir") && !done.replace(true) {
+                copy_tree(&from, &to);
+            }
+        })));
+        let kept = (0..3).map(|_| keeping.keep(&solve.docs, &never).is_ok()).collect::<Vec<_>>();
+        on_durable_step(None);
+        assert_eq!(kept, [taken.is_none(); 3], "{what}");
+        if taken.is_some() {
+            copy_tree(&solve.dir, &tmp.at("killed"));
+        } else {
+            assert!(once.get(), "{what}: no such step");
+            copy_tree(&solve.dir, &tmp.at("after"));
+        }
+        drop((taken, solve));
+        let (shows, there) = saved_after(&tmp.at("killed"), &[&old, &new]);
+        assert_eq!(there[1], "saved", "{what}: {shows:?}");
+        if at != "recovery.json" {
+            fs::write(old.join("mine.6cs"), "saved").unwrap();
+            let (shows, there) = saved_after(&tmp.at("after"), &[&old, &new]);
+            assert_eq!((shows, there), (vec!["saved".into()], vec!["saved".into(), "after the kill".into()]), "{what}");
+        }
+    }
+}
+
+/// A "Save as" while the keeper's thread writes the places of the one before: it is written down too, at once.
+#[test]
+fn case_4_a_save_as_during_the_writing_of_the_places_is_written_too() {
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    type Act = Box<dyn Fn() + Send>;
+    static ACT: std::sync::Mutex<Option<Act>> = std::sync::Mutex::new(None);
+    // It runs on the keeper's thread, where the hook has to be set.
+    fn hooked(bytes: &[u8]) -> Option<String> {
+        on_sync_directory(Some(Box::new(|_| {
+            if ARMED.swap(false, Ordering::SeqCst) {
+                std::thread::spawn(ACT.lock().unwrap().take().unwrap()).join().unwrap();
+            }
+            None
+        })));
+        digest(bytes)
+    }
+    let tmp = Temp::new("during");
+    let [old, new] = two_folders(&tmp);
+    let third = tmp.at("third");
+    fs::create_dir_all(&third).unwrap();
+    let solve = Solve::new(&tmp.at("solve"));
+    let pace = Pace { quiet: 50 * MS, longest: 200 * MS, look: 10 * MS };
+    let keeper = Keeper::start(&solve.docs, pace, hooked);
+    let id = solve.open(&old, "mine.6cs");
+    solve.edit(&id, "x");
+    until("the first writing", || keeper.writings() >= 1);
+    solve.edit(&id, "saved");
+    until("the second writing", || keeper.writings() >= 2);
+    let folders = [&new, &third].map(|own| solve.folders.grant(own).unwrap());
+    let (docs, moved, to) = (solve.docs.clone(), id.clone(), format!("{}/mine.6cs", folders[1]));
+    *ACT.lock().unwrap() = Some(Box::new(move || drop(docs.clone().save_as(&moved, &to).unwrap())));
+    ARMED.store(true, Ordering::SeqCst);
+    solve.docs.clone().save_as(&id, &format!("{}/mine.6cs", folders[0])).unwrap();
+    until("the second save", || !ARMED.load(Ordering::SeqCst) && third.join("mine.6cs").exists());
+    let places = || fs::read_to_string(solve.dir.join("saves/places.json")).unwrap();
+    let path = third.join("mine.6cs");
+    let named = || json::parse(places().as_bytes()).unwrap().get("documents").unwrap().canonical();
+    let begun = Instant::now();
+    while !named().contains(path.to_str().unwrap()) && begun.elapsed() < 5_000 * MS {
+        std::thread::sleep(5 * MS);
+    }
+    assert!(named().contains(path.to_str().unwrap()), "{}", places());
+}
+
+/// A save wrote what the keeper could not: its trouble is over, and it says so.
+#[test]
+fn case_6_trouble_that_a_save_ended_is_over() {
+    let tmp = Temp::new("over");
+    let [old, new] = two_folders(&tmp);
+    let solve = Solve::new(&tmp.at("solve"));
+    let keeper = start(&solve.docs, 20 * MS, LONG);
+    let bell = keeper.bell();
+    let id = solve.open(&old, "mine.6cs");
+    assert!(bell.wait(bell.ask(), LONG));
+    let taken = hold_places(&solve);
+    let folder = solve.folders.grant(&new).unwrap();
+    solve.docs.clone().save_as(&id, &format!("{folder}/mine.6cs")).unwrap();
+    until("the trouble", || bell.trouble().is_some());
+    drop(taken);
+    let news = bell.news();
+    solve.docs.clone().save(SESSION_DOCUMENT).unwrap();
+    let begun = Instant::now();
+    while bell.trouble().is_some() && begun.elapsed() < 5_000 * MS {
+        std::thread::sleep(5 * MS);
+    }
+    assert!(bell.trouble().is_none() && bell.news() > news);
 }
 
 // ----- 5: the order, and the solve -----

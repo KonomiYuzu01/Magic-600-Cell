@@ -79,6 +79,10 @@ pub struct Keeping {
     unplaced: Option<Error>,
 }
 
+fn unknown() -> Error {
+    busy("the places of the documents' files are not written")
+}
+
 /// What may have to be written.
 struct Waits {
     /// The store's count of changes, and whether the texts are written that it had at it.
@@ -110,7 +114,9 @@ impl Keeping {
             self.adopt(s.0);
             let (inventory, written, failed) =
                 (s.0.inventory, s.0.inventory == self.inventory, self.unplaced.is_some());
-            let over = ended(s.0, failed) || !failed && links::moved(s.0);
+            // Another one's writing may have the places by now: a text that was kept without its file gets it again.
+            let placed = failed && links::stand(s.0);
+            let (written, over) = (written && !placed, placed || ended(s.0, failed) || !failed && links::moved(s.0));
             (!written || failed).then_some(Waits { inventory, written, over })
         })
     }
@@ -191,8 +197,10 @@ impl Keeping {
                 links::part(&mut kept.tabs, &astray);
             }
             let same = self.same(s, &kept);
-            if same {
+            if same && (unplaced || links::stand(s)) {
                 self.inventory = s.inventory;
+            } else if same && self.inventory == s.inventory {
+                self.unplaced = Some(unknown());
             }
             Ok((Some(input), ids, same))
         })?;
@@ -214,8 +222,8 @@ impl Keeping {
         self.inventory = inventory;
         // Where they are not known any more, they are tried again like places that were not written.
         let lost = Held::with(held, |s| Ok(s.inventory == inventory && !links::stand(s)))?;
-        if lost && self.unplaced.is_none() {
-            self.unplaced = Some(busy("the places of the documents' files are not written"));
+        if lost && !unplaced {
+            self.unplaced = Some(unknown());
         }
         let new = |tab: &Tab| tab.dirty && !before.iter().any(|old| old.id == tab.id && old.contents == tab.contents);
         let told = |tab: Tab| (ids.get(&tab.id).cloned().unwrap_or(tab.id), tab.kind, tab.contents);
@@ -395,7 +403,11 @@ fn work(
         };
         let Some(docs) = store.upgrade().map(SharedDocuments) else { return };
         let Some(Waits { inventory, written, over }) = keeping.waits(&docs) else {
-            first = None;
+            // Another one's writing ended the trouble too.
+            (first, failing, again) = (None, None, None);
+            let mut told = shared.told();
+            told.news += u64::from(told.trouble.take().is_some());
+            drop(told);
             answer();
             continue;
         };

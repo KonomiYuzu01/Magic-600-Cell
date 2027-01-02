@@ -1768,6 +1768,8 @@ struct Drafts {
     seen: Option<String>,
     menu: Option<c600_kernel::IdentityBlock>,
     selected_tabs: Option<(String, Vec<crate::persist::backup::Tab>)>,
+    /// The whole paths of the files that the documents of these texts had when they were taken, by the texts' ids ([`links`]).
+    selected_paths: BTreeMap<String, String>,
     written_logs: BTreeMap<String, bool>,
     written_heads: Vec<generation::Head>,
     good: Vec<String>,
@@ -3263,7 +3265,9 @@ struct Source {
 
 fn source(held: &mut impl Held, document: &str) -> Result<Source, Error> {
     if document == SESSION_DOCUMENT {
-        let bytes = held.with(|store| Ok(store.live()))?.bytes()?;
+        // What compiles is the solve alone: open texts that are too large for a log do not count here.
+        let written = held.with(|store| Ok(store.live()))?.written()?;
+        let bytes = written.bytes.or_else(|_| c600_log::write(&written.log).map_err(from_problem))?;
         return Ok(Source { kind: DocumentKind::Log, bytes, edit: Value::Null });
     }
     held.with(|store| {
@@ -3548,6 +3552,7 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
             };
             // Then the file that the solver chose. It has the solve also where the open notebooks are too large for a log.
             let chosen = held.with(|s| Ok(s.saved_as.as_ref().map(|p| p.0.clone())))?;
+            let mut own = own;
             let name = chosen.as_ref().map(|place| place.name.clone());
             let mut there = None;
             if let (Some(place), Ok(log)) = (chosen, &log) {
@@ -3567,7 +3572,11 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                                 e.detail = format!("could not save `{name}`: {}", e.detail);
                                 return Err(report(e, &written));
                             }
-                            unwritten = filled(error_json(&e), [("file", text(&name))]);
+                            // An exit tells of one log that is not written: without its own, of the chosen one.
+                            match &mut own {
+                                Ok(_) => unwritten = filled(error_json(&e), [("file", text(&name))]),
+                                Err(why) => *why = e,
+                            }
                         }
                     }
                 }
