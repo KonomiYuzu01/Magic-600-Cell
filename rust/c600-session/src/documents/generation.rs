@@ -3,9 +3,10 @@
 //! the next replacement has crossed the directory barrier. Neither a newer
 //! journal nor an unselected file is a reason to change the selection.
 //!
-//! Every selection names the session's log that lay beside it, whoever wrote it: an exit the one that it just wrote, all
-//! others the last one that this opening knows, and none where there was none. So a log that the selection does not name
-//! came after it, from an exit that did not come to its selection, and is never written over unseen ([`look`]). The name
+//! Every selection of texts names the session's log that lay beside it, whoever wrote it: an exit the one that it just
+//! wrote, all others the last one that this opening knows, and none where there was none. So a log that the selection does
+//! not name came after it, from an exit that did not come to its selection, and is never written over unseen ([`look`]). An
+//! archive names none, so there a log counts as newer unless one of the two selections before it names it. The name
 //! alone does not say that the log has the selected texts: whoever takes them from it compares first ([`same_texts`],
 //! [`recover`]).
 use super::backup::{check_stop, stale};
@@ -144,6 +145,13 @@ pub(super) struct Head {
 impl Head {
     pub(super) fn matches(&self, root: &Root) -> Res<bool> {
         Ok(self == &Self::read(root)?)
+    }
+    /// Whether the log `digest` is known to be older than the selection: an archive is selected, which names no log itself,
+    /// and a selection before it names this one.
+    fn older(&self, digest: &str) -> bool {
+        let named = |item: &Artifact| item.native.as_deref() == Some(digest);
+        self.current.as_ref().is_some_and(|item| item.manifest.is_some())
+            && [&self.previous, &self.retiring].into_iter().flatten().any(named)
     }
     fn next(&self, item: Artifact) -> Res<Self> {
         let serial = self.serial.checked_add(1).ok_or_else(bad)?;
@@ -707,7 +715,8 @@ fn standalone(held: &mut impl Held, place: Option<Place>, stop: &Stop, make: boo
 fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
     let Some(folder) = held.with(|s| Ok(s.private.clone()))? else { return Ok(()) };
     let looked = (|| {
-        let selected = held.with(|s| Ok(s.drafts.opening.ready().ok().and_then(|head| head.current.clone())))?;
+        let head = held.with(|s| Ok(s.drafts.opening.ready().ok().cloned()))?.unwrap_or_default();
+        let selected = head.current.clone();
         match inspect_log(held, stop, make)? {
             LogState::Seen => Ok(()),
             LogState::Own(d, dirty) => held.with(|s| Ok((s.drafts.held, s.drafts.seen) = (dirty, Some(d)))),
@@ -719,8 +728,9 @@ fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
                 let same = selected.as_ref().is_some_and(|item| item.native.as_ref() == Some(&d));
                 // Every selection but an archive names the log that lay beside it, or that there was none. Another one is
                 // newer, from a save that did not come to its selection, or not this program's: its texts are kept before
-                // a save writes over it.
-                let other = !same && selected.as_ref().is_some_and(|item| item.manifest.is_none());
+                // a save writes over it. An archive has no place for the name of a log, so beside one only a log that a
+                // selection before it names is known as an older one.
+                let other = !same && selected.is_some() && !head.older(&d);
                 let covered = |s: &DocumentStore| {
                     s.drafts.selected_tabs.as_ref().is_some_and(|(_, texts)| tabs_covered(&tabs, texts))
                 };
