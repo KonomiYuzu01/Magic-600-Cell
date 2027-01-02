@@ -190,12 +190,14 @@ internal static partial class Program
     // Line 7: an effect that a filter, a slice, a crop or the viewport hides without saying so.
     private static void K2P4AHiddenEffectIsSaid()
     {
-        Equal(HiddenEffect.Line(0, false), null); Equal(HiddenEffect.Line(1, false), "1 moved piece is not in this view"); Equal(HiddenEffect.Line(12345, false), "12,345 moved pieces are not in this view");
-        Check(HiddenEffect.Line(0, true) is { Length: > 0 } && HiddenEffect.Line(2, true)!.StartsWith("2 moved pieces are not in this view", StringComparison.Ordinal), "a slice says nothing");
-        string preview = Repo(K2P4PreviewSource), tint = Repo(K2P4Shell + "D02/ShellTint.cs");
-        string hides = K2P4Method("internal static void Hides(JumbleHost host, FocusLayers? global, FocusLayers? local)");
-        K2P4InOrder(hides, "what is hidden", "current.moved", "current.global, current.local", "PairView.Global(global, Member(global), moving, ShellStatus.Conflict)", "PairView.Local(local, Member(local), moving, ShellStatus.Conflict)");
-        Check(K2P4Between(tint, "public static void RefreshFocus()", "\n    }\n").Contains("ShellPreview.Hides(host, global, local);", StringComparison.Ordinal), "a changed filter leaves the old number");
+        Equal(HiddenEffect.Line(0, false), null); Equal(HiddenEffect.Line(1, false), "1 moved piece is hidden here"); Equal(HiddenEffect.Line(12345, false), "12,345 moved pieces are hidden here");
+        Check(HiddenEffect.Line(0, true) is { Length: > 0 } && HiddenEffect.Line(2, true)!.StartsWith("2 moved pieces are hidden here", StringComparison.Ordinal), "a slice says nothing");
+        // P2.29: counted from what both views are sent, whatever leaves the pieces out. A changed layer sends the style anew, and so counts anew.
+        string tint = Repo(K2P4Shell + "D02/ShellTint.cs"), style = Repo(K2P4Shell + "D02/ShellStyle.cs");
+        string counts = K2P4Method("internal static void Counted(");
+        K2P4InOrder(counts, "what is hidden", "current.moved", "current.global, current.local", "PairView.Sent(\"Global\", global, moving, ShellStatus.Conflict, false)", "PairView.Sent(\"Local\", local, moving, ShellStatus.Conflict, true)");
+        Check(K2P4Between(tint, "public static void RefreshFocus()", "\n    }\n").Contains("ShellStyle.SetFocusViews(", StringComparison.Ordinal) && K2P4Between(style, "public static void SetFocusViews(", "\n    }\n").Contains("Invalidate();", StringComparison.Ordinal)
+            && K2P4Between(style, "public static int Apply(", "\n    }\n").Contains("ShellPreview.Counted(global, local);", StringComparison.Ordinal), "a changed filter leaves the old number");
     }
 
     // Line 8: a commit up to step k that takes another part than the one shown, or one that the host did not check as a word of
