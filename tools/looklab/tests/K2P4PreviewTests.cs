@@ -181,7 +181,7 @@ internal static partial class Program
         string source = Repo(K2P4PreviewSource), shell = Repo(K2P4Shell + "Shell.cs");
         K2P4InOrder(K2P4Method("internal IEnumerable<PaneSpec> Openings(int mainPanes)"), "the panes", "if (!order.Result) yield break;", "panel.DrawnOpenings()");
         K2P4InOrder(K2P4Method("private void SetOverlay(bool movementChanged = true)"), "the outline", "library.PreviewMoved(host, facts.Id, mask) == HostLibrary.Ok", "order.Outline();");
-        K2P4InOrder(shell, "a frame", "repairPreview?.Tick();", "var (area, layout) = Openings(global);", "D02.ShellStatus.Apply(library, _host,", "library.Frame(_host, out var frame)", "repairPreview?.Follow();");
+        K2P4InOrder(shell, "a frame", "repairPreview?.Tick();", "var (area, layout) = Openings(global);", "D02.ShellStatus.Apply(library, _host,", "library.Frame(_host, out frame)", "repairPreview?.Follow();");
         Equal(System.Text.RegularExpressions.Regex.Matches(source, @"\bmoved = mask\b").Count, 1, "the moved pieces come from two places");
         // The effect is the host's own rows, whole; a word that changes nothing says so.
         string none = K2P4Result(9, ("effect.moved.orbits", Array.Empty<int>()), ("effect.moved.pieces", 0));

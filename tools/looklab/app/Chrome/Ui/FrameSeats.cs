@@ -408,7 +408,7 @@ public sealed partial class ChromeFrame
         Vector2 size = Window is { X: > 0, Y: > 0 } real ? real : new Vector2(1280, 720);
         ViewFrame wasGlobal = Global, wasLocal = Local; string? writing = Room == laidRoom ? Written() : null; writing ??= wrote; wrote = null; laidRoom = Room; paneScrolls.Clear(); localLayout = null; pairWant = () => 0;
         // What lies in Local's slot under a picture of the core is a part of its own here (FrameOwn.Local); else the content is the picture itself.
-        Laps.Step("TopBar"); TopBar(); Laps.Step("views");
+        Laps.Step("TopBar"); if (barStays) BarStands(wasBar!); else TopBar(); Laps.Step("views"); if (ReferenceEquals(wasBar, topBar)) wasBar = null;
         // The views stay from one room to the next, with what the host has put on them.
         bool stand = viewsFor.Stays(Tokens, Labels, OpenGround, LocalApart, globalContent, localContent) && IsInstanceValid(Global) && IsInstanceValid(Local);
         if (stand) { if (Global.Slot.GetNodeOrNull(PairPlaceButton) is { } placed) { Global.Slot.RemoveChild(placed); placed.QueueFree(); } }
@@ -467,7 +467,7 @@ public sealed partial class ChromeFrame
         if (stand && window.HasNode("BandPlace")) PlaceBandAgain(); else AddBand(window, Global, Tokens.Px("status.height"));
         window.MoveChild(above, -1); KeyCaps?.Dress();
         Laps.Step("BesideViews"); BesideViews = Places.Views.SelectMany(view => Beside(view)).ToArray();
-        Laps.Step("LayLayers"); LayLayers(); Laps.Step("FollowSeats"); FollowSeats(anew, otherRoom, size);
+        Laps.Step("LayLayers"); LayLayers(); Laps.Step("FollowSeats"); FollowSeats(anew, otherRoom, size); BarSeated();
     }
 
     // The bar and the line of keys have what their text makes them high, which is known once they stand. They only grow while the style, the size of the
@@ -564,7 +564,7 @@ public sealed partial class ChromeFrame
         string? text = Model.FocusMode || Written() is not { } writes ? null : Standing().FirstOrDefault(one => one.Id == writes).Stored;
         // What each room had open is known for the next style.
         Store.Leaves(Seating); grips.Clear();
-        foreach (SeatBox box in boxes.Values) box.Hold(null, Array.Empty<(string, Control)>()); EmptySeats(); viewsFor.Goes();
+        foreach (SeatBox box in boxes.Values) box.Hold(null, Array.Empty<(string, Control)>()); EmptySeats(); viewsFor.Goes(); barFor.Goes();
         foreach (string part in mounts.Keys.ToArray()) Unmount(part);
         foreach (Control? made in new[] { Global, Local, topBar }) Spend(made); shut.Clear(); openings = Array.Empty<PaneRect>(); third = null; comes = null;
         ChromeWidgets.Detach(below); ChromeWidgets.Detach(above); boxes.Clear(); seats = null; Places = null; laidSet = null; BesideViews = Array.Empty<PaneRect>(); opened.Clear(); settles = 0; enters = false; opens = null;

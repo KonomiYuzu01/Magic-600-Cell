@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Magic600.Chrome;
 using Magic600.Shell;
 
@@ -8,7 +9,7 @@ using Magic600.Shell;
 // once is only shown again. K2StyleS5Tests registers the list.
 internal static partial class Program
 {
-    private static IEnumerable<(string Name, Action Run)> K2StyleS5eTests() => new Action[] { S5eARoomThatWasSeenIsOnlyShownAgain, S5eAnEmptiedSeatHasNothingBehind, S5eWhatStaysWasMadeForTheSame, S5eTheFrameAsksWhatStays, S5eAnArrangementIsKeptAfterItsPicture, S5eWhatNobodySeesFollowsLater, S5eACommitAndItsPictureAreTwo }.Select(run => (run.Method.Name, run));
+    private static IEnumerable<(string Name, Action Run)> K2StyleS5eTests() => new Action[] { S5eARoomThatWasSeenIsOnlyShownAgain, S5eAnEmptiedSeatHasNothingBehind, S5eWhatStaysWasMadeForTheSame, S5eTheFrameAsksWhatStays, S5eAnArrangementIsKeptAfterItsPicture, S5eWhatNobodySeesFollowsLater, S5eACommitAndItsPictureAreTwo, S5eTheBarStandsWhileItSaysTheSame }.Select(run => (run.Method.Name, run));
 
     private sealed class S5ePart { public string Id = "", At = ""; public bool Shows = true; }
 
@@ -112,5 +113,18 @@ internal static partial class Program
         own.Wrote(); own.Wrote(); Check(!own.Takes(), "a commit and its picture are one"); Check(own.Takes() && own.Takes(), "the new state waits longer than one picture");
         // One commit after the other, without an end: every second picture takes what there is.
         int took = 0; for (int n = 0; n < 10; n++) { own.Wrote(); if (own.Takes()) took++; } Equal(took, 5, "the view stands while one works");
+    }
+
+    // The bar is made for what it says. Whoever lets it say something more says so in both places: a bar that stands would not know of it.
+    private static void S5eTheBarStandsWhileItSaysTheSame()
+    {
+        string frame = Repo("tools/looklab/app/Chrome/Ui/ChromeFrame.cs"), seats = Repo("tools/looklab/app/Chrome/Ui/FrameSeats.cs"), facts = K2P4Body(frame, "private object?[] BarFacts()"), makes = K2P4Body(frame, "private Control TopBar()"), stands = K2P4Body(frame, "private void BarStands(Control bar)");
+        foreach (string one in new[] { "Workspaces.Order", "shipped.InBar(id)", "WorkspaceName(id)", "RoomTip(id, ", "keeps", ".Filed(id, Workspaces)", "naming", "kept.HasSession", "kept.LoadSession", "LayoutPreviews.ChipText(prepared, ", "LayoutPreviews.ChipTip(prepared, ", "alerts", "alertTip", "Health.Text.Length > 0", "Labels", "Tokens", "BarForm" })
+            Check(facts.Contains(one, StringComparison.Ordinal) && makes.Contains(one, StringComparison.Ordinal), "the bar says it, or is made for it, in one place only: " + one);
+        Equal(Regex.Matches(makes, @"\bif \(").Count, 19, "the bar asks something else: is it among what it is made for (BarFacts), or said again where it stands (BarStands)?");
+        Check(!facts.Contains("LayoutLine", StringComparison.Ordinal) && stands.Contains("SayLayoutLine();", StringComparison.Ordinal) && makes.Contains("SayLayoutLine();", StringComparison.Ordinal), "a change of the layout makes the bar anew");
+        K2P4InOrder(stands, "what is another in each room", "noticeSlot.AddChild(Notice);", "tab.SetPressedNoSignal(tab.GetMeta(\"workspace\").AsString() == Workspace);", "menu.Visible = SeatWays.Menu(Seating);");
+        K2P4InOrder(K2P4Body(frame, "private void Build()"), "the tools of the host stand with it", "changes?.See(LayoutFacts());", "if (!stays) barFor.Goes(); barStays = barFor.Stays(BarFacts())", "if (!barStays) { ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health); }");
+        K2P4InOrder(K2P4Body(seats, "private void Planned(PlanSet set, Control? wasBar)"), "the bar in its seat", "if (barStays) BarStands(wasBar!); else TopBar();", "if (ReferenceEquals(wasBar, topBar)) wasBar = null;", "Spend(old)", "BarSeated();"); Check(K2P4Body(seats, "private void LeaveSeats()").Contains("barFor.Goes();", StringComparison.Ordinal), "the plans go and the bar is thought to stand");
     }
 }

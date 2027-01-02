@@ -696,8 +696,10 @@ internal static partial class Program
         /// something changed.</summary>
         public (string? State, int Own) Told;
         public void ShowOwn() => Lists++;
-        /// <summary>The frame's picture is on the screen, as it was last built, and so are those after which an arrangement is kept.</summary>
-        public void Frame() { for (int n = 0; n <= OverlaySession.Rest; n++) Overlay.Drawn(); }
+        /// <summary>The frame's picture is on the screen, as it was last built.</summary>
+        public void Frame() { for (int n = 0; n < Pictures; n++) Overlay.Drawn(); }
+        /// <summary>How many pictures a frame of a test has: an arrangement by hand is kept after some (OverlaySession.Rest).</summary>
+        public int Pictures = 1;
         public string? State => Overlay.State;
         public string ToolKeys => string.Join(", ", Overlay.InForce!.ToolKeys.Select(key => key.Key + " " + key.Value));
         public bool Logged(string line) => Feed.Console.Console.Any(logged => logged.Contains(line));
