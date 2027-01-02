@@ -4,11 +4,11 @@ What the builder in the cloud has done of [DUET.md](DUET.md). It stands on `duet
 
 ## Go on from here
 
-State of 1 January 2027, evening, Pacific time. The owner decided that the rest of the queue is built in another place (Claude Duet). **Nobody else writes to the `duet/` branches any more**; the cloud project that built the first five pieces has stopped and starts nothing new.
+State of 1 January 2027, 19:45 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
 
 1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`.
 2. The five pieces below are joined in `duet/joined`; nothing waits to be joined. The integrator has not taken them into `claude/k2-round` yet: look there before you start, and merge `claude/k2-round` into `duet/joined` at the start of each day.
-3. **The next piece is `p6-desk`** (P6.1, P6.2, the model halves of P6.11 to P6.13 and P6.19 to P6.21), then `p6-compare`, `p11-kept` and on, in the order of DUET.md. None of them was begun.
+3. **In work, none finished:** `p6-desk`, `p6-compare`, `p11-kept` and `w12-host`. After them `w3-marks` and on, in the order of DUET.md, then its second queue, the controls of the windows.
 4. Left from the joined pieces, each with its place below: what the window still needs, and what is marked open.
 
 Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
