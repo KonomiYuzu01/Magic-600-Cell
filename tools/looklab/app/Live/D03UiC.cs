@@ -1238,7 +1238,7 @@ internal static class D03UiC
                 Node line = row.GetChild(0);
                 InstrumentMark mark = line.GetChildren().OfType<InstrumentMark>().First(m => m.Role == role);
                 Button name = line.GetChildren().OfType<Button>().First(button => button.Text == record);
-                Require(mark.GetIndex() < name.GetIndex() && mark.Said == InstrumentRoles.Words(role, Word(role)), fault, record + "'s mark does not stand before its name with its word");
+                Require(mark.GetIndex() < name.GetIndex() && mark.Said == InstrumentRoles.Words(role, Word(role)) && mark.TooltipText == (InstrumentRoles.Sign(role) != null ? Word(role) : mark.Said), fault, record + "'s mark does not stand before its name with its word");
             }
 
             // Protected: every position its members sit at now is one the solver protected, and not before. The

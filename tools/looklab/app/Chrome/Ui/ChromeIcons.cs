@@ -35,7 +35,11 @@ public static class ChromeIcons
     // Words in the place of the sign, which goes with its short name. The size of the letters stays.
     public static void Instead(Button button, string words) { IconMark.Drop(button); button.RemoveThemeFontOverride("font"); (button.Icon, button.Text, button.AccessibilityName) = (null, words, ""); }
     // Words to the right of the sign.
-    public static void Beside(Button button, string words) { button.IconAlignment = HorizontalAlignment.Left; button.Text = button.Icon != null ? words : Fallback(button.GetMeta("icon", "").AsString()) + " " + words; }
+    public static void Beside(Button button, string words)
+    {
+        string sign = Fallback(button.GetMeta("icon", "").AsString()); bool drawn = button.Icon != null;
+        (button.IconAlignment, button.Text, button.AccessibilityName) = (HorizontalAlignment.Left, drawn ? words : sign + " " + words, SignSays.Beside(drawn, sign, words));
+    }
     // The button has no sign any more, and its letters are those of the theme.
     public static void Bare(Button button) { Instead(button, ""); button.RemoveThemeFontSizeOverride("font_size"); button.RemoveMeta("icon"); }
 
@@ -80,7 +84,7 @@ public static class ChromeIcons
         if (tokens.FaceStep != FaceStep.Quiet) { Apply(button, icon, size); return; }
         IconMark? mark = IconMark.Of(button); bool shown = mark is { Shown: true };
         if (shown) mark!.Show(false);
-        Put(button, icon, size); IconMark.Put(button, key, word + suffix, button.Icon as SignIcon, tokens); if (button.Icon != null) button.AccessibilityName = word;
+        Put(button, icon, size); IconMark.Put(button, key, word + suffix, button.Icon as SignIcon, tokens); button.AccessibilityName = word;
         if (shown) mark!.Show(true);
     }
 

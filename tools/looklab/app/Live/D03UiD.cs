@@ -205,7 +205,7 @@ internal static class D03UiD
                 string? role = InstrumentRoles.SetKind(record.Kind);
                 if (role == null) { Require(Marks(row).Count == 0 && line.FindChild(LibraryPanel.SetKindWordName, true, false) == null, fault, record.Name + " is no set and carries a set-kind glyph"); continue; }
                 sets++;
-                Require(line.GetChild(0) is InstrumentMark mark && mark.Role == role && mark.Said == InstrumentRoles.Words(role, LibraryModel.Word(record.Kind)) && Marks(row).Count == 1, fault,
+                Require(line.GetChild(0) is InstrumentMark mark && mark.Role == role && mark.Said == InstrumentRoles.Words(role, LibraryModel.Word(record.Kind)) && mark.TooltipText == (InstrumentRoles.Sign(role) != null ? LibraryModel.Word(record.Kind) : mark.Said) && Marks(row).Count == 1, fault,
                     record.Name + " does not begin with its set-kind glyph");
                 Require(line.GetChild(line.GetChildCount() - 1) is Label word && word.Name == LibraryPanel.SetKindWordName && word.Text == LibraryModel.Word(record.Kind), fault,
                     record.Name + " does not end with its kind's word");

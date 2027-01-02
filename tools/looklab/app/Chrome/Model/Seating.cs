@@ -54,14 +54,35 @@ public sealed class Seating
     public bool Shows(string part) => Of(part)?.Shows(part) == true;
 
     // The part comes to the front of its seat; where the seat is a drawer, that one opens and any other goes. False where the window has no
-    // such part, or it is there already.
-    public bool Show(string part)
+    // such part, or it is there already. `act`: the person asked for it; else the window does it by itself.
+    public bool Show(string part, bool act = true)
     {
         if (Of(part) is not { } seat || seat.Shows(part)) return false;
+        if (act) Acted(part, true);
         front[seat.Key] = part; if (seat.Drawer) Drawer = seat.Key; waiting.Remove(part); asked.Remove(part); asked.Insert(0, part);
         Again(); return true;
     }
-    public bool CloseDrawer() { if (Drawer == null) return false; Drawer = null; Again(); return true; }
+    public bool CloseDrawer() { if (Drawer == null) return false; if (Now.FirstOrDefault(seat => seat.Key == Drawer)?.Front is { } part) Acted(part, false); Drawer = null; Again(); return true; }
+
+    // What the person opened and closed since somebody asked, each part once, the last word last. The list of the tools is a way and no part of it.
+    private readonly List<(string Part, bool Open)> acts = new();
+    private void Acted(string part, bool open) { if (part == Parts.Tools) return; acts.RemoveAll(act => act.Part == part); acts.Add((part, open)); }
+    public IReadOnlyList<(string Part, bool Open)> TakeActs() { var done = acts.ToArray(); acts.Clear(); return done; }
+    /// <summary>What the person did in the same room under another style. A part comes to the front of its seat here; in a drawer it waits, unless it is
+    /// `pulled` out there too.</summary>
+    public void Since(IReadOnlyList<(string Part, bool Open)> done, string? pulled)
+    {
+        foreach (var (part, open) in done)
+        {
+            if (Of(part) is not { } seat) continue;
+            waiting.Remove(part); asked.Remove(part);
+            if (!open) { if (seat is { Drawer: true, Open: true } && seat.Front == part) Drawer = null; }
+            else if (!seat.Drawer || part == pulled) { asked.Insert(0, part); if (!seat.Shows(part)) front[seat.Key] = part; if (seat.Drawer) Drawer = seat.Key; }
+            else { asked.Insert(0, part); if (!seat.Shows(part)) waiting.Add(part); }
+            Again();
+        }
+        waiting.RemoveAll(Shows);
+    }
     // A press on the button of a part. Where the tools themselves lie over the window they go again, since the choice is made.
     public bool Pick(string part) => part == Parts.Tools ? Shows(part) ? PutToolsAway() : Show(part) : Show(part) | PutToolsAway();
     public bool PutToolsAway() => Of(Parts.Tools) is { Drawer: true, Open: true } && CloseDrawer();
@@ -70,7 +91,7 @@ public sealed class Seating
     public void Written(string? part, bool plan)
     {
         if (part == null || Of(part) is not { } seat || seat.Shows(part) || !plan && seat is not { Drawer: true, Open: false }) return;
-        Show(part);
+        Show(part, false);
     }
 
     private static bool Holds(Place place, string part, double text) => Parts.Of(part)?.Least is not { } least || place.At.Width >= Math.Floor(least.Width * text) && place.At.Height >= Math.Floor(least.Height * text);
