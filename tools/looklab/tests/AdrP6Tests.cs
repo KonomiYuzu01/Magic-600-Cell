@@ -76,6 +76,10 @@ internal static partial class Program
         public string Opening = "o1", Mode = "jumble_off";
         public int State, Workspace;
         public long Now = 1000;
+        // The value of a reading that is none of these two, for the tests of the desk.
+        public Func<JsonObject, string>? Else;
+        // The text as word_source of rust/c600-command/src/recording.rs writes it: one line has the whole word. The name of a macro can hold anything.
+        public static string Source(string record, string letters) => $"edition \"2026\";\nmodule copy requires [];\n\n# A copy of `{record}`, not word[9, 9].\nexport command replay() -> record {{ base: Text, id: Text }} effects [preview] {{\n    let r = propose(word[{letters.Replace(",", ", ")}], target(\"operation.preview\"));\n    return record {{ base = receipt_base(r), id = receipt_id(r) }};\n}}\n";
         // What happens under a reading, before the engine answers and after it.
         public Action? Meanwhile, Afterwards;
         public readonly List<string> Asked = new();
@@ -130,7 +134,7 @@ internal static partial class Program
         public string Answer(string request)
         {
             JsonObject asked = JsonNode.Parse(request)!.AsObject(); string value = "null", refused = "null";
-            try { value = (string)asked["read"]! == "macro.places" ? Places(asked) : Placed(asked); }
+            try { value = (string)asked["read"]! is var read && read == "macro.places" ? Places(asked) : read == "macro.placed" ? Placed(asked) : Else!(asked); }
             catch (P6Refused why) { refused = new JsonObject { ["code"] = why.Code, ["message"] = why.Message, ["passes"] = why.Code == Lost }.ToJsonString(); }
             return $"{{\"version\":1,\"read\":{asked["read"]!.ToJsonString()},\"request\":{request},\"opening\":\"{Opening}\",\"revision\":{Revision.ToJsonString()},\"reading\":{{\"session\":\"solve\",\"epoch\":1,\"order\":{State},\"generation\":1}},\"refused\":{refused},\"value\":{value}}}";
         }
@@ -183,7 +187,7 @@ internal static partial class Program
             if (limit == null && turns > 8000) return $"{{\"effect\":{effect},\"letters\":null,\"next\":null,\"notice\":\"This copy has {turns}{Parts}\",\"pending\":false,\"source\":null,\"turns\":{turns}}}";
             if (from >= turns) throw new P6Refused("KN5:input.argument_form", "a copy of a macro takes");
             var letters = new StringBuilder(); for (long at = from; at < end; at++) letters.Append(at == from ? "" : ",").Append(Letter(rotation, at));
-            return $"{{\"effect\":{effect},\"letters\":[{letters}],\"next\":{(end < turns ? end.ToString() : "null")},\"notice\":null,\"pending\":false,\"source\":{(turns > 8000 ? "null" : "\"edition\"")},\"turns\":{turns}}}";
+            return $"{{\"effect\":{effect},\"letters\":[{letters}],\"next\":{(end < turns ? end.ToString() : "null")},\"notice\":null,\"pending\":false,\"source\":{(turns > 8000 || limit != null ? "null" : JsonSerializer.Serialize(Source((string)asked["macro"]!["record"]!, letters.ToString())))},\"turns\":{turns}}}";
         }
 
         // The places of an orbit as a view would draw them: a grid of points, ten apart.

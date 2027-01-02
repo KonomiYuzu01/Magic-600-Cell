@@ -13,7 +13,135 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> AdrP6DeskAll() => new (string, Action)[]
     {
         (nameof(P6DeskSaysWhereAMacroIsFrom), P6DeskSaysWhereAMacroIsFrom),
+        (nameof(P6DeskSpeaksAsTheEngine), P6DeskSpeaksAsTheEngine),
+        (nameof(P6DeskAsksOnceAFrameAndForTheHandFirst), P6DeskAsksOnceAFrameAndForTheHandFirst),
+        (nameof(P6DeskKeysOfTheHand), P6DeskKeysOfTheHand),
+        (nameof(P6DeskHasOneChosenMacro), P6DeskHasOneChosenMacro),
+        (nameof(P6DeskKeepsNothingOfAnotherSolve), P6DeskKeepsNothingOfAnotherSolve),
+        (nameof(P6DeskFillsSocketsByKeys), P6DeskFillsSocketsByKeys),
+        (nameof(P6DeskLosesNoSocket), P6DeskLosesNoSocket),
+        (nameof(P6DeskFindsEveryCopyThroughThePlaces), P6DeskFindsEveryCopyThroughThePlaces),
+        (nameof(P6DeskPreviewsTheCopyThatItShows), P6DeskPreviewsTheCopyThatItShows),
+        (nameof(P6DeskSocketsThatChangePreviewNothing), P6DeskSocketsThatChangePreviewNothing),
+        (nameof(P6DeskSaysWhatHadNoPart), P6DeskSaysWhatHadNoPart),
+        (nameof(P6DeskKeepsACopyAndFindsIt), P6DeskKeepsACopyAndFindsIt),
+        (nameof(P6DeskKeepsOnlyWhatWasSeen), P6DeskKeepsOnlyWhatWasSeen),
+        (nameof(P6DeskCombinesWhatIsMarked), P6DeskCombinesWhatIsMarked),
+        (nameof(P6DeskAsksBeforeTheRowGoes), P6DeskAsksBeforeTheRowGoes),
+        (nameof(P6DeskShowsTheSourceOfWhatIsShown), P6DeskShowsTheSourceOfWhatIsShown),
+        (nameof(P6DeskNoWordWeighs), P6DeskNoWordWeighs),
     };
+
+    // The session as the desk sees it. P6Host lays the macros; this one has the library, the choice, the roles and the row of steps, and carries out the
+    // rows as the command layer does: each by its own action, whose receipt the window has before the call comes back.
+    private sealed class P6DeskHost : IMacroDeskHost
+    {
+        public readonly P6Host Engine;
+        public readonly MacroDesk Desk;
+        public readonly Dictionary<string, string> Sockets = new(), Origins = new(), Refusals = new(), Effects = new();
+        public (string Name, long Version)? Taken;
+        public readonly Dictionary<string, int> Row = new() { ["Prepare"] = 0, ["Core"] = 0, ["Cleanup"] = 0 };
+        public readonly List<(string Row, string Args, UserEvent By)> Sent = new();
+        // What the session answers to the next call: a refusal, or that it runs on, and then Ends sends the receipt.
+        public string? Refuses, Busy; public bool Runs;
+        public Action? Ends, Keys;
+        // A list that the tests change as an undo does, and how many of the library's macros a page has.
+        public int Page = 50;
+        private ulong calls;
+        public bool Loose { get; set; }
+        public int? Chosen { get; set; }
+
+        public P6DeskHost(int limit = StencilRequests.PageLimit)
+        {
+            Engine = new(limit) { Else = Value };
+            Desk = new(this, new StencilPlaces(P6Host.OrbitOf, orbit => Enumerable.Range(P6Host.Orbits[orbit].First, P6Host.Orbits[orbit].Count).ToArray(),
+                cell => P6Host.Orbits.SelectMany(one => Enumerable.Range(0, one.Value.Count).Where(at => at % 60 == cell % 60).Select(at => one.Value.First + at)).ToArray()), text => text.StartsWith('@') && int.TryParse(text[1..], out int at) ? at : null, () => Engine.Now, limit);
+            Tell();
+        }
+
+        public CommandReceipt Receipt() => Engine.Receipt();
+        public void Tell() => Desk.Take(Receipt());
+        public void Turn() { Engine.State++; Tell(); }
+        // Something else in the workspace changes, by another part of the window.
+        public void Changes(Action change) { change(); Engine.Workspace++; Tell(); }
+        public int Asked => Engine.Asked.Count;
+        public string Last => Engine.Asked[^1];
+        public IEnumerable<(string Row, string Args, UserEvent By)> Previews => Sent.Where(one => one.Row == "operation.preview");
+        public P6DeskHost Frames(int count = 60, bool shelf = true, bool source = false) { while (count-- > 0) { Engine.Now += 16; Desk.Step(shelf, source, false); } return this; }
+        public P6DeskHost Picks(string name) { string key = Desk.Shelf.Rows.SelectMany(row => row.Tiles).First(tile => tile.Macro.Name == name).Key; Equal(Desk.Choose(key, P6Press), null); return Frames(4); }
+
+        public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class => Engine.Read(request, present);
+        public string? Prepare() { Action? keys = Keys; Keys = null; keys?.Invoke(); return Busy; }
+
+        public SentCall Send(string row, string args, UserEvent by)
+        {
+            Sent.Add((row, args, by)); ulong call = ++calls;
+            if (Refuses is { } why) { Refuses = null; CommandReceipt refused = Receipt() with { Row = row, Outcome = CommandOutcome.Refused, Message = why, Job = call }; if (Runs) { Runs = false; Ends = () => Desk.Take(refused); return new(SentState.Running, call); } Desk.Take(refused); return new(SentState.Ended) { Receipt = refused }; }
+            CommandReceipt Does()
+            {
+                JsonObject asked = JsonNode.Parse(args)!.AsObject(); string? Of(JsonNode? macro) => macro?["record"]?.GetValue<string>()["macro/".Length..]; ulong? preview = null;
+                foreach (JsonNode? named in new[] { asked["macro"], asked["draft"]?["macro"] }.Concat(asked["operands"]?.AsArray() ?? [])) if (named?["version"] is { } version && Engine.Library[Of(named)!].Version != (long)version) throw new Exception("the engine would refuse an older version");
+                switch (row)
+                {
+                    case "macro.select": Taken = (Of(asked["macro"])!, (long)asked["macro"]!["version"]!); break;
+                    case "macro.socket.set": Sockets[Of(asked["macro"])!] = asked["sockets"]!.ToJsonString(); Engine.Workspace++; break;
+                    case "operation.preview": preview = 100 + call; break;
+                    case "macro.compose": Row["Core"] = asked["operands"]!.AsArray().Sum(one => (int)Engine.Library[Of(one)!].Turns); Engine.Workspace++; break;
+                    case "macro.variant.create":
+                        string of = Of(asked["macro"])!; JsonNode how = asked["transform"]!; bool turned = how is JsonObject turn && turn.ContainsKey("rotation");
+                        string name = how is JsonValue ? of + " inverse" : turned ? $"{of} rotation {how["rotation"]}" : of + " reference", free = name;
+                        for (int n = 2; Engine.Library.ContainsKey(free); n++) free = $"{name} {n}";
+                        Engine.Library[free] = Engine.Library[of] with { Version = 1, Turns = turned ? P6Host.Turns(Engine.Library[of], (int)how["rotation"]!) : Engine.Library[of].Turns };
+                        Origins[free] = $"{{\"kind\":\"variant\",\"phase\":null,\"entries\":null,\"label\":null,\"variant\":{{\"record\":\"macro/{of}\",\"version\":{asked["macro"]!["version"]},\"transform\":{(how is JsonObject && !turned ? "{\"reference\":[{\"letters\":[1]}]}" : how.ToJsonString())}}}}}";
+                        Engine.Workspace++; break;
+                    default: throw new Exception("another row: " + row);
+                }
+                CommandReceipt done = Receipt() with { Row = row, Preview = preview, Job = call }; Desk.Take(done); return done;
+            }
+            if (Runs) { Runs = false; Ends = () => Does(); return new(SentState.Running, call); }
+            return new(SentState.Ended) { Receipt = Does() };
+        }
+
+        private JsonObject Macro(string name)
+        {
+            P6Macro held = Engine.Library[name];
+            return new JsonObject
+            {
+                ["origin"] = JsonNode.Parse(Origins.GetValueOrDefault(name) ?? "{\"kind\":\"typed\",\"phase\":null,\"entries\":null,\"label\":null}"), ["saved"] = null, ["ways"] = new JsonArray(), ["tile"] = null, ["note"] = "", ["sockets"] = JsonNode.Parse(Sockets.GetValueOrDefault(name) ?? "[]"),
+                ["effect"] = JsonNode.Parse(Effects.GetValueOrDefault(name) ?? $"[[{held.Orbit},{held.Shape.Length},{held.Shape.Length}]]"), ["pending"] = false, ["reference"] = new JsonObject { ["record"] = "macro/" + name, ["version"] = held.Version }, ["name"] = name,
+                ["word"] = new JsonObject { ["alphabet"] = "full", ["length"] = held.Turns, ["literal"] = name }, ["refusal"] = Refusals.TryGetValue(name, out string? why) ? new JsonObject { ["code"] = "KN2:input.named_object_invalid", ["message"] = why } : null,
+            };
+        }
+
+        private string Value(JsonObject asked)
+        {
+            static JsonNode? Place(int? at) => at is { } place ? new JsonObject { ["position"] = place, ["occupant"] = place } : null; int? Role(string role) => Engine.Roles.TryGetValue(role, out int at) ? at : null;
+            switch ((string)asked["read"]!)
+            {
+                case "macro.selected":
+                    bool stands = Taken is { } taken && Engine.Library.TryGetValue(taken.Name, out P6Macro? held) && held.Version == taken.Version;
+                    return new JsonObject { ["macro"] = stands ? Macro(Taken!.Value.Name) : null, ["refusal"] = Taken == null || stands ? null : new JsonObject { ["code"] = SolveRequests.Stale, ["message"] = "the macro changed since it was chosen" } }.ToJsonString();
+                case "macro.library":
+                    string after = (string?)asked["after"] ?? ""; string[] rest = Engine.Library.Keys.Where(name => string.CompareOrdinal("macro/" + name, after) > 0).Order(StringComparer.Ordinal).ToArray(), page = rest.Take(Page).ToArray();
+                    return new JsonObject { ["macros"] = new JsonArray(page.Select(name => (JsonNode)Macro(name)).ToArray()), ["next"] = rest.Length > Page ? "macro/" + page[^1] : null }.ToJsonString();
+                case "draft.phases":
+                    return new JsonObject { ["phases"] = new JsonArray(Row.Select(one => (JsonNode)new JsonObject { ["phase"] = one.Key, ["record"] = "solving/draft/" + one.Key.ToLowerInvariant(), ["notice"] = null, ["turns"] = one.Value, ["letters"] = new JsonArray(Enumerable.Repeat(1, one.Value).Select(letter => (JsonNode)letter).ToArray()), ["refusal"] = null,
+                        ["parts"] = one.Value == 0 ? new JsonArray() : new JsonArray(new JsonObject { ["letters"] = new JsonArray(Enumerable.Repeat(1, one.Value).Select(letter => (JsonNode)letter).ToArray()) }) }).ToArray()) }.ToJsonString();
+                case "solve.roles":
+                    JsonNode? target = Place(Role("target")); if (target != null) (target["wanted"], target["wanted_at"], target["current"]) = (1, null, true);
+                    return new JsonObject { ["orbit"] = null, ["target"] = target, ["buffers"] = new JsonObject { ["a"] = Place(Role("buffer_a")), ["b"] = Place(Role("buffer_b")) } }.ToJsonString();
+                default: throw new Exception("another reading: " + asked.ToJsonString());
+            }
+        }
+    }
+
+    // A desk with a library that is read, and "one" chosen.
+    private static P6DeskHost P6DeskOpen(Action<P6DeskHost>? with = null, int limit = StencilRequests.PageLimit)
+    {
+        var host = new P6DeskHost(limit); host.Engine.Library["two"] = new(1, 8, [0, 3], 9); host.Engine.Library["three"] = new(1, 12, [0], 5); with?.Invoke(host);
+        host.Frames(8); host.Picks("one"); host.Sent.Clear(); Equal((host.Desk.Macros.List.Whole, host.Desk.Sockets.Macro?.Name, host.Desk.Shelf.At?.Macro.Name), (true, (string?)"one", (string?)"one")); return host;
+    }
+    private const string P6Three = "[{\"slot\":\"target\"},{\"slot\":\"buffer_a\"},{\"slot\":\"buffer_b\"}]";
 
     // P6.2. The form is the engine's (rust/c600-command/src/layer/library.rs, library_origin, and variants.rs, told).
     private static void P6DeskSaysWhereAMacroIsFrom()
@@ -42,5 +170,300 @@ internal static partial class Program
         Equal(Told(Variant("""{"rotation":512}""")).Origin!.Variant, new SolveVariant("macro/ring", 3, VariantWay.Rotation, 512));
         // The shelf says it on the tile, and names nobody as its maker but the solver.
         var shelf = new Shelf(); shelf.Take("o1", P6Page(P6Of("a", 5, 6) with { Origin = Told(Variant("\"inverse\"")).Origin })); Check(shelf.Rows[0].Tiles[0].Tip.Contains("the inverse of ring", StringComparison.Ordinal), shelf.Rows[0].Tiles[0].Tip); Equal(Shelf.Maker(shelf.Rows[0].Tiles[0].Macro), null);
+    }
+
+    // The rows, words and limits that the desk sends stand in the engine's own files.
+    private static void P6DeskSpeaksAsTheEngine()
+    {
+        string compose = Repo("rust/c600-command/src/layer/compose.rs"), variants = Repo("rust/c600-command/src/layer/variants.rs"), making = Repo("rust/c600-command/tests/making.rs"), recording = Repo("rust/c600-command/src/recording.rs");
+        Check(compose.Contains($"pub const COMPOSE: &str = \"{MacroCombine.Row}\";") && compose.Contains($"pub const OPERANDS: usize = {MacroCombine.Most};") && variants.Contains($"pub const CREATE: &str = \"{MacroKeeps.Row}\";"), "the engine has other rows or limits");
+        foreach (string how in new[] { "(\"inverse\", _)", "(\"concat\", 2..)", "(\"conjugate\", 2) => Ok([words, back[..1].to_vec()].concat())", "(\"commutator\", 2)" }) Check(compose.Contains(how, StringComparison.Ordinal), "the engine composes another way: " + how);
+        // R^-1 M R, not shortened: so many turns are said before the press.
+        Check(making.Contains("assert_eq!(f.saved(\"m reference\").letters, [8, -5, 1, 3, 5, -8]);", StringComparison.Ordinal), "the engine has another copy after a reference word");
+        // The form of the source that the test's host gives (P6Host.Source).
+        foreach (string line in new[] { "let r = propose(word[{}], target(\\\"operation.preview\\\"));", "let mut line = String::from(\"# \");" }) Check(recording.Contains(line, StringComparison.Ordinal), "the engine writes another source: " + line);
+        foreach (string name in new[] { "inverse", "rotation", "reference" }) Check(variants.Contains($"\"{name}\"") || name == "inverse" && Repo("rust/c600-command/src/layer/solving.rs").Contains("INVERSE: &str = \"inverse\""), name);
+    }
+
+    // P6.1. One reading a frame at the most, for the hand first, and none while a key is on its way.
+    private static void P6DeskAsksOnceAFrameAndForTheHandFirst()
+    {
+        var host = new P6DeskHost(3); for (int k = 0; k < 120; k++) host.Engine.Library["m" + k.ToString("d3")] = new(1, 6, [k], 3); host.Page = 20; host.Sockets["one"] = P6Three; host.Engine.Roles["target"] = 1044;
+        void Frame(bool waits = false) { int before = host.Asked; host.Engine.Now += 16; host.Desk.Step(true, true, waits); Check(host.Asked - before <= (waits ? 0 : 1), $"{host.Asked - before} readings in one frame"); }
+        for (int k = 0; k < 40; k++) Frame(); Check(host.Desk.Macros.List.Whole && host.Desk.Shelf.Rows.Sum(row => row.Tiles.Count) == 121, "a macro is missing on the shelf"); host.Desk.Choose(host.Desk.Shelf.Rows[0].Tiles.First(tile => tile.Macro.Name == "one").Key, P6Press);
+        for (int k = 0; k < 10; k++) Frame(); int quiet = host.Asked; for (int k = 0; k < 60; k++) Frame(); Equal(host.Asked, quiet, "it asks although nothing changed");
+        // All of it is due at once, and the hand is asked for first, then the roles, then the library.
+        host.Desk.Lay(P6Key); host.Turn(); host.Changes(() => { }); host.Engine.Asked.Clear(); for (int k = 0; k < 30; k++) Frame();
+        string[] kinds = host.Engine.Asked.Select(one => (string)JsonNode.Parse(one)!["read"]!).Distinct().ToArray(); Equal(string.Join(" ", kinds.Take(3)), "macro.places solve.roles macro.selected", "another order"); Check(kinds.Contains("macro.library") && kinds.Contains("draft.phases"), string.Join(" ", kinds));
+        // While the engine works on the place, the rest is read all the same.
+        host = new P6DeskHost(); host.Frames(6); host.Picks("one"); host.Engine.Pends = int.MaxValue; host.Desk.Lay(P6Key); host.Changes(() => host.Engine.Library["new"] = new(1, 6, [0], 3)); host.Frames(20); Check(host.Desk.Shelf.Rows[0].Tiles.Any(tile => tile.Macro.Name == "new") && host.Desk.Stencil.Waits, "a place that is worked out holds up the library");
+        // A key on its way, or a turn that moves: nothing is asked.
+        host.Turn(); for (int k = 0; k < 20; k++) Frame(waits: true); int asked = host.Asked; host.Engine.Now += 100; host.Desk.Step(true, true, false); Equal(host.Asked, asked + 1);
+    }
+
+    // P6.1. The keys of the hand, with the numbers of the cells.
+    private static void P6DeskKeysOfTheHand()
+    {
+        P6DeskHost host = P6DeskOpen(); MacroDesk desk = host.Desk; UserEvent up = UserEvent.Key("PageDown");
+        foreach (HandKey key in Enum.GetValues<HandKey>()) Check(!desk.Key(key, "global", up), "a key is taken with nothing in hand"); Check(!desk.Type('5'), "a letter is taken with nothing in hand");
+        Equal(desk.Lay(P6Key), null); host.Frames(4); Equal(desk.Stencil.Place, 1000); int first = desk.Stencil.Shown!.Rotation;
+        Check(desk.Key(HandKey.Next, "global", up) && desk.Key(HandKey.Before, "global", up) && desk.Key(HandKey.Next, "global", up), "the copies"); host.Frames(3); Equal(desk.Stencil.Shown!.Rotation, host.Engine.Through("one", 1000)[1]); Check(first != desk.Stencil.Shown.Rotation, "the same copy");
+        // A number names a cell. Enter goes there and lets nothing go; the next Enter does.
+        Check(desk.Type('c') && desk.Type('1') && desk.Type('2') && !desk.Type('x') && !desk.Type('C') && desk.Line.EndsWith("cell C12", StringComparison.Ordinal), desk.Line); Check(desk.Key(HandKey.Rub, "global", P6Enter), "Backspace"); Equal(desk.Typed, "C1"); desk.Type('0');
+        desk.Key(HandKey.Enter, "global", P6Enter); Equal((desk.Stencil.Place, desk.Typed, desk.Stencil.InHand), ((int?)1009, "", true)); host.Frames(6); Equal(host.Sent.Count, 0, "the number of a cell lets the macro go");
+        foreach (char digit in "6001") desk.Type(digit); Equal(desk.Typed, "600", "a cell has three digits"); desk.Key(HandKey.Enter, "global", P6Enter); Equal(desk.Stencil.Place, 1059);
+        foreach (char digit in "601") desk.Type(digit); desk.Key(HandKey.Enter, "global", P6Enter); Equal((desk.Typed, desk.Stencil.Why, desk.Stencil.Place, desk.Stencil.InHand), ("601", (string?)CapNaming.BadCap, (int?)1059, true), "a cell that is none");
+        // Esc takes the number first and the macro after it; a key that is held down does nothing twice.
+        Check(desk.Key(HandKey.Esc, "global", up) && desk.Typed == "" && desk.Stencil.InHand && desk.Key(HandKey.Esc, "global", up, echo: true) && desk.Stencil.InHand, "Esc puts the macro back with the number"); host.Frames(5);
+        desk.Key(HandKey.Enter, "global", P6Enter, echo: true); host.Frames(5); Equal((desk.Stencil.InHand, host.Sent.Count), (true, 0), "a held Enter lets it go"); int shown = desk.Stencil.Shown!.Rotation;
+        desk.Type('7'); desk.Key(HandKey.Left, "global", up); Equal(desk.Typed, "", "a number that is left behind"); desk.Key(HandKey.Right, "global", up); host.Frames(4); shown = desk.Stencil.Shown!.Rotation; desk.Key(HandKey.Enter, "global", P6Enter); host.Frames(5);
+        Equal(host.Previews.Single(), ("operation.preview", StencilRequests.Recipe(host.Engine.Letters("one", shown)), P6Enter)); Equal(desk.Previewed is var copy ? (copy!.Macro.Name, copy.Rotation, copy.Turns) : default, ("one", shown, P6Host.Turns(host.Engine.Library["one"], shown)));
+        // Each end takes what was typed with it, and nothing goes out.
+        foreach (Action<P6DeskHost> end in new Action<P6DeskHost>[] { of => of.Desk.Away(), of => of.Desk.Key(HandKey.Esc, "", up), of => { of.Engine.Mode = "jumble_on"; of.Tell(); }, of => { of.Engine.Opening = "o2"; of.Tell(); }, of => of.Desk.Close() })
+        {
+            host = P6DeskOpen(); host.Desk.Lay(P6Key); host.Frames(3); host.Desk.Type('5'); end(host); if (host.Desk.Stencil.InHand) end(host);
+            Equal((host.Desk.Stencil.InHand, host.Desk.Typed, host.Desk.Line), (false, "", "")); host.Frames(20); Equal(host.Sent.Count, 0);
+        }
+        // With Jumble on it is not taken in hand, and says so.
+        host = P6DeskOpen(); host.Engine.Mode = "jumble_on"; host.Tell(); host.Frames(3); Equal(host.Desk.Lay(P6Key), Stencil.JumbleOn); Equal(host.Desk.Why, Stencil.JumbleOn);
+    }
+
+    // P6.1. The shelf, the sockets and the source are of the macro that the engine has as the chosen one.
+    private static void P6DeskHasOneChosenMacro()
+    {
+        P6DeskHost host = P6DeskOpen(of => { of.Sockets["one"] = P6Three; of.Effects["one"] = "[[6,3,3],[8,1,1]]"; }); MacroDesk desk = host.Desk; string At() => $"{desk.Shelf.At?.Macro.Name} {desk.Sockets.Macro?.Name} {desk.Source.Of?.Macro.Name}";
+        Equal(At(), "one one one"); host.Picks("two"); Equal(At(), "two two two"); Equal(host.Sent.Single(), ("macro.select", "{\"macro\":{\"record\":\"macro/two\",\"version\":1}}", P6Press));
+        // The same macro in another row is the same choice, and nothing goes out.
+        host.Picks("one"); host.Sent.Clear(); string other = desk.Shelf.Rows.SelectMany(row => row.Tiles).Last(tile => tile.Macro.Name == "one").Key; Check(desk.Shelf.At!.Key != other, "the macro stands in one row"); desk.Choose(other, P6Press); host.Frames(4); Equal((desk.Shelf.At?.Key, host.Sent.Count), ((string?)other, 0));
+        // Arrows choose too. A filter hides the tile, and the choice stands.
+        desk.Shelf.Find("one"); desk.Shelf.Find(""); Equal(desk.Move(0, 1, P6Key), null); host.Frames(4); Equal(At(), "three three three"); desk.Shelf.Find("two"); host.Frames(4); Equal((desk.Shelf.At?.Key, desk.Sockets.Macro?.Name, host.Taken?.Name), ((string?)null, (string?)"three", (string?)"three")); desk.Shelf.Find(""); host.Frames(2); Equal(At(), "three three three");
+        // The engine refuses, or another part of the window chooses: the desk shows what the engine has.
+        host.Refuses = "it is not possible now"; string two = desk.Shelf.Rows.SelectMany(row => row.Tiles).First(tile => tile.Macro.Name == "two").Key; Equal(desk.Choose(two, P6Press), "it is not possible now"); host.Frames(4); Equal(At(), "three three three"); host.Taken = ("two", 1); host.Changes(() => { }); host.Frames(4); Equal(At(), "two two two");
+        // A new version of it: what is plugged in stays to be seen, nothing is done with it, and it can be opened again.
+        host.Picks("one"); desk.Sockets.Plug("target", 1005); host.Sent.Clear(); host.Changes(() => host.Engine.Library["one"] = host.Engine.Library["one"] with { Version = 2 }); host.Frames(6); Equal(desk.Sockets.Gone, "one is at version 2 now, not 1. Open it again."); Equal(desk.Preview(P6Press), desk.Sockets.Gone); Equal(desk.Alone(P6Press), desk.Sockets.Gone); Equal(desk.Offer(KeepWay.Inverse).Why, desk.Sockets.Gone); Equal(desk.Add(SocketKind.Frame, P6Press), desk.Sockets.Gone); Equal(desk.Source.Of, null, "the source of an older version"); Equal(host.Sent.Count, 0);
+        host.Picks("one"); Equal((desk.Sockets.Gone, desk.Sockets.Macro!.Version, desk.Sockets.Place(SocketKind.Target), desk.Source.Of!.Macro.Version), ((string?)null, 2L, (int?)1005, 2L));
+        host.Changes(() => host.Engine.Library.Remove("one")); host.Frames(6); Equal(desk.Sockets.Gone, "one is not in the library any more.");
+    }
+
+    private static void P6DeskKeepsNothingOfAnotherSolve()
+    {
+        foreach (bool closes in new[] { false, true })
+        {
+            P6DeskHost host = P6DeskOpen(of => { of.Sockets["one"] = P6Three; of.Engine.Roles["target"] = 1005; of.Row["Core"] = 4; }); MacroDesk desk = host.Desk; desk.Tab(1); desk.Mark(); host.Picks("two"); desk.Combine(Composition.InARow, P6Press); Check(desk.Asked != null, "no question");
+            desk.Alone(P6Press); Check(desk.Previewed != null && desk.Kept != null, "no copy"); desk.Keep(desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press); Check(desk.Keeps.Runs, "nothing is kept"); int sent = host.Sent.Count; host.Picks("one"); host.Sent.Clear();
+            if (closes) desk.Close(); else { host.Taken = null; host.Engine.Opening = "o2"; host.Engine.Roles.Clear(); host.Tell(); }
+            Equal((desk.Asked, desk.Previewed, desk.Kept, desk.Keeps.Runs, desk.Socket, desk.Sockets.Macro, desk.Source.Of, desk.Why, desk.Told, desk.Copies.Macro, desk.Macros.MarkedCount, desk.Shelf.Rows.Count), (null, null, null, false, null, null, null, null, null, null, 0, 0), "something of the solve before"); host.Frames(30, source: true); Equal(host.Sent.Count, 0);
+        }
+        // Also where it goes under a call.
+        P6DeskHost under = P6DeskOpen(); under.Keys = () => { under.Engine.Opening = "o2"; under.Tell(); }; under.Desk.Keep(under.Desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press); under.Frames(20); Equal(under.Sent.Count, 0, "a macro of the solve before is kept in this one");
+        under = P6DeskOpen(); under.Desk.Keep(under.Desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press); under.Keys = () => { under.Engine.Opening = "o2"; under.Tell(); }; under.Frames(20); Equal((under.Sent.Count, under.Desk.Keeps.Runs), (0, false));
+    }
+
+    // P6.11. Tab to a socket, Enter for the chosen piece, and a value by its type.
+    private static void P6DeskFillsSocketsByKeys()
+    {
+        P6DeskHost host = P6DeskOpen(of => { of.Sockets["one"] = "[{\"slot\":\"target\"},{\"slot\":\"value\",\"name\":\"times\",\"type\":\"Nat\"},{\"slot\":\"target_frame\"}]"; of.Engine.Roles["target"] = 1044; }); MacroDesk desk = host.Desk; SocketRow Row() => desk.Sockets.Rows.Single(row => row.Name == desk.Socket);
+        Equal((desk.Socket, desk.Enter()), ((string?)null, (string?)Sockets.NotIts)); Check(desk.Tab(1) && desk.Socket == "target" && desk.Tab(1) && desk.Socket == "times" && desk.Tab(1) && desk.Socket == "target_frame" && !desk.Tab(1) && desk.Socket == null && desk.Tab(-1) && desk.Socket == "target_frame", "the order of the sockets");
+        desk.At("target"); Equal((Row().ByRole, Row().Stands), (true, PlaceNames.Place(1044))); Equal(desk.Enter(), SolveStrip.ChooseFirst); host.Chosen = 1012; Equal(desk.Enter(), null); Equal((Row().ByRole, Row().Stands), (false, PlaceNames.Place(1012)));
+        // What is typed goes before the chosen piece, and a wrong name changes nothing.
+        desk.Sockets.Type("target", "@nowhere"); Equal(desk.Enter(), Sockets.NoPlace); Equal(Row().Stands, PlaceNames.Place(1012)); desk.Sockets.Type("target", "@1050"); Equal(desk.Enter(), null); Equal(Row().Stands, PlaceNames.Place(1050)); desk.Sockets.Type("target", ""); Equal(desk.Enter(), null); Equal((Row().ByRole, Row().Stands), (true, PlaceNames.Place(1044)), "an empty field gives the socket back to its role");
+        // A value says what it takes, and a wrong one is not taken. No piece goes there.
+        desk.At("times"); Equal(desk.Enter(), SocketValue.Takes(SocketType.Nat)); Equal(Row().Script, null, "the chosen piece is a value"); desk.Sockets.Type("times", "-3"); Equal(desk.Enter(), SocketValue.Takes(SocketType.Nat)); Equal((Row().Script, Row().Typed), ((string?)null, (string?)"-3")); desk.Sockets.Type("times", "3"); Equal(desk.Enter(), null); Equal(Row().Script, "3");
+        desk.At("target_frame"); Equal(desk.Enter(), Sockets.NoFrame); Equal(host.Sent.Count, 0, "what is plugged in goes out");
+        // The socket is taken away, and the keys are at none.
+        desk.At("times"); desk.Remove("times", P6Enter); host.Frames(4); Equal((desk.Socket, desk.Sockets.Rows.Count), ((string?)null, 2));
+    }
+
+    // P6.12. Each change goes out as the whole list. Never: a change is made of a list that the engine has no more, so that a socket is lost.
+    private static void P6DeskLosesNoSocket()
+    {
+        P6DeskHost host = P6DeskOpen(); MacroDesk desk = host.Desk; string Kept() => string.Join(" ", SocketForm.Read(JsonDocument.Parse(host.Sockets.GetValueOrDefault("one") ?? "[]").RootElement).Select(one => one.Name));
+        Equal(desk.Add(SocketKind.Target, P6Press), null); Equal(desk.Add("times", SocketType.Nat, P6Press), MacroDesk.SocketsRead, "the next change is made of the list before"); Equal(Kept(), "target"); host.Frames(3); Equal(desk.Add("times", SocketType.Nat, P6Press), null); host.Frames(3); Equal(Kept(), "target times"); Equal(desk.Reorder("times", -1, P6Enter), null); host.Frames(3); Equal(Kept(), "times target"); Equal(host.Sent[^1], ("macro.socket.set", "{\"macro\":{\"record\":\"macro/one\",\"version\":1},\"sockets\":[{\"slot\":\"value\",\"name\":\"times\",\"type\":\"Nat\"},{\"slot\":\"target\"}]}", P6Enter));
+        // One step back of the desk, from elsewhere: the next change is made of the list that stands then. What was plugged in stays.
+        desk.Sockets.Plug("target", 1012); host.Changes(() => host.Sockets["one"] = "[{\"slot\":\"target\"}]"); Equal(desk.Add(SocketKind.BufferA, P6Press), MacroDesk.SocketsRead); host.Frames(3); Equal(desk.Add(SocketKind.BufferA, P6Press), null); host.Frames(3); Equal((Kept(), desk.Sockets.Place(SocketKind.Target)), ("target buffer_a", (int?)1012));
+        // A call that runs on: nothing more goes out before its receipt.
+        host.Runs = true; Equal(desk.Add(SocketKind.BufferB, P6Press), null); host.Frames(6); int sent = host.Sent.Count; Equal(desk.Remove("target", P6Press), MacroDesk.SocketsRead); Equal(host.Sent.Count, sent); host.Ends!(); host.Frames(3); Equal(Kept(), "target buffer_a buffer_b"); Equal(desk.Remove("target", P6Press), null); host.Frames(3); Equal(Kept(), "buffer_a buffer_b");
+        // A refusal is said and changes nothing, and the next change goes out. At the end of the list nothing is sent and nothing is said.
+        host.Refuses = "the engine says no"; Equal(desk.Remove("buffer_a", P6Press), "the engine says no"); Equal(desk.Sockets.Why, "the engine says no"); host.Frames(3); Equal(Kept(), "buffer_a buffer_b"); sent = host.Sent.Count; Equal(desk.Reorder("buffer_a", -1, P6Press), null); Equal((host.Sent.Count, desk.Why), (sent, (string?)null)); Equal(desk.Add(SocketKind.BufferA, P6Press), Sockets.Twice); host.Busy = "a key goes first"; Equal(desk.Remove("buffer_a", P6Press), "a key goes first"); host.Busy = null;
+        // A key that was on its way takes another macro: the change is not made on that one.
+        host.Keys = () => { host.Taken = ("two", 1); host.Changes(() => { }); }; Equal(desk.Add(SocketKind.Target, P6Press), MacroDesk.SocketsRead); Equal(host.Sent.Count, sent); host.Frames(4); Equal(desk.Sockets.Macro!.Name, "two");
+    }
+
+    // The copies through all these places by a slow look at every rotation.
+    private static int[] P6Through(P6DeskHost host, string name, params int[] places) => Enumerable.Range(0, StencilRequests.Rotations).Where(r => places.All(at => host.Engine.Through(name, at).Contains(r))).ToArray();
+    private static int[] P6Goes(P6DeskHost host) { var seen = new List<int>(); host.Desk.Key(HandKey.Before, "", P6Key); host.Desk.Key(HandKey.Next, "", P6Key); for (int k = 0; k < (host.Desk.Copies.Which?.Count ?? 0); k++) { Equal(host.Desk.Copies.Which!.Value.Number, k + 1); seen.Add(host.Desk.Copies.Shown!.Rotation); host.Desk.Key(HandKey.Next, "", P6Key); } return seen.ToArray(); }
+
+    // P6.13. Each copy that moves all of the places, none besides, and none left out; in the order of the rotations.
+    private static void P6DeskFindsEveryCopyThroughThePlaces()
+    {
+        foreach ((int orbit, int limit, int[] shape, int[] places) in new (int, int, int[], int[])[] { (6, 200, [0, 5, 300], [1005]), (6, 7, [0, 5, 300], [1005, 1010]), (6, 200, [0, 5, 300], [1005, 1010, 1305]), (34, 11, [0, 1, 2, 3], [5, 6]), (34, 200, [0, 1, 2, 3], [7, 7, 5]), (6, 200, [0, 1, 2], [1000, 1719]),
+            // More pieces than a copy's list has: then the other place is read for itself.
+            (6, 200, Enumerable.Range(0, 260).ToArray(), [1000, 1250]), (6, 200, Enumerable.Range(0, 720).ToArray(), [1000, 1001, 1002]), (12, 200, [0, 700], [6000, 6700]) })
+        {
+            P6DeskHost host = P6DeskOpen(of => { of.Engine.Library["one"] = new(1, orbit, shape, 14); of.Sockets["one"] = P6Three; }, limit); string[] sockets = ["target", "buffer_a", "buffer_b"]; for (int k = 0; k < places.Length; k++) Check(host.Desk.Sockets.Plug(sockets[k], places[k]), "it is not plugged in");
+            int[] all = P6Through(host, "one", places); Check(all.Length > 1, "this case has one copy"); Equal(host.Desk.Preview(P6Press), null); for (int k = 0; k < 3000 && host.Desk.Copies.Waits; k++) host.Frames(1); Sequence(P6Goes(host), all, $"O{orbit} through {string.Join(", ", places)}: other copies"); Equal(host.Sent.Count, 0, "one of several goes out by itself");
+            host.Desk.Key(HandKey.Before, "", P6Key); Equal(host.Desk.Copies.Shown!.Rotation, all[^1], "back from the first is the last"); Check(host.Desk.Line.StartsWith($"one: {all.Length} of {all.Length} · holds no role · ", StringComparison.Ordinal), host.Desk.Line);
+        }
+        // A place of another orbit: a copy's list says nothing of it, so it is read for itself.
+        P6DeskHost two = P6DeskOpen(of => of.Sockets["one"] = P6Three); two.Desk.Sockets.Plug("target", 1005); two.Desk.Sockets.Plug("buffer_a", 3005); two.Desk.Preview(P6Press); two.Frames(20); Equal((two.Desk.Why, two.Sent.Count), ((string?)SocketCopies.None, 0)); Check(two.Engine.Asked.Any(one => one.Contains("\"position\":3005", StringComparison.Ordinal)), "the other place is not asked for");
+        // No copy moves both: a sentence, and nothing in its place.
+        two = P6DeskOpen(of => of.Sockets["one"] = P6Three); two.Desk.Sockets.Plug("target", 1005); two.Desk.Sockets.Plug("buffer_b", 1007); Equal(P6Through(two, "one", 1005, 1007).Length, 0); two.Desk.Preview(P6Press); two.Frames(20); Equal((two.Desk.Why, two.Desk.Copies.Shown, two.Sent.Count), ((string?)"No turned copy moves all of these places", (StencilCopy?)null, 0));
+    }
+
+    private static P6DeskHost P6DeskOneCopy(Action<P6DeskHost>? with = null)
+    {
+        // An orbit of 7,200 places: a macro of one piece has one copy through each.
+        P6DeskHost host = P6DeskOpen(of => { of.Engine.Library["one"] = new(1, 20, [0], 14); of.Sockets["one"] = P6Three; of.Engine.Roles["target"] = 10044; with?.Invoke(of); }); return host;
+    }
+
+    // P6.13. What goes out is the copy that was shown, by the press that asked for it, and only that.
+    private static void P6DeskPreviewsTheCopyThatItShows()
+    {
+        // One copy goes out at once, through the role that stands in the socket.
+        P6DeskHost host = P6DeskOneCopy(); MacroDesk desk = host.Desk; Equal(desk.Preview(P6Press), null); host.Frames(8); Equal(P6Through(host, "one", 10044).Single(), 44); Equal(host.Previews.Single(), ("operation.preview", StencilRequests.Recipe(host.Engine.Letters("one", 44)), P6Press)); Equal((desk.Previewed!.Rotation, desk.Copies.Macro, desk.Why), (44, (SolveMacro?)null, (string?)null));
+        // Of several the shown one, by the press that lets it go: Enter, or Preview once more.
+        foreach (bool key in new[] { true, false })
+        {
+            host = P6DeskOpen(of => of.Sockets["one"] = P6Three); desk = host.Desk; desk.Sockets.Plug("target", 1005); desk.Preview(P6Press); host.Frames(8); desk.Key(HandKey.Next, "", P6Key); desk.Key(HandKey.Next, "", P6Key); int shown = desk.Copies.Shown!.Rotation; Equal((shown, desk.Kept!.Rotation), (host.Engine.Through("one", 1005)[2], shown)); host.Frames(30); Equal(host.Sent.Count, 0);
+            Check(desk.Key(HandKey.Enter, "", P6Enter, echo: true), "a held Enter"); Check(desk.Copies.Shown != null, "a held Enter lets it go"); if (key) desk.Key(HandKey.Enter, "", P6Enter); else Equal(desk.Preview(P6Enter), null); host.Frames(5); Equal(host.Previews.Single(), ("operation.preview", StencilRequests.Recipe(host.Engine.Letters("one", shown)), P6Enter)); host.Frames(30); Equal(host.Sent.Count, 1);
+        }
+        // Esc, a macro in hand, another macro and Jumble end it, in each of its stages: nothing goes out.
+        foreach (Action<P6DeskHost> end in new Action<P6DeskHost>[] { of => of.Desk.Key(HandKey.Esc, "", P6Key), of => of.Desk.Away(), of => of.Desk.Lay(P6Key), of => of.Picks("two"), of => { of.Engine.Mode = "jumble_on"; of.Tell(); }, of => { of.Engine.Opening = "o2"; of.Tell(); } })
+            foreach (int frames in new[] { 0, 1, 2 }) { host = P6DeskOneCopy(of => of.Engine.Pends = 2); host.Desk.Preview(P6Press); host.Frames(frames * 4); if (host.Previews.Any()) continue; end(host); host.Frames(40); Equal(host.Previews.Count(), 0, "it goes out after its end"); }
+        // An answer that comes after a long while previews nothing by itself: the copy is shown, and waits for the solver.
+        host = P6DeskOneCopy(of => of.Engine.Pends = 300); host.Desk.Preview(P6Press); host.Frames(1500); Equal((host.Previews.Count(), host.Desk.Copies.Which), (0, ((int, int)?)(1, 1))); host.Engine.Pends = 0; host.Desk.Key(HandKey.Enter, "", P6Enter); host.Frames(5); Equal(host.Previews.Single().By, P6Enter);
+        // What the engine refuses is said. A break of its work is asked for once more.
+        host = P6DeskOneCopy(of => of.Engine.RefusedAfter = "This macro has no turns."); host.Desk.Preview(P6Press); host.Frames(8); Equal((host.Desk.Why, host.Sent.Count), ((string?)"This macro has no turns.", 0)); host = P6DeskOneCopy(of => of.Engine.Breaks = 1); host.Desk.Preview(P6Press); host.Frames(20); Equal(host.Previews.Count(), 1);
+        // A preview that the session refuses is no copy that was previewed.
+        host = P6DeskOneCopy(); host.Refuses = "another word is worked out"; host.Desk.Preview(P6Press); host.Frames(8); Equal((host.Desk.Why, host.Desk.Previewed), ((string?)"another word is worked out", (MacroCopy?)null));
+    }
+
+    // P6.13. Never: a preview of what stood in the sockets before. At each stage the sockets change, and nothing goes out.
+    private static void P6DeskSocketsThatChangePreviewNothing()
+    {
+        foreach (Action<P6DeskHost> change in new Action<P6DeskHost>[] { of => of.Desk.Sockets.Plug("target", 10050), of => of.Desk.Sockets.Plug("buffer_a", 10050), of => { of.Desk.Sockets.Type("target", "@10051"); of.Desk.Sockets.Enter("target"); }, of => of.Changes(() => of.Engine.Roles["target"] = 10060), of => of.Turn(), of => of.Changes(() => of.Sockets["one"] = "[{\"slot\":\"target\"}]") })
+        {
+            int tried = 0;
+            for (int frames = 0; frames < 14; frames++)
+            {
+                P6DeskHost host = P6DeskOneCopy(of => of.Engine.Pends = 1); host.Desk.Preview(P6Press); host.Frames(frames); if (host.Previews.Any()) break; tried++; change(host); host.Frames(40); Equal((host.Previews.Count(), host.Desk.Copies.Macro, host.Desk.Stencil.Held), (0, (SolveMacro?)null, (StencilCopy?)null), $"after {frames} frames"); Equal(host.Desk.Why, SocketCopies.Changed);
+            }
+            Check(tried >= 6, $"it was tried in {tried} stages only");
+        }
+        // The same by a key that was on its way when the turns were read.
+        P6DeskHost late = P6DeskOneCopy(); late.Desk.Preview(P6Press); late.Keys = () => late.Changes(() => late.Engine.Roles["target"] = 10060); late.Frames(20); Equal((late.Previews.Count(), late.Desk.Why), (0, (string?)SocketCopies.Changed));
+        // Right after a change the roles on the screen are those before it: then the press waits for nobody and says so.
+        late = P6DeskOneCopy(); late.Changes(() => late.Engine.Roles["target"] = 10060); Equal(late.Desk.Preview(P6Press), MacroDesk.RolesRead); late.Frames(20); Equal(late.Sent.Count, 0); late.Desk.Preview(P6Press); late.Frames(10); Equal(late.Desk.Previewed!.Rotation, 60);
+        // The hand is not of the sockets: a change of them leaves it.
+        late = P6DeskOneCopy(); late.Desk.Lay(P6Key); late.Frames(5); late.Engine.Pends = 2; late.Desk.Key(HandKey.Enter, "", P6Enter); late.Desk.Sockets.Plug("target", 10050); late.Frames(20); Equal(late.Previews.Count(), 1);
+    }
+
+    // P6.13. What is missing in the sockets is said, and what had no part in the copy is not passed off as if it had.
+    private static void P6DeskSaysWhatHadNoPart()
+    {
+        P6DeskHost host = P6DeskOneCopy(); host.Desk.Preview(P6Press); Equal(host.Desk.Told, "Buffer A and Buffer B are empty and had no part in it"); host.Frames(8); Equal((host.Desk.Told, host.Previews.Count()), ((string?)"Buffer A and Buffer B are empty and had no part in it", 1));
+        host = P6DeskOneCopy(of => of.Engine.Roles.Clear()); Equal(host.Desk.Preview(P6Press), SocketCopies.NothingIn); Equal(host.Sent.Count, 0);
+        // What is typed and not entered stands in no socket.
+        host = P6DeskOneCopy(); host.Desk.Sockets.Type("buffer_a", "@10050"); Equal(host.Desk.Preview(P6Press), "Buffer A: what is typed there is not entered yet."); host.Desk.Sockets.Type("buffer_a", "@x"); host.Desk.Sockets.Enter("buffer_a"); Equal(host.Desk.Preview(P6Press), Sockets.NoPlace); Equal(host.Sent.Count, 0);
+        // A value has to be there, and changes no turn: both are said. Without a place the macro goes out as it is.
+        const string Value = "[{\"slot\":\"value\",\"name\":\"times\",\"type\":\"Nat\"}]"; host = P6DeskOpen(of => of.Sockets["one"] = Value); Equal(host.Desk.Preview(P6Press), "times (Nat) is empty. " + SocketValue.Takes(SocketType.Nat)); host.Desk.Sockets.Type("times", "3"); host.Desk.Sockets.Enter("times"); Equal(host.Desk.Preview(P6Press), null); Equal(host.Sent.Single(), ("operation.preview", "{\"draft\":{\"macro\":{\"record\":\"macro/one\",\"version\":1}}}", P6Press)); Equal((host.Desk.Told, host.Desk.Previewed!.Rotation), ((string?)SocketCopies.Values, 0));
+        host = P6DeskOpen(of => of.Refusals["one"] = "it has no word of this puzzle"); Equal(host.Desk.Preview(P6Press), "it has no word of this puzzle"); Equal(host.Desk.Alone(P6Press), "it has no word of this puzzle"); Equal(host.Sent.Count, 0);
+        host = P6DeskOneCopy(); host.Engine.Mode = "jumble_on"; host.Tell(); Equal(host.Desk.Preview(P6Press), Stencil.JumbleOn); host.Frames(5); Equal(host.Desk.Sockets.Rows[0].Stands, SolveRail.JumbleOff); host.Desk.Close(); Equal(host.Desk.Preview(P6Press), SessionRows.NoSession);
+    }
+
+    // P6.19. The copy is saved as it was shown, its words stand first, and the new macro is found and chosen.
+    private static void P6DeskKeepsACopyAndFindsIt()
+    {
+        P6DeskHost host = P6DeskOpen(of => of.Page = 2); MacroDesk desk = host.Desk; Equal(desk.Offer(KeepWay.Copy), ((KeepOffer?)null, (string?)MacroDesk.NoCopy)); desk.Lay(P6Key); host.Frames(4); desk.Key(HandKey.Next, "", P6Key); host.Frames(2); int rotation = desk.Stencil.Shown!.Rotation; long turns = desk.Stencil.Shown.Turns; KeepOffer offer = desk.Offer(KeepWay.Copy).Offer!;
+        Equal((offer.Turns, offer.Args), (turns, $"{{\"macro\":{{\"record\":\"macro/one\",\"version\":1}},\"transform\":{{\"rotation\":{rotation}}}}}")); Equal(offer.Words, $"one under rotation {rotation}, {turns} turns" + (turns == 14 ? "" : "; one has 14"));
+        // It stands on the screen for a frame, and is sent in the one after it, once.
+        Equal(desk.Keep(offer, KeepWay.Copy, P6Press), null); Equal((desk.Keeps.Words, host.Sent.Count), ((string?)("Keeping " + offer.Words), 0)); Equal(desk.Keep(offer, KeepWay.Copy, P6Press), MacroKeeps.Busy); host.Frames(1); Equal(host.Sent.Count, 0, "it is sent before a frame has shown it"); host.Frames(1); Equal(host.Sent.Single(), ("macro.variant.create", offer.Args, P6Press)); host.Frames(20);
+        string name = $"one rotation {rotation}"; Equal((desk.Sockets.Macro!.Name, desk.Shelf.At!.Macro.Name, desk.Told, desk.Keeps.Runs), (name, name, $"Kept as {name}, {turns} turns", false)); Equal(host.Sent.Count(one => one.Row == "macro.variant.create"), 1); Equal(host.Sent[^1], ("macro.select", $"{{\"macro\":{{\"record\":\"macro/{name}\",\"version\":1}}}}", P6Press));
+        // The same again has another name, and that one is found, not the first. The hand still has the macro that it had.
+        Equal(desk.Stencil.Macro!.Name, "one"); desk.Keep(desk.Offer(KeepWay.Copy).Offer!, KeepWay.Copy, P6Press); host.Frames(20); Equal(desk.Sockets.Macro!.Name, name + " 2");
+        // The copy that was previewed last can still be kept.
+        desk.Key(HandKey.Enter, "", P6Enter); host.Frames(6); Check(desk.Stencil.Macro == null && desk.Offer(KeepWay.Copy).Offer == offer, "the copy that was previewed is lost");
+        // The inverse and the copy after a word, of the chosen macro.
+        host.Picks("one"); desk.Keep(desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press); host.Frames(20); Equal((desk.Sockets.Macro!.Name, desk.Told), ("one inverse", (string?)"Kept as one inverse, 14 turns"));
+        // The solver chooses another macro meanwhile: theirs stays chosen.
+        host.Picks("one"); desk.Keep(desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press); host.Frames(1); host.Runs = true; host.Frames(1); host.Picks("two"); host.Ends!(); host.Frames(20); Equal((desk.Sockets.Macro!.Name, desk.Told, host.Engine.Library.ContainsKey("one inverse 2")), ("two", (string?)"Kept as one inverse 2, 14 turns", true));
+        // A refusal is said, at once or later, and the next press goes out.
+        foreach (bool runs in new[] { false, true }) { host.Picks("one"); desk.Keep(desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press); host.Frames(1); (host.Refuses, host.Runs) = ("the copy of this macro does something else than the macro", runs); host.Frames(3); if (runs) { Check(desk.Keeps.Runs, "it has ended"); host.Ends!(); } Equal((desk.Why, desk.Keeps.Runs), ((string?)"the copy of this macro does something else than the macro", false)); }
+        // It is taken back before the library is read: nothing is said to be it.
+        desk.Keep(desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press); host.Frames(2); string last = host.Engine.Library.Keys.Last(key => key.StartsWith("one inverse", StringComparison.Ordinal)); host.Changes(() => host.Engine.Library.Remove(last)); host.Frames(20); Equal((desk.Why, desk.Sockets.Macro!.Name), ((string?)MacroKeeps.NotFound, "one"));
+    }
+
+    // P6.19. Never: a longer copy without its number, or another one than the solver saw.
+    private static void P6DeskKeepsOnlyWhatWasSeen()
+    {
+        P6DeskHost host = P6DeskOpen(); MacroDesk desk = host.Desk; desk.Lay(P6Key); host.Frames(4); KeepOffer saw = desk.Offer(KeepWay.Copy).Offer!; desk.Key(HandKey.Next, "", P6Key); host.Frames(3); Equal(desk.Keep(saw, KeepWay.Copy, P6Press), SolveMacros.NotAsked); host.Frames(5); Equal(host.Sent.Count, 0, "another copy than the one that was seen");
+        foreach (int at in new[] { 1000, 1001, 1002, 1003 }) { desk.Stencil.Cell("C" + (at - 999)); host.Frames(4); KeepOffer one = desk.Offer(KeepWay.Copy).Offer!; Check(one.Words.Contains($", {one.Turns} turns", StringComparison.Ordinal) && (one.Turns == 14) == !one.Words.Contains("one has 14", StringComparison.Ordinal), one.Words); } desk.Away();
+        KeepOffer after = desk.Offer(KeepWay.Reference, "word[+5, -8]").Offer!; Equal((after.Turns, after.Words), (18L, "one after a reference word, 18 turns; one has 14")); Check(JsonNode.DeepEquals(JsonNode.Parse(after.Args), JsonNode.Parse("{\"macro\":{\"record\":\"macro/one\",\"version\":1},\"transform\":{\"reference\":{\"recipe\":[{\"kind\":\"word\",\"moves\":[5,-8]}]}}}")), after.Args);
+        foreach (string bad in new[] { "menu[0:1]", "word[0]", "word[1201]", "ring", "word[]" }) { (KeepOffer? offer, string? why) = desk.Offer(KeepWay.Reference, bad); Check(offer == null && why is { Length: > 5 }, "it is taken: " + bad); } Equal(desk.Offer(KeepWay.Reference, "menu[0:1]").Why, MacroDesk.BadReference); Equal(desk.Offer(KeepWay.Reference).Why, MacroDesk.BadReference);
+        // The marked macro is the word, at its version.
+        host.Picks("two"); desk.Mark(); host.Picks("one"); after = desk.Offer(KeepWay.Reference).Offer!; Equal((after.Turns, after.Args), (32L, "{\"macro\":{\"record\":\"macro/one\",\"version\":1},\"transform\":{\"reference\":{\"record\":\"macro/two\",\"version\":1}}}")); host.Sent.Clear(); desk.Keep(after, KeepWay.Reference, P6Press); host.Frames(20); Equal(desk.Sockets.Macro!.Name, "one reference");
+        // Another typed word by now, and a library that is not read whole.
+        host.Picks("one"); Equal(desk.Keep(desk.Offer(KeepWay.Reference, "word[+1]").Offer!, KeepWay.Reference, P6Press, "word[+1, +2]"), SolveMacros.NotAsked); host.Page = 1; host.Changes(() => { }); Equal(desk.Keep(desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press), SolveMacros.NamesUnread); Check(!desk.Keeps.Runs, "it runs"); host.Frames(20); Equal(desk.Keep(desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press), null);
+        host.Engine.Mode = "jumble_on"; host.Tell(); host.Frames(20); Equal(desk.Keep(saw, KeepWay.Copy, P6Press), Stencil.JumbleOn);
+    }
+
+    // P6.20. The chosen macro is A, the marked ones follow in the order of their marks. What is made is said with its turns.
+    private static void P6DeskCombinesWhatIsMarked()
+    {
+        P6DeskHost host = P6DeskOpen(of => of.Engine.Library["four"] = new(1, 6, [1], 2)); MacroDesk desk = host.Desk; Equal(desk.Combine(Composition.InARow, P6Press), MacroCombine.NoOther); Equal(desk.Combine(Composition.Around, P6Press), MacroCombine.NoOther); host.Picks("two"); Equal(desk.Mark(), null); host.Picks("one"); host.Sent.Clear();
+        string Ref(string name) => $"{{\"record\":\"macro/{name}\",\"version\":1}}";
+        foreach ((Composition how, string engine, string operands, long turns, string words) in new[] { (Composition.InARow, "concat", Ref("one") + "," + Ref("two"), 23L, "one, then two, 23 turns"), (Composition.Around, "conjugate", Ref("one") + "," + Ref("two"), 37L, "one, two, then one undone (A B A^-1, which is not R^-1 M R), 37 turns"), (Composition.Commutator, "commutator", Ref("one") + "," + Ref("two"), 46L, "one, two, one undone, then two undone (A B A^-1 B^-1), 46 turns"), (Composition.Inverse, "inverse", Ref("one"), 14L, "the inverse of one, 14 turns") })
+        {
+            CombineOffer offer = desk.Combined(how).Offer!; Equal((offer.Turns, offer.Words), (turns, words)); host.Row["Core"] = 0; host.Changes(() => { }); host.Frames(4); host.Sent.Clear(); Equal(desk.Combine(how, P6Press), null); Equal(host.Sent.Single(), ("macro.compose", $"{{\"operands\":[{operands}],\"composition\":\"{engine}\"}}", P6Press)); Equal(desk.Asked, null); Check(desk.Told!.Contains("One step back of the desk", StringComparison.Ordinal), desk.Told); host.Frames(4);
+        }
+        // Three in the order of the marks, and a mark that is taken away and set again is the last. A B A^-1 is of two.
+        host.Picks("four"); desk.Mark(); host.Picks("three"); desk.Mark(); host.Picks("two"); desk.Mark(); desk.Mark(); host.Picks("one"); Equal(desk.Combined(Composition.InARow).Offer!.Words, "one, then four, then three, then two, 30 turns"); Equal(desk.Combined(Composition.Commutator).Why, MacroCombine.OneOther); host.Picks("four"); Equal(desk.Combined(Composition.InARow).Offer!.Words, "four, then three, then two, 16 turns", "the chosen one stands twice");
+        // A marked macro that is gone is not left out in silence.
+        host.Changes(() => host.Engine.Library.Remove("three")); host.Frames(6); host.Sent.Clear(); host.Row["Core"] = 0; Equal(desk.Combine(Composition.InARow, P6Press), MacroCombine.NotThere); host.Changes(() => host.Refusals["two"] = "it needs Jumble"); host.Frames(6); host.Engine.Library["three"] = new(1, 12, [0], 5); host.Changes(() => { }); host.Frames(6); Equal(desk.Combine(Composition.InARow, P6Press), "two: it needs Jumble"); Equal(host.Sent.Count, 0);
+        SolveMacro some = P6Of("x", 1, 1); Equal(MacroCombine.Of(Composition.InARow, some, Enumerable.Range(0, 64).Select(k => P6Of("y" + k, 1, 1)).ToArray()).Why, MacroCombine.Many); Equal(MacroCombine.Of(Composition.InARow, some, Enumerable.Range(0, 63).Select(k => P6Of("y" + k, 1, 1)).ToArray()).Offer!.Turns, 64);
+    }
+
+    // P6.20. Never: what stands in the row goes without a word, or for a question that was about another row.
+    private static void P6DeskAsksBeforeTheRowGoes()
+    {
+        P6DeskHost Full(int turns = 4) { P6DeskHost of = P6DeskOpen(one => one.Row["Cleanup"] = turns); Equal(of.Desk.Combine(Composition.Inverse, P6Press), null); Equal(of.Sent.Count, 0, "the row goes without a word"); return of; }
+        P6DeskHost host = Full(); MacroDesk desk = host.Desk; CombineQuestion saw = desk.Asked!; Equal(saw.Text, "The row of steps has 4 turns. Put the inverse of one, 14 turns, there instead? One step back of the desk brings back what stands there now.");
+        // Before a frame has shown it, and right after that, a press agrees to nothing.
+        Equal(desk.Agree(saw, P6Press), SolveMacros.NotAsked); host.Frames(1); Equal(desk.Agree(saw, P6Press), SolveMacros.NotAsked); host.Frames(40); Equal(desk.Agree(saw, P6Press), SolveMacros.NotAsked, "a press that comes too early starts the wait anew"); host.Frames(70); Equal(host.Sent.Count, 0); Equal(desk.Agree(saw, P6Enter), null); Equal(host.Sent.Single().By, P6Enter); Equal(desk.Asked, null); Equal(desk.Agree(saw, P6Enter), SolveMacros.NotAsked); Equal(host.Sent.Count, 1, "one press twice");
+        // Stay, a turn, another change of the desk, another mark, and another question: the old one is over.
+        foreach (Action<P6DeskHost> over in new Action<P6DeskHost>[] { of => of.Desk.Stay(), of => of.Turn(), of => of.Changes(() => of.Row["Core"] = 9), of => of.Desk.Mark(), of => of.Keys = () => of.Changes(() => of.Row["Core"] = 9) }) { host = Full(); saw = host.Desk.Asked!; host.Frames(80); over(host); host.Frames(80); Equal(host.Desk.Agree(saw, P6Press), SolveMacros.NotAsked); host.Frames(5); Equal(host.Sent.Count, 0); }
+        host = Full(); saw = host.Desk.Asked!; host.Frames(80); host.Picks("two"); host.Sent.Clear(); host.Desk.Combine(Composition.Inverse, P6Press); host.Frames(80); Equal(host.Desk.Agree(saw, P6Press), SolveMacros.NotAsked, "a question about another macro"); Equal(host.Sent.Count, 0);
+        // A loose step would be gone for good, since no step of the desk has it. It is refused before the question and after it.
+        host = Full(); saw = host.Desk.Asked!; host.Frames(80); host.Loose = true; Equal(host.Desk.Agree(saw, P6Press), StepsModel.LooseFirst); Equal(host.Desk.Combine(Composition.Inverse, P6Press), StepsModel.LooseFirst); Equal(host.Sent.Count, 0);
+        // A row that is still read is not taken for an empty one.
+        host = P6DeskOpen(); host.Changes(() => host.Row["Core"] = 3); Equal(host.Desk.Combine(Composition.Inverse, P6Press), SolveMacros.Again); host.Frames(5); host.Desk.Combine(Composition.Inverse, P6Press); Check(host.Desk.Asked!.Text.Contains("has 3 turns", StringComparison.Ordinal) && host.Sent.Count == 0, "no question");
+        // A row whose turns are not known is not empty either, nor is one that holds a word of no turns.
+        SolvePhase empty = new("Core", "r", [], 0, [], null, null); foreach ((SolvePhase core, string? words) in new[] { (empty, null), (empty with { Turns = null, Parts = null, Notice = "too long" }, "is not empty"), (empty with { Refusal = new("x", "y") }, "is not empty"), (empty with { Parts = [new([], null, null)] }, "is not empty"), (empty with { Turns = 1 }, "has 1 turn") }) Equal(MacroCombine.Stands(new(empty, core, empty)), words);
+        host = P6DeskOpen(); host.Refuses = "no"; Equal(host.Desk.Combine(Composition.Inverse, P6Press), "no"); Equal(host.Desk.Told, null);
+    }
+
+    // P6.21. The text is that of the macro or the copy that is shown, at its version, and the slider's turn is marked in it only for its own preview.
+    private static void P6DeskShowsTheSourceOfWhatIsShown()
+    {
+        P6DeskHost host = P6DeskOpen(); MacroDesk desk = host.Desk; string Word(int rotation) => $"word[{string.Join(", ", host.Engine.Letters("one", rotation))}]"; Equal((desk.Source.Of!.Macro.Name, desk.Source.Text, desk.Source.Note), ("one", (string?)null, (string?)MacroSource.Reads)); Check(host.Engine.Asked.All(one => !one.Contains("macro.placed", StringComparison.Ordinal)), "it is read out of sight"); host.Frames(3, source: true); Check(desk.Source.Text!.Contains(Word(0), StringComparison.Ordinal), desk.Source.Text); Equal(desk.Source.Open(), ("one", desk.Source.Text, (string?)null));
+        // The turns of the slider, in the line of the word and not in the comment that holds one too.
+        string[] lines = desk.Source.Text.Split('\n'); int[] letters = host.Engine.Letters("one", 0); for (int turn = 1; turn <= 14; turn++) { SourceSpot spot = desk.Source.At(turn)!.Value; Check(lines[spot.Line].TrimStart().StartsWith("let r", StringComparison.Ordinal), lines[spot.Line]); Equal(lines[spot.Line].Substring(spot.From, spot.Length), letters[turn - 1].ToString()); } Equal((desk.Source.At(0), desk.Source.At(15)), ((SourceSpot?)null, (SourceSpot?)null));
+        desk.Alone(P6Press); ulong preview = 100 + 2; while (desk.Live(preview, 3) == null && preview < 120) preview++; Check(desk.Live(preview, 3) != null && desk.Live(preview + 1, 3) == null, "the slider of another preview is marked");
+        // In hand: the copy, after it has stood for a moment, so that the pointer does not ask twice for each place.
+        desk.Lay(P6Press); foreach (int at in Enumerable.Range(1, 20)) { desk.Stencil.Cell("C" + at); int before = host.Engine.Asked.Count(one => one.Contains("macro.placed", StringComparison.Ordinal)); host.Frames(6, source: true); Equal(host.Engine.Asked.Count(one => one.Contains("macro.placed", StringComparison.Ordinal)), before, "the source of a place that the hand passes"); } int rotation = desk.Stencil.Shown!.Rotation; Equal((desk.Source.Of!.Rotation, desk.Source.Text), (rotation, (string?)null), "the text of another copy"); host.Frames(40, source: true); Check(desk.Source.Text!.Contains(Word(rotation), StringComparison.Ordinal), "another copy"); Equal(desk.Live(preview, 3), null, "the slider is marked in another copy"); Equal(desk.Source.Open().Name, $"one under rotation {rotation}");
+        desk.Key(HandKey.Enter, "", P6Enter); host.Frames(1); desk.Away(); host.Frames(5, source: true); Check(desk.Source.Of!.Rotation == 0 && desk.Source.Text!.Contains(Word(0), StringComparison.Ordinal), "not the chosen macro again");
+        // Another version, a macro that is too long for one answer, a refusal that passes with the state, and a broken answer.
+        host.Changes(() => host.Engine.Library["one"] = host.Engine.Library["one"] with { Version = 2, Turns = 9000 }); host.Frames(6, source: true); Equal((desk.Source.Of, desk.Source.Text), ((MacroCopy?)null, (string?)null)); host.Picks("one"); host.Frames(6, source: true); Equal((desk.Source.Text, desk.Source.Open().Why), ((string?)null, desk.Source.Note)); Check(desk.Source.Note!.Contains("9000", StringComparison.Ordinal), desk.Source.Note);
+        host = P6DeskOpen(); desk = host.Desk; host.Engine.Mode = "jumble_on"; host.Tell(); host.Frames(6, source: true); Equal((desk.Source.Text, desk.Source.Note), ((string?)null, (string?)P6Host.OffSentence)); int asked = host.Asked; host.Frames(40, source: true); Equal(host.Asked, asked, "it asks for ever"); host.Engine.Mode = "jumble_off"; host.Tell(); host.Frames(8, source: true); Check(desk.Source.Text != null, "it does not come back");
+        SolveMoment now = host.Receipt().Moment!; SolveRequest<SourceText> request = MacroSource.Request(host.Engine.Macro("one").Reference, 0); JsonNode whole = JsonNode.Parse(host.Engine.Answer(request.Json))!; whole["value"]!["source"] = null; Check(request.Read(whole.ToJsonString(), now) is SolveUntold<SourceText> { Reason.Code: SolveRequests.Unread }, "no source and no reason"); Equal(new MacroSource().Open().Why, MacroSource.NothingShown);
+    }
+
+    // No word of the desk weighs a macro, a place or a copy, and none is of the old panel.
+    private static void P6DeskNoWordWeighs()
+    {
+        var said = new List<string>(); foreach (Type of in new[] { typeof(MacroDesk), typeof(SocketCopies), typeof(MacroKeeps), typeof(MacroCombine), typeof(MacroSource) }) said.AddRange(of.GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static).Where(one => one.IsLiteral && one.FieldType == typeof(string) && !one.Name.EndsWith("Row", StringComparison.Ordinal)).Select(one => (string)one.GetRawConstantValue()!)); Check(said.Count > 14, "no sentences");
+        P6DeskHost host = P6DeskOpen(of => { of.Sockets["one"] = P6Three; of.Engine.Roles["target"] = 1005; of.Engine.Roles["buffer_a"] = 1010; of.Row["Core"] = 4; }); MacroDesk desk = host.Desk; desk.Changed += () => said.AddRange(new[] { desk.Line, desk.Why, desk.Told, desk.Asked?.Text, desk.Keeps.Words, desk.Copies.Line, desk.Source.Note }.OfType<string>());
+        desk.Preview(P6Press); host.Frames(8); string held = desk.Line; Check(held.StartsWith("one: 1 of ", StringComparison.Ordinal) && held.Contains("holds the Target and buffer A", StringComparison.Ordinal), held); desk.Key(HandKey.Enter, "", P6Enter); host.Frames(5); desk.Combine(Composition.Inverse, P6Press); desk.Keep(desk.Offer(KeepWay.Copy).Offer!, KeepWay.Copy, P6Press); host.Frames(20); desk.Lay(P6Key); host.Frames(5); desk.Type('5'); said.AddRange(Enum.GetValues<Composition>().Select(how => MacroCombine.Of(how, P6Of("x", 2, 1), [P6Of("y", 3, 1)]).Offer!.Words));
+        foreach (string text in said) Check(!Regex.IsMatch(text, @"\b(better|best|good|recommend\w*|suggest\w*|safe|solv(e|es|ed|ing) (it|this|the)|fits?|scor\w*|rank\w*|suit\w*|useful|draft|direct|phase|protection|Prepare|Core|Cleanup|Library)\b|KN\d|LG\d", RegexOptions.IgnoreCase) || text.Contains("library is being read") || text.Contains("names in the library"), "a word that weighs, promises or is none of the screen's: " + text);
     }
 }
