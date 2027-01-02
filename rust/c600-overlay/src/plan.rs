@@ -29,6 +29,7 @@ use c600_kernel::json::{self, Value};
 
 use crate::entry::{has, idle, key_field, left_out, one_each};
 use crate::form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Theme};
+use crate::keys::ways_out;
 use crate::lay::{chord, lay, Laid, GLOBAL, KEPT_ROWS, KEYBOARDS};
 use crate::read::number;
 
@@ -328,6 +329,11 @@ impl Draft<'_> {
                 self.bind(context, key, ask.row(), Some(ask));
             }
             Operation::Unbind { context, chord: key } => {
+                // An entry by hand on a way out is not in force, and a script may clear it away.
+                if ways_out(key).is_some() && self.overlay.keymap.iter().any(|held| at(held, context, key)) {
+                    self.overlay.keymap.retain(|held| !at(held, context, key));
+                    return Ok(());
+                }
                 self.key(context, key)?;
                 if self.ships(context, key) {
                     self.bind(context, key, "", None);
@@ -365,6 +371,9 @@ impl Draft<'_> {
     }
 
     fn key(&self, context: &str, key: &str) -> Result<(), String> {
+        if let Some(why) = ways_out(key) {
+            return Err(why.to_owned());
+        }
         chord(key).map(|_| ()).ok_or_else(|| {
             format!("{key} is not a key in {context}; expected Ctrl, Alt and Shift in that order, then one key")
         })

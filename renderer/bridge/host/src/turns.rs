@@ -326,8 +326,9 @@ pub struct Turns {
     services: Services,
     pub(crate) programs: Programs,
     counts: Counts,
-    /// The previews of long words that a worker computes. It stands after `layer`: the layer's end stops the worker.
-    computing: Computing,
+    /// The previews of long words that a worker computes, and the checks beside them. It stands after `layer`: the layer's end
+    /// stops the worker. Boxed so `Turns` stays under its stack bound.
+    computing: Box<Computing>,
     /// Jumbled scrambles computed off the frame thread. Boxed so `Turns` stays under its stack bound; stands after `layer`.
     scrambling: Box<Scrambling>,
     /// The repair lists and the shared tables of the jumbled puzzle, on a worker of their own. Boxed for the same bound, and
@@ -1110,7 +1111,7 @@ impl Turns {
             services: services.unwrap_or_default(),
             programs,
             counts: Counts::default(),
-            computing: Computing::default(),
+            computing: Box::default(),
             scrambling: Box::default(),
             reads: Box::default(),
         })
@@ -1901,7 +1902,8 @@ impl Turns {
     /// `query` row with no argument, since a run commits nothing (ADR-D01.58), with `label` and no grant
     /// (`Registration::labelled`). With `chord` (the checked key map's form, such as `Ctrl+Shift+KeyR`), the one key map
     /// the router and the shell share binds the row in the global routing class, so the palette shows the key. A chord
-    /// that is not one, that the map binds already or that the map refuses under a declared layout (EV4.7), and a row
+    /// that is not one, that is nobody's to take ([`c600_overlay::ways_out`]), that the map binds already or that the map
+    /// refuses under a declared layout (EV4.7), and a row
     /// the layer refuses (`KN5:input.overlay_row_conflict` for a second registration), change nothing. The registration
     /// is not journaled: a reopen registers again. The answer is the row's ID.
     pub fn register_row(
@@ -1914,7 +1916,16 @@ impl Turns {
         let row = row_id(module, entry);
         let mut bound = None;
         if let Some(chord) = chord {
-            if ChordIntent::parse(chord).is_none() {
+            let intent = ChordIntent::parse(chord);
+            // The key by its one name, whatever its spelling. Shift alone is no chord, and has its own reason.
+            let name = match &intent {
+                Some(ChordIntent::Physical(chord)) => chord.to_string(),
+                _ => chord.to_owned(),
+            };
+            if let Some(why) = c600_overlay::ways_out(&name) {
+                return Err(why.to_owned());
+            }
+            if intent.is_none() {
                 return Err(format!("`{chord}` is not a chord"));
             }
             let mut specs = self.specs.clone();
@@ -2312,7 +2323,7 @@ impl Turns {
         let live = self.layer.take().map(|layer| head_digest(&layer));
         self.solve = Solve::default();
         // The layer's end has stopped their workers.
-        (self.computing, self.scrambling, self.reads) = (Computing::default(), Box::default(), Box::default());
+        (self.computing, self.scrambling, self.reads) = (Box::default(), Box::default(), Box::default());
         self.services = Services::default(); // its documents hold the journal open
         let reopened = self.reopened_digest();
         let strict = self.control == Control::Strict || (self.opened.is_some() && self.others == 0);

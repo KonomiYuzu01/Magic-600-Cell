@@ -135,7 +135,7 @@ internal static partial class Program
         Appearance look = SettingsLook(); foreach (var (occasion, _) in Occasions.Each) { Check(look.Marks(occasion), occasion + " is hidden by itself"); look.SetMark(occasion, false); Check(!look.Marks(occasion) && look.Rewards, occasion); }
         // Whoever reads a switch draws. Nothing that records, counts or lists a completion knows of one.
         // Movements.cs says which switch a moment has, and ShellParts.cs asks it whether the moment's scene plays (S7.8), and nothing else.
-        string[] draws = { "Movements.cs", "ShellParts.cs", "Appearance.cs", "Settings.cs", "Gallery.cs", "AppearancePanel.cs", "LearnPane.cs", "SessionPanels.cs", "ShellChrome.cs", "OwnSettings.cs", "ShellAdapters.Record.cs" };
+        string[] draws = { "Movements.cs", "ShellParts.cs", "Appearance.cs", "Settings.cs", "SettingsBack.cs", "Gallery.cs", "AppearancePanel.cs", "LearnPane.cs", "SessionPanels.cs", "ShellChrome.cs", "OwnSettings.cs", "ShellAdapters.Record.cs" };
         string[] read = new[] { SettingsWindow, "tools/looklab/app/Chrome/" }.SelectMany(at => Directory.GetFiles(Path.Combine(Root, at), "*.cs", SearchOption.AllDirectories)).Where(file => !Regex.IsMatch(file, @"[\\/](obj|bin|\.godot)[\\/]"))
             .Where(file => Regex.IsMatch(File.ReadAllText(file), @"\bRewards\b|\bMarkOn\(|\bMarks\(Occasions?\b|\blook\.Marks\b")).Select(file => Path.GetFileName(file)).Distinct().OrderBy(name => name, StringComparer.Ordinal).ToArray();
         Sequence(read, draws.OrderBy(name => name, StringComparer.Ordinal), "who reads a switch of a mark: " + string.Join(", ", read));

@@ -1,0 +1,38 @@
+{
+  "format": "magic600-show",
+  "version": 1,
+  "id": "macro-by-hand",
+  "title": "A macro laid by hand",
+  "needs": [
+    {
+      "id": "macro",
+      "says": "This copy has no macro yet.",
+      "must": true
+    }
+  ],
+  "steps": [
+    {
+      "row": "macro.select",
+      "at": "shelf",
+      "press": "press a tile",
+      "says": "Open the shelf and choose the macro that you want to lay.",
+      "needs": "macro",
+      "again": true
+    },
+    {
+      "at": "stencil",
+      "press": "drag the tile onto a view, and turn the wheel",
+      "says": "In your hand the macro stops at every place where a turned copy of it can lie, and says what stands there.",
+      "needs": "macro"
+    },
+    {
+      "row": "operation.preview",
+      "at": "stencil",
+      "press": "let go over the place",
+      "says": "Let go, and the copy that you saw becomes a preview.",
+      "needs": "macro",
+      "again": true
+    }
+  ],
+  "then": "operation.execute"
+}

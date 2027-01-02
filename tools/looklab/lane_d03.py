@@ -22,6 +22,9 @@ CHECKS = (
 # What depends on how wide a text is runs a second time in the system's faces where the checkout has the packaged ones. GitHub's has
 # none, and its other widths found a field that stayed empty (31 December 2026).
 FACES = ("k2-numbers", "k2-names")
+# The limit of a run is for one that hangs. This one walks every room in every kind of plan and waits for the window to rest after
+# each step, about 80 times for a style: with the styles it takes some minutes, and more on GitHub's machines.
+LONG = {"k0-seats": 600}
 # ADR-D03.16 (C14): the Look Lab check of the history outline runs inside the d03-ui mode (track C) and prints its
 # result once: the History entries it saw and the pieces the selected entry's outline marked, which is at least one.
 ALSO = {
@@ -56,7 +59,7 @@ FAULTS = (
 def run(godot, stage, temporary, env, common, godot_run, failure):
     packaged = False
     for mode, pattern in CHECKS:
-        result = godot_run(godot, stage, temporary, env, ["--headless", *common, mode])
+        result = godot_run(godot, stage, temporary, env, ["--headless", *common, mode], **({"timeout": LONG[mode]} if mode in LONG else {}))
         packaged = packaged or "LOOKLAB_K2_FACES packaged=1" in result.stdout.splitlines()
         if sum(re.fullmatch(pattern, line) is not None for line in result.stdout.splitlines()) != 1:
             raise failure("D03 result missing, repeated or wrong counts: " + mode)

@@ -436,6 +436,29 @@ fn no_script_reaches_the_kept_keys() {
     assert!(back.overlay.keymap.is_empty());
 }
 
+/// No script takes, moves or empties Escape, Shift alone or Alt+F4 (P11.14), and it is told so by the key's name. An overlay by
+/// hand that has such an entry already refuses no other change, and the entry does nothing before or after it.
+#[test]
+fn no_script_takes_a_way_out() {
+    for (key, why) in [("Escape", "closes"), ("Shift", "safe mode"), ("Alt+F4", "ends the program")] {
+        for context in ["global", "global-view", "editor", "preview"] {
+            for operation in [bind(context, key, "keyboard.toggle"), unbind(context, key)] {
+                let refused = from_empty(&[bind("global", "F7", "keyboard.toggle"), operation]).unwrap_err();
+                assert!(refused.starts_with(&format!("change 2: {key}")) && refused.contains(why), "{refused}");
+            }
+        }
+        let by_hand = Binding { key: key.into(), context: "editor".into(), command: "keyboard.toggle".into(), argument: None, label: None };
+        let mine = Overlay { keymap: vec![by_hand], ..Overlay::default() };
+        let plan = planned(&mine, &[bind("global", "F7", "keyboard.toggle")]).unwrap();
+        let after = lay(&product(), &plan.overlay);
+        assert_eq!((after.dropped.len(), after.dropped[0].code), (1, "kept-key"));
+        assert!(!after.keys.contains_key(&("editor".to_owned(), key.to_owned())));
+        // The dead entry can be cleared away, once, and nothing is bound by that.
+        assert_eq!(planned(&mine, &[unbind("editor", key)]).unwrap().overlay, Overlay::default());
+        assert!(planned(&mine, &[unbind("global", key)]).is_err());
+    }
+}
+
 /// A script binds a key to a press on a filter's own button and to no other row with an argument, and the key goes back.
 #[test]
 fn a_filters_key_is_a_scripts_to_bind() {

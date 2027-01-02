@@ -5034,6 +5034,7 @@ class ControlRows(unittest.TestCase):
         "view.left_pieces": "it shows or hides the window's own marks on the pieces that are left; the host keeps nothing of it (K2 W3)",
         "research.folder.open": "opens or starts a research session folder; takes a typed path or opens the file dialog (K2 M9)",
         "research.files.add": "grants files for reading in the open research session; takes a typed path or opens the file dialog (K2 M9)",
+        "file.session.restore": "the host's own name for the job that opens a backup beside the solve; the solver presses it on the page of the backup, and no key, script or macro has it (K2 P9)",
         "script.layout.orbit_plan": "it is the shipped script of an orbit's plan, and a script's row has the script's name",
     }
     # What the solver sets by a press or a gesture that has no row, or a draft row. Each has its reason.

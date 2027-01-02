@@ -852,6 +852,60 @@ fn registered_tool_conflict_drops_only_that_binding_and_stale_preview_is_refused
     assert!(run.error().contains("registered tool bindings changed"), "{}", run.error());
 }
 
+/// Escape, Shift alone and Alt+F4 are no program's and no file's (P11.14): a program that brings one of them with it is refused
+/// by the key's name, also in another spelling and also once a file by hand asked for the key to be free, and then it is
+/// registered without a key as ever. The file's entry is left out and says why, and the keys go where they went.
+#[test]
+fn no_program_and_no_file_by_hand_takes_a_way_out() {
+    let run = Run::create("p11-14-ways", &checkout().join("assets"));
+    std::fs::create_dir(run.user()).unwrap();
+    let by_hand = r#"{"format": "magic600-overlay", "version": 1, "keymap": [
+        {"key": "Escape", "context": "global", "command": ""},
+        {"key": "Alt+F4", "context": "global", "command": "display.frame.toggle"},
+        {"key": "F8", "context": "global", "command": "display.frame.toggle"}]}"#;
+    std::fs::write(run.user().join(FILE), by_hand).unwrap();
+    run.open(0);
+    run.ok(run.session());
+    let laid = run.lay();
+    let left = field(&laid, "dropped");
+    let words = |one: &Value| ["code", "message"].map(|name| field(one, name).as_str().unwrap().to_owned());
+    let left: Vec<[String; 2]> = left.as_array().unwrap().iter().map(words).collect();
+    assert_eq!(left.len(), 2, "{}", laid.canonical());
+    for ([code, message], key) in left.iter().zip(["Escape", "Alt+F4"]) {
+        assert!(code == "kept-key" && message.starts_with(key), "{message}");
+    }
+    assert_eq!(run.palette_keys("transient.close"), vec!["Escape".to_owned()]);
+    assert!(run.f8(), "the rest of the file holds");
+
+    let register = |chord: &str| {
+        let (m, e, l) = ("mod1", "go", "Go");
+        // SAFETY: live handle and readable bytes.
+        unsafe {
+            m6h_register_row(
+                run.host,
+                m.as_ptr(),
+                m.len(),
+                e.as_ptr(),
+                e.len(),
+                l.as_ptr(),
+                l.len(),
+                chord.as_ptr(),
+                chord.len(),
+            )
+        }
+    };
+    for (chord, why) in
+        [("Escape", "Escape"), ("Alt+F4", "Alt+F4"), ("Alt++F4", "Alt+F4"), ("+Escape", "Escape"), ("Shift", "Shift")]
+    {
+        assert_eq!(register(chord), M6H_E_HOST, "{chord}");
+        assert!(run.error().contains(&format!("{why} ")) && run.error().contains("stays as it is"), "{}", run.error());
+    }
+    // None of them left a row behind, so the program can still be registered.
+    run.ok(register(""));
+    assert!(run.palette_keys("tool.mod1.go").is_empty());
+    assert_eq!(run.palette_keys("transient.close"), vec!["Escape".to_owned()]);
+}
+
 #[test]
 fn damage_notice_is_delivered_once_and_never_repeated_by_state() {
     let run = Run::create("c1-14-once-host", &checkout().join("assets"));

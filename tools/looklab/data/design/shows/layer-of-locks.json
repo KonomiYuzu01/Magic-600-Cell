@@ -1,0 +1,32 @@
+{
+  "format": "magic600-show",
+  "version": 1,
+  "id": "layer-of-locks",
+  "title": "A layer of locks",
+  "needs": [],
+  "steps": [
+    {
+      "row": "protection.position.protect",
+      "in": "local-view",
+      "at": "locks",
+      "press": "press \"Lock\" beside the chosen piece",
+      "says": "A lock on a place says that its piece stays."
+    },
+    {
+      "at": "locks",
+      "press": "press \"New layer\"",
+      "says": "Locks go together into a layer with a name."
+    },
+    {
+      "at": "locks",
+      "press": "press the switch of the layer",
+      "says": "One switch opens the whole layer."
+    },
+    {
+      "at": "locks",
+      "press": "press the switch of the layer",
+      "says": "And closes it again. Only you open a lock."
+    }
+  ],
+  "then": null
+}
