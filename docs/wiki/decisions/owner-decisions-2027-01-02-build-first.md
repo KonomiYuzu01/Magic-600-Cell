@@ -35,7 +35,7 @@ Later the same night the owner asked whether repairing by module would not be th
 
 1. When a module is built, its noted faults of the five kinds are repaired in one go, compiled, tested once, and the module is left alone. The saves close first, then the boundary of the scripts, then each window as it is done.
 2. Faults that ordinary use meets wait for stage 3, which takes them by module, one package each, with one cause repaired once.
-3. What ordinary use never meets comes last, on one page where the owner decides.
+3. What ordinary use never meets comes last. The owner added at once that every fault that was found must be repaired before the release: the order says when, never whether. An entry that no test and no walk can show is closed in the list with the reason.
 4. The code of the repairs is written by the cheaper models or in the cloud and read once; the tests run on GitHub; the whole suite runs once at the end.
 
 ## A check script that is wrong itself (build-merge)
