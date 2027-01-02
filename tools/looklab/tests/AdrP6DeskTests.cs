@@ -66,6 +66,8 @@ internal static partial class Program
         public Action? Ends, Keys, Before;
         // A list that the tests change as an undo does, and how many of the library's macros a page has.
         public int Page = 50;
+        // The kept reference, as the engine tells it.
+        public string Reference = "null";
         private ulong calls;
         public ulong Calls => calls;
         public bool Loose { get; set; }
@@ -156,6 +158,7 @@ internal static partial class Program
                 case "solve.roles":
                     JsonNode? target = Place(Role("target")); if (target != null) (target["wanted"], target["wanted_at"], target["current"]) = (1, null, true);
                     return new JsonObject { ["orbit"] = null, ["target"] = target, ["buffers"] = new JsonObject { ["a"] = Place(Role("buffer_a")), ["b"] = Place(Role("buffer_b")) } }.ToJsonString();
+                case "reference.word": return $"{{\"reference\":{Reference}}}";
                 default: throw new Exception("another reading: " + asked.ToJsonString());
             }
         }

@@ -49,8 +49,8 @@ public sealed class Shelf
     // The further shelves in their fixed order. One with nothing on it is not there.
     public IReadOnlyList<ShelfPart> Parts { get; private set; } = Array.Empty<ShelfPart>();
     public string Filter { get; private set; } = "";
-    // The shelf comes with the first macro, or with the first thing on another shelf.
-    public bool Any => library?.Macros.Count > 0 || further.Values.Any(one => one.Things.Count > 0);
+    // The shelf comes with the first macro, or with the first thing on another shelf. The constructions of the last buffer are always there and bring none.
+    public bool Any => library?.Macros.Count > 0 || further.Any(one => one.Key != ShelfKind.LastBuffer && one.Value.Things.Count > 0);
     // The tile that the solver chose.
     public ShelfTile? At => chosen is { } at ? Tiles.FirstOrDefault(tile => tile.Row == at.Row && tile.Macro.Record == at.Record) : null;
     private IEnumerable<ShelfTile> Tiles => Rows.SelectMany(row => row.Tiles);
