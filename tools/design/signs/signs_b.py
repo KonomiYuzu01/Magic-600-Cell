@@ -89,18 +89,18 @@ def get_signs_b() -> dict[str, Entry]:
         )
         return full, simple
 
-    @reg("view.names", "look")
+    @reg("view.names")
     def _(st: str):
-        # Eye field + protruding diagonal specimen tag at bottom-right with eyelet dot
+        # The name of a thing in the view: a plate with a letter, and its point at the thing
         full = (
-            ground_look(st)
-            + poly([(9.5, 12), (16, 12), (22, 18), (18, 22), (12, 16)], ink="ink", closed=True)
-            + [dot(13.5, 15.5, 1.25, ink="part")]
+            [move(2, 2.5), line_to(22, 2.5), line_to(22, 16.5), line_to(10.5, 16.5), line_to(5.5, 21.5), line_to(5.5, 16.5), line_to(2, 16.5), close()]
+            + poly([(7.5, 13.5), (12, 5), (16.5, 13.5)], ink="part")
+            + seg(9, 11, 15, 11, ink="part")
         )
         simple = (
-            ground_look(st, simple=True)
-            + poly([(7, 8), (11, 8), (15, 12), (12, 15), (8, 11)], ink="ink", closed=True, simple=True)
-            + [dot(10, 10, 1, ink="part", simple=True)]
+            [move(1, 1, simple=True), line_to(15, 1, simple=True), line_to(15, 11, simple=True), line_to(7, 11, simple=True), line_to(3, 15, simple=True), line_to(3, 11, simple=True), line_to(1, 11, simple=True), close()]
+            + poly([(5, 9), (8, 3), (11, 9)], ink="part", simple=True)
+            + seg(6, 7, 10, 7, ink="part", simple=True)
         )
         return full, simple
 
@@ -193,37 +193,31 @@ def get_signs_b() -> dict[str, Entry]:
         )
         return full, simple
 
-    @reg("preset.next", "look")
+    @reg("preset.next")
     def _(st: str):
-        # Eye field + right-pointing double chevron >>
+        # The funnel of a filter, and the arrow to the next one
         full = (
-            ground_look(st)
-            + poly([(8, 8.5), (11.5, 12), (8, 15.5)], ink="ink")
-            + poly([(12.5, 8.5), (16, 12), (12.5, 15.5)], ink="ink")
+            poly([(2, 3.5), (17, 3.5), (11.5, 11), (11.5, 18.5), (7.5, 16.5), (7.5, 11)], ink="ink", closed=True)
+            + seg(14.5, 17.5, 22, 17.5, ink="ink")
+            + poly([(18.5, 13.5), (22.5, 17.5), (18.5, 21.5)], ink="ink")
         )
         simple = (
-            ground_look(st, simple=True)
-            + poly([(5, 5), (8, 8), (5, 11)], ink="ink", simple=True)
-            + poly([(9, 5), (12, 8), (9, 11)], ink="ink", simple=True)
+            poly([(1, 2), (11, 2), (7, 7), (7, 13), (5, 11), (5, 7)], ink="ink", closed=True, simple=True)
+            + seg(9, 12, 15, 12, ink="ink", simple=True)
+            + poly([(12, 9), (15, 12), (12, 15)], ink="ink", simple=True)
         )
         return full, simple
 
-    @reg("panel.appearance", "look")
+    @reg("panel.appearance")
     def _(st: str):
-        # Eye field + 3-tone swatch card fanned below-right of the eye
+        # The looks of the program: a palette with its colours
         full = (
-            ground_look(st)
-            + [dot(8.5, 12, 1.5, ink="part")]
-            + rect(12.5, 10.5, 21.5, 21.5, ink="ink", style=st, chamfer=1.5, radius=1.5)
-            + seg(15, 14, 19, 14, ink="part")
-            + seg(15, 17.5, 19, 17.5, ink="second")
+            [arc(12, 12, 9.5, 90, 360), arc(17.5, 12, 4, 0, 90), line_to(15.5, 16), arc(15.5, 18.5, 2.5, 270, 180), close()]
+            + [dot(6.5, 13, 1.5, ink="part"), dot(8, 7.5, 1.5, ink="part"), dot(13, 6, 1.5, ink="part"), dot(17.5, 9.5, 1.5, ink="part")]
         )
         simple = (
-            ground_look(st, simple=True)
-            + [dot(5, 8, 1.5, ink="part", simple=True)]
-            + poly([(9, 7), (15, 7), (15, 15), (9, 15)], ink="ink", closed=True, simple=True)
-            + seg(11, 10, 13, 10, ink="part", simple=True)
-            + seg(11, 13, 13, 13, ink="second", simple=True)
+            [arc(8, 8, 7, 90, 360, simple=True), arc(12, 8, 3, 0, 90, simple=True), line_to(10, 11, simple=True), arc(10, 13, 2, 270, 180, simple=True), close()]
+            + [dot(4, 8, 1, ink="part", simple=True), dot(6, 5, 1, ink="part", simple=True), dot(10, 5, 1, ink="part", simple=True)]
         )
         return full, simple
 
@@ -231,21 +225,18 @@ def get_signs_b() -> dict[str, Entry]:
     # never collide with each other or with look commands at 12 px!
     @reg("layer.cells", "look")
     def _(st: str):
-        # Layer datum + tessellated cluster of 3 adjoining triangular polyhedral cells (no squares!)
+        # Layer datum + one cell, a tetrahedron with one of its faces in the light
         full = (
-            wash_poly([(9.5, 6), (14.5, 6), (12, 11)], st)
-            + seg(2.5, 20.5, 21.5, 20.5, ink="ground")
-            + poly([(3.5, 17.5), (8, 5), (16, 5), (20.5, 17.5)], ink="ink", closed=True)
-            + seg(8, 5, 12, 17.5, ink="ink")
-            + seg(16, 5, 12, 17.5, ink="ink")
-            + [dot(12, 9.5, 1.5, ink="part")]
+            seg(2.5, 20.5, 21.5, 20.5, ink="ground")
+            + poly([(12, 2.5), (21, 13), (9.5, 17)], ink="part", filled=True)
+            + poly([(12, 2.5), (21, 13), (9.5, 17), (3, 13)], ink="ink", closed=True)
+            + seg(12, 2.5, 9.5, 17, ink="ink")
         )
         simple = (
             seg(1, 14, 15, 14, ink="ground", simple=True)
-            + poly([(2, 12), (5, 3), (11, 3), (14, 12)], ink="ink", closed=True, simple=True)
-            + seg(5, 3, 8, 12, ink="ink", simple=True)
-            + seg(11, 3, 8, 12, ink="ink", simple=True)
-            + [dot(8, 6, 1, ink="part", simple=True)]
+            + poly([(8, 1), (14, 9), (6, 11)], ink="part", filled=True, simple=True)
+            + poly([(8, 1), (14, 9), (6, 11), (2, 9)], ink="ink", closed=True, simple=True)
+            + seg(8, 1, 6, 11, ink="ink", simple=True)
         )
         return full, simple
 
@@ -462,19 +453,20 @@ def get_signs_b() -> dict[str, Entry]:
 
     @reg("panel.problems")
     def _(st: str):
-        # Diagnostic log: top-left small warning triangle + stacked issue lines
+        # A whole warning triangle, and the list that runs down its side
         full = (
-            poly([(7, 4), (11.5, 11.5), (2.5, 11.5)], ink="part", closed=True)
-            + seg(14, 7, 21.5, 7, ink="ink")
-            + seg(14, 11, 20, 11, ink="second")
-            + seg(3.5, 16, 21.5, 16, ink="ink")
-            + seg(3.5, 20, 17, 20, ink="second")
+            poly([(10, 3.5), (19.5, 20.5), (1.5, 20.5)], ink="ink", closed=True)
+            + seg(10, 9.5, 10, 14, ink="ink")
+            + [dot(10, 17, 1, ink="ink")]
+            + seg(15, 4, 22, 4, ink="part")
+            + seg(18, 9.5, 22, 9.5, ink="part")
         )
         simple = (
-            poly([(5, 2), (8, 7), (2, 7)], ink="part", closed=True, simple=True)
-            + seg(10, 5, 15, 5, ink="ink", simple=True)
-            + seg(2, 10, 15, 10, ink="ink", simple=True)
-            + seg(2, 13, 12, 13, ink="second", simple=True)
+            poly([(7, 2), (13, 14), (1, 14)], ink="ink", closed=True, simple=True)
+            + seg(7, 6, 7, 10, ink="ink", simple=True)
+            + [dot(7, 12, 0.5, ink="ink", simple=True)]
+            + seg(11, 3, 15, 3, ink="part", simple=True)
+            + seg(13, 7, 15, 7, ink="part", simple=True)
         )
         return full, simple
 

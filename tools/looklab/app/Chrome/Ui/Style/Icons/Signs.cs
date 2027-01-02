@@ -96,6 +96,8 @@ public sealed partial class SignIcon : Texture2D
     // A copy of it is the same sign.
     [Export] public string Meaning { get; set; } = "";
     [Export] public int Own { get; set; }
+    // It grows with its key, in any style but plain. Its place in the key's layout stays that of its own size, so that the key does not grow with it.
+    [Export] public bool Fills { get; set; }
     private static readonly StyleBoxEmpty asks = new();
     public SignIcon() { }
     internal SignIcon(string meaning, int size) { Meaning = meaning; Own = size; }
@@ -107,7 +109,7 @@ public sealed partial class SignIcon : Texture2D
 
     private void Draw(Rid to, Vector2 at, Color modulate)
     {
-        try { CanvasItem? on = asks.GetCurrentItemDrawn(); if (on is Button button) Signs.Draw(to, button, at, Meaning, Own); else Signs.Draw(to, on, at, Meaning, Own, modulate, PartStates.Rest, true, false); }
+        try { CanvasItem? on = asks.GetCurrentItemDrawn(); if (on is Button button) { int size = Fills && PartStyles.Stands && !PartStyles.IsPlain(PartStyles.Now) ? SignBook.InKey(Math.Min(button.Size.X, button.Size.Y), Own) : Own; Signs.Draw(to, button, at - new Vector2(size - Own, size - Own) / 2, Meaning, size); } else Signs.Draw(to, on, at, Meaning, Own, modulate, PartStates.Rest, true, false); }
         catch (Exception error) { Safe.Report(error); }
     }
 }

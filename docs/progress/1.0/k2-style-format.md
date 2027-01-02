@@ -278,7 +278,7 @@ A sign is strokes on a square grid: no font, no picture and no colour of its own
 | `signs` | meaning to sign | each with `kind`, `full`, `simple` and, where it has a partner, `mirror` |
 
 - **`full` and `simple`.** From 20 pixels on a sign is drawn in full, below that the simple drawing. Coordinates of `full` are halves, those of `simple` whole units, and nothing painted leaves the grid, half the pen included.
-- **`kind`**: `history` (round), `library` (box), `script` (sheet), `look` (field of an eye), `preview` (frame of corners), `protect` (shield), `sign` (error, warning, notice, done), `glyph` (mathematics), or null. The shape of the ground tells the kind, and its colour only repeats it. The five `layer.*` signs are of the kind `look` and stand on a line in place of the field.
+- **`kind`**: `history` (round), `library` (box), `script` (sheet), `look` (field of an eye), `preview` (frame of corners), `protect` (shield), `sign` (error, warning, notice, done), `glyph` (mathematics), or null. The shape of the ground tells the kind, and its colour only repeats it. The five `layer.*` signs are of the kind `look` and stand on a line in place of the field. `history.undo`, `history.redo` and `history.roll` are of the kind `history` and stand on a short line in place of the round, which at 18 pixels was stronger than their arrow.
 - **Inks**: `ink`, `second`, `part`, `ground`. The program gives each its colour from the theme and the kind.
 - **Strokes**, one after the other; y points down, and angles are degrees clockwise from the right:
 
@@ -295,4 +295,5 @@ A sign is strokes on a square grid: no font, no picture and no colour of its own
 - **Faults.** A file is at most 1 MB and is taken whole or refused whole. A refused file leaves its family's signs, and the log names the file and the fault once. A meaning that nobody has drawn shows its label, never an empty square, and the log names it once.
 - **States** are not in the file: the ground comes forward under the pointer, a press moves the sign down by 1 pixel, a disabled sign keeps its outline alone, and a busy one has a lamp that moves. The lamp is full, open, half or crossed, for on, off, waits and failed.
 - **Mathematics** (`glyph`) has the same strokes in every style.
+- **Size in a key.** A sign that stands alone among the tools grows with its key in any style but `plain` (`SignBook.InKey`): 16 on a key of 24, 18 on 28, 22 on 38. The key does not grow with it.
 - **Making and checking.** The three families are made by `tools/design/signs/build_signs.py` from the strokes beside it: change a stroke there, run it with `--write`, then run `tools/design/check_signs.py`. It looks for missing meanings, strokes outside the grid, two signs of a style that differ in less than 12 % of their points in one ink at 12 or 16 pixels, broken mirrors, and a file that is not what the scripts make. `tools/looklab/lane_k2_signs.py` takes pictures of all signs on the program's buttons.

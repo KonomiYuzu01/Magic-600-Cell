@@ -217,6 +217,11 @@ def ground_history(style: str, simple: bool = False) -> list[Stroke]:
     return out
 
 
+def ground_way(style: str, simple: bool = False) -> list[Stroke]:
+    """S6.4 history, for the three that go along it (undo, redo, roll): the line they stand on, in place of the round."""
+    return seg(4, 14, 12, 14, ink="ground", simple=True) if simple else seg(7, 20, 17, 20, ink="ground")
+
+
 def ground_library(style: str, simple: bool = False) -> list[Stroke]:
     """S6.4 library: box ground."""
     if simple:
