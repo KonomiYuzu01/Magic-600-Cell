@@ -22,7 +22,7 @@ public sealed record CommitFace(string Button, bool On, string Tip, (string Text
         string? refusal = pair.Barred;
         bool settles = PreviewWords.Settles(refusal) || refusal is PreviewPair.OneViewOnly or StepsModel.Early, step = now.Row is { State: not ShadowState.None }, on = !pair.Waits && refusal is null;
         string said = pair.Said.Text, button = pair.Waits ? Waiting : refusal == HostPreview.OutOfDate ? OutOfDate : pair.Button;
-        string tip = pair.Waits ? said : on ? $"{button} ({keys})" : "Commit is off: " + refusal;
+        string tip = pair.Waits ? pair.LetsGo ? said + "; it lets go by itself after some seconds" : said : on ? $"{button} ({keys})" : "Commit is off: " + refusal;
         var lines = new List<(string Text, string Role)>();
         void Say(string? text, string role) { if (!string.IsNullOrEmpty(text) && lines.All(line => line.Text != text)) lines.Add((text, role)); }
         Say(pair.Why, "severity.warning");

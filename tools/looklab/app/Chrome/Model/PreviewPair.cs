@@ -104,11 +104,13 @@ public sealed class PreviewPair
     public const string ThirdNotThere = "The third view is not there yet", TwoEndsOnly = "a scramble shows how it begins and how it ends, and none of its turns",
         OneViewOnly = "the two views have not both shown the whole preview yet, so nothing was committed; press again once it stands there",
         PartsOnly = "every view leaves pieces out, so none shows the whole preview; let one view show all pieces",
-        LooseStep = "a loose step stands in the views; keep it or drop it first", RowBeginning = "only the beginning of the row stands in the views; put it away, and the next press shows the whole row", LetGo = "the commit was let go before it was made; press again to commit what the slider shows";
+        LooseStep = "a loose step stands in the views; keep it or drop it first", RowBeginning = "only the beginning of the row stands in the views; put it away, and the next press shows the whole row", TooLate = "both views did not show the beginning in time, so nothing was committed; press again",
+        LetGo = "the commit was let go before it was made; press again to commit what the slider shows";
 
-    // What a press asked for and still waits: the turns it has, of how many in the preview that was shown, and at what. Id: it stands. Own: it
-    // is of the row of steps, and the row makes it. Name: the words of the button that was pressed.
-    private sealed record Beginning(int First, int Of, PairStand At, UserEvent Asked, ulong Parent, string Name, ulong? Id = null, bool Own = false);
+    // What a press asked for and still waits: the turns it has, of how many in the whole word, and at what. Parent: the preview that it is cut
+    // from. Id: it stands. Own: it is of the row of steps, and the row makes it. Name: the words of the button that was pressed. Left: for how many
+    // steps of the window it still waits, which is as long as the row waits for a picture of its own.
+    private sealed record Beginning(int First, int Length, PairStand At, UserEvent Asked, ulong Parent, string Name, ulong? Id = null, bool Own = false, int Left = StepsModel.Patience);
 
     /// <summary>For how many steps of the window a preview is read again whose answer does not read, before that is said. The host names a preview
     /// some frames before the whole of its answer is there.</summary>
@@ -120,7 +122,10 @@ public sealed class PreviewPair
     private PairNow now = new(default, null, null, 0, Array.Empty<PairView>());
     // What the shown preview was asked at, and what the last request for one was asked at, with the job that builds it.
     private PairStand of;
-    private (PairStand At, ulong? Job, bool OfRow)? request;
+    private (PairStand At, ulong? Job, bool OfRow, Beginning? Cut)? request;
+    // The beginning that the host built last, by the number in the receipt of its build. What its answer says of the word does not tell it from
+    // another one: a word that has no named origin gives a beginning that names none, and two presses can want the same number of turns.
+    private (ulong Id, int First, int Length)? built;
     private Beginning? waiting;
     // A beginning that was let go while the host still works it out. It would take the place of the whole, so the host is to end that work
     // as soon as it names it.
@@ -154,6 +159,8 @@ public sealed class PreviewPair
     public bool Unread => unread is { Asked: >= Tries };
     /// <summary>It is committed, and the views still have the picture of its end.</summary>
     public bool Committed => committed;
+    /// <summary>The preview that stands was built for the row of steps, so it grows old when the row changes (<see cref="HeldPiece.Take(string, PairStand, PairStand, ulong, bool)"/>).</summary>
+    public bool OfRow => Word != null && (ofRow || Own);
     /// <summary>The flip is held, and the views show the other end.</summary>
     public bool Flipped => flipped;
 
@@ -228,6 +235,8 @@ public sealed class PreviewPair
 
     /// <summary>The press was taken, and the beginning waits for its picture in both views.</summary>
     public bool Waits => waiting != null || making;
+    /// <summary>It waits for its picture, and only for some seconds (<see cref="StepsModel.Patience"/>). A commit that runs in the session ends with its receipt.</summary>
+    public bool LetsGo => waiting != null;
 
     /// <summary>What the part calls the preview now, with its colour.</summary>
     public (string Text, string Colour) Said => this switch
@@ -253,8 +262,8 @@ public sealed class PreviewPair
     {
         get
         {
-            // The row judges its loose step, and makes it with the steps before it.
-            if (Step) return now.Row!.State == ShadowState.Stands ? null : now.Row.State == ShadowState.Waits ? StepsModel.Early : now.Row.Refusal ?? HostPreview.NotShown;
+            // The row judges its loose step, and makes it with the steps before it: a closed layer can hold all of them back where the step stands.
+            if (Step) return now.Row!.State == ShadowState.Stands ? now.Row.Refusal : now.Row.State == ShadowState.Waits ? StepsModel.Early : now.Row.Refusal ?? HostPreview.NotShown;
             if (now.Host is not { } host) return HostPreview.Unread;
             if (making) return WordCommit.Runs;
             if (committed) return HostPreview.Committed;
@@ -290,16 +299,17 @@ public sealed class PreviewPair
         if (Own)
         {
             // From here on the row works, and what it says is followed (Follow).
-            waiting = new Beginning(At, Steps, now.At, asked!, Id, Button, At == Steps ? Id : null, true);
+            waiting = new Beginning(At, Word!.Length, now.At, asked!, Id, Button, At == Steps ? Id : null, true);
             if (calls.Make(asked!, At == Steps ? null : At) is { } not) { waiting = null; return Say(not); }
-            if (At < Steps) request = (now.At, null, true);
+            if (At < Steps) request = (now.At, null, true, null);
             return Say(null);
         }
         if (At == Steps) return Make(asked!);
         SentCall? sent = calls.Send(PreviewWords.BuildRow, PreviewWords.PartArgs(Id, At), asked!);
         if (PreviewWords.NotBuilt(sent) is { } error) return Say(error);
-        waiting = new Beginning(At, Steps, now.At, asked!, Id, Button);
-        request = (now.At, sent!.Job, ofRow);
+        waiting = new Beginning(At, Word!.Length, now.At, asked!, Id, Button);
+        request = (now.At, sent!.Job, ofRow, waiting);
+        if (sent.Receipt is { } receipt) Built(receipt);
         return Say(null);
     }
 
@@ -374,16 +384,20 @@ public sealed class PreviewPair
 
     /// <summary>The row of steps asked the host for its preview, at this revision and this edition of itself. The next one that the host holds is
     /// that one; if the row has changed by then, it is out of date when it comes.</summary>
-    public void Requested(SentCall? sent, PairStand at) => request = PreviewWords.NotBuilt(sent) == null ? (at, sent!.Job, true) : null;
+    public void Requested(SentCall? sent, PairStand at) => request = PreviewWords.NotBuilt(sent) == null ? (at, sent!.Job, true, null) : null;
 
     /// <summary>A receipt: the end of a job that built a preview, or of a commit that ran on.</summary>
     public void Take(CommandReceipt receipt)
     {
         var ended = new SentCall(SentState.Ended) { Receipt = receipt };
-        if (request is { Job: { } job } && receipt.Job == job && PreviewWords.NotBuilt(ended) is { } error)
+        if (request is { Job: { } job } && receipt.Job == job)
         {
-            (request, ending) = (null, null);
-            if (waiting is { Id: null }) Let(error, ends: false);
+            if (PreviewWords.NotBuilt(ended) is { } error)
+            {
+                (request, ending) = (null, null);
+                if (waiting is { Id: null }) Let(error, ends: false);
+            }
+            else Built(receipt);
         }
         if (receipt.Row != Word?.Row || receipt.Preview != Id) return;
         // The row made it. The host may hold already what is left of the row, and then it says no more how this one ended.
@@ -397,7 +411,7 @@ public sealed class PreviewPair
         // Another opening counts its previews from 1 again.
         if (seen.At.Opening != now.At.Opening)
         {
-            Leave(); (waiting, ending, Why) = (null, null, null);
+            Leave(); (waiting, ending, built, Why) = (null, null, null, null);
             if (request?.At.Opening != seen.At.Opening) request = null;
         }
         now = seen;
@@ -410,7 +424,8 @@ public sealed class PreviewPair
         if (ending is { } stop && seen.Host is { } there)
         {
             if (there.Working is { } work && work.Letters == stop.Of.First && work.Id > stop.Of.Parent) { ending = null; calls.Send(SolveMix.CancelRow, PreviewWords.Named(work.Id), stop.Asked); }
-            else if (there.Id == null && there.Working == null) ending = null;
+            // It has ended already, and another preview has the place or none.
+            else if (there.Working == null && there.Id != stop.Of.Parent) ending = null;
         }
         // The row has come to rest and made nothing.
         if (waiting is { Own: true } && seen is { Host: not null, Row: not { Busy: true } }) { waiting = null; if (!committed) Say(seen.Row?.Refusal ?? LetGo); }
@@ -424,6 +439,8 @@ public sealed class PreviewPair
             else if (Refusal is not { } why) { if (!mine.Own) Make(mine.Asked); }
             else if (!(PreviewWords.Settles(why) || why is HostPreview.KeysFirst or OneViewOnly || seen.Host == null)) Let(why);
         }
+        // The row ends its own wait, and says why.
+        if (waiting is { Own: false } longer) { waiting = longer with { Left = longer.Left - 1 }; if (longer.Left <= 1) Let(TooLate); }
         object tells = (Sight, Slider, Button, Refusal, Said, Waits, Rest, string.Join('|', Hidden));
         if (!tells.Equals(told)) { told = tells; Safe.Raise(Changed); }
     }
@@ -456,13 +473,18 @@ public sealed class PreviewPair
             if (waiting != null) Let(HostPreview.Unread, ends: false);
             return;
         }
-        bool mine = waiting is { Id: null } cut && word.Cut == (cut.First, cut.Of) && word.Steps == cut.First && id > cut.Parent;
+        // The receipts come first (PairNow), so the number of a beginning that the host has built is known. The row knows that of its own.
+        bool mine = waiting is { Id: null } cut && (cut.Own ? now.Row?.Preview == id && id > cut.Parent : built?.Id == id) && word.Steps == cut.First;
+        if (word.Cut == null && (mine ? (waiting!.First, waiting.Length) : built is { } one && one.Id == id ? (one.First, one.Length) : ((int, int)?)null) is { } part) word = word with { Cut = part, Length = part.Item2 };
         var (at, row) = request is { } wanted ? (wanted.At, wanted.OfRow) : (now.At, now.Row?.Preview == id);
         Leave();
         (request, ending, Word, At, of, ofRow) = (null, null, word, word.Steps, at, row);
         if (mine) waiting = waiting! with { Id = id };
-        else if (waiting != null) Let(Presses.Replaced);
+        // Its work goes on only where the host says so, and only then there is something to end.
+        else if (waiting != null) Let(Presses.Replaced, ends: now.Host?.Working != null);
     }
+
+    private void Built(CommandReceipt receipt) { if (request?.Cut is { } cut && receipt.Preview is { } id) built = (id, cut.First, cut.Length); }
 
     // The one call that commits what stands. The press is for the beginning by now, so it names that and not the whole that it was cut from.
     private string? Make(UserEvent asked)

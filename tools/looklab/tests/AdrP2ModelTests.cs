@@ -66,7 +66,7 @@ internal static partial class Program
     private static void AdrP2ModelTheButtonSaysWhatAPressDoes()
     {
         const string other = "{\"layer\":{\"record\":\"lock/1\",\"version\":3},\"name\":\"Cross\",\"step\":null,\"pieces\":[7],\"more\":0}";
-        PairRow Shadow(ShadowState state) => new(new StepShadow(2, 4, 3, 5, 0, null), state, null, false, "layer 2 is closed");
+        PairRow Shadow(ShadowState state) => new(new StepShadow(2, 4, 3, 5, 0, null), state, null, false, state == ShadowState.Held ? "layer 2 is closed" : null);
         var cases = new (string Name, string Button, bool On, bool Lamp, string? Cancel, Func<AdrP2Host> Of)[]
         {
             ("nothing", "Commit", false, false, null, () => new()),
@@ -137,10 +137,10 @@ internal static partial class Program
         // No word is held back by these, and the turns of a scramble are not told.
         foreach (var (message, code) in new[] { ("The layer Cross is closed and holds the set ring, which cannot change until it is open.", (string?)null), ("no such word", null), (null, null), ("The scramble cannot be applied at this state", "KN2:input.word_blocked_prefix") }) Equal(Of(message, code), null, message ?? "nothing");
         // What a preview's answer said of all the layers stands on when its commit is refused for the first, and when some other row is refused.
-        var held = new HeldPiece(); string answer = AdrP2With(K2P4Real("cut", "result"), "effect", "touched", AdrP2Touched); Check(held.Take(answer, at, at, 4), answer); int all = held.Reasons.Count; Check(all > 1, "one reason");
+        var held = new HeldPiece(); string answer = AdrP2With(K2P4Real("cut", "result"), "effect", "touched", AdrP2Touched); Check(held.Take(answer, at, at, 4, true), answer); int all = held.Reasons.Count; Check(all > 1, "one reason");
         Check(held.Take(AdrP2No("The layer Cross is closed and holds piece 7, which turn 5 would move.", null, PreviewWords.CommitRow), at, 4), "its commit"); Equal(held.Reasons.Count, all, "the other layers are gone"); Equal(held.Take(AdrP2No("a name is missing"), at, 4), false); Equal(held.Reasons.Count, all);
         // A turn that was refused beside it is another word.
-        held.Take(AdrP2No("The layer Cross is closed and holds piece 9, which this would move."), at, 4); Equal((held.Reasons.Single().Things.Single().Id, held.Holds(9)), (9, true));
+        held.Take(AdrP2No("The layer Cross is closed and holds piece 9, which this would move."), at, 4); Equal((held.Reasons.Count, held.Reasons[0].Things.Single().Id, held.Holds(9), held.Holds(7)), (all + 1, 9, true, true));
         Equal(held.Take(AdrP2Host.Told("cut"), at, 4), false, "a row that was done");
     }
 
@@ -148,7 +148,7 @@ internal static partial class Program
     {
         PairStand at = new("o2", 2, 4); PairSight shown = new(PairFlags.After, PairMark.Preview); var free = new HeldPiece();
         var moved = new byte[CorePlaces.Pieces]; foreach (int piece in new[] { 3, 4, 5 }) moved[piece] = 1;
-        HeldPiece Held(string touched) { var held = new HeldPiece(); Check(held.Take(AdrP2With(K2P4Real("cut", "result"), "effect", "touched", touched), at, at, 4), touched); return held; }
+        HeldPiece Held(string touched) { var held = new HeldPiece(); Check(held.Take(AdrP2With(K2P4Real("cut", "result"), "effect", "touched", touched), at, at, 4, true), touched); return held; }
         string Layer(string step, string pieces, int more) => $"[{{\"layer\":{{\"record\":\"lock/1\",\"version\":3}},\"name\":\"Cross\",\"step\":{step},\"pieces\":{pieces},\"more\":{more}}}]";
         // What moves is bright and the rest dimmed, at each stop and when it is out of date.
         foreach (PairSight sight in new[] { shown, new PairSight(PairFlags.Before, PairMark.Preview), new PairSight(PairFlags.After, PairMark.OutOfDate) })

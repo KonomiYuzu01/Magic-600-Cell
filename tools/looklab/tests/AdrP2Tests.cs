@@ -12,7 +12,7 @@ using Magic600.Chrome;
 // Program.cs registers this list once.
 internal static partial class Program
 {
-    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) { tests.AddRange(AdrP2All()); tests.AddRange(AdrP2Models()); }
+    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) { tests.AddRange(AdrP2All()); tests.AddRange(AdrP2Models()); tests.AddRange(AdrP2Repairs()); }
 
     private static IEnumerable<(string Name, Action Run)> AdrP2All() => new (string, Action)[]
     {
@@ -75,6 +75,8 @@ internal static partial class Program
         public int Dark, Asked;
         public Func<string, string>? Says;
         public bool Keys;
+        // The host knows no origin of its words: a macro beside typed turns, or the rest of a program's word.
+        public bool Unnamed;
         public bool Frames = true, Takes = true, Confirms = true, Presented, Clears = true, RunsOn;
         // What the row of steps says, and the row itself where the real one stands behind the pair.
         public PairRow? Row;
@@ -108,8 +110,19 @@ internal static partial class Program
             Put(Enumerable.Range(100, turns).ToArray(), K2P4Origin(kind));
             return Pending;
         }
-        private void Put(int[] word, JsonNode from, ulong? id = null)
+        // Another beginning in the one place, which no press of this window asked for.
+        public void Other(int first, int whole) => Put(Enumerable.Range(500, first).ToArray(), Part(K2P4Origin("typed"), first, whole));
+        // As the host writes it (Origin::part in rust/c600-command/src/layer/preview.rs): a word without a named origin gives a beginning without one, and the
+        // beginning of a beginning is one of the whole word.
+        private static JsonNode? Part(JsonNode? of, int first, int turns)
         {
+            if (of == null) return null;
+            bool part = of["kind"]!.GetValue<string>() == "part"; JsonNode from = JsonNode.Parse($"{{\"first\":{first},\"kind\":\"part\",\"of\":{(part ? of["of"]!.GetValue<int>() : turns)}}}")!;
+            from["from"] = (part ? of["from"] : of)!.DeepClone(); return from;
+        }
+        private void Put(int[] word, JsonNode? from, ulong? id = null)
+        {
+            if (Unnamed) from = null;
             // The settle interval counts from the frame that shows the new one, where a frame showed the one before.
             (Pending, letters, origin, ended, shown, Presented, Remaining) = (id ?? ++next, word, from, null, word.Length, false, Presented || wasShown ? 250 : 0);
             wasShown = false;
@@ -144,7 +157,7 @@ internal static partial class Program
                 JsonElement part = read.RootElement.GetProperty("draft").GetProperty("part");
                 int first = part.GetProperty("first").GetInt32();
                 Check(part.GetProperty("preview").GetUInt64() == Pending && first > 0 && first < letters.Length, "the host has no such beginning: " + args);
-                var from = JsonNode.Parse($"{{\"first\":{first},\"kind\":\"part\",\"of\":{letters.Length}}}")!; from["from"] = origin!.DeepClone();
+                JsonNode? from = Part(origin, first, letters.Length);
                 int[] word = letters[..first];
                 if (Slow == 0) { Put(word, from); return new SentCall(SentState.Ended) { Receipt = Told("cut", ("preview", Pending), ("job", 3)) }; }
                 int wait = Slow; ulong whole = Pending; (Working, turning) = (++next, first); ulong mine = Working;
@@ -221,7 +234,7 @@ internal static partial class Program
                 Flags[view.Name] = flags;
             }
             if (Pair.Picture is not { } at || !Current) return;
-            Check(at.Id == Pending && at.Step >= 0 && at.Step <= letters.Length && origin!["kind"]!.GetValue<string>() != "scramble", $"the host cannot draw {at}");
+            Check(at.Id == Pending && at.Step >= 0 && at.Step <= letters.Length && origin?["kind"]!.GetValue<string>() != "scramble", $"the host cannot draw {at}");
             if (shown != at.Step) (shown, Presented) = (at.Step, false);
         }
         public void Frame(IReadOnlyDictionary<string, uint> flags)
@@ -287,7 +300,7 @@ internal static partial class Program
         public string? Run(string row, UserEvent asked) => throw new Exception("the row runs " + row);
         public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class => throw new Exception("with Jumble on the row reads no record");
         public HostPreview? Preview() => Host.Pair.Judged(Host.State());
-        public string? Result(ulong preview) => Host.Answer(preview);
+        public string? Result(ulong preview) => Host.Answer(preview) is { } answer ? Host.Says?.Invoke(answer) ?? answer : null;
         public (string Name, long? Turns)? Macro(string record) => null;
         public string Letter(int item) => $"{{\"request\":\"M|{item}\\n\"}}";
         public void Say(string row, string why) => Said.Add(why);
@@ -618,7 +631,7 @@ internal static partial class Program
 
     private static void AdrP2AShadowHasTheMarkAndNoSlider()
     {
-        PairRow Shadow(ShadowState state, ulong? preview = null) => new(new StepShadow(2, 4, 3, 5, 0, preview), state, preview, false, "layer 2 is closed");
+        PairRow Shadow(ShadowState state, ulong? preview = null) => new(new StepShadow(2, 4, 3, 5, 0, preview), state, preview, false, state == ShadowState.Held ? "layer 2 is closed" : null);
         var host = new AdrP2Host { Row = Shadow(ShadowState.Waits) }; var pair = host.Pair; host.Step(); Equal((host.Sight, pair.Slider, pair.Picks, pair.Stands), (new PairSight(0, PairMark.Preview), null, PairPicks.Piece, true));
         // The row says whether its loose step can be made, and makes it itself.
         Equal(pair.Commit(AdrP2Key("Enter")), StepsModel.Early); Equal(host.Yes.Count, 0); host.Row = Shadow(ShadowState.Stands); host.Step(); Equal((pair.Refusal, pair.Button), (null, "Commit")); Equal(pair.Commit(AdrP2Key("Enter")), null); Equal((host.Yes.Single(), host.Sent.Count), (null, 0), "a loose step is committed as if it were a preview");
@@ -719,7 +732,7 @@ internal static partial class Program
     private static void AdrP2WhatHoldsAWordBack()
     {
         var now = new PairStand("o2", 2, 4); string clear = K2P4Real("cut", "result"), older = K2P4Real("against the protection", "result"), receipt = K2P4Real("work ended", "receipt", ("outcome", "refused"));
-        HeldPiece Of(string answer) { var held = new HeldPiece(); held.Take(answer, now, now, 3); return held; }
+        HeldPiece Of(string answer) { var held = new HeldPiece(); held.Take(answer, now, now, 3, true); return held; }
         // Two layers and an orbit, each with its turn and its pieces, wherever the host puts the list.
         foreach (string answer in new[] { AdrP2With(clear, "effect", "touched", AdrP2Touched), AdrP2With(clear, "value", "touched", AdrP2Touched), AdrP2With(clear, "", "touched", AdrP2Touched), AdrP2With(receipt, "", "error", "{\"touched\":" + AdrP2Touched + "}") })
         {
@@ -747,18 +760,18 @@ internal static partial class Program
 
     private static void AdrP2AReasonGoesWithItsWord()
     {
-        var now = new PairStand("o2", 2, 4); HeldPiece Held() { var held = new HeldPiece(); Check(held.Take(AdrP2Blocked, now, now, 3), "the refusal is not taken"); return held; }
+        var now = new PairStand("o2", 2, 4); HeldPiece Held() { var held = new HeldPiece(); Check(held.Take(AdrP2Blocked, now, now, 3, true), "the refusal is not taken"); return held; }
         // It is of the state, the row and the preview that it was said beside.
         var same = Held(); same.Follow(now, 3); Equal(same.Reasons.Count, 1, "a step of the window takes it away");
         foreach (var (at, preview) in new[] { (now with { Revision = 3 }, 3ul), (now with { Edition = 5 }, 3ul), (now with { Opening = "o3" }, 3ul), (now, 4ul), (now, 0ul) }) { var held = Held(); int told = 0; held.Changed += () => told++; held.Follow(at, preview); Equal((held.Reasons.Count, held.Holds(40), told), (0, false, 1), $"{at}, preview {preview}"); }
         // A refusal of an older state is not taken, and another word's answer takes the older reason away.
-        var late = new HeldPiece(); Check(!late.Take(AdrP2Blocked, now, now with { Revision = 3 }, 3) && late.Reasons.Count == 0, "an older refusal is taken for this state"); var free = Held(); Check(!free.Take(K2P4Real("cut", "result"), now, now, 3) && free.Reasons.Count == 0, "the reason of another word stays");
+        var late = new HeldPiece(); Check(!late.Take(AdrP2Blocked, now, now with { Revision = 3 }, 3, true) && late.Reasons.Count == 0, "an older refusal is taken for this state"); var free = Held(); Check(!free.Take(K2P4Real("cut", "result"), now, now, 3, true) && free.Reasons.Count == 0, "the reason of another word stays");
     }
 
     private static void AdrP2OnlyLookTurnsAView()
     {
         var now = new PairStand("o2", 2, 4); var held = new HeldPiece(); var looked = new List<HeldThing>(); held.Looked += looked.Add;
-        held.Take(AdrP2Blocked, now, now, 3); held.Follow(now, 3); _ = held.Holds(40); Check(!held.Look(0, 0, null) && !held.Look(0, 3, AdrP2Key("Enter")) && !held.Look(1, 0, AdrP2Key("Enter")), "a look at nothing"); Equal(looked.Count, 0, "the view turns by itself");
+        held.Take(AdrP2Blocked, now, now, 3, true); held.Follow(now, 3); _ = held.Holds(40); Check(!held.Look(0, 0, null) && !held.Look(0, 3, AdrP2Key("Enter")) && !held.Look(1, 0, AdrP2Key("Enter")), "a look at nothing"); Equal(looked.Count, 0, "the view turns by itself");
         Check(held.Look(0, 0, UserEvent.Click("look")) && held.Look(0, 1, AdrP2Key("Enter")), "a look does nothing"); Sequence(looked, new[] { new HeldThing(HeldKind.Cap, 57), new HeldThing(HeldKind.Piece, 40) }); Equal(held.Reasons.Count, 1, "a look takes the reason away");
     }
 
