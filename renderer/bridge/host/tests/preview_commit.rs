@@ -808,6 +808,44 @@ fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
     assert!(open.is_empty(), "{open:#?}");
 }
 
+/// Never: a key after a click in a preview turns another cap than the one that was clicked. A pick there names the sticker
+/// and the slot where that picture has it: after the whole word, or after its first letter, where a commit of just that puts
+/// it, and at Before where the state has it. Partway through a letter it is in no slot.
+#[test]
+fn a_pick_in_a_preview_says_where_the_sticker_is_seen() {
+    let slots: Vec<u32> = (0..433).step_by(9).chain((433..259_800).step_by(2_111)).collect();
+    for step in [1, 2] {
+        let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+        run.install();
+        let all = |flags: u32, slots: &[u32]| -> Vec<(u32, u32)> {
+            run.pane(flags);
+            run.frame();
+            slots.iter().zip(2..).map(|(&slot, x)| run.picked(slot, x)).collect()
+        };
+        let before = all(0, &slots);
+        assert!(before.iter().zip(&slots).all(|(&(_, at), &slot)| at == slot), "a pick in the state");
+        let preview = run.preview(letters(&[1, -7]));
+        run.pane(AFTER);
+        run.scrub(preview, step, 0.0);
+        let seen = all(AFTER, &slots);
+        assert!(seen.iter().zip(&before).all(|(now, was)| now.0 == was.0), "another sticker is named");
+        let other = |now: &(u32, u32), was: &(u32, u32)| now.1 / 433 != was.1 / 433;
+        assert!(seen.iter().zip(&before).any(|(now, was)| other(now, was)), "no sticker went to another cell");
+        assert_eq!(all(BEFORE, &slots), before, "a pick at Before gives another place than the state's");
+        run.pane(AFTER);
+        run.scrub(preview, 1, 0.5);
+        assert!(all(AFTER, &slots).iter().all(|&(_, at)| at == M6H_NONE), "a place partway through a letter");
+        // The commit of the letters up to that step.
+        let only = run.preview(letters(&[1, -7][..step]));
+        run.pane(AFTER);
+        run.shown();
+        committed(run.execute(only));
+        run.install();
+        let there: Vec<u32> = seen.iter().map(|&(_, slot)| slot).collect();
+        assert_eq!(all(0, &there), seen, "after {step} letters a sticker is not where it was seen");
+    }
+}
+
 /// Never: a solver who works with a filter cannot commit. What a filter hides in the one whole view bars no commit, whether it
 /// hides before the word is drawn or after; the window tells how many moved pieces it leaves out. A confirmed frame is needed
 /// as without one.
@@ -833,7 +871,11 @@ fn a_filter_that_hides_pieces_bars_no_commit() {
                 hide();
                 run.frame();
             }
-            assert_eq!(member(&run.state(), &["presented"]), &Value::Bool(true), "mode {mode}, hidden before: {before}");
+            assert_eq!(
+                member(&run.state(), &["presented"]),
+                &Value::Bool(true),
+                "mode {mode}, hidden before: {before}"
+            );
             committed(run.execute(preview));
             assert_ne!(run.head(), head);
         }
@@ -937,6 +979,20 @@ impl Run {
         with(&mut style);
         // SAFETY: a live handle and a readable style.
         self.ok(unsafe { m6h_set_view_style(self.host, 2, &style) });
+    }
+
+    /// The sticker under a point where the state has `slot`, and the slot that the pick gives it.
+    fn picked(&self, slot: u32, x: u32) -> (u32, u32) {
+        self.fake().place(x, 20, slot as usize);
+        let (mut ticket, mut out) = (0, M6hPick::default());
+        // SAFETY: a live handle and writable rows.
+        unsafe {
+            self.ok(m6h_pick_request(self.host, x, 20, &mut ticket));
+            self.fake().complete();
+            self.ok(m6h_pick_poll(self.host, ticket, &mut out));
+        }
+        assert_eq!((out.state, out.hit), (M6H_PICK_READY, 1), "slot {slot}");
+        (out.sticker, out.slot)
     }
 
     fn plain(&self) {

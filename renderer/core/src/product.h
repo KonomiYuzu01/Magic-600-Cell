@@ -254,6 +254,9 @@ struct PassInput {
     // says whether its engine copy holds a piece style (else the zero buffer stands in).
     bool styled = false, piece_style = false;
     ViewStyle view_style;
+    // D01.10: a preview pane draws every slot with these poses, or with the adopted ones (before). Null: a state.
+    const PreviewImage* preview = nullptr;
+    bool before = false;
 };
 struct PickPlan {
     uint64_t frame = 0;
@@ -490,6 +493,7 @@ private:
         // (0: none), for its picks.
         bool styled = false; ViewStyle view_style; uint64_t style_version = 0;
         uint64_t charts_version = 0; // ADR-D02 B22 item 1: the chart channel its copy held (0: none), for its picks
+        uint64_t preview_version = 0; // D01.10: the preview its preview panes drew (0: none), for their picks
         bool produced = false, reported = false;
         int32_t error = SA2_OK;
         uint64_t gpu_ns = 0, evals = 0;

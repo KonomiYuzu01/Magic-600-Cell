@@ -598,7 +598,11 @@ public partial class Shell : Control
             return;
         }
         var input = new Magic600.Chrome.MotionKey(code, KeyChord.Chord(key, code), key.Pressed, key.Echo, qpc, facts,
-            key.Pressed ? _chrome?.RowOf(key) : null) { Second = second };
+            key.Pressed ? _chrome?.RowOf(key) : null)
+        {
+            Second = second,
+            OfClick = key is { Pressed: true, Echo: false } && !second && D02.ShellPick.Picking && ShellAdapters.Steps.Takes && D02.ShellTurn.ItemOf(KeyChord.Chord(key, code)) != null ? D02.ShellPick.Count : null,
+        };
         if (key.Pressed && !key.Echo) _group.Went(input.Chord);
         if (!D02.ShellJumble.On || !D02.ShellMotion.TryQueue(input, SendTurn))
         {
@@ -649,7 +653,7 @@ public partial class Shell : Control
         // key of the session's group ends the group there, so that one is the session's.
         if (!key.Second && ShellAdapters.Steps.Takes && D02.ShellTurn.ItemOf(chord) is { } item)
         {
-            if (!key.Echo) AsPress(qpc, () => ShellAdapters.Steps.Key(chord, (int)item));
+            if (!key.Echo) AsPress(qpc, () => ShellAdapters.Steps.Key(chord, (int)item, key.OfClick));
             return;
         }
         // Brief SF2: the key goes to the host's ordered key queue and the frame thread keeps drawing; its commit, the

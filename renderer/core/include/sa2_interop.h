@@ -1541,8 +1541,10 @@ SA2_API int32_t sa2_status_drawn(sa2_context* ctx, uint32_t pane, uint32_t* word
  * and counts must then be null and zero. A new pose set also clears the preview's transform.
  *
  * SA2_PANE_PREVIEW draws the set's poses, and SA2_PANE_PREVIEW | SA2_PANE_PREVIEW_BEFORE draws the adopted poses
- * without either transform. Both draw the complete labelled state in the projection chain, with the preview outline,
- * and answer no pick.
+ * without either transform. Both draw the complete labelled state in the projection chain, with the preview outline.
+ * A pick there draws its ID pass with the poses and the transform that the pane drew, and the pane's set names the
+ * sticker (without one: no instance). It answers SA2_PICK_STALE_ENGINE once the preview of its frame is replaced or
+ * cleared. Only an asked pick costs that pass.
  * A preview pane without a set, or the BEFORE modifier without PREVIEW, is refused.
  *
  * The optional transform rotates the moving pieces (one 0 or 1 per piece, moving_count == SA2_PIECES) by

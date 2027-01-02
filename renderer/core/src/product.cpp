@@ -1000,7 +1000,7 @@ void Product::stage_plan(const sa2_frame_input& input, FramePlan& plan, uint64_t
         found = true;
         row.pane = uint32_t(i);
         draw.allowance = uint64_t(p.pane.width) * p.pane.height * b.overdraw;
-        run->pickable = !(p.pane.flags & SA2_PANE_PREVIEW) && (p.source.slot || p.set_ticket);
+        run->pickable = p.source.slot || p.set_ticket;
     }
     run->display = input;
     if (!shown_elsewhere) {
@@ -1075,6 +1075,7 @@ void Product::commit(const sa2_frame_input& input, const FramePlan& plan, uint64
     record.view_style = plan.view_style;
     record.style_version = plan.pick_style_version;
     record.charts_version = plan.charts_version; // ADR-D02 B22 item 1
+    record.preview_version = plan.preview ? plan.preview->version : 0;
     for (const auto& pane : plan.panes)
         record.panes.push_back(PaneRecord{pane.source, pane.pane, pane.set_ticket, 0, pane.publication_generation, pane.shape, pane.styled, pane.view_style});
     frames_.push_back(record);
@@ -1232,10 +1233,6 @@ PickPlan Product::pick_pane(const Frame& record, PickPlan out) const {
         const auto& pane = record.panes[i].pane;
         if (x < uint32_t(pane.x) || y < uint32_t(pane.y) || x >= uint32_t(pane.x) + pane.width || y >= uint32_t(pane.y) + pane.height) continue;
         out.pane = int32_t(i);
-        if (pane.flags & SA2_PANE_PREVIEW) {
-            out.state = SA2_PICK_READY;
-            return out;
-        }
         const auto binding = pane_binding(record, out.pane);
         if (const uint32_t reason = stale(binding, record.target_generation)) {
             out.state = SA2_PICK_STALE;
@@ -1262,10 +1259,12 @@ PickPlan Product::pick_pane(const Frame& record, PickPlan out) const {
             return out;
         }
         const Copy& copy = copies_[record.copy];
+        // D01.10: a preview pane's outline, moving mask and poses are the preview's own, and it reads no chart.
+        const bool preview = pane.flags & SA2_PANE_PREVIEW;
         const bool styled = record.panes[i].styled; // ADR-D02 B17 (ABI 10)
         const bool bound = styled || record.panes[i].shape.turn != 0.0f; // B18-03: a turning pane's moving mask
-        if (!source.slot && (!copy.valid || copy.revision != record.input.engine_revision || (bound && copy.pick_style != record.style_version)
-            || copy.charts != record.charts_version)) { // C3/C4 F4: a chart pane's pick reads the copy's charts, as pick_plan's
+        if (!source.slot && (!copy.valid || copy.revision != record.input.engine_revision || (preview ? !preview_ || preview_->version != record.preview_version
+            : (bound && copy.pick_style != record.style_version) || copy.charts != record.charts_version))) { // C3/C4 F4: a chart pane's pick reads the copy's charts, as pick_plan's
             out.state = SA2_PICK_STALE;
             out.stale = SA2_PICK_STALE_ENGINE;
             return out;
@@ -1283,7 +1282,9 @@ PickPlan Product::pick_pane(const Frame& record, PickPlan out) const {
         out.input.view_width = pane.width;
         out.input.view_height = pane.height;
         out.input.copy = record.copy;
-        out.input.pose_count = source.pose_count;
+        out.input.preview = preview ? &*preview_ : nullptr;
+        out.input.before = pane.flags & SA2_PANE_PREVIEW_BEFORE;
+        out.input.pose_count = preview && !out.input.before ? preview_->poses.pose_count : source.pose_count;
         out.input.set_ticket = record.panes[i].set_ticket;
         out.input.shape = record.panes[i].shape;
         return out;

@@ -25,6 +25,8 @@ internal static partial class Program
         ("AdrP2FTheShadowIsToldOnceAndKeptOnce", AdrP2FTheShadowIsToldOnceAndKeptOnce),
         ("AdrP2FAViewWithItsDefaultsBarsNoCommit", AdrP2FAViewWithItsDefaultsBarsNoCommit),
         ("AdrP2FALooseTurnIsNotMadeOverAnotherPreview", AdrP2FALooseTurnIsNotMadeOverAnotherPreview),
+        ("AdrP2FAKeyTurnsTheCapThatIsShown", AdrP2FAKeyTurnsTheCapThatIsShown),
+        ("AdrP2FATurningKeyWaitsForTheClickBeforeIt", AdrP2FATurningKeyWaitsForTheClickBeforeIt),
     };
 
     private static void AdrP2FTheReceiptComesAfterTheNumber()
@@ -242,5 +244,33 @@ internal static partial class Program
             pair.Follow(pair.Now with { Row = row.Row }, host.Result); Equal(pair.Wish, PairFlags.After);
         }
         var own = new AdrP2Row(); own.Fill(2); own.Frames(4); PreviewPair its = own.Host.Pair; its.Follow(its.Now with { Row = own.Row with { Led = true } }, own.Host.Result); Equal((its.Wish, its.Aside), (PairFlags.After, false), "the kept steps leave the views");
+    }
+
+    private static void AdrP2FAKeyTurnsTheCapThatIsShown()
+    {
+        // Nothing is chosen in a new solve: the cap that Local shows, without grips, and after a turn the one that was turned, with them.
+        var cap = new TurnCap(); cap.Open(4); Equal(cap.Of(null, 4), (TurnCap.First, (string?)null)); Equal(cap.Shown(null, 4), null);
+        cap.Turned(7, 4); Equal((cap.Of(null, 4).Cap, cap.Shown(null, 4)), ((int?)7, (int?)7));
+        // A click that hit nothing, or that was lost, means no cap any more: never the one turned last, without a word.
+        Equal(cap.Of(null, 5), ((int?)null, TurnCap.None)); Equal(cap.Shown(null, 5), null); Equal(cap.Of(null, 4).Cap, 7);
+        // The chosen sticker's cell, and after a click beside it none.
+        var chosen = new ChosenCap(50, 9_000, 20); Equal((cap.Of(chosen, 5).Cap, cap.Shown(chosen, 5)), ((int?)20, (int?)20)); cap.Turned(20, 5); Equal(cap.Of(null, 6), ((int?)null, TurnCap.None));
+        // Between a commit and the host's word on its new place it is where it was last; another sticker without a place has none.
+        Equal(cap.Of(chosen, 6).Cap, 20); Equal(cap.Of(chosen with { Cell = null }, 6).Cap, 20); Equal(cap.Of(chosen with { Cell = 31 }, 6).Cap, 31); Equal(cap.Of(chosen with { Cell = null }, 6).Cap, 31);
+        Equal(cap.Of(new ChosenCap(51, 9_100, null), 6), ((int?)null, TurnCap.None));
+        // One that the picture has on its way is in no cell, and the cell where it was before is not meant.
+        cap.Of(chosen, 6); Equal(cap.Of(chosen with { Cell = null, Hidden = true }, 6), ((int?)null, TurnCap.OnItsWay)); Equal(cap.Shown(chosen with { Cell = null, Hidden = true }, 6), null); Equal(cap.Of(chosen with { Cell = null }, 6).Cap, null);
+        cap.Open(9); Equal(cap.Of(null, 9).Cap, TurnCap.First);
+    }
+
+    private static void AdrP2FATurningKeyWaitsForTheClickBeforeIt()
+    {
+        // Click, J, Shift+Equal, fast: the turn is of the cap that was clicked, and what was pressed after it stays behind it.
+        var sent = new List<string>(); void Send(MotionKey key) => sent.Add(key.Chord + (key.Pressed ? "" : " up"));
+        var queue = new MotionQueue { Clicking = true }; var turn = new MotionKey("KeyJ", "KeyJ", true, false, 1) { OfClick = 3 };
+        Check(queue.TryQueue(turn, .1), "the key does not wait for the click"); Check(queue.TryQueue(new MotionKey("Equal", "Shift+Equal", true, false, 2) { Own = new OwnPress("Shift+Equal", new Binding("Shift+Equal", "", "draft.append", null, null), default) }, .1), "a later press goes first");
+        queue.Drain(Send); Equal(sent.Count, 0); queue.Clicking = false; queue.Drain(Send); Sequence(sent, new[] { "KeyJ", "Shift+Equal" });
+        // Without a click on its way nothing waits.
+        Check(!new MotionQueue().TryQueue(new MotionKey("KeyJ", "KeyJ", true, false, 1) { Own = new OwnPress("KeyJ", new Binding("KeyJ", "", "x", null, null), default) }, .1), "every key waits");
     }
 }

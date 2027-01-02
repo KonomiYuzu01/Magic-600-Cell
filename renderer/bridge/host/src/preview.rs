@@ -16,13 +16,15 @@ use c600_display::jumble::{self, SweptPlane};
 use c600_display::plan::PosedInput;
 use c600_jumble::rotation;
 use c600_jumble::state::Status;
+use c600_jumble::Context as Exact;
 use c600_render::abi::{PANE_PREVIEW, PANE_PREVIEW_BEFORE, PIECES, RING_SLOTS};
 
 use crate::keys::Wait;
 use crate::turns::{binding, Head, Turns};
 use crate::view::FRAME_NOTES;
 use crate::{
-    json, with_host, Failure, Pane, ShellHost, Value, LOCAL, OWN, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW,
+    json, with_host, Failure, Pane, ShellHost, Value, LOCAL, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, OWN,
+    VIEW,
 };
 
 pub mod effect;
@@ -321,7 +323,12 @@ struct Drawn {
     /// The preview that the frame shows whole, in a visible pane of the state after it.
     whole: Option<u64>,
     flags: Vec<u32>,
+    /// The views whose pane has the preview's own poses, at the step of `preview`; `None` without one or partway to the next.
+    after: (Vec<crate::ViewId>, Option<(u64, usize)>),
 }
+
+/// What a pick's frame drew of a preview: the views that had its poses, and the step, none partway through a letter.
+pub(crate) type Seen = (Vec<crate::ViewId>, Option<(u64, usize)>);
 
 impl PreviewDrawing {
     pub(crate) fn new(context: *mut c_void, last_error: LastError) -> Self {
@@ -352,9 +359,37 @@ impl PreviewDrawing {
         let preview = picture.map(|p| (p.id(), p.shown().0));
         let whole = picture.filter(|_| whole).map(Picture::id);
         let flags = panes.iter().map(|pane| pane.flags).collect();
-        self.frames.push_back(Drawn { sequence, revision, preview, whole, flags });
+        let ahead = panes.iter().filter(|pane| pane.flags & (PANE_PREVIEW | PANE_PREVIEW_BEFORE) == PANE_PREVIEW);
+        let still = picture.filter(|p| p.shown().1 == 0.0).and(preview);
+        let after = (ahead.map(|pane| pane.view).collect(), still);
+        self.frames.push_back(Drawn { sequence, revision, preview, whole, flags, after });
         if self.frames.len() > FRAME_NOTES {
             self.frames.pop_front();
+        }
+    }
+
+    /// What the frame `sequence` drew of a preview, for a pick on it.
+    pub(crate) fn seen(&self, sequence: u64) -> Seen {
+        self.frames
+            .iter()
+            .rev()
+            .find(|frame| frame.sequence == sequence)
+            .map(|frame| frame.after.clone())
+            .unwrap_or_default()
+    }
+
+    /// The slot where the picture at `step` has `sticker`, which the adopted state has in `slot`. `None` where that picture
+    /// is gone, for a repair, and for a piece off the lattice.
+    pub(crate) fn slot(
+        &self,
+        exact: &Exact,
+        step: (u64, usize),
+        sticker: u32,
+        slot: u32,
+    ) -> Result<Option<u32>, String> {
+        match &self.pending {
+            Some(Picture::Word(word)) if (word.id, word.shown_step) == step => word.at.seen(exact, sticker, slot),
+            _ => Ok(None),
         }
     }
 

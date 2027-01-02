@@ -31,6 +31,9 @@ public static class ShellPick
         /// <summary>ADR-D01.10: the picture was a preview's at another stop than "before". The piece is the one that was seen there, and the click gives
         /// no place: where the piece is in the puzzle is another place than the one under the pointer.</summary>
         public bool InPreview { get; init; }
+
+        /// <summary>The cell where that picture had the sticker, for the key that turns its cap, or null where it was on its way.</summary>
+        public int? Seen { get; init; }
     }
 
     /// <summary>The selection, or none.</summary>
@@ -63,6 +66,30 @@ public static class ShellPick
         : Places.Of((int)picked.Piece) is { } place && place.Revision == revision
             ? picked with { Slot = (uint?)place.SlotOf((int)picked.Sticker), Lattice = place.Lattice, Revision = revision, InPreview = false } : null;
 
+    /// <summary>The chosen sticker for the key that turns its cap (<see cref="Magic600.Chrome.TurnCap"/>). What was picked in a preview is where that
+    /// picture had it for as long as one stands, and where the puzzle has it after that.</summary>
+    public static Magic600.Chrome.ChosenCap? CapAt(ulong adopted)
+    {
+        if (Selection is not { } picked) return null;
+        bool there = picked.InPreview && picked.Revision == adopted && ShellPreview.Pair is { Picks: not Magic600.Chrome.PairPicks.State };
+        int? cell = there ? picked.Seen : NowAt(adopted)?.Cell;
+        return new(picked.Piece, picked.Sticker, cell, there && cell is null);
+    }
+
+    /// <summary>How many clicks were made or came to nothing, and how many pieces were named.</summary>
+    public static int Made => Count + Clicks;
+
+    // The host says where a preview has the sticker. A turn alone is drawn over the puzzle as it stands, and the host does not know it: what it
+    // carries is on its way, but for the stickers of the turned cell, which stay in it.
+    private static int? SeenIn(HostLibrary.Pick pick, (int Cap, byte[] Pieces)? alone)
+    {
+        if (pick.Slot == HostLibrary.None) return null;
+        int cell = (int)(pick.Slot / 433);
+        return alone is { } turn && turn.Cap != cell && turn.Pieces[pick.Piece] != 0 ? null : cell;
+    }
+
+    private static (int Cap, byte[] Pieces)? Alone => ShellPreview.StateInViews ? ShellAdapters.Steps.Carried : null;
+
     // What a pick takes of the picture that stands now: the one that the answer is about.
     private static bool PiecesOnly => ShellPreview.Pair is { Picks: Magic600.Chrome.PairPicks.Piece };
 
@@ -92,7 +119,7 @@ public static class ShellPick
     /// <summary>Clicks asked, answered with a hit, answered with none, and dropped as stale (for the run's dump).</summary>
     public static (int Asked, int Hits, int Misses, int Stale) Counts => (_asked, _hits, _misses, _stale);
 
-    private static readonly List<(ulong Ticket, (uint X, uint Y)? HoverAt, Func<Picked?, bool>? Take, ulong? View, bool Retired, bool PieceOnly)> Pending = new();
+    private static readonly List<(ulong Ticket, (uint X, uint Y)? HoverAt, Func<Picked?, bool>? Take, ulong? View, bool Retired, bool PieceOnly, (int Cap, byte[] Pieces)? Alone)> Pending = new();
     private static (uint X, uint Y, Func<Picked?, bool>? Take, ulong? View)? _click;
     private static (uint X, uint Y)? _hover;
     private static DateTime _hoverAt = DateTime.MinValue;
@@ -186,7 +213,7 @@ public static class ShellPick
             var code = library.PickRequest(host, click.X, click.Y, out var ticket);
             if (code == HostLibrary.Ok)
             {
-                Pending.Add((ticket, null, click.Take, click.View, false, PiecesOnly));
+                Pending.Add((ticket, null, click.Take, click.View, false, PiecesOnly, Alone));
                 _askedTicket = ticket;
                 _asked++;
             }
@@ -200,12 +227,12 @@ public static class ShellPick
         if (_hover is { } hover && now - _hoverAt >= HoverEvery && !Pending.Exists(p => p.HoverAt != null && !p.Retired)
             && library.PickRequest(host, hover.X, hover.Y, out var hoverTicket) == HostLibrary.Ok)
         {
-            Pending.Add((hoverTicket, hover, null, null, false, PiecesOnly));
+            Pending.Add((hoverTicket, hover, null, null, false, PiecesOnly, Alone));
             _hoverAt = now;
         }
         for (var i = Pending.Count - 1; i >= 0; i--)
         {
-            var (t, hoverAt, take, clicked, retired, pieceOnly) = Pending[i];
+            var (t, hoverAt, take, clicked, retired, pieceOnly, alone) = Pending[i];
             bool isClick = hoverAt == null;
             if (library.PickPoll(host, t, out var pick) != HostLibrary.Ok)
             {
@@ -247,7 +274,7 @@ public static class ShellPick
             }
             var picked = pick.Hit == 1
                 ? new Picked(pick.Piece, pick.Sticker, pieceOnly || pick.Slot == HostLibrary.None ? null : pick.Slot, pick.Lattice == 1,
-                    pick.View, pick.EngineRevision) { InPreview = pieceOnly }
+                    pick.View, pick.EngineRevision) { InPreview = pieceOnly, Seen = pieceOnly ? SeenIn(pick, alone) : null }
                 : null;
             if (isClick)
             {

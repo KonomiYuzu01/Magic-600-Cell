@@ -86,8 +86,12 @@ struct ProductGpu {
         ComPtr<ID3D12CommandAllocator> allocator; ComPtr<ID3D12GraphicsCommandList> list;
         Buffer visible, instances, staging; uint64_t fence = 0;
     };
-    // One ID pass: its constants and the one-texel readback.
+    // Preview uploads are read only by the frame in this ring slot, or by one ID pass. Reuse one after its reader's fence.
+    struct PreviewCopy { Buffer upload; uint64_t version = 0; };
+    struct PreviewBinding { std::array<D3D12_GPU_VIRTUAL_ADDRESS, 3> pose; D3D12_GPU_VIRTUAL_ADDRESS style; };
+    // One ID pass: its constants and the one-texel readback, and for a preview pane the preview that its frame drew.
     struct Pick {
+        PreviewCopy preview;
         ComPtr<ID3D12Resource> cached_ids;
         ComPtr<ID3D12CommandAllocator> allocator; ComPtr<ID3D12GraphicsCommandList> list;
         Buffer constants, read, style; uint64_t fence = 0; // style: ADR-D02 B17 (ABI 10), the styled ID pass's slot
@@ -114,9 +118,6 @@ struct ProductGpu {
     Buffer pane_read;
     std::array<uint32_t, SA2_RING_SLOTS> pane_count{};
     std::array<std::optional<std::pair<UINT, D3D12_QUERY_DATA_PIPELINE_STATISTICS>>, SA2_RING_SLOTS> view_stats;
-    // Preview uploads are read only by the frame in this ring slot. Reuse the slot after its frame's fence.
-    struct PreviewCopy { Buffer upload; uint64_t version = 0; };
-    struct PreviewBinding { std::array<D3D12_GPU_VIRTUAL_ADDRESS, 3> pose; D3D12_GPU_VIRTUAL_ADDRESS style; };
     std::array<PreviewCopy, SA2_RING_SLOTS> previews;
     std::array<EngineCopy, EngineCopies> copies;
     struct ReferenceUpload {
@@ -855,8 +856,7 @@ struct Scene::Impl {
         copy_into(list, p.no_instances, p.statics, sb::LabelBytes, sb::LabelBytes);
         p.initialized = true;
     }
-    ProductGpu::PreviewBinding preview_binding(uint32_t ring, const PreviewImage& preview) {
-        auto& copy = product_gpu().previews[ring];
+    ProductGpu::PreviewBinding preview_binding(ProductGpu::PreviewCopy& copy, const PreviewImage& preview) {
         const auto& pose = preview.poses;
         const uint64_t style_at = pose.pose_index.size() * sizeof(int32_t);
         const uint64_t rows_at = style_at + preview.style.size() * sizeof(uint32_t);
@@ -1097,7 +1097,8 @@ struct Scene::Impl {
                       const Placement* placed = nullptr, uint64_t reference = 0, ID3D12DescriptorHeap* depth_heap = nullptr,
                       ViewRun* staged = nullptr) {
         auto& p = product_gpu();
-        const auto [visible, instances] = product_set(set_ticket);
+        auto [visible, instances] = product_set(set_ticket);
+        if (preview) visible = &p.all_visible; // a preview draws the whole state, and its set only names the stickers
         const auto* fixed = reference ? &p.references.at(reference) : nullptr;
         // Use exactly the same bindings for compute, pass-through, fallback and the ordinary product draw.
         auto bind_product = [&](bool compute, bool custom) {
@@ -1205,7 +1206,7 @@ struct Scene::Impl {
         if (b.test_times)
             list->ResolveQueryData(b.test_times.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, b.read.resource.Get(), 40);
         // Both colour and ID use the same decision and depth convention. Only this pane's depth is
-        // cleared between passes. Issue no second draw for a preview or a pane without instances.
+        // cleared between passes. Issue no second draw for a pane without instances.
         const auto query = D3D12_QUERY_TYPE_PIPELINE_STATISTICS;
         for (UINT id = 0; id < params.passes; ++id) {
             if (id) {
@@ -1843,7 +1844,7 @@ void Scene::product_frame_panes(ID3D12GraphicsCommandList* list, const sa2_frame
     list->EndQuery(p.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * ring);
     const float* background = product.scene_look().background;
     std::memcpy(p.sticker_colours_data[ring], &product.sticker_colours(), sizeof(StickerColours));
-    const auto preview = plan.preview ? g.preview_binding(ring, *plan.preview) : ProductGpu::PreviewBinding{};
+    const auto preview = plan.preview ? g.preview_binding(p.previews[ring], *plan.preview) : ProductGpu::PreviewBinding{};
     g.begin_status_capture(list, ring, uint32_t(plan.panes.size()), plan.status);
     p.view_stats[ring].reset();
     for (size_t i = 0; i < plan.panes.size(); ++i) {
@@ -1874,7 +1875,7 @@ void Scene::product_frame_panes(ID3D12GraphicsCommandList* list, const sa2_frame
             g.view_buffers.surface = surface;
             if (!style) write_style(p.pane_style_cb_data[slot], ViewStyle{}, nullptr, nullptr, product.scene_look().background);
         } else list->BeginQuery(p.pane_statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, UINT(slot));
-        g.product_draw(list, pso, p.pane_cb[slot], copy, preview_pane ? 0 : pane.set_ticket, target, input.viewport_width, input.viewport_height, background, nullptr,
+        g.product_draw(list, pso, p.pane_cb[slot], copy, pane.set_ticket, target, input.viewport_width, input.viewport_height, background, nullptr,
                        style, (style || staged) ? &p.pane_style_cb[slot] : nullptr, &area, i == 0, pane.shape.turn != 0.0f, &p.sticker_colours[ring],
                        preview_pane ? &preview : nullptr, before, i, &placed, pane.source.slot, nullptr, staged);
         if (staged) continue;
@@ -1935,6 +1936,7 @@ uint64_t Scene::product_pick(uint64_t ticket, const PassInput& input, ID3D12Comm
     auto drawn = input.shape; drawn.zoom = placed.zoom;
     const auto c = g.product_constants(input.camera, placed.width, placed.height, input.pose_count, drawn);
     std::memcpy(g.map(pick.constants), &c, sizeof(c)); pick.constants.resource->Unmap(0, nullptr);
+    const auto preview = input.preview ? g.preview_binding(pick.preview, *input.preview) : ProductGpu::PreviewBinding{};
     auto& stored = p.picks[ticket] = std::move(pick);
     bool submitted = false;
     try {
@@ -1948,8 +1950,8 @@ uint64_t Scene::product_pick(uint64_t ticket, const PassInput& input, ID3D12Comm
         const Buffer* style = input.styled ? (input.piece_style ? &copy.style : &p.no_instances) : nullptr;
         g.product_draw(list, pipeline, stored.constants, copy, input.set_ticket,
                        p.id_heap->GetCPUDescriptorHandleForHeapStart(), input.width, input.height, zero, &pixel, style,
-                       style ? &stored.style : nullptr, pane ? &area : nullptr, true, input.shape.turn != 0.0f, nullptr, nullptr,
-                       false, 0, &placed, input.reference);
+                       style ? &stored.style : nullptr, pane ? &area : nullptr, true, input.shape.turn != 0.0f, nullptr,
+                       input.preview ? &preview : nullptr, input.before, 0, &placed, input.reference);
         g.texture_barrier(list, p.id_target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
         D3D12_TEXTURE_COPY_LOCATION destination{}; destination.pResource = stored.read.resource.Get();
         destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -2138,7 +2140,7 @@ void Scene::product_collect() {
         }
     for (auto& [ticket, pick] : g.product->picks)
         if (pick.fence && completed >= pick.fence) {
-            pick.constants = {}; pick.list.Reset(); pick.allocator.Reset(); pick.cached_ids.Reset();
+            pick.constants = {}; pick.preview = {}; pick.list.Reset(); pick.allocator.Reset(); pick.cached_ids.Reset();
         }
 }
 uint64_t Scene::product_completed() const {

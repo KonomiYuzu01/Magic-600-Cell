@@ -626,8 +626,8 @@ namespace Magic600.Shell.D02
             json.WriteStartObject("preview");
             var pending = current.Model.Pending;
             CommitFace face = current.parts.Hand.Face;
-            // What both views have: the flags of their panes and the mark on their borders. An open solve has no pane for a preview.
-            json.WriteBoolean("pane", false);
+            // What both views have: whether their panes draw the preview, with which flags, and the mark on their borders.
+            json.WriteBoolean("pane", current.pair.Sight.Flags != Magic600.Chrome.PairFlags.State);
             json.WriteNumber("flags", current.pair.Sight.Flags);
             json.WriteString("mark", current.pair.Sight.Mark.ToString());
             json.WriteString("side", current.pair.At == 0 && current.pair.Slider != null ? "Before" : "After");

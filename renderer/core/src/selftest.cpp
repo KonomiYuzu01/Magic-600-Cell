@@ -1732,13 +1732,36 @@ void run_cpu(Suite& suite, const Options& options) {
         const uint8_t stamp[32]{};
         product.activate(prepared.second, stamp);
         panes[1].resource_set = prepared.second;
-        product.commit(input, plan(), 1, 0);
+        const auto first = plan();
+        product.commit(input, first, 1, 0);
         product.produced(1, 100, 1);
+        // A pick reads the poses that the preview pane drew: the preview's with its turn, or the adopted ones at Before.
+        // No drawn frame pays for it.
         const auto pick = product.pick_plan(1, 180, 10);
-        expect(!pick.pass && pick.state == SA2_PICK_READY && pick.pane == 1, "the preview pane could be picked");
-
+        expect(pick.pass && pick.pane == 1 && pick.input.preview && pick.input.preview->poses.pose_index[0] == 1 && !pick.input.before
+            && pick.input.pose_count == 2 && pick.input.shape.turn == 0.25f && pick.input.set_ticket == first.panes[1].set_ticket,
+            "a pick in a preview pane does not read the preview");
+        expect(product.counters().id_passes == 0, "drawing a preview ran an ID pass");
+        panes[1].flags |= SA2_PANE_PREVIEW_BEFORE;
         input.sequence = 2;
+        product.commit(input, plan(), 2, 1);
+        product.produced(2, 100, 1);
+        const auto at_before = product.pick_plan(2, 180, 10);
+        expect(at_before.pass && at_before.input.preview && at_before.input.before && at_before.input.pose_count == 1 && at_before.input.shape.turn == 0,
+            "a pick at Before does not read the adopted poses");
+        // Without a set nothing can be named, and a preview that another one has replaced is no longer what the frame showed.
+        set(1, SA2_PIECES);
+        const auto replaced = product.pick_plan(1, 180, 10);
+        expect(!replaced.pass && replaced.state == SA2_PICK_STALE && replaced.stale == SA2_PICK_STALE_ENGINE, "a pick reads another preview than its frame");
+        panes[1].flags = SA2_PANE_PREVIEW;
         panes[1].resource_set = 0;
+        input.sequence = 3;
+        product.commit(input, plan(), 3, 0);
+        product.produced(3, 100, 1);
+        const auto unnamed = product.pick_plan(3, 180, 10);
+        expect(!unnamed.pass && unnamed.state == SA2_PICK_READY && unnamed.pane == 1, "a preview pane without a set answered a pick");
+
+        input.sequence = 4;
         panes[1].flags = 0;
         const auto plain = plan();
         expect(!plain.preview && plain.panes[0].shape.turn == -0.5f && plain.panes[1].shape.turn == -0.5f,
