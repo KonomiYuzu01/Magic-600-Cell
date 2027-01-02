@@ -17,21 +17,26 @@ public sealed partial class ScriptMargin : Node
     private ScriptMargin(TextEdit code, Func<int, PartStates> says)
     {
         (this.code, this.says, lit, Name) = (code, says, code.HighlightCurrentLine, "Margin"); code.AddGutter(0); code.SetGutterName(0, GutterName); code.SetGutterType(0, TextEdit.GutterType.Custom); code.SetGutterDraw(0, false);
-        code.SetGutterCustomDraw(0, Callable.From<int, int, Rect2>(DrawLine)); PartStyles.Changed += Dress; Dress();
+        code.SetGutterCustomDraw(0, Callable.From<int, int, Rect2>(DrawLine)); PartStyles.Changed += Dress; code.Draw += Follow; Dress();
     }
 
     public override void _Notification(int what) { if (what == NotificationPredelete) PartStyles.Changed -= Dress; }
 
     private static IControlForm? Form => PartStyles.Stands && !PartStyles.IsPlain(PartStyles.Now) && PartStyles.Now.Form(Part) is IControlForm { Holes: not null } form ? form : null;
     private int Own { get { for (int i = 0; i < code.GetGutterCount(); i++) if (code.GetGutterName(i) == GutterName) return i; return -1; } }
+    // A field that nothing stands in yet, and that nobody can write in, has no lines to speak of: no strip, and no line of the caret.
+    private bool Empty => !code.Editable && code.GetLineCount() <= 1;
+    // What can be written in says so of itself nowhere but when it is drawn.
+    private void Follow() { if (Own is >= 0 and var own && (code.IsGutterDrawn(own) != Wide > 0 || code.HighlightCurrentLine != Tints)) Callable.From(Dress).CallDeferred(); }
+    private bool Tints => lit || Wide > 0 && code.Editable;
     // Whether the strip is drawn now, and how wide it is with what stands between it and the numbers.
-    public int Wide => Form is { Holes: { } row } ? (int)Math.Round(row.Apart * 1.5) : 0;
+    public int Wide => !Empty && Form is { Holes: { } row } ? (int)Math.Round(row.Apart * 1.5) : 0;
 
     private void Dress()
     {
         if (!IsInstanceValid(this) || !IsInstanceValid(code) || Own is not (>= 0 and var own)) return;
         int wide = Wide; if (code.IsGutterDrawn(own) != wide > 0) code.SetGutterDraw(own, wide > 0); if (wide > 0 && code.GetGutterWidth(own) != wide) code.SetGutterWidth(own, wide);
-        if (code.HighlightCurrentLine != (lit || wide > 0)) code.HighlightCurrentLine = lit || wide > 0; code.QueueRedraw();
+        if (code.HighlightCurrentLine != Tints) code.HighlightCurrentLine = Tints; code.QueueRedraw();
     }
 
     private void DrawLine(int line, int gutter, Rect2 area)
