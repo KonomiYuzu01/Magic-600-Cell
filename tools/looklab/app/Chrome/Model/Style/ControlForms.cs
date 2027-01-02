@@ -13,6 +13,8 @@ namespace Magic600.Chrome;
 //   - A material is its numbers, and the file `shader` of styles/materials (its own name, where it does not say). `with` lies over the material,
 //     and the states that hold lie over that, one after the other. Lengths are pixels at text size 1, a text is an ink, {"ink": .., "cover": 0.5} a thin one.
 //   - Names with a meaning of their own: shader, seed, tiled, edges (of the nine-slice); out (how far its picture stands out over its place, for a slot or a light); spot (a lamp: material, size, left or right, top); room (the margins of the words, the same in every state);
+//     letters and weight (the size of its words and how heavy they are, the same in every state too); names ("beside": the short name of a sign stands at its right and not below it);
+//     small (the margins of a small key, for a line of the window); holes (of el.progress alone: how far apart they stand and how large they are, which pins fill);
 //     shade (the shadow: a rise, or rise, strength, corner, ink); words (the ink of the words); mark (below); wide, high, fill and grip (the pieces
 //     of a slider, a bar or a switch, each with a material and numbers of its own). Every other name is a number of the shader.
 //   - Every state is told apart without colour, so each has a mark: hover a thin line, pressed a strong one, chosen a bar at the left, disabled a broken line,
@@ -38,7 +40,7 @@ public static class ControlSlots
     private static IEnumerable<ControlSlot> Made()
     {
         const PartStates Hover = PartStates.Hover, Pressed = PartStates.Pressed, Chosen = PartStates.Chosen, Disabled = PartStates.Disabled, Focus = PartStates.Focus;
-        foreach ((string type, string element) in new[] { ("Button", "el.button"), (MainButton, "el.button.main"), ("ToolButton", "el.button.sign"), ("OptionButton", "el.choice"), ("MenuButton", "el.choice"), (MainTool, "el.button.main"), ("FieldValue", "el.number"), ("RadialButton", "el.radial"), ("TabButton", "bar.rooms") })
+        foreach ((string type, string element) in new[] { ("Button", "el.button"), (MainButton, "el.button.main"), ("ToolButton", "el.button.sign"), (SmallKey, "el.button.sign"), ("OptionButton", "el.choice"), ("MenuButton", "el.choice"), (MainTool, "el.button.main"), ("FieldValue", "el.number"), ("RadialButton", "el.radial"), ("TabButton", "bar.rooms"), ("BarFinder", "bar.finder"), ("BarChanges", "bar.changes"), ("ToolKey", "tools.key") })
         {
             foreach ((string name, PartStates states) in new[] { ("normal", PartStates.Rest), ("hover", Hover), ("pressed", Pressed), ("hover_pressed", Pressed | Hover), ("disabled", Disabled) }) yield return new(type, name, element, ControlPiece.Body, states);
             yield return new(type, "focus", element, ControlPiece.Ring, Focus);
@@ -70,13 +72,13 @@ public static class ControlSlots
             foreach ((string name, PartStates states) in new[] { ("selected", Chosen), ("selected_focus", Chosen | Focus), ("hovered", Hover), ("hovered_selected", Chosen | Hover), ("hovered_selected_focus", Chosen | Hover | Focus) }) yield return new(type, name, "el.row", ControlPiece.Body, states);
         }
         foreach ((string type, string element, PartStates states) in new[] { ("Chip", "el.chip", PartStates.Rest), ("Row", "el.row", PartStates.Rest), ("RowSelected", "el.row", Chosen), ("OverlayBox", "el.sheet", PartStates.Rest), ("EmptyState", "el.empty", PartStates.Rest),
-            ("PopupMenu", "el.menu", PartStates.Rest), ("PopupPanel", "el.menu", PartStates.Rest), ("TooltipPanel", "el.tip", PartStates.Rest), ("ScrollContainer", "el.form", PartStates.Rest), ("SeatDrawer", "window.drawer", PartStates.Rest) })
+            ("KeyCap", "keys.key", PartStates.Rest), ("BarClock", "bar.clock", PartStates.Rest), ("ViewMark", "window.mark", PartStates.Rest), ("BandGround", "band", PartStates.Rest), ("PopupMenu", "el.menu", PartStates.Rest), ("PopupPanel", "el.menu", PartStates.Rest), ("TooltipPanel", "el.tip", PartStates.Rest), ("ScrollContainer", "el.form", PartStates.Rest), ("SeatDrawer", "window.drawer", PartStates.Rest) })
             yield return new(type, "panel", element, ControlPiece.Body, states);
         yield return new("PopupMenu", "hover", "el.row", ControlPiece.Body, Chosen | Hover);
     }
 
     // What the one button of a part that starts its work takes as its type: a Button or a ToolButton that looks like any other one in `plain`.
-    public const string MainButton = "MainButton", MainTool = "MainTool";
+    public const string MainButton = "MainButton", MainTool = "MainTool", SmallKey = "SmallKey";
 }
 
 // What lies over a control to show a state without colour, in pixels at text size 1: a line along its edge, `Gap` within it, broken into pieces of `Dash`; a bar
@@ -94,7 +96,7 @@ public sealed record ControlMark(double Line, double Gap, double Dash, string In
 public sealed class ControlRecipe
 {
     private const string Shared = "edge", Marks = "state";
-    private static readonly string[] Own = { "shader", "seed", "tiled", "edges", "out", "room", "shade", "words", "mark", "wide", "high", "fill", "grip", "spot" };
+    private static readonly string[] Own = { "shader", "seed", "tiled", "edges", "out", "room", "shade", "words", "mark", "wide", "high", "fill", "grip", "spot", "letters", "weight", "names", "small", "holes" };
     // The order in which the states lie over each other.
     private static readonly PartStates[] Order = { PartStates.Chosen, PartStates.Hover, PartStates.Pressed, PartStates.Waiting, PartStates.Locked, PartStates.Busy, PartStates.Focus, PartStates.Wrong, PartStates.Disabled };
     public static IReadOnlyList<PartStates> Each { get; } = Array.AsReadOnly(Order);
@@ -107,6 +109,21 @@ public sealed class ControlRecipe
     public double Scale { get; }
     // The margins of the words in pixels as they are on screen, or null where the style leaves them to the theme.
     public BakeEdges? Room { get; }
+    // The same of a small key, for a line of the window (SmallKey).
+    public BakeEdges? Small { get; }
+    // How far apart the holes of a progress stand and how large they are, where it is a row of holes that pins fill.
+    public (double Apart, double Radius)? Holes { get; }
+    // So many pins stand in the holes of a row: one as soon as there is anything, and all only when it is done.
+    public int Pins(double filled, double whole)
+    {
+        int all = InRow(whole); return filled <= 0 || all == 0 ? 0 : filled >= whole ? all : Math.Clamp((int)(all * filled / whole), 1, Math.Max(1, all - 1));
+    }
+    public int InRow(double whole) => Holes is { } row ? (int)((whole + .01) / row.Apart) : 0;
+    // The size of its words in pixels as they are on screen, and whether they are heavy, or null where the style leaves them to the theme.
+    public int? Letters { get; }
+    public bool Heavy { get; }
+    // The short name of a sign stands at its right, so that a key with a name is no higher than one without.
+    public bool NamesBeside { get; }
 
     // What is wrong with the form is a FormatException in words.
     public static ControlRecipe Read(string element, StyleForm form, StyleLook look) => new(element, form, look);
@@ -114,9 +131,18 @@ public sealed class ControlRecipe
     private ControlRecipe(string element, StyleForm form, StyleLook look)
     {
         Element = element; this.look = look; Scale = look.Tokens.DisplayScale; states = form.States; Dictionary<string, JsonElement> with = Map(form.With, "what the form has");
-        foreach (var (state, says) in states) if (state == PartStates.Rest) throw No("what holds at rest is said in `with`"); else if (Map(says, Word(state)).ContainsKey("room")) throw No($"the words of it would move when it is {Word(state)}");
+        foreach (var (state, says) in states) if (state == PartStates.Rest) throw No("what holds at rest is said in `with`"); else if (Map(says, Word(state)).Keys.Any(name => name is "room" or "small" or "letters" or "weight" or "names")) throw No($"the words of it would move when it is {Word(state)}");
         body = Over(Base(form.Material), with); fill = Piece("fill", form.Material, with); grip = Piece("grip", form.Material, with);
-        Room = with.TryGetValue("room", out JsonElement room) ? Edges(room, "room").At(Scale) : null;
+        Room = with.TryGetValue("room", out JsonElement room) ? Edges(room, "room").At(Scale) : null; Small = with.TryGetValue("small", out JsonElement little) ? Edges(little, "small").At(Scale) : Room;
+        if (with.TryGetValue("letters", out JsonElement letters)) Letters = Number(letters, "letters") is >= 8 and <= 60 and var px ? (int)Math.Round(px * Scale) : throw No("letters are from 8 to 60 high");
+        if (with.TryGetValue("weight", out JsonElement weight)) Heavy = Number(weight, "weight") switch { 400 => false, 600 => true, _ => throw No("a weight is 400 or 600") };
+        if (with.TryGetValue("names", out JsonElement names)) NamesBeside = Text(names, "names") switch { "beside" => true, "below" => false, _ => throw No("names stand beside or below") };
+        if (with.TryGetValue("holes", out JsonElement row))
+        {
+            double[] pair = row.ValueKind == JsonValueKind.Array ? row.EnumerateArray().Select(one => Number(one, "holes")).ToArray() : Array.Empty<double>();
+            if (element != "el.progress" || pair.Length != 2 || pair[1] < .5 || pair[0] < 2 * pair[1]) throw No("holes are those of el.progress: how far apart, and how large without a touch");
+            Holes = (pair[0] * Scale, pair[1] * Scale);
+        }
         // Every piece in every state is worked out once, so that a wrong value is found before anything is drawn.
         foreach (ControlPiece piece in Enum.GetValues<ControlPiece>()) foreach (PartStates state in Order.Prepend(PartStates.Rest)) foreach (Func<double, double, BakeForm> layer in Layers(piece, state)) layer(40, 20);
         foreach (ControlPiece piece in Enum.GetValues<ControlPiece>()) SizeOf(piece);
@@ -239,7 +265,10 @@ public sealed class ControlRecipe
     // The ink of the words where today's cannot stay: the style has another one, or today's is not read on the tone that the style gives the control.
     public Rgb? Words(PartStates on, Rgb today)
     {
-        if (Words(on) is { } own) return look.Ink(own); Rgb tone = Tone(ControlPiece.Body, on); if (Oklch.Contrast(today, tone) >= ((on & PartStates.Disabled) != 0 ? Faint : Legible)) return null;
+        Rgb tone = Tone(ControlPiece.Body, on);
+        // Words that are off may be soft, but in high contrast they are read as any others: then the table has its own ink for them.
+        if (Words(on) is { } own) return look.Ink((on & PartStates.Disabled) != 0 && look.Tokens.HighContrast && Oklch.Contrast(look.Ink(own), tone) < Legible ? "ink.off" : own);
+        if (Oklch.Contrast(today, tone) >= ((on & PartStates.Disabled) != 0 ? Faint : Legible)) return null;
         return look.Ink(Strong.OrderByDescending(one => Oklch.Contrast(look.Ink(one), tone)).First());
     }
     // The style gives the body something else with the focus, beside the line over it.
@@ -271,7 +300,8 @@ public sealed class ControlRecipe
             case "el.scroll" when piece == ControlPiece.Grip:
                 int length = Math.Max(Math.Min(own.Height, tall ? h : w), (tall ? h : w) * 3 / 10), start = (int)Math.Round(((tall ? h : w) - length) * value); return tall ? new PaneRect(0, start, w, length) : new PaneRect(start, 0, length, h);
             case "el.switch" when piece == ControlPiece.Grip:
-                int bolt = Math.Min(own.Width, w / 2), rim = Math.Min(BakeEdges.Up(Scale), h / 4); return new PaneRect(value > .5 ? w - bolt - rim : rim, rim, bolt, h - 2 * rim);
+                int bolt = Math.Min(own.Width, w / 2), rim = Math.Min(BakeEdges.Up(Scale), h / 4), tip = Low(ControlPiece.Grip).ContainsKey("high") ? Math.Min(own.Height, h - 2 * rim) : h - 2 * rim; // As high as the style says, or as its well.
+                int clear = (h - tip) / 2; return new PaneRect(value > .5 ? w - bolt - clear : clear, clear, bolt, tip);
             case "el.progress" when piece == ControlPiece.Fill: return new PaneRect(0, 0, (int)Math.Round(w * value), h);
             // A line has no edge that a mark could follow: it is thicker under the pointer, and thicker still where it is held, also beyond a place that is as thin as itself.
             case "el.line": int line = Math.Min(Thick, tall ? w : h) + BakeEdges.Up(Scale * ((on & PartStates.Pressed) != 0 ? 4 : (on & PartStates.Hover) != 0 ? 2 : 0)); return tall ? new PaneRect((w - line) / 2, 0, line, h) : new PaneRect(0, (h - line) / 2, w, line);

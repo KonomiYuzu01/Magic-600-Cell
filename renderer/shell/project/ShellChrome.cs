@@ -1053,8 +1053,10 @@ public sealed class ShellChrome
         {
             frame.BarTools.AddChild(tool);
         }
-        frame.BarTools.AddChild(SessionWidgets.Chip(frame, live ? "core" : "no core", live ? "severity.ok" : "severity.warning",
-            live ? "The core draws the Global view beneath the window" : "The shell was started without the core: nothing is drawn"));
+        var core = SessionWidgets.Chip(frame, live ? "core" : "no core", live ? "severity.ok" : "severity.warning",
+            live ? "The core draws the Global view beneath the window" : "The shell was started without the core: nothing is drawn");
+        core.Name = live ? "CoreChip" : "NoCoreChip";
+        frame.BarTools.AddChild(core);
         if (sample != null)
         {
             var chip = SessionWidgets.Chip(frame, "sample", "text.dim", SampleWords);

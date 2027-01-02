@@ -34,6 +34,7 @@ public partial class Entry : Node
                 if (mode == Live.K2BakerUi.Mode) { await Live.K2BakerUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2ControlsUi.Mode) { await Live.K2ControlsUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2GraphiteUi.Mode) { await Live.K2GraphiteUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K2GraphiteLinesUi.Mode) { await Live.K2GraphiteLinesUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2BenchUi.Mode) { await Live.K2BenchUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2SignsUi.Mode) { await Live.K2SignsUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2StylePlansUi.Mode) { await Live.K2StylePlansUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }

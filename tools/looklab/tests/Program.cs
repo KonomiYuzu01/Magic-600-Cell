@@ -642,6 +642,7 @@ internal static partial class Program
         tests.AddRange(K2StyleS7Tests());
         tests.AddRange(K2StyleG1Tests());
         tests.AddRange(K2StyleS7bTests());
+        tests.AddRange(K2StyleG1bTests());
         tests.AddRange(PlacesTests());
         tests.AddRange(WindowTests());
         // A list that is added twice runs twice: a join of two lines does that without a word.

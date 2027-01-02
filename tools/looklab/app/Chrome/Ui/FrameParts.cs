@@ -22,7 +22,7 @@ public sealed partial class ChromeFrame
     private void AddBand(Container window, Control centre, int line)
     {
         ChromeWidgets.Detach(band);
-        var ground = new PanelContainer { ThemeTypeVariation = "BarTop" }; ground.AddChild(band);
+        var ground = new PanelContainer { ThemeTypeVariation = "BandGround" }; ground.AddChild(band);
         bandPart = new FitScroll(ground, "StateBandScroll", line);
         var over = new Container { Name = "BandPlace", MouseFilter = MouseFilterEnum.Ignore }; window.AddChild(over); over.AddChild(bandPart);
         over.SortChildren += PlaceBand; ground.MinimumSizeChanged += PlaceBandAgain;
@@ -74,7 +74,7 @@ public sealed partial class ChromeFrame
         {
             var part = new HBoxContainer { Name = "State" + state.Id, TooltipText = state.Tip, MouseFilter = MouseFilterEnum.Pass }; band.AddChild(part);
             Label words = ChromeWidgets.Text(state.Words, "StatusLabel"); words.AddThemeColorOverride("font_color", Tokens.C(state.Colour)); part.AddChild(words);
-            Button leave = ChromeWidgets.Tool(state.Exit, state.ExitTip); leave.Name = "Leave" + state.Id; leave.FocusMode = FocusModeEnum.All;
+            Button leave = ChromeWidgets.Tool(state.Exit, state.ExitTip); leave.ThemeTypeVariation = ControlSlots.SmallKey; leave.Name = "Leave" + state.Id; leave.FocusMode = FocusModeEnum.All;
             leave.Pressed += () => States.Leave(state.Id); part.AddChild(leave);
             if (held != null && leave.Name == held) { leave.GrabFocus(); held = null; }
         }
@@ -245,7 +245,7 @@ public sealed partial class PaneRing : Control
 
     public override void _Draw()
     {
-        if (!on) return;
+        if (!on || pane is ViewFrame { RingedOutside: true }) return;
         float width = FrameFit.RingWidth(tokens.Px("focus.width"));
         // A style gives a view another outline than a box: then the ring follows it, as fine as every other ring of the style.
         string part = (pane as ViewFrame)?.ViewName == "Local" ? Parts.Local : Parts.Global;
@@ -262,6 +262,8 @@ public sealed partial class PaneRing : Control
 /// keyboard goes to another pane and after an act, and only where its words are others.</summary>
 public sealed partial class KeyRowBar : PanelContainer
 {
+    // The type of the theme that says how far the words stand from their cap and a key from the next one, where a style has its caps stand out.
+    public const string Part = "KeyPart";
     private readonly Func<IReadOnlyList<KeyHint>> hints;
     private readonly ChromeFrame frame;
     private readonly HBoxContainer row = new() { Name = "KeyRowKeys" };
@@ -282,15 +284,15 @@ public sealed partial class KeyRowBar : PanelContainer
         if (!IsInsideTree() || hints() is not { } now || now.SequenceEqual(Shown)) return;
         Shown = now;
         foreach (Node old in row.GetChildren()) { row.RemoveChild(old); old.QueueFree(); }
-        int between = frame.Tokens.Px("space.3"); row.AddThemeConstantOverride("separation", between);
+        bool stands = HasThemeConstant("separation", Part); int between = stands ? GetThemeConstant("between", Part) : frame.Tokens.Px("space.3"), beside = stands ? GetThemeConstant("separation", Part) : frame.Tokens.Px("space.1"); row.AddThemeConstantOverride("separation", between);
         var parts = now.Select(hint =>
         {
-            var part = new HBoxContainer(); part.AddThemeConstantOverride("separation", frame.Tokens.Px("space.1"));
+            var part = new HBoxContainer(); part.AddThemeConstantOverride("separation", beside);
             part.AddChild(ChromeWidgets.KeyCap(hint.Keys)); part.AddChild(ChromeWidgets.Text(hint.Words, "DimLabel")); row.AddChild(part);
             return (Control)part;
         }).ToArray();
         int fits = KeyRow.Fits(parts.Select(part => (int)Math.Ceiling(part.GetCombinedMinimumSize().X)).ToArray(), between, (int)Size.X - between);
         for (int i = fits; i < parts.Length - 1; i++) parts[i].Visible = false;
-        row.Position = new Vector2(between / 2, 0); row.Size = row.GetCombinedMinimumSize();
+        row.Size = row.GetCombinedMinimumSize(); row.Position = new Vector2(between / 2, stands && row.GetParent() is Control clip ? MathF.Max(0, MathF.Floor((clip.Size.Y - row.Size.Y) / 2)) : 0);
     }
 }
