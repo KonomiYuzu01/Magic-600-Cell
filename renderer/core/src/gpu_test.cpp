@@ -1720,6 +1720,20 @@ void product_sweep_picks(const Options& options) {
 // D01.10 (--warp --panes): a pick in a preview pane names the sticker that is drawn there. Every second piece is turned. Its
 // picks are those of a state with the same poses: at Before the adopted state's, at the end the preview's, and in the middle of
 // a turn those of the turned pieces. A frame whose preview has been replaced is stale.
+// Never: a question that the host asks several times in each picture reads the core's own files again. It did, at 2 ms each.
+void describe_is_cheap(const Options& options) {
+    Harness harness(options, SA2_QUEUE_SAME, SA2_BARRIERS_LEGACY, false);
+    std::array<char, 16384> first{}, text{};
+    uint32_t size = 0;
+    api(harness.ctx, sa2_describe(harness.ctx, first.data(), uint32_t(first.size()), &size));
+    const auto begun = std::chrono::steady_clock::now();
+    for (int i = 0; i < 400; ++i) api(harness.ctx, sa2_describe(harness.ctx, text.data(), uint32_t(text.size()), &size));
+    const double each = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - begun).count() / 400;
+    std::cout << "describe: " << each << " us each\n";
+    expect(std::string(first.data()) == text.data(), "the description is another one later");
+    expect(each < 200, "a description reads files: over 200 us");
+}
+
 void product_preview_picks(const Options& options) {
     using namespace panes_check;
     Harness harness(options, SA2_QUEUE_SAME, SA2_BARRIERS_LEGACY, false);
@@ -2971,6 +2985,7 @@ void run_focus(Suite& suite, const Options& options) {
 void run_panes(Suite& suite, const Options& options) {
     expect(options.mode == "warp", "the composite frame check runs on WARP only");
     suite.check("panes warp", [&] { product_panes(options); });
+    suite.check("describe is cheap", [&] { describe_is_cheap(options); });
     suite.check("preview picks warp", [&] { product_preview_picks(options); });
 }
 
