@@ -80,6 +80,10 @@ internal static partial class Program
         window.Overlay.Drawn(); Equal(window.Called(row), 1, "it is not kept"); window.Frame(); Equal(window.Called(row), 1, "it is kept twice");
         window.Arrange(.7); window.Overlay.KeepArrangement(); Equal(window.Called(row), 2, "the end comes before it"); window.Overlay.KeepArrangement(); window.Frame(); Equal(window.Called(row), 2, "it is kept twice");
         busy = true; window.Arrange(.65); window.Overlay.KeepArrangement(); window.Frame(); Equal(window.Called(row), 2, "it is kept in a turn"); busy = false; window.Frame(); Equal((window.Called(row), HandWindow(host.Reopened()).Model.PairRatio), (3, .65), "what waited for the turn");
+        // Two presses that waited are kept in their order, and the later one stands at the next opening: the gate asks for what is kept in the middle of it.
+        host = new K2C1Host(); window = HandWindow(host, () => busy);
+        busy = true; foreach (double ratio in new[] { .55, .72 }) { window.Overlay.LayoutInput(UserEvent.Click("press " + ratio)); window.Arrange(ratio); }
+        Equal(window.Called(row), 0, "a press is kept in a turn"); busy = false; window.Frame(); Equal((window.Called(row), HandWindow(host.Reopened()).Model.PairRatio), (2, .72), "the earlier of two presses is kept over the later one");
         // Any other row comes after it, whatever it is for and however it goes to the session, and so does the end of the window.
         SessionFeed feed = K2P1Feed(); feed.Take(new K2P1Session().Open()); var order = new List<string>(); SessionGate? gate = null;
         gate = new SessionGate(LabRegistry(), feed, new K2P1Host()) { First = () => { order.Add("kept"); gate!.Send(row, "{}", UserEvent.Click("layout")); } };

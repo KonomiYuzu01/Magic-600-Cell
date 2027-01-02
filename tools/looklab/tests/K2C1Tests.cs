@@ -652,7 +652,7 @@ internal static partial class Program
             Action<IReadOnlyList<string>> put = parts => { string was = Look.Density; Look.Restore(parts[0]); if (Look.Density != was) Densities.Add((Look.Density, Overlay.TakesUp)); if (OwnArrangement(parts[1]) != null) Pick(parts[1]); LayoutTracker.ApplyPanes(Model, parts); Labels = parts[3] == "on"; if (Magic600.Chrome.KeySets.Restores(sets, keySteps, parts[4])) UseKeySet(parts[4]); };
             Tracker.Track(state.With(Overlay), put.With(Overlay));
             Feed = host.Feed = new SessionFeed(registry, () => "12:00");
-            gate = new SessionGate(registry, Feed, host);
+            gate = new SessionGate(registry, Feed, host) { First = Overlay.KeepArrangement };
             Feed.Received += Overlay.Received;
             Overlay.Changed += () => Told = (Overlay.State, Overlay.Own().Count);
             host.Receipt(null, null); host.Read();

@@ -158,7 +158,18 @@ public sealed partial class OverlaySession
         (_stands, _loose) = (step.State, false);
     }
 
+    // The gate asks for what is not kept yet before it sends any row (SessionGate.First), so also in the middle of this: the one that
+    // is on its way goes to its end first, and those after it in their order.
+    private bool _keeps;
+
     private void FlushLayout()
+    {
+        if (_keeps) return;
+        _keeps = true;
+        try { KeepInOrder(); } finally { _keeps = false; }
+    }
+
+    private void KeepInOrder()
     {
         var tracker = _window!.Tracker;
         while (_pending.Count > 0)
