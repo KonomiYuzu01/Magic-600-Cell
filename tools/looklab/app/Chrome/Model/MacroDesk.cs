@@ -110,9 +110,10 @@ public sealed class MacroDesk
             previewed = Refusal(receipt) is null && receipt.Preview is { } id ? last with { Preview = id } : null;
             if (previewed == null) Passes(Refusal(receipt) ?? SolveAction.NotNow);
         }
-        // A choice made elsewhere is the solver's too. One made here counts twice, which makes no difference.
-        if (receipt.Row == SelectRow && Refusal(receipt) == null) choices++;
-        if (selecting is { } runs && receipt.Row == SelectRow && (runs.Job == null || receipt.Job == runs.Job))
+        bool ours = selecting is { } runs && receipt.Row == SelectRow && (runs.Job == null || receipt.Job == runs.Job);
+        // A choice made elsewhere is the solver's too. One made here was counted at its press.
+        if (receipt.Row == SelectRow && !ours && Refusal(receipt) == null) choices++;
+        if (ours)
         {
             selecting = null;
             if (Refusal(receipt) is { } none) (choosing, Why) = (null, none);
@@ -332,12 +333,14 @@ public sealed class MacroDesk
     public string? Lay(UserEvent by, bool drag = false, string? key = null)
     {
         Fresh();
-        // Without a key it is the chosen macro, which is another one where it was chosen elsewhere. A tile that was pressed here is the newest choice.
-        if (key == null && choosing == null && Present != null && !Off)
+        // Without a key it is for the chosen macro, and the shelf may still show another one. A tile that was pressed just now is the newest choice.
+        if (key == null && Present != null && (choosing == null || choosing != Shelf.At?.Macro.Record))
         {
-            string? at = Shelf.At?.Macro.Record, not = Current();
-            if (Macros.Chosen is { Stands: true, Shown.Macro: { } chosen } && chosen.Record != at)
-                return not != null ? Not(not) : Macros.List.Whole ? Not($"{chosen.Name} is not among the tiles that the shelf shows.") : Lacks(SolveMacros.Again);
+            string? at = Shelf.At?.Macro.Record, not = Off ? Stencil.JumbleOn : Current();
+            if (!Off && Macros.Chosen is { Stands: true, Shown.Macro: { } chosen } && chosen.Record != at)
+                return not != null ? Not(not) : Shelf.At?.Macro.Record == chosen.Record ? Not($"The chosen macro is {chosen.Name}. Press again.")
+                    : Macros.List.Whole ? Not($"{chosen.Name} is not among the tiles that the shelf shows.") : Lacks(SolveMacros.Again);
+            if (not != null && at == null) return Not(not);
         }
         Typed = "";
         ShelfRow? row = Shelf.Rows.FirstOrDefault(one => one.Tiles.Any(tile => tile.Key == (key ?? Shelf.At?.Key)));
@@ -403,7 +406,7 @@ public sealed class MacroDesk
         string? told = Copies.Shown != null ? Told : null; bool any = Stencil.InHand || Copies.Shown != null;
         Fresh();
         // The copies that the sockets show are of the chosen macro. Where another one is chosen by now they go, and none of them goes out.
-        if (!Stencil.InHand && Copies.Shown != null && Current() is { } not) { Not(not); return false; }
+        if (!Stencil.InHand && Copies.Shown != null && Current() is { } not) { Not(not); if (Copies.Shown != null) { Told = told; Safe.Raise(Changed); } return false; }
         held = null;
         bool gone = Stencil.InHand ? Stencil.LetGo(by) : Copies.Shown != null && Release(by);
         Follow();

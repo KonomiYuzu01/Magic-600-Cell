@@ -45,6 +45,9 @@ internal static partial class Program
         (nameof(P6DeskSaysTheKeepBesideThePreview), P6DeskSaysTheKeepBesideThePreview),
         (nameof(P6DeskKeepsTheChoiceMadeMeanwhile), P6DeskKeepsTheChoiceMadeMeanwhile),
         (nameof(P6DeskReadsAChoiceOfUnknownOutcome), P6DeskReadsAChoiceOfUnknownOutcome),
+        (nameof(P6DeskLaysOnlyTheChosenMacro), P6DeskLaysOnlyTheChosenMacro),
+        (nameof(P6DeskSelectsWhatWasKept), P6DeskSelectsWhatWasKept),
+        (nameof(P6DeskKeepsBothSentences), P6DeskKeepsBothSentences),
         (nameof(P6DeskNoWordWeighs), P6DeskNoWordWeighs),
     };
 
@@ -722,6 +725,35 @@ internal static partial class Program
     {
         P6DeskHost host = P6DeskOpen(); host.Loses = true; Equal(host.Desk.Choose(host.Tile("two"), P6Press), SessionFeed.OutcomeUnknown); host.Sent.Clear(); Equal(host.Desk.Alone(P6Press), "The chosen macro is two now, not one. Press again."); Equal(host.Sent.Count, 0);
         host = P6DeskOpen(); host.Desk.Choose(host.Tile("two"), P6Press); host.Frames(10, shelf: false); Equal(host.Desk.Offer(KeepWay.Inverse).Why, null); Equal(host.Desk.Sockets.Macro?.Name, "two"); int asked = host.Asked; host.Frames(50, shelf: false); Equal(host.Asked, asked, "it reads on out of sight");
+    }
+
+    // "Lay" without a tile of its own is for the chosen macro, and says what keeps it from that one.
+    private static void P6DeskLaysOnlyTheChosenMacro()
+    {
+        // The choice was refused or not sent, and the shelf still shows its tile.
+        foreach (bool sent in new[] { true, false }) { P6DeskHost host = P6DeskOpen(); if (sent) host.Refuses = "no"; else host.Shut = "no"; Equal(host.Desk.Choose(host.Tile("two"), P6Press), "no"); Equal(host.Desk.Lay(P6Key), "The chosen macro is one. Press again."); Equal(host.Desk.Lay(P6Key), null); Equal(host.Desk.Stencil.Macro?.Name, "one"); }
+        // No tile of it, and the reading fails or Jumble is on.
+        foreach (bool jumble in new[] { true, false }) { P6DeskHost host = P6DeskOpen(); host.Taken = null; host.Tell(); host.Frames(5); host.Taken = ("two", 1); if (jumble) host.Engine.Mode = "jumble_on"; else host.Engine.Fails = "the engine is away"; host.Tell(); Equal(host.Desk.Lay(P6Key), jumble ? Stencil.JumbleOn : "the engine is away"); Equal(host.Desk.Stencil.Macro, null); }
+        // A macro was kept and is the chosen one, which the shelf does not show yet.
+        P6DeskHost kept = P6DeskOpen(); kept.Desk.Keep(kept.Desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press); for (int k = 0; k < 40 && kept.Taken?.Name == "one"; k++) kept.Frames(1); Equal(kept.Taken?.Name, "one inverse"); Equal(kept.Desk.Shelf.At?.Macro.Name, "one"); Check(kept.Desk.Lay(P6Key) != null, "it lays the macro of before"); Equal(kept.Desk.Stencil.Macro, null); Equal(kept.Desk.Lay(P6Key), null); Equal(kept.Desk.Stencil.Macro?.Name, "one inverse");
+        // A tile that was just pressed is laid at once.
+        P6DeskHost pressed = P6DeskOpen(); pressed.Desk.Choose(pressed.Tile("two"), P6Press); Equal(pressed.Desk.Lay(P6Key), null); Equal(pressed.Desk.Stencil.Macro?.Name, "two");
+    }
+
+    // A choice from before "Keep" whose receipt comes in later is no choice made meanwhile.
+    private static void P6DeskSelectsWhatWasKept()
+    {
+        P6DeskHost host = P6DeskOpen(of => { of.Sockets["one"] = P6Three; of.Engine.Roles["target"] = 1005; }); MacroDesk desk = host.Desk; desk.Preview(P6Press); host.Frames(8); host.Runs = true; desk.Choose(host.Tile("two"), P6Press); Action ends = host.Ends!; Equal(desk.Offer(KeepWay.Inverse).Why, MacroDesk.ChoiceRead); host.Frames(3); Equal(desk.Offer(KeepWay.Inverse).Why, MacroDesk.ChoiceRead, "the answer of before is taken for the choice");
+        Equal(desk.Keep(desk.Offer(KeepWay.Copy).Offer!, KeepWay.Copy, P6Press), null); ends(); host.Frames(60); Check(desk.Told?.StartsWith("Kept as ", StringComparison.Ordinal) == true, "it is not kept: " + desk.Why); Check(host.Taken?.Name.StartsWith("one rotation ", StringComparison.Ordinal) == true, "the kept macro is not the chosen one: " + host.Taken);
+    }
+
+    // Two things that came in are both said, and what had no part in a copy is said as long as the copy is there and when it goes.
+    private static void P6DeskKeepsBothSentences()
+    {
+        P6DeskHost host = P6DeskOpen(); MacroDesk desk = host.Desk; host.Runs = true; desk.Alone(P6Press); ulong job = host.Calls; desk.Keep(desk.Offer(KeepWay.Inverse).Offer!, KeepWay.Inverse, P6Press); host.Refuses = "the name is taken"; host.Frames(5); Equal(desk.Why, "the name is taken"); desk.Take(host.Receipt() with { Row = "operation.preview", Job = job, Outcome = CommandOutcome.Refused, Message = "the word is too long" }); Equal(desk.Why, "the name is taken. the word is too long");
+        P6DeskHost Shown() { P6DeskHost of = P6DeskOpen(one => { one.Sockets["one"] = P6Three; one.Engine.Roles["target"] = 1005; }); of.Desk.Preview(P6Press); of.Frames(8); Check(of.Desk.Told?.Contains("had no part", StringComparison.Ordinal) == true, "nothing is empty"); return of; }
+        host = Shown(); string told = host.Desk.Told!; host.Desk.Key(HandKey.Enter, "", P6Enter); Equal(host.Desk.Told, told); host.Frames(10); Equal(host.Previews.Count(), 1);
+        host = Shown(); host.Tell(); host.Engine.Fails = "the engine is away"; Equal(host.Desk.LetGo(P6Press), false); Check(host.Desk.Copies.Shown != null, "the copy is gone"); Equal((host.Desk.Why, host.Desk.Told), ((string?)"the engine is away", (string?)told));
     }
 
     // No word of the desk weighs a macro, a place or a copy, and none is of the old panel.
