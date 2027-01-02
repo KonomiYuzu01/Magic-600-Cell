@@ -143,13 +143,12 @@ public sealed class MacroDesk
 
     private void Hand(long now)
     {
-        if (held is { } edition && edition != Sockets.Edition) { held = null; if (Stencil.PutBack()) Say(SocketCopies.Changed); }
         (SolveMacro? macro, StencilCopy? copy) = (Stencil.Macro, Stencil.Held);
         StencilPreview? sent = Stencil.Step(once, now);
         if (sent == null) { if (Stencil.Held == null && !Stencil.Due) held = null; return; }
         long? of = held; held = null;
         string? why = host.Prepare();
-        // A key that was on its way may have changed what stands in the sockets.
+        // Since the press the solver, another part or a key that was on its way may have changed what stands in the sockets.
         Sent(why ?? (of != null && of != Sockets.Edition ? SocketCopies.Changed : null), sent.Args, sent.By, new(macro!, copy!.Rotation, copy.Turns));
     }
 
@@ -236,10 +235,8 @@ public sealed class MacroDesk
     {
         choices++;
         if (Macros.Chosen.Stands && Macros.IsChosen(macro)) return Carry(null);
-        string? why = SolveHistory.NotRun(host.Send(SelectRow, $"{{\"macro\":{macro.Reference}}}", by));
-        // The engine says which one is chosen, also after a refusal.
-        Macros.Chosen.Due();
-        return Carry(why);
+        // The engine says which one is chosen, also after a refusal (Chose).
+        return Carry(SolveHistory.NotRun(host.Send(SelectRow, $"{{\"macro\":{macro.Reference}}}", by)));
     }
 
     // Space: the chosen macro is marked, or its mark is taken away.
