@@ -247,8 +247,8 @@ class SessionCells(unittest.TestCase):
         self.assertIn("public CompletionLog? Completions", text(CHROME / "Ui" / "SessionPanels.cs"))
         for path in LIVE.rglob("*.cs"):
             code = text(path)
-            if path.name == "K2SightUi.cs":
-                continue  # It measures the shell's bar at the smallest window, so it puts the library's own clock there.
+            if path.name in ("K2SightUi.cs", "K2GraphiteLinesUi.cs"):
+                continue  # They look at the shell's bar, at the smallest window and in a style, so they put the library's own clock there.
             for word in ("TimerCell", "SessionCell", "CompletionLog", "cell.timer", "cell.session"):
                 self.assertNotIn(word, code, path.name)
 
