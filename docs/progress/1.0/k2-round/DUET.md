@@ -29,6 +29,17 @@ For Claude working on a Linux machine of its own, without this project's Windows
 - "Works in the window" or "fast": you cannot see it. Say what was tested.
 - Writing in what the PC builds at the same time: `S7`, `GRAPHITE*`, `PAPER*`, and the signs in `tools/design/signs/`; `Ui/Style/`, `Model/Style/` (but for the sound, below), `ShellChrome.cs` beyond the one line that a piece needs.
 
+## Since 2 January 2027, 04:05 Pacific: finish what is in hand, begin nothing new
+
+The owner's word. It wins over the queues and over "Build" in the next section.
+
+1. **Begin no new piece.** A piece counts as begun when its branch has a commit of its own. What is not begun stays in the queue for later.
+2. Finish what is begun, in this order: `repair-saves` first, with the row on a text that gets the path of another file of the same name; then the windows that are begun, each to the numbers that already work. A number that cannot be finished is left out cleanly: nothing half switched on, and its line under "Half".
+3. Push after each part, so that nothing is lost if the work ends early. What compiles and works is joined into `duet/joined`; what does not stays on its branch, named in the status.
+4. At the end `duet/joined` compiles, its window tests are green but for the known differences of Linux, and the status is up to date. Then write this line at the very top of the status, under its title, and stop: `**Stopped: nothing is in work.**`
+
+The PC waits for that line, then builds the program and tries the joined pieces in the real window.
+
 ## The owner's rule of 2 January 2027, in force until the project is finished
 
 It wins over every order further down. In this round almost all work builds the real product. Only lost work, wrong results, crashes, a crossed solve boundary and what blocks the second solver run are looked at. **A module is repaired once: when everything that the round builds in it is built.** Then all its repairs are written first, the code is compiled, the module is tested once, and it is left alone. So, from now on:
