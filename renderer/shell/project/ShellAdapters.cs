@@ -115,9 +115,9 @@ internal static partial class ShellAdapters
     public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Preview, Steps, Draft, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Practice, Find, Solves, Record, Modules, Crossing, Signs, Box, Notebook, Left, CapFacts, Third, Rings, Settings };
 
     /// <summary>The built package that carries out this row, or null: then the shell's own rows answer for it. Sample mode
-    /// keeps its own rows.</summary>
+    /// keeps its own rows. The third view is asked before the past's view and the services, which take every `view.open`.</summary>
     public static IShellAdapter? Owner(string command, string? argument) =>
-        ShellChrome.SampleOn ? null : All.FirstOrDefault(adapter => adapter.Missing == null && adapter.Handles(command, argument));
+        ShellChrome.SampleOn ? null : Third.Handles(command, argument) ? Third : All.FirstOrDefault(adapter => adapter.Missing == null && adapter.Handles(command, argument));
 
     /// <summary>Puts up what the parts of a live solve hand over: in the right column the steps of solving from top to bottom. Where no part hands over a control, the frame is as if it had no such place: no pane, no
     /// gap. Never in sample mode, whose own parts stand there.</summary>

@@ -56,13 +56,18 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
     private readonly ScrollContainer areaScroll, listScroll;
     private readonly SplitContainer split = new() { Name = "SettingsSplit", SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private float line = 24;
+    private bool narrow;
+    // What the page scrolls in: the page itself is never narrower than its widest row.
+    private ScrollContainer? room;
 
     // In a narrow dock the areas stand over the list, a few lines high, or the list would be a word wide.
     private void Lays()
     {
-        bool narrow = Size.X > 0 && Size.X < line * 16; split.Vertical = narrow;
+        float wide = room is { } seen && IsInstanceValid(seen) ? seen.Size.X : Size.X;
+        bool was = narrow; narrow = wide > 0 && wide < line * 16; split.Vertical = narrow;
         areaScroll.CustomMinimumSize = narrow ? new Vector2(0, line * 5) : new Vector2(line * 5, 0);
         areaScroll.SizeFlagsVertical = narrow ? SizeFlags.Fill : SizeFlags.ExpandFill;
+        if (was != narrow && on) Callable.From(Refresh).CallDeferred();
     }
     private readonly Dictionary<string, Control> lineControls = new(StringComparer.Ordinal);
     private string? copy;
@@ -152,6 +157,16 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
         split.AddChild(listScroll);
         AddChild(split);
         Resized += Lays;
+        TreeEntered += () =>
+        {
+            for (Node? up = GetParent(); up != null && room == null; up = up.GetParent()) room = up as ScrollContainer;
+            if (room != null) room.Resized += Lays;
+        };
+        TreeExiting += () =>
+        {
+            if (room != null && IsInstanceValid(room)) room.Resized -= Lays;
+            room = null;
+        };
 
         page.Changed += OnModelChanged;
         PartStyles.Changed += Dress;
@@ -242,17 +257,19 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
         else FocusSearch();
     }
 
-    public void FocusSearch()
+    // The window lays a page that it opens a step later, so the field is offered the keys until it is seen.
+    public void FocusSearch() => FocusSearch(20);
+    private void FocusSearch(int again) => Callable.From(() =>
     {
-        Callable.From(() =>
+        if (!IsInstanceValid(this) || !IsInsideTree()) return;
+        if (!searchField.IsVisibleInTree())
         {
-            if (IsInstanceValid(searchField) && searchField.IsVisibleInTree())
-            {
-                searchField.GrabFocus();
-                searchField.CaretColumn = searchField.Text.Length;
-            }
-        }).CallDeferred();
-    }
+            if (again > 0) GetTree().CreateTimer(.02).Timeout += () => FocusSearch(again - 1);
+            return;
+        }
+        searchField.GrabFocus();
+        searchField.CaretColumn = searchField.Text.Length;
+    }).CallDeferred();
 
     public override void _GuiInput(InputEvent @event)
     {
@@ -534,9 +551,12 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
         top.AddChild(name);
 
         Control? editor = BuildControl(setting, t);
+        BoxContainer acts = top;
+        if (narrow) { acts = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; col.AddChild(acts); }
         if (editor != null)
         {
-            top.AddChild(editor);
+            if (narrow) editor.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            acts.AddChild(editor);
             lineControls[setting.Id] = editor;
         }
 
@@ -551,7 +571,7 @@ public sealed partial class SettingsPageView : VBoxContainer, IPartControl, IOwn
             holdBtn.ButtonDown += () => actions.Hold.Begin(setting.Id);
             holdBtn.ButtonUp += () => actions.Hold.End();
             holdBtn.FocusExited += () => actions.Hold.End();
-            top.AddChild(holdBtn);
+            acts.AddChild(holdBtn);
         }
 
         // Explanation + default text line (P11.1 & P11.2)
