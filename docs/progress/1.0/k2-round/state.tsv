@@ -50,3 +50,10 @@ P2.20	0012defc7	AdrP2CommitTests, each new one seen red; the part is seated by P
 P2.39	0012defc7	AdrP2CommitTests, each new one seen red; the part is seated by P2.31
 GRAPHITE.1	48745a19c	K2StyleG1Tests; the whole frame of the lab on the card; not yet seen in the real window
 GRAPHITE.2	48745a19c	K2StyleG1Tests; the whole frame of the lab on the card; not yet seen in the real window
+S5.13	fda9df1e5	S5d tests, each seen red; dragging by mouse not yet tried in the real window
+S7.7	5b6812240	Settings and S7 tests; not yet seen in the real window
+S7.8	9a5aa7eea	S7 tests
+S7.9	5b6812240	S7 tests; seen in the lab, in the real window only room.change
+S7.11	90fb19d1f	the counter wrote the times of 8 changes of a room and a commit in the real program (graphite, 1920x1080, RTX 4080 SUPER)
+S7.12	90fb19d1f	the bench on the card: middle 3.6 ms, 99th 3.8 ms in the plays of graphite
+S5.14	edf85e281	the lane headless: 6 styles, 5 windows, 4 rooms, no fault; its planted fault is found 120 times; the pictures on the card not yet taken
