@@ -19,15 +19,15 @@ CHECKS = (
     # P7: no cell runs and nothing typed goes but by the solver, in the page of cells and the box as they stand in the window (app/Live/P7NotebookUi.cs).
     ("p7-notebook", r"LOOKLAB_P7_NOTEBOOK_PASS looked=[2-9]\d states=\d+"),
     # W4: the sheet before a practice copy, its line, its list and its band, by keys and by a pointer (app/Live/W4CopyUi.cs).
-    ("w4-copy", r"LOOKLAB_W4_COPY_PASS looked=[3-9]\d"),
+    ("w4-copy", r"LOOKLAB_W4_COPY_PASS looked=(?:[3-9]\d|[1-9]\d{2}) pictures=[1-9]\d"),
     # P5: no press and no key opens a lock unasked, in the part as it stands in its seat (app/Live/P5LocksUi.cs).
     ("p5-locks", r"LOOKLAB_P5_LOCKS_PASS looked=[3-9]\d"),
     # P2: what holds a turn back is said where the hand was, in its view and never under it (app/Live/P2HeldUi.cs).
     ("p2-held", r"LOOKLAB_P2_HELD_PASS looked=[1-9]\d{2}"),
     # P3: the time line and the list of the history, by pointer and by keys, at two sizes (app/Live/P3TreeUi.cs).
-    ("p3-tree", r"LOOKLAB_P3_PASS looked=[1-9]\d{2}"),
+    ("p3-tree", r"LOOKLAB_P3_PASS looked=[1-9]\d{2,}"),
     # P6: the shelf of the macros and its pages, by a pointer and by keys; nothing is chosen before a press (app/Live/P6MacrosUi.cs).
-    ("p6-macros", r"LOOKLAB_P6_MACROS_PASS looked=[1-9]\d{2}"),
+    ("p6-macros", r"LOOKLAB_P6_MACROS_PASS looked=[1-9]\d{2,}"),
     # P1: the steps stand in the tab that the layouts open, and the ring takes its turns by Enter (app/Live/AdrP1Ui.cs).
     ("p1-steps", r"LOOKLAB_P1_STEPS_PASS looked=[1-9]\d"),
 )
