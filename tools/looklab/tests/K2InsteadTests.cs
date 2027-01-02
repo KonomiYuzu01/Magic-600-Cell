@@ -23,10 +23,11 @@ internal static partial class Program
     // The models of the ADR round name the rows of sockets before a control stands for them.
     // P1: the draft line of the samples names the route of the keys and the clean-up, which a solver's row of steps has no use for.
     // P2: the part `commit` answers four rows of the preview. They leave the list of what is not here with the step that seats the part (P2.37).
+    // P11: the models of the keys, of the log's file, of the backup and of the day send file.* and solve.plan.set to the host. Their sentences go with the step that seats the window's parts.
     private static readonly string[] K2InsteadNamed =
     {
-        "input.destination.set", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit", "keymap.defaults", "macro.metadata.set", "macro.replace", "macro.socket.set", "object.inspect.clear",
-        "operation.cleanup.from_prepare", "palette.pin", "radial.edit", "research.claim.edit", "research.claim.make", "session.branch.select", "session.scramble", "structure.compare", "structure.filter.compose", "target.frame.set",
+        "file.keymap.check", "file.keymap.export", "file.log.summary", "file.session.backup", "input.destination.set", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit", "keymap.defaults", "macro.metadata.set", "macro.replace", "macro.socket.set", "object.inspect.clear",
+        "operation.cleanup.from_prepare", "palette.pin", "radial.edit", "research.claim.edit", "research.claim.make", "session.branch.select", "session.scramble", "solve.plan.set", "structure.compare", "structure.filter.compose", "target.frame.set",
         "twist.apply", "view.cycle.mode", "view.cycle.page", "view.cycle.select", "view.effect.scope", "view.names", "view.residuals", "work.surface.close", "work.surface.show",
     };
 
