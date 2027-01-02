@@ -275,7 +275,7 @@ internal static partial class Program
         // A new version of it: what is plugged in stays to be seen, nothing is done with it, and it can be opened again.
         host.Picks("one"); desk.Sockets.Plug("target", 1005); host.Sent.Clear(); host.Changes(() => host.Engine.Library["one"] = host.Engine.Library["one"] with { Version = 2 }); host.Frames(6); Equal(desk.Sockets.Gone, "one is at version 2 now, not 1. Open it again."); Equal(desk.Preview(P6Press), desk.Sockets.Gone); Equal(desk.Alone(P6Press), desk.Sockets.Gone); Equal(desk.Offer(KeepWay.Inverse).Why, desk.Sockets.Gone); Equal(desk.Add(SocketKind.Frame, P6Press), desk.Sockets.Gone); Equal(desk.Source.Of, null, "the source of an older version"); Equal(host.Sent.Count, 0);
         host.Picks("one"); Equal((desk.Sockets.Gone, desk.Sockets.Macro!.Version, desk.Sockets.Place(SocketKind.Target), desk.Source.Of!.Macro.Version), ((string?)null, 2L, (int?)1005, 2L));
-        host.Changes(() => host.Engine.Library.Remove("one")); host.Frames(6); Equal(desk.Sockets.Gone, "one is not in the library any more.");
+        host.Changes(() => host.Engine.Library.Remove("one")); host.Frames(6); Equal(desk.Sockets.Gone, "one is not on the shelf any more.");
     }
 
     private static void P6DeskKeepsNothingOfAnotherSolve()

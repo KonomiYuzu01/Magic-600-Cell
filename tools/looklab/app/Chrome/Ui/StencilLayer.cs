@@ -29,7 +29,7 @@ public sealed partial class StencilLayer : Control
 
     public StencilLayer(MacroDesk desk, IMacroWindow window, ShelfTiles tiles, Func<TokenSet> tokens)
     {
-        (this.desk, this.window, this.tiles, this.tokens) = (desk, window, tiles, tokens); Name = "Stencil"; MouseFilter = MouseFilterEnum.Ignore; FocusMode = FocusModeEnum.None; SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        (this.desk, this.window, this.tiles, this.tokens) = (desk, window, tiles, tokens); Name = "Stencil"; MouseFilter = MouseFilterEnum.Ignore; SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(sign); sign.AddChild(says);
     }
 
@@ -174,7 +174,7 @@ public sealed partial class StencilLayer : Control
     public override void _Draw()
     {
         if (!PartStyles.Stands || !Stands || Macro == null) return;
-        int? place = desk.Stencil.Macro != null ? desk.Stencil.Place : desk.Copies.Place; StencilCopy? copy = Copy; Color lies = Ink("accent.line"), ground = Ink("ground.control");
+        int? place = desk.Stencil.Macro != null ? desk.Stencil.Place : desk.Copies.Place; StencilCopy? copy = Copy; Color lies = Ink("stencil.lies"), ground = Ink("ground.control");
         foreach (Drawn one in made!.Views)
         {
             Vector2? At(int position) => one.At.TryGetValue(position, out Vector2 at) ? at - GlobalPosition : null;
@@ -185,7 +185,7 @@ public sealed partial class StencilLayer : Control
                     if (At(from) is { } begins) { DrawArc(begins, Ring - 3, 0, Mathf.Tau, 20, ground, 4, true); DrawArc(begins, Ring - 3, 0, Mathf.Tau, 20, lies, 2, true); }
                     if (from != to && At(from) is { } a && At(to) is { } b) Arrow(a, b, lies, ground);
                 }
-                foreach ((string role, string mark, string letter) in Roles) if (copy.Holds.Contains(role) && desk.RoleAt(role) is { } holds && At(holds) is { } at) Held(at, letter, Ink(mark), ground);
+                foreach ((string role, string mark, string letter) in Roles) if (copy.Holds.Contains(role) && desk.RoleAt(role) is { } holds && At(holds) is { } at) Held(at, letter, Ink(mark), Ink("stencil.held_role"), ground);
             }
             // Where the hand is. A place that the engine has not told of yet has a broken ring.
             if (place is not { } here || At(here) is not { } hand) continue;
@@ -202,9 +202,9 @@ public sealed partial class StencilLayer : Control
     }
 
     // A role that the copy holds: two rings and its letter, so that it is no colour alone.
-    private void Held(Vector2 at, string letter, Color ink, Color ground)
+    private void Held(Vector2 at, string letter, Color ink, Color held, Color ground)
     {
-        DrawArc(at, Ring + 1, 0, Mathf.Tau, 24, ground, 7, true); DrawArc(at, Ring - 1, 0, Mathf.Tau, 24, ink, 2, true); DrawArc(at, Ring + 3, 0, Mathf.Tau, 24, ink, 2, true);
+        DrawArc(at, Ring + 1, 0, Mathf.Tau, 24, ground, 7, true); DrawArc(at, Ring - 1, 0, Mathf.Tau, 24, ink, 2, true); DrawArc(at, Ring + 3, 0, Mathf.Tau, 24, held, 2, true);
         var (font, size) = PartDress.Face(Parts.Stencil, TextRole.Hint, tokens()); Vector2 foot = at + new Vector2(Ring + 6, -Ring);
         if (NumberKeeper.Whole(this, font, size, letter, foot.X)) { DrawStringOutline(font, foot, letter, HorizontalAlignment.Left, -1, size, 4, ground); DrawString(font, foot, letter, HorizontalAlignment.Left, -1, size, ink); }
     }

@@ -357,7 +357,7 @@ internal static partial class Program
         // Once saved by the host, its origin reads as "recorded" in the library.
         CommandReceipt done = host.SaveMacro("mine", new[] { 2, 3, -2 }, "recorded");
         macros.Take(done);
-        Equal(macros.Sent(save, new SentCall(SentState.Ended) { Receipt = done }), "Saved mine in the library");
+        Equal(macros.Sent(save, new SentCall(SentState.Ended) { Receipt = done }), "Saved mine on the shelf");
         K2MacFrames(macros, host);
         Check(SolveMacroWords.Detail(macros.Rows.Single(), null).StartsWith("recorded", StringComparison.Ordinal), "origin is not recorded");
     }

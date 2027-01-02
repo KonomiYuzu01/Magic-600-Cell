@@ -319,7 +319,7 @@ internal static partial class Program
             macros.Take(host.Receipt()); Equal(macros.Sent(press, sent), null, sent.State + " says that it is saved"); Equal(macros.Refused, why, "a save that failed: " + sent.State); Check(macros.Asked != null, "the question went with a save that failed");
         }
         macros.Take(host.Writes(() => host.Library["cycle"] = (1, 2, "full", null)));
-        Equal(macros.Sent(press, new SentCall(SentState.Ended) { Receipt = host.Receipt() }), "Saved cycle in the library"); Equal((macros.Asked, macros.Refused), (null, null), "a question after the save");
+        Equal(macros.Sent(press, new SentCall(SentState.Ended) { Receipt = host.Receipt() }), "Saved cycle on the shelf"); Equal((macros.Asked, macros.Refused), (null, null), "a question after the save");
         // The row comes from the library alone.
         Equal(macros.Rows.Count, 0, "a row of the window's own"); K2MacFrames(macros, host); Sequence(K2MacNames(macros), new[] { "cycle" });
         // Another press that ran says nothing of its own.

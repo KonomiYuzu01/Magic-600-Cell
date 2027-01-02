@@ -115,7 +115,7 @@ public sealed class MacroFiles
         if (leaveOut.Contains(name)) return null;
         if (!rename.TryGetValue(name, out string? to)) return Unresolved;
         if (LibraryModel.NameRuleOf(to) is { } rule) return rule;
-        if (to == name || existing.Contains(to)) return "the library already has " + SafeText(to, 40);
+        if (to == name || existing.Contains(to)) return "the shelf already has " + SafeText(to, 40);
         return Shown != null && Shown.Macros.Any(r => r.Name != name && !leaveOut.Contains(r.Name) && (rename.GetValueOrDefault(r.Name) ?? r.Name) == to) ? "duplicate name " + SafeText(to, 40) : null;
     }
 
