@@ -64,3 +64,19 @@ SOUND.4	bfecbc664	compared with the list of this package, number by number
 SOUND.5	bfecbc664	levels, pitch and tail are calculated and tested; not heard yet
 GRAPHITE.4	e02b273be	keys, wells, switch and progress in the real program and the lab; not yet: octagon, lock sign left of the words, two keys of el.number, slider stops, walking lamps
 GRAPHITE.5	e02b273be	bar, line of keys, band and ring; not yet: bar.solve (no control for it), timeline.past, exits at the far right, drawers in the line of keys
+P3.1	47574c290	model with its tests, on Windows too; no control shows it yet
+P3.2	47574c290	model with its tests, on Windows too; no control shows it yet
+P3.3	47574c290	model with its tests, on Windows too; no control shows it yet
+P4.1	47574c290	model with its tests, on Windows too; no control shows it yet
+P4.2	47574c290	model with its tests, on Windows too; no control shows it yet
+P4.3	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.13	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.14	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.15	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.26	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.28	47574c290	model with its tests, on Windows too; no control shows it yet
+P7.29	47574c290	model with its tests, on Windows too; no control shows it yet
+P3.27	47574c290	engine and host tests on Windows and Linux; its window comes later
+P6.26	47574c290	engine and host tests on Windows and Linux; its window comes later
+P7.12	47574c290	engine and host tests on Windows and Linux; its window comes later
+P7.43	47574c290	engine and host tests on Windows and Linux; its window comes later

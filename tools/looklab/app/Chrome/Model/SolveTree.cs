@@ -1136,7 +1136,7 @@ public sealed class SolveTree
     public void Mark(long one, long other, string? name = null)
     {
         if (!Settled(StretchRow, true)) return;
-        if (Ways.PlaceOf(one) == null || Ways.PlaceOf(other) == null) No(StretchRow, TreeWords.OneLine);
+        if (Ways.PlaceOf(one) == null || Ways.PlaceOf(other) == null) No(StretchRow, TreeWords.SameLine);
         else Send(StretchRow, Marked(null, ShownLine!.Value, name?.Trim(), (Math.Min(one, other), Math.Max(one, other))));
     }
 
@@ -1153,7 +1153,7 @@ public sealed class SolveTree
         if (!Settled(StretchRow, true) || StretchAt(StretchRow, key) is not { } one) return;
         (long First, long Last) ends = last ? (one.First, step) : (step, one.Last);
         if (ends == (one.First, one.Last)) return;
-        if (one.Line != ShownLine || Ways.PlaceOf(step) == null) No(StretchRow, TreeWords.OneLine);
+        if (one.Line != ShownLine || Ways.PlaceOf(step) == null) No(StretchRow, TreeWords.SameLine);
         else if (ends.First > ends.Last) No(StretchRow, TreeWords.OverTheOther);
         else Send(StretchRow, Marked(one.Stretch, one.Line, one.Name, ends));
     }
@@ -1198,7 +1198,7 @@ public static class TreeWords
     public const string NoGoal = "There is no such goal in this session.", NoneOpen = "No goal is open.", Ended = "This goal has ended already.", SameName = "This goal has this name already.";
     public const string GoalNeedsName = "a goal needs a name", CountsAlready = "this line counts already", HiddenAlready = "this line is hidden already", ShownAlready = "this line is shown already", SameLineName = "this line has this name already", Unnamed = "it has no name",
         NotOnLine = "this goal has no step on the line that is shown", NoStretch = "that stretch has gone", SameStretchName = "this stretch has this name already",
-        OneLine = "both ends are steps of the line that is shown", OverTheOther = "one end cannot go over the other one", StretchNeedsName = "give the stretch a name first", TwoOfTheName = "two stretches have this name; give one of them another name first", LetsGo = " It opens what is locked.";
+        SameLine = "both ends are steps of the line that is shown", OverTheOther = "one end cannot go over the other one", StretchNeedsName = "give the stretch a name first", TwoOfTheName = "two stretches have this name; give one of them another name first", LetsGo = " It opens what is locked.";
 
     internal static string Number(long n) => n.ToString(CultureInfo.InvariantCulture);
     public static string Line(long line) => "line " + Number(line);
