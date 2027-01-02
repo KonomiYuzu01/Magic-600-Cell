@@ -41,13 +41,13 @@ internal static partial class Program
             return (Live, "", null);
         }
         public (bool Stands, ulong Done, ulong Total)? At(ulong job) => job == Live && Ends == null ? (Stands, Course.Item1, Course.Item2) : null;
-        public (string? Answer, string? Why) Take(ulong job)
+        public (string? Answer, string? Why) Take(ulong job, string? givesUp)
         {
             Equal(job, Live, "a job that ended is taken"); Takes++;
             if (Ends is { } why) { Live = 0; return (null, why); }
             if (!Stands) return (null, null);
             if (Changes is { } changed) { Live = 0; return (null, changed); }
-            var (taken, answer, no) = real.Lifecycle(Begun[^1]);
+            var (taken, answer, no) = real.Lifecycle(K2P2Host.With(Begun[^1], givesUp));
             // Unsaved documents leave the opening waiting (openings.rs, take_opening).
             if (taken || !no.StartsWith("KN5:input.confirmation_required", StringComparison.Ordinal)) Live = 0;
             return taken ? (answer, null) : (null, no);
@@ -124,7 +124,6 @@ internal static partial class Program
     {
         public string? Waits { get; set; } = "the file is still at work";
         public SolveReading Read() => of.Read() with { Refused = Waits };
-        public string? Choose(bool save, IReadOnlyList<HeldDocument> texts, UserEvent? asked) => of.Choose(save, texts, asked);
     }
 
     // Never: a text that the solver agreed to lose goes before the other solve stands, for a solve that does not open or is stopped.

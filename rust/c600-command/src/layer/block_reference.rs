@@ -144,12 +144,22 @@ impl<S: Store> CommandLayer<S> {
 
     /// The word by which the block became what it is, as a page tells it: `{"letters", "turns"}` for one that the solver
     /// typed, with null for letters that are too many, and `{"record", "version", "digest"}` for a macro or a kept word,
-    /// whose turns only its own page tells.
+    /// whose turns only its own page tells. That one is named as it stands now. Where the record was written anew with
+    /// anything else, or is gone, nothing is: the version of then is nowhere to be found.
     fn last_word(&self, block: &str, made: &str) -> Value {
         let word = self.record(&format!("{PREFIX}{block}")).and_then(|held| read(held)).filter(|(of, _)| *of == made);
         match word.map(|(_, word)| (word, word.get("letters").and_then(Value::as_array))) {
             None => Value::Null,
-            Some((word, None)) => word.clone(),
+            Some((word, None)) => {
+                let name = word.get("record").and_then(Value::as_str).unwrap_or_default();
+                let now = RecordRead::of(name, self.records.get(name));
+                let same = !now.digest.is_empty() && word.get("digest").and_then(Value::as_str) == Some(&now.digest);
+                if same {
+                    now.to_json()
+                } else {
+                    Value::Null
+                }
+            }
             Some((word, Some(letters))) => json::object([
                 (
                     "letters",

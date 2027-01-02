@@ -75,10 +75,14 @@ impl Stamp {
 static SEEN: Mutex<BTreeMap<PathBuf, (Stamp, Value)>> = Mutex::new(BTreeMap::new());
 
 /// Keeps what a reading found of a journal, which stood as `stamp` says before it was read: an opening, a rescue, or the list
-/// of the solves. A window asks for it on the frame's thread, where it may read no journal.
+/// of the solves. A window asks for it on the frame's thread, where a journal that is as it was is not read again.
 pub(crate) fn looked(stamp: Option<Stamp>, whole: Option<&Whole>) {
+    keep(stamp, super::worth(whole));
+}
+
+/// The same with what a window is told of it.
+pub(super) fn keep(stamp: Option<Stamp>, told: Value) {
     if let Some(stamp) = stamp {
-        let told = super::worth(whole);
         SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(stamp.journal.clone(), (stamp, told));
     }
 }

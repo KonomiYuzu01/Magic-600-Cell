@@ -256,17 +256,6 @@ impl Replayed {
         self.back.is_some() || self.made.as_ref().is_some_and(|made| matches!(made.at, At::Beside(_)))
     }
 
-    /// Whether its files still hold what was replayed. Of a solve without a place nobody asks that.
-    fn still(&self) -> Result<(), Failure> {
-        if self.placeless() {
-            return Ok(());
-        }
-        self.ready.still().map_err(|(code, why)| match &self.made {
-            Some(made) => (code, made.not_open(why)),
-            None => (code, why),
-        })
-    }
-
     /// Gives a new solve its place, if `decide` agrees right before. One that the window goes to is opened there, so that
     /// its taking over reads nothing that is as long as the solve or its things.
     fn stand(mut self: Box<Self>, decide: &dyn Fn() -> bool) -> Result<Placed, Failure> {
@@ -616,17 +605,9 @@ impl ShellHost {
             return Err(if stop { stopped() } else { fail(format!("{LANE_FULL}: the solve is still being opened")) });
         }
         let ready = self.openings.now.as_ref().and_then(|now| now.ready.as_ref());
-        // The open solve has a say as it is now, and may be asked again: the opening waits. A rescue gets its place before that,
-        // and what would refuse the taking over all the same is told first, so that no text is given up for either.
-        if !ready.is_some_and(|(asked, replayed)| asked.stays() || asked.rescues() && replayed.placeless()) {
-            if let Err(unsaved) = nothing_unsaved(self) {
-                let ready = self.openings.now.as_ref().and_then(|now| now.ready.as_ref());
-                if let Some(why) = ready.and_then(|(_, replayed)| replayed.still().err()) {
-                    self.end_opening(why.clone(), false);
-                    return Err(why);
-                }
-                return Err(unsaved);
-            }
+        if !ready.is_some_and(|(asked, _)| asked.stays()) {
+            // The open solve has a say as it is now, and may be asked again: the opening waits.
+            nothing_unsaved(self)?;
         }
         if let Some((asked, mut replayed)) = self.openings.now.as_mut().and_then(|now| now.placeless()) {
             let begun = asked.begin(self, &mut replayed);

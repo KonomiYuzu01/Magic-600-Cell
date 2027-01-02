@@ -5,7 +5,8 @@
 //! here. A new kind needs a decision, and until it has one nothing of it passes.
 //!
 //! - **Names by which rows and scripts call something pass**: macros and their sockets, sets, saved filters, recordings, the
-//!   records that one of these names, and the modules of a script. So do numbers, digests, words of turns, and the rules of
+//!   records that one of these or a part of the draft names, and the modules of a script. The word by which a block was
+//!   carried is named only where its own record passes. So do numbers, digests, words of turns, and the rules of
 //!   a filter, which the program reads and writes in one form only.
 //! - **Sentences stay**: goals, plans, branches, stretches, locks, claims, marked places, and what the solver wrote about a
 //!   solve, a step or a macro. So do the names that are only shown, as a stored layout's, which its id says as well, and
@@ -63,7 +64,7 @@ const DECIDED: [(&str, Goes); 40] = [
     ),
     ("macro-socket/", Goes::With("sockets.*.name sockets.*.slot sockets.*.type")),
     ("block/", Goes::With("members.*.mode members.*.piece members.*.place members.*.slots")),
-    // A typed word has its turns, and a macro its name and its version.
+    // A typed word has its turns, and a macro its name and its version, where the macro goes as well ([`Passing::leaves`]).
     ("block-reference/", Goes::With("block word.digest word.letters word.record word.version")),
     // The two last ones are the form of the earliest builds.
     ("filter.apply", Goes::With("bindings format kind members model references revision rules epoch job")),
@@ -155,12 +156,20 @@ impl<'h> Passing<'h> {
         of.filter(|goes| matches!(goes, Goes::Stays) || !free)
     }
 
+    /// What passes of `payload`, by the ways of its kind. The word by which a block was carried is named
+    /// only where its own record goes: what stays at home is not named in what goes out, and a digest names it as well.
+    fn leaves(&self, payload: &Value, ways: &str) -> Value {
+        let of = payload.get("word").and_then(|word| word.get("record")).and_then(Value::as_str);
+        let home = of.is_some_and(|of| !matches!(self.decided(of), Some(Goes::With(_))));
+        of_ways(payload, &ways.split(' ').filter(|way| !(home && way.starts_with("word."))).collect::<Vec<_>>())
+    }
+
     /// What a log says of `write`, in the record's own form, or `None` where nothing of it passes.
     pub(super) fn part(&self, write: &RecordWrite) -> Option<Value> {
         let Goes::With(ways) = self.decided(&write.name)? else { return None };
         let Value::Object(mut says) = write.to_json() else { unreachable!("a write is an object") };
         if let Some(value) = &write.value {
-            let payload = of_ways(&value.payload, &ways.split(' ').collect::<Vec<_>>());
+            let payload = self.leaves(&value.payload, ways);
             let Some(Value::Object(held)) = says.get_mut("value") else { unreachable!("a value is an object") };
             held.insert("payload".to_owned(), payload);
         }
@@ -192,10 +201,7 @@ impl<'h> Passing<'h> {
     /// part stays counts as one.
     pub(super) fn left_out(&self, history: &'h History) -> usize {
         let stays = |(name, held): (&str, &RecordValue)| match self.decided(name) {
-            Some(Goes::With(ways)) => {
-                let part = of_ways(&held.payload, &ways.split(' ').collect::<Vec<_>>());
-                usize::from(!whole(&part, &held.payload))
-            }
+            Some(Goes::With(ways)) => usize::from(!whole(&self.leaves(&held.payload, ways), &held.payload)),
             Some(Goes::Apart) => 0,
             Some(Goes::Stays) | None => own_words(name, Some(&held.payload)).unwrap_or(1),
         };

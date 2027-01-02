@@ -411,7 +411,8 @@ fn sample(kind: &str) -> (&'static str, Value) {
             ("target.frame.set", object([("frame", text("home")), ("state", zero()), ("target", text("d"))]))
         }
         "block-reference/" => {
-            let word = object([("digest", text("d")), ("record", name()), ("version", zero())]);
+            let of = text(&format!("macro/{NAMED}"));
+            let word = object([("digest", text("d")), ("record", of), ("version", zero())]);
             ("block.reference.set", object([("block", text("d")), ("word", word)]))
         }
         "solving/orbit" => ("orbit.switch", object([("orbit", zero())])),
@@ -587,6 +588,42 @@ fn the_sockets_of_a_macro_go_with_it() {
         let (bytes, told) =
             log_after(&mut history, 1001, "macro.socket.set", "macro-socket/x", Some(&sample("macro-socket/").1));
         assert_eq!((holds(&bytes, "macro/x"), holds(&bytes, "macro-socket/x"), told), (log, log, left), "{row}");
+    }
+}
+
+/// Never: a log names a word that stays at home because the solver carried a block by it, or has its digest. The block goes,
+/// and so does the macro by which it was carried where that one goes.
+#[test]
+fn a_block_names_no_word_that_stays_at_home() {
+    let mut f = Solve::new(Box::new(MemDisk::new()));
+    f.turn(&[1]);
+    let before = f.layer.store().history_reader().history().unwrap();
+    let kept = Value::Array(vec![Value::Int(3)]);
+    f.done("workspace.set", object([("payload", kept), ("provenance", text("own")), ("record", text("an-idea-9c1e"))]));
+    let slots = f.layer.kernel().slot_positions();
+    let place = Value::Int(slots[f.layer.kernel().letter_pairs(3).unwrap().0[0] as usize].into());
+    f.done("block.add_home", object([("positions", Value::Array(vec![place])), ("mode", text("exact"))]));
+    let block = object([("record", text("block/home")), ("version", Value::Int(1))]);
+    let by = object([("record", text("an-idea-9c1e"))]);
+    f.done("block.reference.set", object([("block", block), ("reference", by)]));
+    let history = f.layer.store().history_reader().history().unwrap();
+    let log = session_log(&common::kernel(), &Table::h08(), &history).unwrap();
+    let bytes = c600_log::write(&log).unwrap();
+    assert!(holds(&bytes, "block-reference/home"), "the block was carried, which the log says");
+    assert!(!holds(&bytes, "an-idea-9c1e"), "its name goes out");
+    assert!(!holds(&bytes, &f.layer.record("an-idea-9c1e").unwrap().digest()), "its digest goes out");
+    // The word itself stays, and a part of the record that names it.
+    assert_eq!(log.workspace.get("left_out"), Some(&Value::Int(2)));
+
+    // The same for a macro: one that another row wrote is free and stays (`no_kind_of_record_takes_the_solvers_words_...`).
+    for (row, goes) in [(MACRO_SAVE_ROW, true), ("workspace.set", false)] {
+        let mut history = before.clone();
+        let (own, of) = (sample("macro/").1, format!("macro/{NAMED}"));
+        log_after(&mut history, 1000, row, &of, Some(&own));
+        let word = object([("digest", text("d1ge57")), ("record", text(&of)), ("version", Value::Int(1))]);
+        let carried = object([("block", text("d")), ("word", word)]);
+        let (bytes, _) = log_after(&mut history, 1001, "block.reference.set", "block-reference/home", Some(&carried));
+        assert_eq!((holds(&bytes, NAMED), holds(&bytes, "d1ge57")), (goes, goes), "{row}");
     }
 }
 

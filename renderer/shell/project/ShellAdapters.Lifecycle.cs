@@ -64,8 +64,8 @@ internal interface ILifecycleAdapter : IShellAdapter
     /// <summary>What the window exits with (<see cref="SessionLifecycle.ExitCode"/>).</summary>
     int ExitCode => 0;
 
-    /// <summary>Gives the lifecycle the open solve's texts: a switch asks about the unsaved ones and carries the answer out
-    /// through them. The part that holds the documents calls it when it is attached, and with null when it goes.</summary>
+    /// <summary>Gives the lifecycle the open solve's texts: a switch asks about the unsaved ones, and names in its request
+    /// those that the solver gives up. The part that holds the documents calls it when it is attached, and with null when it goes.</summary>
     void Texts(ISolveTexts? texts) { }
 
     /// <summary>The fixture file that the open practice copy was made from, or null while no copy is open.</summary>
@@ -731,8 +731,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             // The host is followed where this is called: SessionLifecycle.Stops goes on with its Follow().
         }
 
-        public (string? Answer, string? Why) Take(ulong job) =>
-            _library.LifecycleTake(_host, job) == HostLibrary.Ok ? (_library.Answer(_host), null)
+        public (string? Answer, string? Why) Take(ulong job, string? givesUp) =>
+            (givesUp == null ? _library.LifecycleTake(_host, job) : _library.Lifecycle(_host, SessionLifecycle.Taking(job, givesUp))) == HostLibrary.Ok ? (_library.Answer(_host), null)
             : _library.LastError(_host) is var why && why.StartsWith(ServiceAnswers.Busy, StringComparison.Ordinal) ? (null, null) : (null, why);
     }
 }

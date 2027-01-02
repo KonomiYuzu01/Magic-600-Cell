@@ -549,81 +549,172 @@ fn what_the_solver_does_meanwhile_is_kept_and_asked_at_the_taking_over() {
     }
 }
 
-/// Never: the solver is told to give up an unsaved text for a solve that cannot be taken over. What refuses that is told
-/// first, and the text stays as it was.
+/// `request` with the solver's yes to lose the texts that are unsaved now.
+fn agreed(run: &Run, request: &Value) -> Value {
+    let Value::Object(mut asked) = request.clone() else { panic!("a request") };
+    asked.insert("gives_up".into(), json::parse(run.expected(None).as_bytes()).unwrap());
+    Value::Object(asked)
+}
+
+/// The request of a taking over.
+fn take(job: u64) -> Value {
+    json::object([("take", Value::Int(job as i64))])
+}
+
+/// Never: a text that the solver agreed to lose goes before the other solve stands. Whatever write of the switch fails, by
+/// each way that the window goes, the open solve stays with its text, and it goes with the switch.
 #[test]
-fn an_unsaved_text_is_asked_about_last() {
-    // A solve whose journal changed since it was replayed.
-    let tmp = Temp::new("asked-last");
+fn an_agreed_text_goes_with_the_switch_and_no_earlier() {
+    for beside in [true, false] {
+        for way in ["resume", "torn", "rescue", "new", "fixture", "return"] {
+            // A new solve has no opening beside the frame.
+            if beside && way == "new" {
+                continue;
+            }
+            let tmp = Temp::new(&format!("agreed-{way}-{beside}"));
+            let (run, other) = (Run::new(), tmp.0.join("other"));
+            run.create(&other);
+            run.key();
+            run.key();
+            run.close();
+            let mut journal = fs::read(other.join("journal")).unwrap();
+            if way == "torn" {
+                journal.extend_from_slice(&journal[..5].to_vec());
+            }
+            if way == "rescue" {
+                let end = journal.len() - 45;
+                journal[end] ^= 1;
+            }
+            fs::write(other.join("journal"), journal).unwrap();
+            let solve = tmp.0.join("solve");
+            run.create(&solve);
+            run.key();
+            let asked = |n: usize| {
+                let place = tmp.0.join(format!("made-{n}"));
+                match way {
+                    "resume" | "torn" => {
+                        request("session.resume", json::object([("session", path(&other)), ("menu", menu())]))
+                    }
+                    "rescue" => {
+                        let whole = json::object([("inspect", path(&other)), ("whole", Value::Bool(true))]);
+                        let steps = at(&run.request(whole), "whole/steps").clone();
+                        let yes = [
+                            ("from", path(&other)),
+                            ("session", path(&place)),
+                            ("steps", steps),
+                            ("confirm", Value::Bool(true)),
+                        ];
+                        request("session.rescue", json::object(yes))
+                    }
+                    "new" => request("session.new", new_args(&place)),
+                    "fixture" => practice::copy(&place, false),
+                    _ => practice::back(&run.status()),
+                }
+            };
+            if way == "return" {
+                run.request(practice::copy(&tmp.0.join("copy"), false));
+                run.key();
+            }
+            let draft = run.draft();
+            let mut failed = 0;
+            for n in 1.. {
+                let (before, request) = (run.status(), asked(n));
+                // The first writes fail as on a full disk, and then the one that opens the new solve's journal.
+                let sync = n == 1;
+                let job = beside.then(|| {
+                    let job = run.opens(&request);
+                    run.stands();
+                    job
+                });
+                let mut code = M6H_OK;
+                let mut switch = || {
+                    code = match job {
+                        Some(job) => {
+                            let code = run.sends(&agreed(&run, &take(job)));
+                            if code == M6H_E_SESSION && run.error().ends_with("the solve is getting its place") {
+                                run.stands();
+                                run.sends(&agreed(&run, &take(job)))
+                            } else {
+                                code
+                            }
+                        }
+                        None => run.sends(&agreed(&run, &request)),
+                    }
+                };
+                if sync {
+                    c600_session::command_store::fail_journal_sync(1, false);
+                    switch();
+                    c600_session::command_store::fail_journal_sync(0, false);
+                } else {
+                    crate::on_a_full_disk(n - 1, switch);
+                }
+                if code == M6H_OK {
+                    assert_ne!(at(&run.answer(), "session"), at(&before, "session"));
+                    break;
+                }
+                assert!(!run.error().contains("unsaved documents"), "{way} {n}: {}", run.error());
+                failed += 1;
+                same(&before, &run.status());
+                run.drafted(&draft);
+            }
+            assert!(failed > 0, "{way} {beside}: no write of it can fail");
+            // The text is over: it does not come back with its solve.
+            run.close();
+            let back = if way == "return" { tmp.0.join("copy") } else { solve };
+            run.resume(&back);
+            assert_eq!(json::parse(run.expected(None).as_bytes()).unwrap().get("unsaved"), Some(&Value::Array(vec![])));
+            run.close();
+        }
+    }
+}
+
+/// Never: a yes takes a text that it did not name, as it is now.
+#[test]
+fn a_yes_is_to_the_texts_that_it_named() {
+    let tmp = Temp::new("agreed-other");
     let run = Run::new();
-    let resume = ways(&tmp, &run, Way::Resume);
+    run.create(&tmp.0.join("other"));
+    run.close();
+    run.create(&tmp.0.join("solve"));
+    let none = run.expected(None);
     let draft = run.draft();
-    let journal = target(&tmp, Way::Resume).join("journal");
+    let resume = request("session.resume", json::object([("session", path(&tmp.0.join("other"))), ("menu", menu())]));
+    let yes = run.expected(None);
+    let with = |gives: &str| {
+        let Value::Object(mut asked) = resume.clone() else { unreachable!() };
+        asked.insert("gives_up".into(), json::parse(gives.as_bytes()).unwrap());
+        Value::Object(asked)
+    };
+    let other = yes.replace("\"edit\":", "\"edit\":9");
+    let closed = yes.replace("\"opening\":\"", "\"opening\":\"x");
+    for gives in [&none, &other, &closed] {
+        assert_ne!(gives, &yes);
+        assert_eq!(run.sends(&with(gives)), M6H_E_SESSION, "{gives}");
+        assert!(run.error().contains("unsaved documents (1): save or close them first"), "{}", run.error());
+        run.drafted(&draft);
+    }
+    // A yes that says nothing, and one without a switch.
+    for wrong in [with("{}"), with("[]"), json::object([("gives_up", json::parse(yes.as_bytes()).unwrap())])] {
+        assert_eq!(run.sends(&wrong), M6H_E_INVALID_ARGUMENT, "{}", wrong.canonical());
+        run.drafted(&draft);
+    }
+    // One that was refused stays for no later request.
+    let gone = request("session.resume", json::object([("session", path(&tmp.0.join("gone"))), ("menu", menu())]));
     let job = run.opens(&resume);
     run.stands();
-    let mut changed = fs::read(&journal).unwrap();
-    let last = changed.len() - 30;
-    changed[last] ^= 1;
-    // Windows lets nobody change it.
-    if fs::write(&journal, changed).is_ok() {
-        assert_eq!(run.take(job), M6H_E_SESSION);
-        assert!(run.error().contains("the journal changed while it was being opened"), "{}", run.error());
-        assert_eq!(at(&run.receipts(job)[0], "outcome"), &text("refused"));
-    } else {
-        assert!(run.stop(job));
-    }
+    assert_eq!(run.sends(&agreed(&run, &gone)), M6H_E_SESSION);
+    assert!(!run.error().contains(CONFIRMATION_REQUIRED), "{}", run.error());
+    assert_eq!(run.take(job), M6H_E_SESSION);
+    assert!(run.error().contains(CONFIRMATION_REQUIRED), "{}", run.error());
+    assert!(run.stop(job));
+    run.ends(job);
+    assert_eq!(run.sends(&resume), M6H_E_SESSION);
+    assert!(run.error().contains(CONFIRMATION_REQUIRED), "{}", run.error());
     run.drafted(&draft);
+    // What was saved or closed since is not lost any more.
     run.discard(&draft);
+    run.ok(run.sends(&with(&yes)));
     run.close();
-
-    // A rescue gets its place first, or finds that it has none.
-    for taken in [true, false] {
-        let tmp = Temp::new(&format!("asked-last-rescue-{taken}"));
-        let run = Run::new();
-        let (hurt, place) = (tmp.0.join("hurt"), tmp.0.join("rescued"));
-        run.create(&hurt);
-        run.key();
-        run.key();
-        run.close();
-        let mut journal = fs::read(hurt.join("journal")).unwrap();
-        let end = journal.len() - 45;
-        journal[end] ^= 1;
-        fs::write(hurt.join("journal"), journal).unwrap();
-        run.create(&tmp.0.join("open"));
-        let (draft, open) = (run.draft(), run.status());
-        let asked = json::object([("inspect", path(&hurt)), ("whole", Value::Bool(true))]);
-        let steps = at(&run.request(asked), "whole/steps").clone();
-        let args = json::object([
-            ("from", path(&hurt)),
-            ("session", path(&place)),
-            ("menu", menu()),
-            ("steps", steps),
-            ("confirm", Value::Bool(true)),
-        ]);
-        let job = run.opens(&request("session.rescue", args));
-        run.stands();
-        if taken {
-            fs::create_dir(&place).unwrap();
-            fs::write(place.join("other"), b"another's").unwrap();
-        }
-        assert_eq!(run.take(job), M6H_E_SESSION);
-        assert!(run.error().ends_with("the solve is getting its place"), "{}", run.error());
-        run.stands();
-        assert_eq!(run.take(job), M6H_E_SESSION);
-        let why = run.error();
-        run.drafted(&draft);
-        same(&open, &run.status());
-        if taken {
-            assert!(!why.contains("unsaved documents"), "{why}");
-            assert_eq!(at(&run.receipts(job)[0], "outcome"), &text("refused"));
-        } else {
-            assert!(why.contains(CONFIRMATION_REQUIRED) && place.join("journal").exists(), "{why}");
-            run.discard(&draft);
-            run.ok(run.take(job));
-            assert_eq!(at(&run.answer(), "folder"), &path(&place));
-        }
-        run.close();
-    }
 }
 
 /// Never 4: a folder is opened twice, or the open solve's own is replayed while it is written.
