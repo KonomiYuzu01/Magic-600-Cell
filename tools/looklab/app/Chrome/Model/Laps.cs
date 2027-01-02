@@ -18,7 +18,7 @@ public static partial class Laps
     private sealed class One { public string Path = ""; public int Depth, Count; public long Ticks, Made; }
     private sealed class Open { public One Is = null!; public long From, Made; public bool Step; }
     private static readonly List<One> now = new(); private static readonly Dictionary<string, One> by = new(StringComparer.Ordinal); private static readonly Stack<Open> open = new();
-    private static string? file; private static long began, madeAt, pauseAt; private static int picture;
+    private static string? file; private static long began, madeAt, pauseAt, bytes; private static int picture; private static readonly int[] swept = new int[3];
     public static bool On { get; private set; }
 
     private static bool Start(string? path)
@@ -51,7 +51,7 @@ public static partial class Laps
         if (took > Long)
         {
             long made = JitInfo.GetCompilationTime(false).Ticks, pause = GC.GetTotalPauseDuration().Ticks; var text = new StringBuilder(); string F(double ms) => ms.ToString("0.00", CultureInfo.InvariantCulture).PadLeft(8);
-            text.Append(CultureInfo.InvariantCulture, $"picture {picture} {F(took)} ms, compiled {F((made - madeAt) / 1e4)} on all threads, collected {F((pause - pauseAt) / 1e4)}\n"); (madeAt, pauseAt) = (made, pause);
+            text.Append(CultureInfo.InvariantCulture, $"picture {picture} {F(took)} ms, compiled {F((made - madeAt) / 1e4)} on all threads, collected {F((pause - pauseAt) / 1e4)} (0: {GC.CollectionCount(0) - swept[0]}, 1: {GC.CollectionCount(1) - swept[1]}, 2: {GC.CollectionCount(2) - swept[2]}), made {(GC.GetTotalAllocatedBytes() - bytes) / 1024} KB since the last one here\n"); bytes = GC.GetTotalAllocatedBytes(); for (int i = 0; i < 3; i++) swept[i] = GC.CollectionCount(i); (madeAt, pauseAt) = (made, pause);
             foreach (One one in now) text.Append(F(one.Ticks * 1000.0 / Stopwatch.Frequency)).Append(F(one.Made / 1e4)).Append(one.Count.ToString(CultureInfo.InvariantCulture).PadLeft(6)).Append("  ").Append(' ', one.Depth * 2).Append(one.Path.Split(" / ").Last()).Append('\n');
             File.AppendAllText(file!, text.ToString());
         }
