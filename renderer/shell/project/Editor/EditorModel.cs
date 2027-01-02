@@ -633,7 +633,7 @@ internal static class EditorPlace
     public static string? PaneOf(Document document, bool live) => document.Kind switch
     {
         DocumentKind.Session => null,
-        DocumentKind.Script when live => Pane,
+        DocumentKind.Script or DocumentKind.Notebook when live => Pane,
         _ => "document:" + document.Id,
     };
 

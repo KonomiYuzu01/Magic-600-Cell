@@ -17,6 +17,12 @@ internal static class PartDress
         return (font, size);
     }
 
+    // The same for a field that is written in.
+    public static void Wear2(TextEdit field, string part, TextRole role, Color ink, TokenSet tokens)
+    {
+        var (font, size) = Face(part, role, tokens); field.AddThemeFontOverride("font", font); field.AddThemeFontSizeOverride("font_size", size); field.AddThemeColorOverride("font_color", ink);
+    }
+
     // A sentence below a list, in the width that there is.
     public static Label Says(string part, PartCell cell, TokenSet tokens)
     {

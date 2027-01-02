@@ -91,12 +91,14 @@ pub const REACHABILITY_MISSING: &str = "LG2:type.reachability_missing";
 pub const MODE_MISMATCH: &str = "LG2:type.mode_mismatch";
 
 mod policy;
+mod reads;
 mod stage;
 
 pub use policy::{
     admit_fork_under, admit_on, admit_under, AuthorClass, CapabilityRow, DisplayRule, Facts, PolicyError, PolicyTable,
     PreviewRule, Reads, Ruling, TierEntry, TierItem, BASE_TIER_V2, TABLE_V2, TABLE_V3,
 };
+pub use reads::{may_hold_word, only_reads};
 pub use stage::{admit_stage, CheckedStage, StageAdmission, StageLimits, STAGE_RULE_VIOLATION};
 
 /// Never granted in 1.0, whatever a manifest requests (LG3.8, LG3.9).

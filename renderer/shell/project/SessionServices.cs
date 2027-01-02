@@ -221,6 +221,7 @@ internal sealed class SessionServices
     public SessionServices(DocumentSet set, SessionFeed feed, IServiceHost host, LogImport? question = null, Unsent? unsent = null)
     {
         (Set, _feed, _host, Question, Unsent) = (set, feed, host, question ?? new LogImport(), unsent ?? new Unsent());
+        Notebooks = new NotebookField(this);
         Field = new ScriptField(this);
         _seen = (long)feed.Latest;
         Enter(feed.Last?.Opening);
@@ -291,6 +292,26 @@ internal sealed class SessionServices
     /// <summary>The editor's code field.</summary>
     public ScriptField Field { get; }
 
+    /// <summary>P7: the open notebooks.</summary>
+    public NotebookField Notebooks { get; }
+
+    // What was typed goes to its documents: first from the field, which may have a cell of a notebook, then the notebooks themselves.
+    private void ReadTexts()
+    {
+        Field.Read();
+        Notebooks.Read();
+    }
+
+    // What the window shows is what the session has: the notebook first, whose cell the field may have.
+    private void BindTexts()
+    {
+        Field.Read();
+        Notebooks.Bind();
+        Field.Bind();
+    }
+
+    private string? Holds(Document document) => Field.Held(document) ?? Notebooks.Held(document);
+
     /// <summary>The solver's texts that wait for the session, the field's among them.</summary>
     public Unsent Unsent { get; }
 
@@ -299,7 +320,7 @@ internal sealed class SessionServices
     public void Give()
     {
         Gather?.Invoke();
-        Field.Read();
+        ReadTexts();
         Unsent.Go();
     }
 
@@ -327,7 +348,7 @@ internal sealed class SessionServices
         }
         if (!_host.Waits)
         {
-            Field.Read();
+            ReadTexts();
             Unsent.Go();
         }
         _host.KeepTexts(true);
@@ -406,13 +427,13 @@ internal sealed class SessionServices
             return Refuses(command, argument, null);
         }
         var (document, rest) = Target(command, argument);
-        return document == null ? $"no open document `{rest}`" : Field.Held(document) ?? Refuses(command, rest, document);
+        return document == null ? $"no open document `{rest}`" : Holds(document) ?? Refuses(command, rest, document);
     }
 
     /// <summary>The document whose unsaved text a close would drop, where the row says nothing of it, or null: the solver is asked
     /// then, and a program is refused.</summary>
     public HeldDocument? Closing(string command, string? argument) =>
-        command == Close && Absent(command) == null && Field.Held() == null && Target(command, argument) is ({ Dirty: true } document, null) && Field.Held(document) == null
+        command == Close && Absent(command) == null && Field.Held() == null && Target(command, argument) is ({ Dirty: true } document, null) && Holds(document) == null
             ? document.Held : null;
 
     /// <summary>The solver's yes to dropping this text (<see cref="Closing"/>). Where the document has another unsaved text by now,
@@ -612,7 +633,7 @@ internal sealed class SessionServices
     /// session has something else by now, the host does nothing.</summary>
     public void Replace(Replacing file, UserEvent asked)
     {
-        if ((Absent(file.Row) ?? (Find(file.Of.Id) is { } document ? Field.Held(document) : Field.Held())) is { } no)
+        if ((Absent(file.Row) ?? (Find(file.Of.Id) is { } document ? Holds(document) : Field.Held())) is { } no)
         {
             Tell(file.Row, no, true);
         }
@@ -636,7 +657,7 @@ internal sealed class SessionServices
             return $"no open document `{id}`";
         }
         Question.Shown(Set.Active);
-        Field.Bind();
+        BindTexts();
         _changed = true;
         // A file that did not open when it was looked at may do so now.
         _unread |= Set.Active.Held is { Place: HeldDocument.Changed, Disk: null };
@@ -811,13 +832,15 @@ internal sealed class SessionServices
             if (hadUnsaved && _failed != null) UnitEnd.Loses();
         }
         if (Field.Kept is { } kept) UnitEnd.Keeps(kept.Text);
+        foreach (var (_, text) in Notebooks.Kept) UnitEnd.Keeps(text);
         if (others.Any(l => l.Text)) UnitEnd.Unentered();
         return new Parting(Array.Empty<string>(), Array.Empty<Loss>(), null);
     }
 
     // What the session cannot keep: the field's refused text and the other parts' losses.
     private IEnumerable<Loss> Rest(IReadOnlyList<Loss> others) =>
-        (Field.Kept is { } text ? new[] { new Loss($"{text.Name}: the text that the session did not take", Copies: true, Of: text.Text) } : Array.Empty<Loss>()).Concat(others);
+        (Field.Kept is { } text ? new[] { new Loss($"{text.Name}: the text that the session did not take", Copies: true, Of: text.Text) } : Array.Empty<Loss>())
+        .Concat(Notebooks.Kept.Select(one => new Loss($"{one.Name}: the text that the session did not take", Copies: true, Of: one.Text))).Concat(others);
 
     // The files that wait for the solver's yes, such as one that they chose while the window was closing. The question of the close takes
     // the place of the one about a file.
@@ -838,7 +861,7 @@ internal sealed class SessionServices
         // What waited goes before anything is read anew.
         if (Unsent.Why != null && !_host.Waits)
         {
-            Field.Read();
+            ReadTexts();
             Unsent.Go();
         }
         if (_opening != null)
@@ -857,7 +880,7 @@ internal sealed class SessionServices
         }
         // Another document, or other bytes of the log: the question was about what is shown no more.
         Question.Shown(Set.Active);
-        Field.Bind();
+        BindTexts();
     }
 
     /// <summary>The host took a version of a module of the solver's own (m6h_set_program), which is the session's active one from

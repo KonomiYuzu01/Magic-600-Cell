@@ -36,7 +36,7 @@ use c600_kernel::json::{self, Value as Json};
 use c600_module::code::{DEPENDENCY_MISSING, MODULE_NOT_CHECKED};
 use c600_module::fork::{Materialized, Misplaced, Stands};
 use c600_module::{
-    resolve, Candidate, CheckReference, Entry, Files, HostPolicy, Identity, Manifest, ModuleSets, Modules, Refusal,
+    resolve, verify, Candidate, CheckReference, Entry, Files, HostPolicy, Identity, Manifest, ModuleSets, Modules, Refusal,
 };
 use c600_run::provenance::{Author, Profile};
 use c600_tools::tool::{checker, contract};
@@ -52,7 +52,7 @@ use imports::Read;
 /// host does (`m6h_set_program`), on the active version that [`m6e_activate`] answers. Version 3 checks every exported
 /// command at once, so [`m6e_check`] names no entry, and [`m6e_set_author`] takes a fork's lineage. Version 4 adds
 /// [`m6e_set_modules`]. Version 5 adds [`m6e_examples`].
-pub const M6E_ABI_VERSION: u32 = 5;
+pub const M6E_ABI_VERSION: u32 = 6;
 
 pub const M6E_OK: i32 = 0;
 /// A null or malformed argument, or a buffer too small for a text.
@@ -394,6 +394,14 @@ impl ShellEditor {
             .map_err(|first| self.refused_entries(first, &entries, &check))?;
         let active = self.modules.of(&self.identity).active(&module).map_or(Json::Null, |d| digest(&d));
         let utf8 = |bytes: &[u8]| text(String::from_utf8_lossy(bytes));
+        // Which of them only read, for who runs one again by itself. What cannot be said is left out.
+        let verified = verify(manifest, lock, files, &self.identity).ok();
+        let report = verified.as_ref().and_then(|verified| c600_check::check(&verified.program).ok());
+        let reads = verified.iter().zip(&report).flat_map(|(verified, report)| {
+            let names = names.iter().filter(|name| c600_check::only_reads(&verified.program, report, &module, name));
+            names.map(text)
+        });
+        let reads = Json::Array(reads.collect());
         let puzzle = imports::puzzle_name(&self.identity);
         let identity = imports::identity_json(&self.identity);
         let program = json::object([
@@ -414,6 +422,7 @@ impl ShellEditor {
         let answer = json::object([
             ("module", text(module)),
             ("entries", Json::Array(names.iter().map(text).collect())),
+            ("reads", reads),
             ("candidate", digest(&candidate.digest)),
             ("reference", digest(&candidate.reference.0)),
             ("source", text(self.document.digest())),
@@ -710,8 +719,8 @@ pub unsafe extern "C" fn m6e_set_modules(handle: *mut ShellEditor, stands: *cons
 /// function when it has no command), in the document's author class ([`m6e_set_author`]) and the solving profile (EV1.2,
 /// EV1.11). A draft whose diagnosis is not `checked` or that exports neither, and a check the module set refuses, answer
 /// [`M6E_E_REFUSED`] with the first code. A successful check
-/// creates the module's candidate and activates nothing. [`m6e_answer`] gives `{"module", "entries", "candidate",
-/// "reference", "source", "active"}` in hex: the candidate's closure digest and check reference, which
+/// creates the module's candidate and activates nothing. [`m6e_answer`] gives `{"module", "entries", "reads", "candidate",
+/// "reference", "source", "active"}`, `reads` the entries that change nothing, prepare nothing and return no word, and the rest in hex: the candidate's closure digest and check reference, which
 /// [`m6e_activate`] takes, the digest of the buffer's text, and the active version's digest or null. For a text with an
 /// import it has `imports` too, in the text's order: `{"alias", "module", "copy", "digest", "pinned", "version"}`, with the
 /// shipped module, the name and the digest of the solver's copy that is used in its place (both null for the shipped text),

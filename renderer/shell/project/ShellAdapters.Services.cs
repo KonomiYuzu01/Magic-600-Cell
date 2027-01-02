@@ -271,6 +271,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     {
         if (_services is { } services)
         {
+            services.Notebooks.Step();
             services.Settle();
             Show(services, false);
             // A line that nobody asked for takes the place of no other.
@@ -379,7 +380,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     {
         var saveAs = seat.Registry.Commands[SaveAsRow].Label;
         Sheet(seat).Ask(title, words, Loss.Under(losses).SelectMany(part => part.Things.Select(loss => new QuestionSheet.Row(loss.Words,
-            loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null)).Prepend(new(part.Heading, null))), yes, left, stay);
+            loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, () => Copies(loss.Of)) : null)).Prepend(new(part.Heading, null))), yes, left, stay);
 
         // The file dialog asks for the path; the row's own answer says what became of it.
         void SaveAs(string document) => Execute(SaveAsRow, document + ":", UserEvent.Click("save as in a question"));
@@ -405,6 +406,11 @@ internal sealed class ServicesAdapter : IServicesAdapter
     public Document? Shows => _services?.Field.Shows;
 
     public void Copy() => _services?.Field.Copy(DisplayServer.ClipboardSet);
+
+    private void Copies(string text)
+    {
+        if (_services?.Notebooks.Copy(text, DisplayServer.ClipboardSet) != true) Copy();
+    }
 
     public void Take() => _services?.Take();
 
