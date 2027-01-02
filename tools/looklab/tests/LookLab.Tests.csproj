@@ -31,6 +31,7 @@
     <Compile Include="../../../renderer/shell/project/Editor/CellRunner.cs" Link="CellRunner.cs" />
     <Compile Include="../../../renderer/shell/project/Editor/ScriptsKept.cs" Link="ScriptsKept.cs" />
     <Compile Include="../../../renderer/shell/project/SoundEvents.cs" Link="SoundEvents.cs" />
+    <Compile Include="../../../renderer/shell/project/SoundVoices.cs" Link="SoundVoices.cs" />
     <Compile Include="../../../renderer/shell/project/OwnSettings.cs" Link="OwnSettings.cs" />
     <Compile Include="../../../renderer/shell/project/SolveTexts.cs" Link="SolveTexts.cs" />
     <Compile Include="../../../renderer/shell/project/SolvingSteps.cs" Link="SolvingSteps.cs" />

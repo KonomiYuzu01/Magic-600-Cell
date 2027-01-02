@@ -190,17 +190,20 @@ internal static partial class Program
         Check(own.Keep(look) != null && own.Why != null && (string?)SettingsJson(folder)["marks"] == "few", "a later form is written over: " + File.ReadAllText(SettingsFile(folder)));
     }
 
-    // Never 6: a device for sound is opened while there are no sounds.
+    // Never 6: sound output goes only through SoundPlayer's -1 dB limiter and five buses, never touches OS device volume, and adds no sound rows to AppearancePanel yet (SOUND.6, P11).
     private static void SettingsOpenNoDeviceForSound()
     {
-        // The engine opens the system's device at its start, whether something plays or not, unless the project names the driver without one.
-        Check(Regex.IsMatch(Repo(SettingsWindow + "project.godot"), "(?m)^\\[audio\\]\\r?\\n(?:\\r?\\n)?driver/driver=\"Dummy\"\\r?$"), "the engine opens a device for sound at the start");
+        Check(!Regex.IsMatch(Repo(SettingsWindow + "project.godot"), "(?m)^\\[audio\\]\\r?\\n(?:\\r?\\n)?driver/driver=\"Dummy\"\\r?$"), "project.godot still forces the Dummy audio driver");
         foreach (string file in Directory.GetFiles(Path.Combine(Root, SettingsWindow), "*.cs", SearchOption.AllDirectories))
-            Check(!Regex.IsMatch(File.ReadAllText(file), @"\bAudio(?!SignalKind\b)[A-Z]\w+|IMMDevice|XAudio|NAudio|PlaySound|SoundPlayer|winmm|avrt\.dll"), Path.GetFileName(file) + " opens a device for sound");
-        // With everything on and at its loudest, what plays is still the sink that plays nothing, and the row says so.
-        Check(Regex.Matches(string.Concat(Directory.GetFiles(Path.Combine(Root, SettingsWindow), "*.cs").Select(File.ReadAllText)), @":\s*ISoundSink\b").Count == 1, "another sink than the silent one");
-        Check(Repo(SettingsWindow + "D03/RowsSettings.cs").Contains("SettingRows.NoSounds", StringComparison.Ordinal), "the row does not say that there are no sounds"); Equal(SettingRows.NoSounds, "there are no sounds in this version");
-        // Their controls stay hidden until there are some: the panel has the switches of the marks, and none of sound.
+        {
+            string source = File.ReadAllText(file);
+            Check(!Regex.IsMatch(source, @"IMMDevice|IAudioEndpointVolume|waveOutSetVolume|XAudio|NAudio|PlaySound|winmm|avrt\.dll"), Path.GetFileName(file) + " touches OS audio device APIs");
+            if (Path.GetFileName(file) != "SoundPlayer.cs")
+                Check(!Regex.IsMatch(source, @"\bAudio(?!SignalKind\b)[A-Z]\w+"), Path.GetFileName(file) + " touches engine audio outside SoundPlayer.cs");
+        }
+        Check(Regex.Matches(string.Concat(Directory.GetFiles(Path.Combine(Root, SettingsWindow), "*.cs").Select(File.ReadAllText)), @":\s*[^{;\n]*\bISoundSink\b").Count == 3, "expected SilentSink, SoundVoices and SoundPlayer as ISoundSink");
+        Check(!Repo(SettingsWindow + "D03/RowsSettings.cs").Contains("SettingRows.NoSounds", StringComparison.Ordinal), "the row still says that there are no sounds");
+        // Their panel controls stay in P11's settings page: AppearancePanel still has the switches of the marks, and none of sound.
         string panel = Read("app/Chrome/Ui/AppearancePanel.cs"); Check(panel.Contains("foreach (var (occasion, label) in Occasions.Each)", StringComparison.Ordinal) && !panel.Contains("Sound", StringComparison.Ordinal), "the panel shows a control of sound, or no switch of a mark");
         Check(SettingsList.Of(SettingsLook()).All(setting => !setting.Label.Contains("ound", StringComparison.Ordinal)), "the settings of the palette show sound");
     }

@@ -87,8 +87,6 @@ public sealed class RowsSettings : IShellRows
         }
         if (SettingRows.Read(command, argument, Cues).Change is not { } change) return;
         RowsA.Look!.Edit(change, true, false);
-        // The setting is kept for a version that has sounds. A change that is not kept has said so already.
-        if (command == SettingRows.SoundRow && ShellAdapters.Overlay.Session.Settings?.Why == null) RowsA.Frame?.Say("Sound is set; " + SettingRows.NoSounds);
     }
 
     public void Dump(IDictionary<string, object?> line) { }

@@ -315,29 +315,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     private void TakeTime(CommandReceipt receipt) => _time?.Take(receipt, _lifecycle?.Mixed(receipt) == true);
     private void CloseTime() => _time?.Close();
 
-    // SM-02, SM-12: what happens in the solve goes by the table of sound events to a sink that plays nothing yet. A table that
-    // does not read leaves the window without sounds and stops nothing else.
-    private void Listen(AdapterSeat seat, SessionLifecycle lifecycle)
-    {
-        Events.Attach(seat);
-        try
-        {
-            var folder = ShellChrome.DesignFolder() ?? throw new IOException("no design folder");
-            var motions = MotionTable.Parse(File.ReadAllText(Path.Combine(folder, "motion.json")), seat.Frame.Tokens.System);
-            var table = SoundTable.Parse(File.ReadAllText(Path.Combine(folder, "sound-events.json")), motions);
-            var sounds = new Sounds(table, new SilentSink(), () => Time.GetTicksMsec() / 1000.0) { Open = () => lifecycle.Open.IsOpen ? lifecycle.Open.Opening : null };
-            Events.Begins(events =>
-            {
-                _heard?.Dispose();
-                _heard = new ReceiptSounds(events, table, () => D02.ShellJumble.Feed.State.Mode);
-                _heard.Happened += sounds.Take;
-            });
-        }
-        catch (Exception ex)
-        {
-            GD.PushWarning($"the window has no sounds: {ex.Message}");
-        }
-    }
+    // SM-02: the one stream of events of the open solve; ShellAdapters.Sound listens to it and plays the chosen style's sounds.
+    private void Listen(AdapterSeat seat, SessionLifecycle lifecycle) => Events.Attach(seat);
 
     private PuzzleChoice Bodies()
     {
