@@ -93,6 +93,7 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
         First(_number);
         _sheet = new OwnChangesSheet(() => seat.Frame.Tokens);
         _sheet.Asked += (row, place) => _seat?.Run(row, place, UserEvent.Click(row));
+        _sheet.Copied += (_, _) => _seat?.Frame.Say(OwnChanges.CopiedSixCs);
         seat.Frame.Overlays.AddChild(_sheet);
         // A change by hand has the frame built or painted again; keep, put back and the host's word are the session's.
         seat.Frame.Rebuilt += Count;
@@ -117,6 +118,7 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
     private void Count()
     {
         if (_seat is not null && _chrome is { } chrome) chrome.Appearance.Copy = Copy;
+        ShellAdapters.Settings.RefreshCopy(Copy);
         D02.ShellSession.Customised();
         if (_seat is null || _number is null || !GodotObject.IsInstanceValid(_number))
         {

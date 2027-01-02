@@ -161,6 +161,9 @@
   "renderer/shell/project/ShellAdapters.Steps.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the row of steps of the open solve in the column of the steps"}
   ],
+  "renderer/shell/project/ShellAdapters.Settings.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving || _appearance == null) return null;", "verdict": "live", "what": "the unified Settings page of the window"}
+  ],
   "renderer/shell/project/ShellParts.cs": [
    {"at": "else if (ShellJumble.Solving) Safe.Report(", "verdict": "live", "what": "a part that a package brings and that was not made is told of in the log"}
   ],
@@ -181,6 +184,7 @@
    {"at": "frame.Keeps = new LayoutKeeps()", "verdict": "live", "what": "each layout keeps its arrangement; the reset row"},
    {"at": "frame.Previews = new LayoutPreviews", "verdict": "live", "what": "a prepared layout is shown as a preview"},
    {"at": "EarnedMarks = ShellJumble.On", "verdict": "live", "what": "a completion's mark on the entry that earned it"},
+   {"at": "bool legacyDocks = !ShellJumble.Solving;", "verdict": "left out", "what": "old Tuning and Tokens docks retired in favour of the unified Settings page"},
    {"at": "if (ShellJumble.On) var presetFile", "verdict": "live", "what": "the tuning panel"},
    {"at": "if (ShellJumble.On) ShellJumble.AddRows(registry, folder);", "verdict": "live", "what": "the draft rows are registered"},
    {"at": "else if (live && ShellJumble.On)", "verdict": "live", "what": "the preview's rows"},

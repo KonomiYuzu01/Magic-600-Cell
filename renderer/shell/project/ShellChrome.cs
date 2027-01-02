@@ -208,8 +208,19 @@ public sealed class ShellChrome
         {
             frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, ChromeBody.PaneState("notdrawn", panel.Title + ": " + Stands), draws: panel.Id is "slot.1" or "slot.2");
         }
+        bool legacyDocks = !ShellJumble.Solving;
         var appearance = new AppearancePanel(look);
-        frame.AddDockPanel(DockSide.Right, "appearance", "Appearance", "panel.appearance", appearance);
+        if (legacyDocks)
+        {
+            frame.AddDockPanel(DockSide.Right, "appearance", "Appearance", "panel.appearance", appearance);
+        }
+        else
+        {
+            // P11.1: SettingsPageView replaces the Appearance, Tuning and Tokens docks; keep the hidden AppearancePanel alive for RowsSettings/Overlay.
+            appearance.Visible = false;
+            frame.AddChild(appearance);
+            frame.AddDockPanel(DockSide.Right, "appearance", "Settings", "panel.appearance", ChromeBody.PaneState("notdrawn", "Settings: " + Stands));
+        }
         // B30: the tuning panel beside History and Appearance; its knobs edit the appearance through the Appearance panel.
         if (ShellJumble.On)
         {
@@ -227,10 +238,11 @@ public sealed class ShellChrome
             };
             var tuning = Tuning;
             tuning.Simulated += () => ShellStyle.SetSimulation(tuning.Model.Simulating == null ? null : tuning.Model.Matrix);
-            frame.AddDockPanel(DockSide.Right, Magic600.Chrome.Tuning.PanelId, Magic600.Chrome.Tuning.Title, Magic600.Chrome.Tuning.Glyph, Tuning);
+            if (legacyDocks) frame.AddDockPanel(DockSide.Right, Magic600.Chrome.Tuning.PanelId, Magic600.Chrome.Tuning.Title, Magic600.Chrome.Tuning.Glyph, Tuning);
+            else { Tuning.Visible = false; frame.AddChild(Tuning); }
         }
-        var specimen = new TokenSpecimen();
-        frame.AddDockPanel(DockSide.Left, "tokens", "Tokens", "panel.tokens", specimen);
+        TokenSpecimen? specimen = legacyDocks ? new TokenSpecimen() : null;
+        if (specimen != null) frame.AddDockPanel(DockSide.Left, "tokens", "Tokens", "panel.tokens", specimen);
         foreach (var pane in ShellParts.Panes.Where(pane => ShellParts.Here(pane.Id)))
         {
             // The sample's preview view is a free view bound to the preview (ADR-D01.42). Outside it a preview stands in the two views.
@@ -460,6 +472,7 @@ public sealed class ShellChrome
             if (radial.Held) radial.Close();
             if (keyMap is { Shown.Held: true }) keyMap.Shown.Release(double.PositiveInfinity);
             _preview?.Slider.Lost();
+            ShellAdapters.Settings.FocusLost();
         };
         // ADR-D03 A8: keyboard.disclosure.set acts on this key map (RowsA, D02 on).
         RowsA.Keys = keyMap;
@@ -869,7 +882,8 @@ public sealed class ShellChrome
             if (Tuning != null) Tuning.DefaultMarks = true;
             KeySettings? KeysNow() => keyMap == null ? null : new KeySettings(sample != null ? sample.Scripts.Preset : keySets?.Name ?? KeySets.Default, keyMap.Disclosure.On, keyMap.Disclosure.Default,
                 sample != null, sample?.Scripts.Overrides.Bindings.Count ?? 0, sample?.Scripts.Overrides.Radials.Count ?? 0);
-            IReadOnlyList<Setting> SettingsNow() => SettingsList.Of(appearance.Look, KeysNow(), Tuning != null, startTheme, id => overlay.Settings?.IsRunOnly(id) == true);
+            ShellAdapters.Settings.Bind(this, appearance, Tuning, KeysNow, (row, arg) => ExecuteAt(row, arg, null, UserEvent.Click("settings")), startTheme);
+            IReadOnlyList<Setting> SettingsNow() => legacyDocks ? SettingsList.Of(appearance.Look, KeysNow(), Tuning != null, startTheme, id => overlay.Settings?.IsRunOnly(id) == true) : ShellAdapters.Settings.All();
             commands.Settings = SettingsNow; RowsA.Settings = SettingsNow;
             if (keyMap != null) { keyMap.Settings = () => KeysNow()!; keyMap.Ask += (askedRow, askedWith) => Execute(askedRow, askedWith); }
             RowsA.ShowSetting = picked =>
@@ -1234,7 +1248,7 @@ public sealed class ShellChrome
 
         void Dress()
         {
-            if (GodotObject.IsInstanceValid(specimen)) specimen.Show(frame.Tokens);
+            if (specimen != null && GodotObject.IsInstanceValid(specimen)) specimen.Show(frame.Tokens);
             if (GodotObject.IsInstanceValid(gallery)) gallery!.Rebuild();
             if (GodotObject.IsInstanceValid(history)) history!.Refresh();
         }
