@@ -35,7 +35,7 @@ internal static class SessionWidgets
     {
         Button button = ChromeWidgets.Tool("", tooltip);
         ChromeIcons.Apply(button, icon, tokens.Px("icon.small"));
-        if (text != null) { button.Text = text; button.RemoveThemeFontOverride("font"); }
+        if (text != null) ChromeIcons.Instead(button, text);
         button.Pressed += pressed;
         return button;
     }
@@ -44,7 +44,7 @@ internal static class SessionWidgets
     {
         Button button = ChromeWidgets.Tool("", tooltip, toggle, variation);
         ChromeIcons.Apply(button, command, tokens, tokens.Px("icon.small"), place, textSize);
-        if (text != null) { IconMark.Drop(button); button.Text = text; button.RemoveThemeFontOverride("font"); }
+        if (text != null) ChromeIcons.Instead(button, text);
         button.Pressed += pressed;
         return button;
     }

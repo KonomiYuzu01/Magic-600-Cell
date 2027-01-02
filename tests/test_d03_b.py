@@ -1145,7 +1145,7 @@ class B16HistoryTools(unittest.TestCase):
             if "keymap" in path.name or path.parent.name == "keymaps":
                 self.assertNotIn("history.copy", text(path), path.name)
         icons = json.loads(text(LAB / "data" / "design" / "icons.json"))["icons"]
-        self.assertEqual((icons["history.copy"], icons["history.replay"]), ({"glyph": "copy", "fallback": "C"}, {"glyph": "repeat-2", "fallback": "R"}))
+        self.assertEqual((icons["history.copy"], icons["history.replay"]), ("Copy", "Replay"))
         self.assertEqual(json.loads(text(LAB / "data" / "design" / "command-icons.json"))["icons"]["history.copy"], "history.copy")
         # The lab's registry takes the one row from ADR-D03's file; the shell registers the file whole with D02 on.
         self.assertIn('        HistoryRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d03.json")));\n', text(LAB / "app" / "Live" / "LabFrame.cs"))

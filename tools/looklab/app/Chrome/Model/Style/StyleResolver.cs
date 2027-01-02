@@ -206,7 +206,7 @@ public sealed class StyleLook : IPartStyle
     // plain and source: null where the file of plain cannot be used; then everything is `built`, the look from before the styles.
     internal StyleLook(StyleResolver resolver, StyleFile? plain, StyleInks? source, IReadOnlyList<StyleFile> steps, IReadOnlyDictionary<string, StyleLook> swapped, TokenSet tokens, bool showing, PlainStyle built)
     {
-        this.resolver = resolver; this.plain = plain; this.source = source; this.steps = steps.ToArray(); this.swapped = swapped; Tokens = tokens; this.showing = showing; this.built = built;
+        this.resolver = resolver; this.plain = plain; this.source = source; this.steps = steps.ToArray(); Styles = steps.Select(step => step.Id).ToArray(); this.swapped = swapped; Tokens = tokens; this.showing = showing; this.built = built;
         owned = tokens.Colours.Values.Any(colour => colour.Overridden); density = tokens.System.Densities.ToList().IndexOf(tokens.Density); bool dark = tokens.Theme.Scheme == "dark" != tokens.OtherCharacter;
         Corner = (steps.FirstOrDefault(step => step.Corner != null)?.Corner ?? plain?.Corner)?.Of(dark) ?? (tokens.Lines ? "square" : "round"); Lines = (steps.FirstOrDefault(step => step.Lines != null)?.Lines ?? plain?.Lines)?.Of(dark) ?? tokens.Lines;
         (Below, Above) = steps.FirstOrDefault(step => step.Layers != null)?.Layers ?? (Array.Empty<string>(), Array.Empty<string>()); Sounds = steps.FirstOrDefault(step => step.Sounds != null)?.Sounds; Swaps = steps.Count > 0 ? steps[0].Swaps : NoSwaps; Puzzle = steps.FirstOrDefault(step => step.Puzzle != null)?.Puzzle;
@@ -216,6 +216,8 @@ public sealed class StyleLook : IPartStyle
     public StylePuzzle? Puzzle { get; }
 
     public string Name => steps.Length > 0 ? steps[0].Id : PlainStyle.Id;
+    // Itself and those that it falls back to, `plain` left out.
+    public IReadOnlyList<string> Styles { get; }
     // What the user has on, in the theme that the style stands in.
     public TokenSet Tokens { get; }
 

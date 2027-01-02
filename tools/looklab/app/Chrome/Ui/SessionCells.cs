@@ -111,7 +111,7 @@ public sealed partial class TimerCell : PanelContainer, IShortForm
     private static void Face(Button button, string word, string? icon, TokenSet t)
     {
         if (icon != null) { ChromeIcons.Apply(button, icon, t.Px("icon.small")); return; }
-        button.RemoveThemeFontOverride("font"); button.RemoveThemeFontSizeOverride("font_size"); button.RemoveMeta("icon"); button.Text = word;
+        ChromeIcons.Bare(button); button.Text = word;
     }
 
     // The letters may have another size now, and the two forms other widths.

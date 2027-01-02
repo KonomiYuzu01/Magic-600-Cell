@@ -15,7 +15,7 @@ A product build holds eleven parts, each built from this checkout:
 - `shell/`: the Godot .NET shell (`build_shell.py`), whose samples leave out Track J's harness-only files: `record()`
   and `verify()` refuse a build that holds one (Astra D02-05);
 - `assets/`: a copy of the shipped model's tracked files, which the host loads;
-- `tools/node/`: the faces and the icon font that the design data names, with their licences (`copy_fonts`); the shell finds
+- `tools/node/`: the faces that the design data names, with their licences (`copy_fonts`); the shell finds
   them there from its design folder;
 - `menu/`: a copy of the twist menu that the turns' session pins (charter E2, a draft);
 - `session-fixture/`: charter E3's existing session (a draft): the host's `c600-shell-session-fixture` writes a
@@ -78,10 +78,10 @@ COMPILER_ENV = "M600_DXC"
 COMPILER = {"dxcompiler.dll": "0689e2fee0a1c9df8662a59680469f24e2a3ad7ce6bbbcc9284f7a83172bfc59",
             "dxil.dll": "64be2368211d257a038a7d4ea6bb3e24c878eb8d588c7b8414fccf759b69c2ac"}
 COMPILER_LICENCES = ("LICENCE-MIT.txt", "LICENSE-LLVM.txt", "LICENSE-MS.txt")
-# The faces and the icon font that the design data names, from the packages that tools/toolchain.lock.json pins. The shell looks
+# The faces that the design data names, from the packages that tools/toolchain.lock.json pins. The shell looks
 # for `tools/node` in the folders above its design data, and so finds the build's own.
 FONTS = "tools/node"
-FONT_DATA = ("tools/looklab/data/design/system.json", "tools/looklab/data/design/icons.json")
+FONT_DATA = ("tools/looklab/data/design/system.json",)
 FONT_LICENCES = ("LICENSE", "LICENSE.txt")
 REQUIRED_KERNEL_FILES = (
     ("engine", CORE_DLL),
@@ -259,8 +259,8 @@ def font_files() -> list[str]:
 
 
 def copy_fonts(target: Path, roots: list[Path] | None = None) -> int:
-    """Puts the faces and the icon font that the design names, with their licences, where the shell finds them; the count of files.
-    A build without them would show letters in place of its icons, so a missing one ends the build."""
+    """Puts the faces that the design names, with their licences, where the shell finds them; the count of files.
+    A build without them would show its words in another face, so a missing one ends the build."""
     if roots is None:
         # A linked worktree has no packages of its own: those of the main checkout are meant, as the shell takes them too.
         common = (ROOT / prepare_host.git("rev-parse", "--git-common-dir").strip()).resolve()

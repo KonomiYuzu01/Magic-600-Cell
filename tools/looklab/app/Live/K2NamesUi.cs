@@ -65,7 +65,7 @@ internal static class K2NamesUi
             {
                 // An icon alone on a button has its name ready, but for the arrows that fold a list, which stand before its words, and the
                 // specimens of the gallery.
-                if (frame.Workspace != "gallery" && IconMark.Of(button) == null && button.Text.Length == 1 && button.Text[0] >= '\ue000' && button.GetMeta("icon", "").AsString() is var icon && !icon.StartsWith("fold.", StringComparison.Ordinal) && bare.Add(icon + button.TooltipText))
+                if (frame.Workspace != "gallery" && IconMark.Of(button) == null && button.Icon is SignIcon && button.GetMeta("icon", "").AsString() is var icon && !icon.StartsWith("fold.", StringComparison.Ordinal) && bare.Add(icon + button.TooltipText))
                     Check(false, $"{where}: the button {button.Name} with the icon {icon} has no name: \"{button.TooltipText}\"");
                 if (NameOf(button) is not { } name) continue;
                 seen++; Rect2 box = button.GetGlobalRect();
@@ -81,7 +81,6 @@ internal static class K2NamesUi
         }
 
         tree.Root.Size = new Vector2I(1920, 1080); await Point(away); await Frames(3);
-        GD.Print("LOOKLAB_K2_NAMES_FONT " + ChromeIcons.Installed);
 
         if (fault == "k2-names-cut")
         {

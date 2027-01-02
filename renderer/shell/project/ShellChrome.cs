@@ -141,7 +141,7 @@ public sealed class ShellChrome
         _rotationLink = rotationLink ?? (() => Frame?.LocalDrawn == true ? true : null);
         ChromeFonts.SetRoots(PackageFolders(folder));
         var iconSet = IconSet.Load(Path.Combine(folder, "icons.json"));
-        ChromeIcons.Use(iconSet);
+        ChromeIcons.Use(iconSet, folder);
         ChromeIcons.Faces = RowFaces.Parse(File.ReadAllText(Path.Combine(folder, "command-labels.json")), null, iconSet);
         var design = DesignSystem.Load(Path.Combine(folder, "system.json"));
         var themes = Directory.GetFiles(Path.Combine(folder, "themes"), "*.json").OrderBy(p => p, StringComparer.Ordinal)

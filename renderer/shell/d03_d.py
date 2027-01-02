@@ -781,15 +781,15 @@ INSTRUMENTS_SELECTED, INSTRUMENTS_UNSELECTED = 5, 6
 INSTRUMENTS_SELECTED_MARK = {"block": INSTRUMENTS_BLOCK, "mark": "selected"}
 # The step at which the Sets branch is open, and those at which the Library shows with it folded.
 INSTRUMENTS_OPEN, INSTRUMENTS_FOLDED = 3, (2, 4)
-# The sample Library's sets (Chrome/Model/Library.cs): each row's name, its kind's word and its glyph's letter.
-INSTRUMENTS_SETS = [("Not at Home in O07", "Query set", "Q"), ("Corner block pieces", "Piece set", "P"),
-                    ("Home of the corner block", "Position set", "O")]
-INSTRUMENTS_MARK = re.compile(r".+ \(placeholder glyph [A-Z0-9]+\)")
+# The sample Library's sets (Chrome/Model/Library.cs): each row's name and its kind's word.
+INSTRUMENTS_SETS = [("Not at Home in O07", "Query set"), ("Corner block pieces", "Piece set"),
+                    ("Home of the corner block", "Position set")]
+INSTRUMENTS_MARK = re.compile(r".+ \((?:sign|placeholder glyph [A-Z0-9]+)\)")
 
 
-def set_mark(word: str, letter: str) -> str:
-    """A set-kind glyph's words on screen."""
-    return f"{word} (placeholder glyph {letter})"
+def set_mark(word: str, letter: str | None = None) -> str:
+    """A mark's words on screen: a sign, or the letter of a value that has none."""
+    return f"{word} (sign)" if letter is None else f"{word} (placeholder glyph {letter})"
 
 
 def block_mark_lists(dump: dict) -> dict:
@@ -866,11 +866,11 @@ def expect_instruments(dumps: list[dict], source: dict, state: str | None) -> li
             if marks:
                 problems.append(f"step {i}: a set-kind glyph shows with no set row: {marks!r}")
             continue
-        if marks != [set_mark(word, letter) for _, word, letter in INSTRUMENTS_SETS]:
+        if marks != [set_mark(word) for _, word in INSTRUMENTS_SETS]:
             problems.append(f"step {i}: the set-kind glyphs read {marks!r}")
             continue
-        for name, word, letter in INSTRUMENTS_SETS:
-            at = said.index(set_mark(word, letter))
+        for name, word in INSTRUMENTS_SETS:
+            at = said.index(set_mark(word))
             row = said[at + 1:at + 4]
             if name not in row or word not in row or row.index(name) > row.index(word):
                 problems.append(f"step {i}: the row of {name} reads {said[at:at + 4]!r}, not its glyph, its name and then {word!r}")

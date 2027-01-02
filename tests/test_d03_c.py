@@ -3251,13 +3251,12 @@ class C23ViewLines(unittest.TestCase):
                      "if (Math.Abs(asked - 1) < Slack && Math.Abs(drawn - 1) < Slack) return null;",
                      'return Math.Abs(asked - drawn) < Slack ? "zoom " + Times(asked) : $"zoom {Times(asked)} asked, {Times(drawn)} drawn";'):
             self.assertIn(line, model)
-        # The three icons are the icon set's, each with a glyph no other icon has; a key has the key binding's icon.
+        # The three icons are the icon set's, each with its own label; a key has the key binding's icon.
         icons = json.loads(text(LAB / "data" / "design" / "icons.json"))["icons"]
-        self.assertEqual(icons["gesture.drag"], {"glyph": "hand-grab", "fallback": "d"})
-        self.assertEqual(icons["gesture.wheel"], {"glyph": "mouse", "fallback": "w"})
-        self.assertEqual(icons["gesture.click"], {"glyph": "pointer", "fallback": "c"})
+        self.assertEqual(icons["gesture.drag"], "Drag")
+        self.assertEqual(icons["gesture.wheel"], "Wheel")
+        self.assertEqual(icons["gesture.click"], "Click")
         self.assertIn("bind.key", icons)
-        self.assertEqual(len({entry["glyph"] for entry in icons.values()}), len(icons))
         # The Python mirror the window run uses agrees with the model's rules.
         c = imported("d03_c")
         self.assertEqual((c.LINES_CAP, c.LINES_JOIN), (96, "  \u00b7  "))
@@ -3281,8 +3280,8 @@ class C23ViewLines(unittest.TestCase):
                      "bool same = status.Gestures.SequenceEqual(gestures);", "if (!same) ShowGestures();",
                      "int kept = ViewGestures.Kept(status.Gestures);",
                      "foreach (ViewGesture gesture in status.Gestures.Take(kept))",
-                     # An icon only where the icon font has its glyph; the words are there always.
-                     'if (ChromeIcons.Glyph(gesture.Icon) != null) { Label icon = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px("icon.small")); chip.AddChild(icon); }',
+                     # An icon only where it has a drawing; the words are there always.
+                     'if (ChromeIcons.Drawn(gesture.Icon)) { Label icon = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px("icon.small")); chip.AddChild(icon); }',
                      'Label words = ChromeWidgets.Text(gesture.Words, "DimLabel"); words.SetMeta("gesture", gesture.Icon); chip.AddChild(words);',
                      "Gestures.TooltipText = ViewGestures.Line(status.Gestures);",
                      "if (Gestures.GetParent() is Control row) row.Visible = kept > 0;",
@@ -3383,9 +3382,10 @@ class C23ViewLines(unittest.TestCase):
         self.assertIn(c.LINES, c.IN_SAMPLE_MODE)
         self.assertIs(c.EXPECT[c.LINES], c.expect_view_lines)
         expect = c.expect_view_lines
-        # Good runs: the limit cuts Local's largest zoom, or does not; with the icon font, or without.
-        for good in (self.dumps(), self.dumps(limit=18.3), self.dumps(glyphs=False)):
+        # Good runs: the limit cuts Local's largest zoom, or does not. A row without its signs is none.
+        for good in (self.dumps(), self.dumps(limit=18.3)):
             self.assertEqual(expect(good, {}, None), [])
+        self.assertIn("draws 0 glyphs", expect(self.dumps(glyphs=False), {}, None)[0])
         said = self.dumps()[5]["d03"]["c_views"]["status_lines"]["Local"]
         self.assertTrue(said.endswith("zoom \u00d716 asked, \u00d714.2 drawn"), said)
         self.assertTrue(self.dumps(limit=18.3)[5]["d03"]["c_views"]["status_lines"]["Local"].endswith(c.LINES_JOIN + "zoom \u00d716"))
