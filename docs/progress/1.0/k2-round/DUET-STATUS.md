@@ -4,11 +4,11 @@ What the builder in the cloud has done of [DUET.md](DUET.md). It stands on `duet
 
 ## Go on from here
 
-State of 1 January 2027, 19:45 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
+State of 1 January 2027, 20:30 Pacific time. The queue is built in Claude Duet from now on. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. The cloud project that built the first five pieces has stopped and starts nothing new.
 
 1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`.
-2. The five pieces below are joined in `duet/joined`; nothing waits to be joined. `claude/k2-round` is merged in up to `84dad278` (1 January, 20:00 Pacific); it did not hold the five pieces yet. Merge it in again at the start of each day.
-3. **In work, none finished:** `p6-desk`, `p6-compare`, `p11-kept` and `w12-host`. After them `w3-marks` and on, in the order of DUET.md, then its second queue, the controls of the windows.
+2. The five pieces below are joined in `duet/joined`; nothing waits to be joined. `claude/k2-round` is merged in up to `1a70d7df` (1 January, 20:25 Pacific); it did not hold the five pieces yet. Merge it in again at the start of each day.
+3. **In work, none finished:** `p6-desk`, `p6-compare`, `p11-kept` and `w12-host`; see "In work" below. After them `w3-marks` and on, in the order of DUET.md, then its second queue, the controls of the windows.
 4. Left from the joined pieces, each with its place below: what the window still needs, and what is marked open.
 
 Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
@@ -19,7 +19,7 @@ Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
 - Ubuntu 24.04, 4 cores, 15 GB. Rust 1.100.1, Python 3.13.18, NumPy 2.5.3 (the pinned engine environment has CPython 3.14.7 and NumPy 2.3.5).
 - .NET SDK 10.0.116 with the 8.0.34 runtime, from Ubuntu's archive. Set up the same way in Claude Duet on 1 January, and the tests are the same. SDK 8.0.134 installs, but its compiler crashes on `LookLab.Tests` (NullReferenceException in Roslyn), before any change of ours. SDK 10 accepts calls that .NET 8 lacks: the list in README.md is checked by eye.
 - Rust runs with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`; with the defaults the workspace's tests fill the disk.
-- Long in the debug build, over 25 minutes when much runs beside them: `jumble_scramble` and `replay_film` of `c600-command`, `lifecycle` of the host, `unit` of `c600-k2-judge`. `CARGO_PROFILE_TEST_OPT_LEVEL=2` helps with the first two. `lifecycle` took 11 GB with two test threads and was killed for it: give it `RUST_TEST_THREADS=1`.
+- Long in the debug build, over 25 minutes when much runs beside them: `jumble_scramble` and `replay_film` of `c600-command`, `lifecycle` of the host, `unit` of `c600-k2-judge`. `CARGO_PROFILE_TEST_OPT_LEVEL=2` helps with the first two. `lifecycle` took 11 GB with two test threads and was killed for it: run it alone. `RUST_TEST_THREADS=1` is not enough when other tests run beside it: one test of a practice copy takes 8.6 GB.
 - As root, tests that make a file nobody may read or write fail. Without root's file rights: `setpriv --bounding-set -dac_override,-dac_read_search --inh-caps -dac_override,-dac_read_search <program>`.
 - To set up: `apt-get update && apt-get install -y dotnet-sdk-8.0 dotnet-sdk-10.0`. Microsoft's and Godot's own hosts are refused here; GitHub's release files and nuget.org answer.
 - To compile the shell: `build_shell.stage(<new folder>)`, then `dotnet build` there with `M600_GODOT_NUPKGS` set to the folder `nupkgs` of Godot's release file. In the checkout itself it does not compile, since the frame's sources are copied in.
@@ -45,6 +45,17 @@ Of `claude/k2-round` at `ce742cff`, 2 January 2027 (UTC).
 
 Joined means: read by somebody who did not write it, merged into `duet/joined`, and the tests named under "After the joins" ran there. None of them was seen in the real window. `state.tsv` is not written here: the integrator writes it when a piece was tried in the window.
 
+### In work: not finished, not read, not joined
+
+What the builders say of their branches; the joining task has pushed them as they stand and tried nothing of them.
+
+| Piece | Branch | So far |
+| --- | --- | --- |
+| `p6-desk` | `duet/p6-desk`, `8f3b48bb`, on `84dad278` | P6.1, P6.2 and the models of P6.11 to P6.13 and P6.19 to P6.21 are committed; the tests are being proved |
+| `p6-compare` | nothing pushed yet | 18 tests green; the tests of certificates are being written |
+| `p11-kept` | `duet/p11-kept`, `4ae00baf`, on `84dad278` | P11.14 and the kept models are committed; one older test is newly red and its cause is being looked for |
+| `w12-host` | `duet/w12-host`, `8fa0f7a7`, on `19361cf6` | the host half of W12.7 and W12.1 to W12.3 without the window are committed; W12.25 is in test |
+
 ### `p7-notebook`: joined (branch `duet/p7-notebook`, 7ee61aaa)
 
 - Done: P7.13, P7.14, P7.15, P7.26, P7.28, P7.29; of P7.30 the model and the setting. Not done: P7.30's visible half (the Pause switch and the finder's row).
@@ -57,7 +68,7 @@ Joined means: read by somebody who did not write it, merged into `duet/joined`, 
 
 - Done: P3.1, P3.2, P3.3; the model halves of P3.10, P3.11, P3.12; P3.26 as `SolveTree.Open` and `Knows`.
 - Ran on its branch: the window tests, 2529 of 2541, the 12 of the base red; 45 tests of the host's readings; of `c600-command` branches, goals and stretches; the shell compiles. Each test seen red once but `P3TheHostTellsWhatTheEngineTells`, which tests only the port.
-- Read by a fresh reader: 1 blocker and 9 smaller, repaired, and the repairs read again. Not read: the last small repair (a refused distance is asked once) and two guard tests brought up to date.
+- Read by a fresh reader: 1 blocker and 9 smaller, repaired, and the repairs read again. The last small repair (a refused distance is asked once) and two guard tests brought up to date were read later by the thread that joined: nothing blocks.
 - The window still needs: the time line and the list (nothing draws the tree; `TreeSeen` and `GoalSeen` in `HistoryAdapter` are to be set); the keys G, F2, Shift+G, Delete; `ShellPreview.Goal`, which does not exist yet (P2.19).
 - Open: the undo question over acts that changed lines gives the turns of the way and the count of acts, not the turns of the acts. `P3Host` does not port a partial undo out of a scramble, nor the limit of a page in bytes. The places on the time line are provisional until `Placed`. **For the integrator:** P3.23 calls an import one more step, but the engine begins a new solve there.
 
@@ -95,7 +106,9 @@ On Linux, each join after the one before, on `claude/k2-round` up to `001744d3`:
 - `python tools/ci/renew.py`: up to date. `--answers`, which needs cargo (`cargo fetch --locked` in `rust/` and `renderer/bridge/` first), found one file out of date: `host_strip_answers.json` names the digest of the kernel's sources, which `p6-last-buffer` changed, so `strip_answers` was red in the joined tree. Written anew; only that digest differs, and the test and the 23 of `K2Strip` pass. No saved solve is held against the digest. `--answers` belongs to each join that changes Rust.
 - The shell, staged as `build_shell.py` does it, compiles on Linux against Godot.NET.Sdk 4.7.2 (`84dad278` merged in).
 - `c600-shell-editor` whole, with `p7-notebook` and `p3-tree` joined: 1 red, `mixed_answers`, whose kept answer holds how far a computation had come when it was asked (`done` 0 against 379). Run alone it passed three times: it depends on how busy the machine is.
-- The other Rust tests of the changed crates in the joined tree at `4ac96c31` still run elsewhere. Their page is `DUET-HANDOVER-TESTS.md` on branch `duet/handover-tests`; at `57e10429` it is a first version and says: no red test from the five pieces so far, the run goes on. To be read again before the next join. It did not see `strip_answers`, named above, which was red from `p6-last-buffer`.
+- The Rust tests of the five changed crates in the joined tree at `4ac96c31`, all 234 programs (branch `duet/handover-tests`, `d33011fe`): `c600-kernel` 102 passed; `c600-session` 624 passed, 2 red; `c600-command` 1201 passed; `c600-shell-host` 1130 passed, 12 red; `c600-shell-editor` 261 passed, 1 red. Of the 15 red, 14 are red on the base too, with the causes told under "The failures"; the fifteenth is `strip_answers`, repaired above. The tests marked `#[ignore]` did not run.
+- `claude/k2-round` at `1a70d7df` was merged in after that (pages of preparation and two Python lists): `test_d03_a` 119 and `test_shared_chrome` 18 green, `renew.py`, `check.py` and `lint.py` green. No C# and no Rust came with it, so the window tests were not run again.
+- The crates that use the kernel, the session or the command layer and did not change themselves: being run in the joined tree.
 
 ## The reading of the day's change
 
