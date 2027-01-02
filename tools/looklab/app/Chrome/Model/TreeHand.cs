@@ -40,7 +40,7 @@ public sealed record TreeHitRow(string Key, string Words, string Detail);
 
 public sealed class TreeHand
 {
-    public const string Go = "go", Branch = "branch", Copy = "copy", Save = "save", Play = "play", Compare = "compare", Words = "words", Mark = "mark", Undo = "undo", Start = "start", End = "end", Rename = "rename",
+    public const string Go = "go", Branch = "branch", Copy = "copy", Save = "save", Refer = "refer", Play = "play", Compare = "compare", Words = "words", Mark = "mark", Undo = "undo", Start = "start", End = "end", Rename = "rename",
         Look = "look", TakeOver = "take", Hide = "hide", Prepare = "prepare", Remove = "remove", Return = "return";
     public const string RecordStart = RecordingCall.Start, RecordStop = RecordingCall.Stop;
     // How long a text of a step is shown at most in its details. The copy has all of it.
@@ -62,6 +62,8 @@ public sealed class TreeHand
     // on which the words of a step are written.
     public Action<string>? Clip { get; set; }
     public Action<string, long>? Shelve { get; set; }
+    // P6.24: the turns from one step to another become the reference word of the macros. Why not, or null; the desk of macros says it too.
+    public Func<long, long, string?>? Refers { get; set; }
     public Action<long?>? Compares { get; set; }
     public Action<long>? Writes { get; set; }
     // A row of the older history that the window runs: a return to a marked place. And these places, the newest first.
@@ -257,7 +259,7 @@ public sealed class TreeHand
 
     // ----- the deeds -----
 
-    private TreeStretch? StretchOf(string? key) => key == null ? null : Tree.Stretches.FirstOrDefault(one => one.Key == key);
+    internal TreeStretch? StretchOf(string? key) => key == null ? null : Tree.Stretches.FirstOrDefault(one => one.Key == key);
     private TreeGoal? GoalOf(string? key) => key == null ? null : Tree.Goals.FirstOrDefault(one => one.Key == key);
 
     // What can be done with the chosen row, in a fixed order.
@@ -289,7 +291,7 @@ public sealed class TreeHand
         {
             bool alone = stretch.Name != null && Tree.Stretches.Count(one => one.Name == stretch.Name) == 1; string? named = alone ? null : stretch.Name == null ? TreeWords.StretchNeedsName : TreeWords.TwoOfTheName;
             return [new(Rename, "Name", "A name for this stretch", "F2"), new(Copy, "Copy", "Copies its turns as script text", "Ctrl+C", named), new(Save, "Save as macro", "Puts its turns on the shelf under a name that you give", "M"),
-                new(Play, "Play", "Prepares its turns as a preview that you commit", "P", named), new(Remove, "Remove mark", "Takes the mark away. Its steps stay", "Delete")];
+                new(Refer, "Use as reference", "Keeps its turns as the reference word of the macros. No macro changes"), new(Play, "Play", "Prepares its turns as a preview that you commit", "P", named), new(Remove, "Remove mark", "Takes the mark away. Its steps stay", "Delete")];
         }
         if (PlaceFor(key) is { } mark) return [new(Return, "Return", "Goes back to this place as one act. Asks first", "Enter", mark.Why, true), new(Compare, Compared?.Invoke() == mark.Entry ? "Close the view" : "Compare", "Shows the puzzle at this place beside the present one")];
         if (RecordingFor(key) != null) return [new(Copy, "Copy", "Copies its turns as script text", "Ctrl+C"), new(Play, "Play", "Prepares its turns as a preview that you commit", "P")];
@@ -329,6 +331,7 @@ public sealed class TreeHand
             case Copy when stretch != null: Tree.CopyStretch(stretch.Key); break;
             case Play when stretch != null: Tree.PlayStretch(stretch.Key); break;
             case Save when stretch != null: if (Tree.Shelf(stretch.Key) is { Why: null, Args: { } word } press) Shelve?.Invoke(word, press.Letters ?? 0); break;
+            case Refer when stretch != null: if (Refers?.Invoke(stretch.First, stretch.Last) == null) host.Tell(MacroChecks.KeepRow, $"The reference word is the turns of {stretch.Name ?? "this stretch"} now"); break;
             case Compare when step is { } beside: Compares?.Invoke(Compared?.Invoke() == beside ? null : beside); break;
             case Return when PlaceFor(key) is { } place: Runs?.Invoke(SolveHistory.ReturnRow, SolveHistory.Of(place.Saved)); break;
             case Compare when PlaceFor(key) is { } placed: Compares?.Invoke(Compared?.Invoke() == placed.Entry ? null : placed.Entry); break;

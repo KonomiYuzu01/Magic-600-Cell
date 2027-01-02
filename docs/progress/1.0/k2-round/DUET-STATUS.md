@@ -10,8 +10,7 @@ Built, with the window that shows it where the number has one. None of them was 
 - **P2.21, P2.22, P2.26, P2.27, P2.29:** what the stickers say.
 - **P3.1 to P3.33:** the time line, the history, the record and the list of solves.
 - **P4.1 to P4.7, P4.9, P4.11, P4.13 to P4.17, P4.20, P4.21:** the map of the orbits, the page of an orbit and the plan.
-- **P6.1 to P6.13, P6.19 to P6.23, P6.25 to P6.27:** the desk of macros: the shelf, the sockets, the source, a copy kept, combining, comparing, checking, the certificate, the last buffer.
-- **P6.14 to P6.18:** the macro in hand over the views. **Do not count them at 1280 yet.** Since the merge with `p4-window` the lab's page "hand" fails three checks at 1280x720: one place is not inside Global, a small move of the pointer loses the copy, and a turn of the view moves the hand. It passes at 1920x1080. The cause was not looked for; `p4-window` changed `Frame.cs`, `FrameSeats.cs` and `ChromeFrame.cs`, so the smaller Global at 1280 is the first place to look.
+- **P6.1 to P6.27:** the desk of macros: the shelf, the sockets, the macro in hand over the views, the source, a copy kept, combining, comparing, checking, a reference (also from a stretch of the history), the certificate, the last buffer.
 - **W4.1 to W4.14:** the window of the practice copy; for W4.9 and W4.10 see "Half".
 - **W12.1 to W12.3:** the rescue of a damaged solve, from the list, from the start and from an opening that fails; its question stands on the sheet that the program has.
 
@@ -19,7 +18,7 @@ Built, with the window that shows it where the number has one. None of them was 
 
 - **P2.24:** in the program and switched off (`ShellPreview.PicksDimmed` is false), because the core takes no pick on a dimmed sticker. On the PC `styledIdPs` in `styled.hlsl` must change and pass the frame-rate gate; then the switch is set to true.
 - **P4.8:** own tools with versions cannot be listed. **P4.10:** the plan's bar beside the gauges under Jumble waits for P8, and an unknown frame has no mark in a real solve. **P4.12:** three old commands point to the page in words only. **P4.18:** the rule of the opening is tested, and was never opened with the real engine. **P4.19:** the page of the day waits for P11.
-- **P6.24:** a stretch of the history as the reference lacks its button. The hook is `ShellAdapters.Macros.Refer`; the button belongs on P3's stretch. **P6.28:** the words Prepare, Core and Cleanup go with P7.47; `EditorPanel.cs:230` and `:247` still say "Save to Library". **The shelves "Blocks" and "Sets"** list only the groups of the layers of locks, since the engine has no reading that lists the others.
+- **P6.28:** the words Prepare, Core and Cleanup go with P7.47. **The shelves "Blocks" and "Sets"** list only the groups of the layers of locks, since the engine has no reading that lists the others.
 - **W4.9, W4.10:** they stand in the docks of today (own changes, looks, key map) and move when P11's pages are built.
 - **P7.13 to P7.15, P7.26, P7.28 to P7.30:** the notebook, as models; of P7.30 the model and the setting. **P7.12, P7.43:** the engine.
 - **P11.14:** the engine and the keys. **P11.15 to P11.18:** the kept sets of keys, as models.
@@ -42,12 +41,12 @@ Met on the way, each repaired once when everything that the round builds in its 
 
 ## Go on from here
 
-State of 2 January 2027, 03:50 Pacific time. The queue is built in Claude Duet. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. **Nothing is in building now, and no branch waits for its join.** Building stopped here because the owner's usage is nearly spent; the next piece starts when the owner says so.
+State of 2 January 2027, 04:30 Pacific time. The queue is built in Claude Duet. One task there joins: it alone writes `duet/joined` and this file and builds no piece. Each piece has a task and a branch `duet/<piece>` of its own. **In building: the window of P7**, on `duet/p7-window`, the last piece that the owner gave. Nothing else is begun after it (DUET.md, "finish what is in hand, begin nothing new").
 
 1. Set up as "Machine" says. Fetch, and read [DUET.md](DUET.md) again from `claude/k2-round`, first "The owner's rule of 2 January 2027": building goes first.
 2. Joined in `duet/joined`: the first five pieces, `w3-marks`, `p6-desk`, `p6-compare`, `p2-held`, `p11-kept`, `w12-host`, `p4-window`, `p6-window`, `p3-window`, `w4-copy`, and the repairs `repair-boundary`, `repair-models` and `repair-saves`. `claude/k2-round` is merged in up to `7f36762a` (2 January, 01:52 Pacific).
-3. First: the hand of macros at 1280 (P6.14 to P6.18, above). It belongs to the piece itself, so it is put right as building.
-4. Then the windows of P7 and P11, whose models are here, the two halves of P6, and what follows `w4-copy` in the queue of DUET.md (`w5-facts`, `p10-pane` and on). Look into `prep/` before each window.
+3. After the join of P7's window: take in `claude/k2-round` once more, compile, run the window tests, and close this file as DUET.md says.
+4. Not begun, and for later: the window of P11, whose models are here, and what follows `w4-copy` in the queue of DUET.md (`w5-facts`, `p10-pane` and on).
 5. A join is: merge, compile, the piece's own tests and the window tests, push. After `renew.py` on Linux put `RepairsAdapter._owner` back into `renderer/shell/solve-state.json`; `test_renderer_shell.py` then has one red more here (`test_every_member_that_can_keep_a_solve_is_named`), and is right on Windows.
 
 Until Monday 4 January 2027, 06:00 Pacific time, or until the queue is done.
@@ -103,10 +102,11 @@ Joined means: read by somebody who did not write it, merged into `duet/joined`, 
 - Ran at the join: "After the joins", last lines. One conflict, in `ShellAdapters.Modules.cs`: both sides stay.
 - To look at on the PC: three colours for locks are new in plain and in two themes, and the lock on the plan's bar turns from amber to green in a real solve; the opening with the real engine.
 
-### `p6-window`: joined (branch `duet/p6-window`, d274d133)
+### `p6-window`: joined (branch `duet/p6-window`, d6807ddd)
 
-- Done and half: the numbers stand in the two lists at the top, with the fault of the hand at 1280.
-- Ran on its branch, by its builder: 2777 window tests, the 12 of the base red; the lab's page in Godot at 1280x720 and 1920x1080 with a stand-in for the engine, all of it before the merge with `duet/joined`. After that merge the shelf at 1280 and the sockets at 1920 were not looked at again.
+- Done and half: the numbers stand in the two lists at the top.
+- The page "hand" failed three checks at 1280 for a while. The page was wrong and not the hand: it took its places in the one frame in which the views have no size while the frame is built anew. It is put right, and the pages of the hand, the shelf and the sockets pass at 1280 and 1920 after the last merge.
+- Ran on its branch, by its builder: 2777 window tests, the 12 of the base red; the lab's page in Godot at 1280x720 and 1920x1080 with a stand-in for the engine,
 - Ran at the join: "After the joins", last lines. Two checks of the source were red at the first part and were put right.
 - Nobody read it, as the owner's rule says.
 - To look at on the PC: at 1280 the drawer of the shelf covers a part of Global.
@@ -114,7 +114,7 @@ Joined means: read by somebody who did not write it, merged into `duet/joined`, 
 ### Repairs: `repair-saves` is joined (branch `duet/repair-saves`, c6eec8f9)
 
 - All its rows of DUET.md, each seen red first, with the row on `links.rs`: a kept text belongs to one file, and there is one way to change `places.json`. No new field in a file. One reader; the repairs of that reader's three findings were not read again.
-- Ran on the last commit, by its builder, all green: `c600-session` 675, the command layer 1,238, the editor 262, the other crates that use them 553, the judge 401. The host ran at `a19605e2`, before the last three repairs: 976 green and 9 red as on the base, `lifecycle` 171 green. In the joined tree `lifecycle` was begun and had not ended when this was written.
+- Ran on the last commit, by its builder, all green: `c600-session` 675, the command layer 1,238, the editor 262, the other crates that use them 553, the judge 401. The host ran at `a19605e2`, before the last three repairs: 976 green and 9 red as on the base, `lifecycle` 171 green. In the joined tree (`0e0088ba`) 104 tests of `lifecycle` ended, one at a time: 103 green and the 1 red of the base; then the machine stopped the program for its memory, and the rest did not run.
 
 ### Repairs: `repair-boundary` is joined (branch `duet/repair-boundary`, 552af4b7)
 
@@ -234,6 +234,7 @@ On Linux, each join after the one before, on `claude/k2-round` up to `001744d3`:
 - `p6-window` at `beac6229` and then `repair-boundary`: 2736 window tests, the same 12 red after the two checks were put right; the shell compiles; the Python suites as before.
 - `p4-window` at `7220d582`: 2769 window tests, the same 12 red; `S7bNothingIsWrittenOrMadeInAPlay` was red once in that run, beside a build of Rust (3,240 bytes in the frames of a play), and green three times alone; the shell compiles; the Python suites as before. `c600-shell-editor`, whose `notebook.rs` changed: 264 passed.
 - `repair-saves`, the rest of `p6-window`, `w4-copy` and `p3-window`, tried together once (`0e0088ba`): 2802 window tests, the same 12 red; the shell compiles; `test_renderer_shell` its 2 errors and the one on `_owner`; `test_d03_a` to `test_d03_e`, `test_shared_chrome`, `test_language_scans`, `check.py`, `lint.py` and `renew.py` green; `repair-saves` alone before that, 2769 window tests, the same 12 red. Of the host the library, `piece` and `solves`: 167 passed, 6 red, 5 of them as on the base and `a_full_queue_loses_the_record_and_keeps_nobody_waiting`, named under "Faults by module". The other tests of the host, and those of the command layer for the reading `history.moved` and the record, were not run in the joined tree.
+- The last part of `p6-window` at `d6807ddd`: 2803 window tests, the same 12 red; the shell compiles; the Python suites as before.
 
 ## The reading of the day's change
 
