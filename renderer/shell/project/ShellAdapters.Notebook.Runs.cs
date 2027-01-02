@@ -48,12 +48,41 @@ internal sealed partial class NotebookAdapter
             seat.Feed.Closed -= NoSolve;
         }
         ShellAdapters.Overlay.Session.Changed -= Imports;
-        (_runner, _solve, _stands) = (null, null, null);
+        (_runner, _solve, _stands, _found) = (null, null, null, null);
     }
 
     private void Ended(CellEnd end)
     {
+        if (_found is { } found && found.Run.Id == end.Id)
+        {
+            _found = null;
+            if (end.Text is { } text) Say($"{found.Of.Name}: {text.Split('\n')[0]}", false); else Opens(found.Of, end.Why ?? CellRunner.Kept);
+            return;
+        }
         foreach (var sheet in _field?.All.ToArray() ?? []) sheet.Page.Runs.Ended(end);
+    }
+
+    // A script that the finder runs, as a cell runs: the host gets its text, and the row goes by the session.
+    private (CellRun Run, Document Of)? _found;
+    private int _finds;
+
+    public string? RunScript(string word)
+    {
+        var open = ShellAdapters.Services.Set.Documents.Where(one => one.Kind == DocumentKind.Script && (one.Id == word || string.Equals(one.Name, word, System.StringComparison.OrdinalIgnoreCase))).ToArray();
+        if (open.Length != 1) return open.Length == 0 ? $"no open script is called {word}" : $"{open.Length} open scripts are called {word}";
+        if (_runner is not { } runner || _solve is not { } solve) return SessionRows.NoSession;
+        if (open[0].Held?.Text is not { } text) return "its text is not read yet";
+        var run = new CellRun($"finder {++_finds}", open[0].Id, OwnModules.NameOf(text) ?? "", text, ServiceAnswers.Hash(text), solve, false);
+        if (runner.Start(run) is { } why) { Opens(open[0], why == NotebookDesk.Foreign ? "another author wrote it: press Activate to see what it asks for" : why); return null; }
+        _found = (run, open[0]);
+        return null;
+    }
+
+    private void Opens(Document script, string why)
+    {
+        ShellAdapters.Services.Select(script.Id);
+        _seat?.Frame.ShowPart(Parts.Notebook);
+        Say($"{script.Name} did not run: {why}", true);
     }
 
     // Asked for and answered at one number of imports: a change between the two makes the answer none.

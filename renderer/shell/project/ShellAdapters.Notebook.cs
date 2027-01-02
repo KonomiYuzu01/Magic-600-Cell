@@ -15,6 +15,10 @@ internal interface INotebookAdapter : IShellAdapter
 
     /// <summary>Goes to a cell of a notebook that is open or comes now.</summary>
     void ToCell(string file, string cell);
+
+    /// <summary>P7.44: runs an open script by the word of its tab, where its text is checked, is the solver's own and has one command; else it is opened at the
+    /// reason. Why it did neither, or null.</summary>
+    string? RunScript(string word);
 }
 
 internal static partial class ShellAdapters

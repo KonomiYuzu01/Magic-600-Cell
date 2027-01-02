@@ -120,7 +120,7 @@ internal static partial class Program
         }
         SolveFind cell = K2FindOpen("C3"); Equal(cell.Step((_, _) => K2FindSays(K2FindTold("find cell", "C3")), (_, _) => throw new Exception("a cell is shown")), ("C3 is neither a piece nor a place", true));
         string own = Repo(K2FindOwn);
-        Check(!Regex.IsMatch(own, @"\.Send(On)?\(|InvokeOn|KeyDown|target\.current|buffer\.assign|orbit\.switch|FilterContext|ShellAdapters\.(?!Strip\.Places|Find\b|Filters\.Orbit\b|Services\b|Macros\.KnownNames\b)\w+\."), "finding writes to the session");
+        Check(!Regex.IsMatch(own, @"\.Send(On)?\(|InvokeOn|KeyDown|target\.current|buffer\.assign|orbit\.switch|FilterContext|ShellAdapters\.(?!Strip\.Places|Find\b|Filters\.Orbit\b|Services\b|Editor\.Panel\?\.Tools\.Names\b|Macros\.KnownNames\b)\w+\."), "finding writes to the session");
         Check(!Regex.IsMatch(own + Read("app/Chrome/Model/SolveFind.cs"), @"\b(best|suggest\w*|did you mean|closest|OrderBy\w*)\b", RegexOptions.IgnoreCase), "finding ranks or offers");
     }
 

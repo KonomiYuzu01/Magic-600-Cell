@@ -22,15 +22,21 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
     private ModuleDesk? _desk;
 
     public string? Missing => null;
-    public bool Handles(string command, string? argument) => command is OwnModules.OpenRow or OwnModules.SaveRow or OwnModules.PackageRow;
+    public bool Handles(string command, string? argument) => command is OwnModules.OpenRow or OwnModules.SaveRow or OwnModules.PackageRow or OwnTools.RunRow or OwnTools.ShowRow;
     // In safe mode the window lays nothing, so there is no list either.
     public string? Unavailable(string command, string? argument) => ShellAdapters.Overlay.Session.Off
-        ?? (command == OwnModules.SaveRow && ShellAdapters.Editor.Panel?.InHand == null ? "no script is open in the editor" : null);
+        ?? (command == OwnModules.SaveRow && ShellAdapters.Editor.Panel?.InHand == null ? "no script is open in the editor" : command is OwnTools.RunRow or OwnTools.ShowRow && string.IsNullOrWhiteSpace(argument) ? "type a name in the finder" : null);
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (asked == null) { Say(SessionGate.SolverOnly, true); return; }
         if (command == OwnModules.SaveRow) { ShellAdapters.Editor.Panel?.SaveToLibrary(); return; }
+        if (command == OwnTools.RunRow) { if (ShellAdapters.Notebook.RunScript(argument ?? "") is { } not) Say(not, true); return; }
+        if (command == OwnTools.ShowRow)
+        {
+            if ((ShellAdapters.Editor.Panel is { } panel ? panel.Tools.Choose(argument) : SessionRows.NoSession) is { } none) Say(none, true); else _seat?.Frame.ShowPart(Parts.ScriptPanel);
+            return;
+        }
         if (command == OwnModules.PackageRow) { Package(argument); return; }
         _sheet?.Show(_desk?.List, Samples);
         _desk?.Look();

@@ -17,7 +17,7 @@ internal static partial class Program
         AdrP7WAnUnknownKindLeavesTheOthers, AdrP7WTheRowsKnowANotebook, AdrP7WTheBoxLooksOnce, AdrP7WTheBoxSaysOneWord, AdrP7WTheBoxesPresses,
         AdrP7WAnOpenNotebookIsTheSessions, AdrP7WANoteBeginsWithAText, AdrP7WNoTypedTextOfANotebookIsLost, AdrP7WAnotherTextOfTheSessionKeepsThePlace,
         AdrP7WTheKeysOfTheCells, AdrP7WAScriptHasOneCell, AdrP7WTheNames, AdrP7WTheWordsUnderACell,
-        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads, AdrP7WWhatAnAnswerSaysOfANotebook, AdrP7WTheLibrarySaysItsVersions, AdrP7WTheLibrarysPresses, AdrP7WAForeignTextAsksFirst, AdrP7WPicturesComeIn, AdrP7WAPictureIsLookedFor,
+        AdrP7WARunGoesAsAScripts, AdrP7WWhatEndsARun, AdrP7WARunThatWaits, AdrP7WACellThatOnlyReads, AdrP7WWhatAnAnswerSaysOfANotebook, AdrP7WTheLibrarySaysItsVersions, AdrP7WTheLibrarysPresses, AdrP7WAForeignTextAsksFirst, AdrP7WAToolIsFoundByItsName, AdrP7WPicturesComeIn, AdrP7WAPictureIsLookedFor,
     }.Select(test => (test.Method.Name, test)));
 
     // ----- documents (P7.1, P7.2) -----
@@ -405,5 +405,20 @@ internal static partial class Program
         window.Agrees!(); window.Done("""{"version":1,"module":null,"number":null,"digest":null,"agreed":true,"told":[]}"""); Equal((runs, window.Said[^1]), (1, "You agreed to this text.")); window.Done(P7Library()); window.Desk.Script(P7Digest('f'), () => runs++); window.Done(Script(P7Consent('f', 5, null))); Equal(runs, 2);
         // A drawing of that author goes with the consent, and does not come back by a reading of the same one.
         Check(Repo("tools/looklab/app/Chrome/Model/OwnView.cs").Contains("if (generation == hides) { Clear(); return; }", StringComparison.Ordinal), "a drawing that went comes back");
+    }
+
+    // ----- the finder and the own tools (P7.44, P7.45) -----
+
+    private static void AdrP7WAToolIsFoundByItsName()
+    {
+        var tools = new OwnTools(); int changed = 0; tools.Changed += () => changed++; Equal(tools.Choose("cycles"), "no tool of yours is active: press Activate in its script"); tools.Set("cycles", ["home", "turn"]); tools.Set("rings", ["draw"]);
+        Equal((tools.Choose("other"), tools.Chosen, tools.Choose("cycles"), tools.Chosen), ("no tool of yours is called other", null, null, "cycles")); Equal(string.Join(" ", tools.Commands("cycles").Select(one => one.Row)), "tool.cycles.home tool.cycles.turn");
+        tools.Ended("tool.cycles.home", "9"); int told = changed; tools.Ended("tool.cycles.home", "9"); Equal((tools.Last("tool.cycles.home"), changed), ("9", told), "the same once more"); tools.Set("cycles", ["home"]); Equal((tools.Last("tool.cycles.home"), tools.Chosen), ("9", "cycles"), "another version of it"); tools.Forget(); Equal((tools.Names.Count, tools.Chosen, tools.Last("tool.cycles.home")), (0, null, null), "tools of the solve before");
+        // In the program Enter on a script is its run and a tool has an entry of its own; elsewhere a script opens, as before.
+        FinderEntry[] Of(bool runs, params string[] own) => FinderSources.Search("cyc", _ => 9, scripts: [("cycles.6cs", "cycles.6cs")], tools: own, runs: runs).Entries.Where(one => one.Kind == "Script").ToArray();
+        Equal(string.Join(" | ", Of(true, "cycles", "rings").Select(one => $"{one.Command} {one.Argument}")), "work.script.run cycles.6cs | work.tool.show cycles"); Equal(Of(false).Single().Command, "file.document.open");
+        Check(Repo("tools/looklab/app/Chrome/Ui/CommandPalette.cs").Contains("if (!key.ShiftPressed) Accept(); else OpensScript();", StringComparison.Ordinal), "Shift+Enter opens nothing");
+        // A run from the finder goes as a cell's run does, and what does not run is opened at its reason.
+        string adapter = Repo("renderer/shell/project/ShellAdapters.Notebook.Runs.cs"); K2P4InOrder(adapter.Split("public string? RunScript(string word)")[1], "a script of the finder", "runner.Start(run) is { } why", "Opens(open[0], ", "_found = (run, open[0]);"); Check(adapter.Contains("else Opens(found.Of, end.Why ?? CellRunner.Kept);", StringComparison.Ordinal), "a fault is not opened");
     }
 }

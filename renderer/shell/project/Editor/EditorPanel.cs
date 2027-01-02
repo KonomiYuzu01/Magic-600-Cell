@@ -651,6 +651,7 @@ public sealed class EditorPanel : IShellModule
             panel._active.Remove(module);
             // Its controls stand above the text that it was made of, and above no other (P7.33).
             panel._runs.Activated(module, entries, null, of.Digest);
+            panel.Tools.Set(module, entries);
             panel._controlled = default;
             var no = panel.Register(module, entries);
             ShellAdapters.Overlay.Session.Registered();
@@ -1386,6 +1387,7 @@ public sealed class EditorPanel : IShellModule
         Placed();
         _active[candidate.Module] = candidate.Document;
         _runs.Activated(candidate.Module, candidate.Entries, _script, candidate.Document);
+        Tools.Set(candidate.Module, candidate.Entries);
         ShellAdapters.Services.Activated();
         var no = Register(candidate.Module, candidate.Entries);
         // It is kept as it was checked and as the host took it, so that the next opening can tell whether it is the same.
@@ -1536,8 +1538,29 @@ public sealed class EditorPanel : IShellModule
             }
             panel._active[kept.Module] = kept.Digest;
             panel._runs.Activated(kept.Module, kept.Entries, script, kept.Digest);
+            panel.Tools.Set(kept.Module, kept.Entries);
             return null;
         }
+    }
+
+    // ----- P7.45: a tool by its module's name -----
+
+    internal OwnTools Tools { get; } = new();
+    private ScriptControlsPanel? _toolInputs;
+
+    /// <summary>The head of the script panel, which shows the tool that the solver opened.</summary>
+    internal ToolHead ToolHead()
+    {
+        _toolInputs = new ScriptControlsPanel(ShellAdapters.Views.Inputs, _saved)
+        {
+            Held = Held, Says = Say, Picks = ShellAdapters.Views.Picks, Leaves = () => ShellAdapters.Views.Escape(), Changed = () => _controlled = null, KeyRuns = KeyInBox,
+        };
+        Tools.Changed += () => _controlled = null;
+        return new ToolHead(Tools, _toolInputs, row => row == _keyed ? Key : null, Invoke, module =>
+        {
+            if (ShellAdapters.Services.Set.Documents.FirstOrDefault(one => one.Kind == DocumentKind.Script && one.Held?.Text is { } text && OwnModules.NameOf(text) == module) is not { } script) { Say($"the script of {module} is not open"); return; }
+            ShellAdapters.Services.Select(script.Id);
+        });
     }
 
     /// <summary>The controls of the script that is shown, when something of them changed.</summary>
@@ -1550,6 +1573,7 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _controlled = now;
+        _toolInputs?.Show(views.Inputs.Commands, row => Tools.Chosen is { } module && row.StartsWith($"tool.{module}.", StringComparison.Ordinal), views.Wants);
         _controls.Show(views.Inputs.Commands, row => (_active.Count > 0 || InCell) && _runs.Here(row, _script, _document), views.Wants);
     }
 
@@ -1637,6 +1661,9 @@ public sealed class EditorPanel : IShellModule
             }
         }
         var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _says);
+        // P7.45: what the run left stands at its tool, whoever started it.
+        if (run.ValueKind == JsonValueKind.Object && run.GetProperty("status").GetString() is not ("running" or "asks") && CellWords.Of(run, result) is var leaves)
+            Tools.Ended(run.GetProperty("row").GetString()!, leaves.Text ?? leaves.Why ?? string.Empty);
         // A cell's run is told under its cell. What it asks of the program or of the filter goes the way of every script.
         if (Cells?.See(run, result) == true && !(result.ValueKind == JsonValueKind.Object && run.GetProperty("status").GetString() == "completed"
             && (result.GetProperty("customisation").ValueKind == JsonValueKind.Object || result.GetProperty("filter").ValueKind == JsonValueKind.Object)))
@@ -1778,6 +1805,7 @@ public sealed class EditorPanel : IShellModule
             _keyed = null;
             _active.Clear();
             _runs.Clear();
+            Tools.Forget();
             _lines.Forget();
             ProblemFixes.Current.Forget();
             _lookup.Close(false);
